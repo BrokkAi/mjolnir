@@ -136,17 +136,24 @@ func sessionsRootAt(home string, config, data *string) *string {
 }
 
 func (a *Muse) NativeID(key string) (string, bool) {
+	id, ok, _ := a.NativeIDDefinitive(key)
+	return id, ok
+}
+func (a *Muse) NativeIDDefinitive(key string) (string, bool, bool) {
 	parentPath, ok := rustParentPath(key)
 	if !ok {
-		return "", false
+		return "", false, true
 	}
 	parent, parentOK := directoryName(parentPath)
-	if info, err := os.Lstat(key); err == nil && info.Mode().IsRegular() {
-		if id, ok, err := firstStream(key); err == nil && ok {
-			return id, true
-		}
+	info, err := os.Lstat(key)
+	if err != nil || !info.Mode().IsRegular() {
+		return parent, parentOK, false
 	}
-	return parent, parentOK
+	id, found, err := firstStream(key)
+	if found {
+		return id, true, true
+	}
+	return parent, parentOK, err == nil
 }
 
 func (a *Muse) Name() string { return "muse" }

@@ -8,6 +8,17 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.4.0
 	github.com/andybalholm/brotli v1.3.0
+	github.com/aws/aws-sdk-go-v2 v1.50.0
+	github.com/aws/aws-sdk-go-v2/config v1.34.0
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.0
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.14
+	github.com/aws/aws-sdk-go-v2/service/ec2 v1.355.0
+	github.com/aws/aws-sdk-go-v2/service/iam v1.72.0
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.114.3 // v1.119.0 drops interleaved versions in TestKeepS3SDKDeletesVersionsAndMarkers
+	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.0
+	github.com/aws/aws-sdk-go-v2/service/sso v1.41.0
+	github.com/aws/aws-sdk-go-v2/service/sts v1.57.0
+	github.com/aws/smithy-go v1.30.1
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4
 	github.com/charmbracelet/x/ansi v0.11.9
@@ -39,6 +50,16 @@ require (
 
 require (
 	github.com/JohannesKaufmann/dom v0.2.0 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.31 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.17 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.17 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.0 // indirect
 	github.com/aymanbagabas/go-udiff v0.4.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/x/conpty v0.2.0 // indirect

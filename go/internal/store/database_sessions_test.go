@@ -538,3 +538,69 @@ func setSessionACPTitleAtProjectionTest(connection Queryer, sessionID string, or
 	}
 	return setSessionACPTitleAtProjectionWith(connection, sessionID, generation, ordinal, digest, title)
 }
+
+func markSessionTargetMissingTo(path string, sessionID string, detail string, updatedAt string) (core.SessionState, bool, error) {
+	return markSessionTargetMissingIfCurrentTo(path, sessionID, detail, updatedAt, nil, "")
+}
+
+func markSessionTargetMissingIfCurrentTo(path, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState) (core.SessionState, bool, error) {
+	connection, err := open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer connection.Close()
+	return markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState, core.SessionFailureTargetMissing)
+}
+
+func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_REMOVED_HOST", "removed-host", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("parent")
+	dtOK(t, SaveSession(&parent))
+	const now = "2026-12-15T00:00:00Z"
+	for _, id := range []string{"moving", "checkpoint", "no-copy"} {
+		child := CheckpointTestSession(id)
+		child.State = core.SessionStateParked
+		if id == "checkpoint" {
+			child.Checkpoint = session(id, "project").Checkpoint
+		}
+		relation := testSubagent(parent.ID, id)
+		dtOK(t, SaveSubagentSession(&child, &relation))
+		dtEqual(t, dtMarked(MarkSessionTargetMissingIfCurrent(id, "missing", now, child.UpdatedAt)), (*core.SessionState)(nil))
+		dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent(id, "removed", now, "stale")), (*core.SessionState)(nil))
+		if id == "moving" {
+			move := moveTestOperation(&child)
+			dtOK(t, SaveMoveOperation(&move))
+			dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent(id, "removed", now, child.UpdatedAt)), (*core.SessionState)(nil))
+			dtEqual(t, loadedSession(ReadDurableSessionRecord(id)).State, core.SessionStateParked)
+			continue
+		}
+		dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent(id, "removed", now, child.UpdatedAt)), dtPtr(core.SessionStateLost))
+		saved := loadedSession(ReadDurableSessionRecord(id))
+		dtEqual(t, saved.Checkpoint, child.Checkpoint)
+		dtEqual(t, saved.DismissedFailure, core.FailureIdentityOf(&saved))
+		report := SubagentFinishReport{
+			Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTerminal},
+			Report:   core.SubagentFinishedReport{ChildSessionID: id},
+		}
+		dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID, []SubagentFinishReport{report}, nil, LocalFinishReconcile{}))
+	}
+	dtEqual(t, len(dtMust(PendingMailboxEvents(10))), 0)
+
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
+	dtOK(t, err)
+	oracle := CheckpointTestSession("oracle")
+	oracle.State = core.SessionStateParked
+	relation := testSubagent(parent.ID, oracle.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	dtOK(t, SaveSubagentSession(&oracle, &relation))
+	dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent(oracle.ID, "removed", now, oracle.UpdatedAt)), dtPtr(core.SessionStateLost))
+	entries := dtMust(PendingMailboxEvents(10))
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "the oracle stopped") {
+		t.Fatalf("outstanding oracle question after retirement: %+v", entries)
+	}
+}

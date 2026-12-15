@@ -658,7 +658,7 @@ func (s SettingsText) NullLabel(path []string, draft any) string {
 	case settingsPathIs(path, "machines", "*", "identity_file"):
 		return s.loc.T("OpenSSH default keys")
 	case settingsPathIs(path, "machines", "*", "aws_profile"):
-		return s.loc.T("AWS CLI default profile")
+		return s.loc.T("AWS default profile")
 	// EC2's own name for the default launch template version.
 	case settingsPathIs(path, "machines", "*", "launch_template_version"):
 		return "$Default"

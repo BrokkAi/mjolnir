@@ -3,17 +3,28 @@
 package controller
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T) {
@@ -483,42 +494,284 @@ func TestPreflightDoesNotWalkLocalWorkerOrNestedStoreTrees(t *testing.T) {
 	}
 }
 
+type ingressSDKFixture struct {
+	calls        []*ec2.AuthorizeSecurityGroupIngressInput
+	authorizeErr error
+}
+
+func (f *ingressSDKFixture) AuthorizeSecurityGroupIngress(_ context.Context, in *ec2.AuthorizeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.AuthorizeSecurityGroupIngressOutput, error) {
+	f.calls = append(f.calls, in)
+	return &ec2.AuthorizeSecurityGroupIngressOutput{}, f.authorizeErr
+}
+func (*ingressSDKFixture) RevokeSecurityGroupIngress(context.Context, *ec2.RevokeSecurityGroupIngressInput, ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupIngressOutput, error) {
+	return &ec2.RevokeSecurityGroupIngressOutput{}, nil
+}
+func (*ingressSDKFixture) DescribeInstances(context.Context, *ec2.DescribeInstancesInput, ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+	return &ec2.DescribeInstancesOutput{Reservations: []types.Reservation{{Instances: []types.Instance{{SecurityGroups: []types.GroupIdentifier{{GroupId: aws.String("sg-one")}}}}}}}, nil
+}
+func (*ingressSDKFixture) DescribeSecurityGroups(context.Context, *ec2.DescribeSecurityGroupsInput, ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error) {
+	return &ec2.DescribeSecurityGroupsOutput{SecurityGroups: []types.SecurityGroup{{IpPermissions: []types.IpPermission{{IpProtocol: aws.String("tcp"), FromPort: aws.Int32(20), ToPort: aws.Int32(25), IpRanges: []types.IpRange{{CidrIp: aws.String("203.0.113.0/24")}}}}}}}, nil
+}
+
 func TestEC2IngressChecksPortRangesAndAuthorizesOnlyWhenRequested(t *testing.T) {
-	skipWhenUnported(t, func() {
-		root := t.TempDir()
-		aws := filepath.Join(root, "aws")
-		core.InstallScriptOnlyFake(filepath.Dir(aws), filepath.Base(aws), `#!/bin/sh
-case "$*" in
-  *describe-instances*) printf '%s' '{"Reservations":[{"Instances":[{"SecurityGroups":[{"GroupId":"sg-one"}]}]}]}' ;;
-  *describe-security-groups*) printf '%s' '{"SecurityGroups":[{"IpPermissions":[{"IpProtocol":"tcp","FromPort":20,"ToPort":25,"IpRanges":[{"CidrIp":"203.0.113.0/24"}]}]}]}' ;;
-  *authorize-security-group-ingress*) printf '%s' "$*" > "${0%.script}.auth"; printf '{}' ;;
-  *) exit 1 ;;
-esac
-`)
-		client := DefaultAwsCliEc2Client()
-		client.Program = aws
-		profile := "profile"
-		resource := Ec2Resource{InstanceID: "i-test", Region: "region", AwsProfile: &profile}
-		admitted, err := CheckEC2Ingress(&client, &resource, net.ParseIP("203.0.113.7"), false)
-		requireNoError(t, err)
-		if !admitted.Admitted {
-			t.Fatal("203.0.113.7 is not admitted")
+	fixture := &ingressSDKFixture{}
+	client := NewAwsEc2Client(context.Background())
+	client.newClient = func(region, profile *string) (ec2IngressAPI, error) {
+		if aws.ToString(region) != "region" || aws.ToString(profile) != "profile" {
+			t.Fatalf("route = %v %v", region, profile)
 		}
-		absent, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), false)
-		requireNoError(t, err)
-		if absent.Admitted {
-			t.Fatal("192.0.2.7 is admitted")
+		return fixture, nil
+	}
+	profile := "profile"
+	resource := Ec2Resource{InstanceID: "i-test", Region: "region", AwsProfile: &profile}
+	admitted, err := CheckEC2Ingress(&client, &resource, net.ParseIP("203.0.113.7"), false)
+	requireNoError(t, err)
+	if !admitted.Admitted {
+		t.Fatal("203.0.113.7 is not admitted")
+	}
+	absent, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), false)
+	requireNoError(t, err)
+	if absent.Admitted || len(fixture.calls) != 0 {
+		t.Fatal("unexpected authorization")
+	}
+	granted, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), true)
+	requireNoError(t, err)
+	if granted.AuthorizedGroup == nil || *granted.AuthorizedGroup != "sg-one" {
+		t.Fatalf("authorized group = %v", granted.AuthorizedGroup)
+	}
+	call := fixture.calls[0]
+	if aws.ToString(call.GroupId) != "sg-one" || aws.ToString(call.IpPermissions[0].IpRanges[0].CidrIp) != "192.0.2.7/32" {
+		t.Fatalf("authorize call = %+v", call)
+	}
+	fixture.authorizeErr = serviceFailure(ec2.ServiceID, "AuthorizeSecurityGroupIngress", "InvalidPermission.Duplicate")
+	duplicate, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), true)
+	requireNoError(t, err)
+	if !duplicate.Admitted || duplicate.AuthorizedGroup != nil {
+		t.Fatalf("duplicate = %+v", duplicate)
+	}
+}
+
+func TestEC2GrantSDKRulesAndErrorClassification(t *testing.T) {
+	fixture := &ingressSDKFixture{}
+	client := NewAwsEc2Client(context.Background())
+	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
+	rules, err := client.DescribeIngressRules("sg-one", nil, nil)
+	requireNoError(t, err)
+	if len(rules) != 0 {
+		t.Fatalf("port range should not be treated as an owned grant: %v", rules)
+	}
+	for _, tc := range []struct {
+		code string
+		want any
+	}{
+		{"InvalidPermission.Duplicate", Ec2ApiErrorDuplicate{}},
+		{"InvalidPermission.NotFound", Ec2ApiErrorNotFound{}},
+		{"RequestTimeout", Ec2ApiErrorOther{}},
+	} {
+		err := fmt.Errorf("wrapped: %w", serviceFailure(ec2.ServiceID, "AuthorizeSecurityGroupIngress", tc.code))
+		if reflect.TypeOf(classifyEc2Error(err)) != reflect.TypeOf(tc.want) {
+			t.Fatalf("%s classified as %T", tc.code, classifyEc2Error(err))
 		}
-		requirePathAbsent(t, filepath.Join(root, "aws.auth"))
-		granted, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), true)
-		requireNoError(t, err)
-		if granted.AuthorizedGroup == nil || *granted.AuthorizedGroup != "sg-one" {
-			t.Fatalf("authorized group = %v, want sg-one", granted.AuthorizedGroup)
+	}
+}
+
+func TestEC2GrantSDKWireRequestsAndRawErrors(t *testing.T) {
+	var actions []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
-		call, err := os.ReadFile(filepath.Join(root, "aws.auth"))
-		requireNoError(t, err)
-		if !strings.Contains(string(call), "192.0.2.7/32") || !strings.Contains(string(call), "--profile profile") {
-			t.Fatalf("authorize call = %q", call)
+		actions = append(actions, r.Form.Get("Action"))
+		switch r.Form.Get("Action") {
+		case "AuthorizeSecurityGroupIngress":
+			if r.Form.Get("GroupId") != "sg-test" || r.Form.Get("IpPermissions.1.IpRanges.1.CidrIp") != "192.0.2.1/32" || r.Form.Get("IpPermissions.1.IpRanges.1.Description") != "owned" {
+				t.Errorf("authorize form: %v", r.Form)
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `<Response><Errors><Error><Code>InvalidPermission.Duplicate</Code><Message>duplicate</Message></Error></Errors><RequestID>r</RequestID></Response>`)
+		case "DescribeSecurityGroups":
+			_, _ = io.WriteString(w, `<DescribeSecurityGroupsResponse><securityGroupInfo><item><ipPermissions><item><ipProtocol>tcp</ipProtocol><fromPort>22</fromPort><toPort>22</toPort><ipRanges><item><cidrIp>192.0.2.1/32</cidrIp><description>owned</description></item></ipRanges></item></ipPermissions></item></securityGroupInfo></DescribeSecurityGroupsResponse>`)
+		default:
+			t.Errorf("unexpected action: %v", r.Form)
 		}
-	})
+	}))
+	defer server.Close()
+	cfg := aws.Config{Region: "test-region", Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+	})}
+	sdk := ec2.NewFromConfig(cfg, func(o *ec2.Options) { o.BaseEndpoint = aws.String(server.URL) })
+	client := NewAwsEc2Client(context.Background())
+	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return sdk, nil }
+	key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
+	err := client.AuthorizeIngress(&key, &Ec2GrantRoute{}, "owned")
+	if !Ec2AwsErrorCode(err, "InvalidPermission.Duplicate") {
+		t.Fatalf("expected raw duplicate error, got %v", err)
+	}
+	rules, err := client.DescribeIngressRules("sg-test", nil, nil)
+	requireNoError(t, err)
+	if len(rules) != 1 || rules[0].Port != 22 || rules[0].CidrIP != key.CidrIP || aws.ToString(rules[0].Description) != "owned" {
+		t.Fatalf("rules = %+v", rules)
+	}
+	if len(actions) != 2 {
+		t.Fatalf("unexpected SDK retries or requests: %v", actions)
+	}
+}
+
+type blockingIngressSDK struct{}
+
+func (f *blockingIngressSDK) wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("unexpected live context")
+}
+func (f *blockingIngressSDK) AuthorizeSecurityGroupIngress(ctx context.Context, _ *ec2.AuthorizeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.AuthorizeSecurityGroupIngressOutput, error) {
+	return nil, f.wait(ctx)
+}
+func (f *blockingIngressSDK) RevokeSecurityGroupIngress(ctx context.Context, _ *ec2.RevokeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupIngressOutput, error) {
+	return nil, f.wait(ctx)
+}
+func (f *blockingIngressSDK) DescribeInstances(ctx context.Context, _ *ec2.DescribeInstancesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+	return nil, f.wait(ctx)
+}
+func (f *blockingIngressSDK) DescribeSecurityGroups(ctx context.Context, _ *ec2.DescribeSecurityGroupsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error) {
+	return nil, f.wait(ctx)
+}
+
+func TestEC2IngressSDKUsesOperationContext(t *testing.T) {
+	key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
+	route := Ec2GrantRoute{}
+	tests := map[string]func(*AwsEc2Client) error{
+		"authorize":   func(c *AwsEc2Client) error { return c.AuthorizeIngress(&key, &route, "owned") },
+		"revoke":      func(c *AwsEc2Client) error { return c.RevokeIngress(&key, &route) },
+		"instance":    func(c *AwsEc2Client) error { _, err := c.DescribeInstance("i-test", nil, nil); return err },
+		"grant rules": func(c *AwsEc2Client) error { _, err := c.DescribeIngressRules("sg-test", nil, nil); return err },
+		"ssh cidrs":   func(c *AwsEc2Client) error { _, err := c.DescribeSSHIngressCidrs("sg-test", nil, nil); return err },
+		"migration": func(c *AwsEc2Client) error {
+			_, err := CheckEC2Ingress(c, &Ec2Resource{InstanceID: "i-test", Region: "region"}, net.ParseIP("192.0.2.1"), false)
+			return err
+		},
+	}
+	for name, call := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			fixture := &blockingIngressSDK{}
+			client := NewAwsEc2Client(ctx)
+			client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
+			if err := call(&client); !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v, want cancellation", err)
+			}
+		})
+	}
+}
+
+type cancelAfterAuthorizeClient struct {
+	Ec2SecurityGroupClient
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterAuthorizeClient) AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, description string) error {
+	err := c.Ec2SecurityGroupClient.AuthorizeIngress(key, route, description)
+	c.cancel()
+	return err
+}
+
+func TestCancelledMoveStillReleasesEC2Grant(t *testing.T) {
+	for _, tc := range []struct {
+		name, authorization, description string
+		wantOutcome                      AcquireOutcome
+		wantState                        Ec2GrantState
+		wantRevoked                      bool
+	}{
+		{"after authorization", "success", GrantDescription("daemon"), AcquireOutcomeGranted, "", true},
+		{"during authorization owned", "cancel", GrantDescription("daemon"), AcquireOutcomeGranted, "", true},
+		{"during authorization external", "cancel", "external", AcquireOutcomeGranted, "", false},
+		{"during authorization absent", "cancel", "", AcquireOutcomeFallbackToDaemonStream, Ec2GrantStateRemoving, false},
+		{"duplicate owned", "duplicate", GrantDescription("daemon"), AcquireOutcomeGranted, "", true},
+		{"duplicate external", "duplicate", "external", AcquireOutcomeGranted, "", false},
+		{"duplicate absent", "duplicate", "", AcquireOutcomeFallbackToDaemonStream, Ec2GrantStateInstalling, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var mu sync.Mutex
+			var actions []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+					return
+				}
+				action := r.Form.Get("Action")
+				mu.Lock()
+				actions = append(actions, action)
+				mu.Unlock()
+				switch action {
+				case "AuthorizeSecurityGroupIngress":
+					switch tc.authorization {
+					case "cancel":
+						cancel()
+						w.WriteHeader(http.StatusServiceUnavailable)
+					case "duplicate":
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `<Response><Errors><Error><Code>InvalidPermission.Duplicate</Code></Error></Errors></Response>`)
+					default:
+						_, _ = io.WriteString(w, `<AuthorizeSecurityGroupIngressResponse/>`)
+					}
+				case "DescribeSecurityGroups":
+					permission := ""
+					if tc.description != "" {
+						permission = fmt.Sprintf(`<item><ipProtocol>tcp</ipProtocol><fromPort>22</fromPort><toPort>22</toPort><ipRanges><item><cidrIp>192.0.2.1/32</cidrIp><description>%s</description></item></ipRanges></item>`, tc.description)
+					}
+					_, _ = fmt.Fprintf(w, `<DescribeSecurityGroupsResponse><securityGroupInfo><item><ipPermissions>%s</ipPermissions></item></securityGroupInfo></DescribeSecurityGroupsResponse>`, permission)
+				case "RevokeSecurityGroupIngress":
+					_, _ = io.WriteString(w, `<RevokeSecurityGroupIngressResponse/>`)
+				default:
+					t.Errorf("unexpected action %s", action)
+				}
+			}))
+			defer server.Close()
+			cfg := aws.Config{Region: "test-region", Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+			})}
+			sdk := ec2.NewFromConfig(cfg, func(o *ec2.Options) { o.BaseEndpoint = aws.String(server.URL) })
+			client := newMoveGrantClient(ctx, core.ProcessExecutor{})
+			client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return sdk, nil }
+			var operationClient Ec2SecurityGroupClient = &client
+			if tc.authorization == "duplicate" {
+				operationClient = cancelAfterAuthorizeClient{Ec2SecurityGroupClient: &client, cancel: cancel}
+			}
+			store := NewInMemoryGrantStore()
+			manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](&store, operationClient, "daemon", DefaultEc2GrantConfig())
+			key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
+			target := NewEc2GrantTarget(key, Ec2GrantRoute{})
+			outcome, err := manager.Acquire(&target, "move")
+			requireNoError(t, err)
+			if outcome != tc.wantOutcome {
+				t.Fatalf("acquire: %v, want %v", outcome, tc.wantOutcome)
+			}
+			cancel()
+			if outcome == AcquireOutcomeGranted {
+				requireNoError(t, manager.Release(&key, "move"))
+			}
+			records := store.Snapshot()
+			if tc.wantState == "" && len(records) != 0 {
+				t.Fatalf("grant remains: %v", records)
+			}
+			if tc.wantState != "" && (len(records) != 1 || records[key].State != tc.wantState || len(records[key].Users) != 0) {
+				t.Fatalf("grant = %v, want %s with no users", records, tc.wantState)
+			}
+			mu.Lock()
+			calls := slices.Clone(actions)
+			mu.Unlock()
+			if got := slices.Contains(calls, "RevokeSecurityGroupIngress"); got != tc.wantRevoked {
+				t.Fatalf("requests = %v, want revoked %v", calls, tc.wantRevoked)
+			}
+			if tc.authorization != "success" && !slices.Contains(calls, "DescribeSecurityGroups") {
+				t.Fatalf("ownership was not checked: %v", calls)
+			}
+		})
+	}
 }

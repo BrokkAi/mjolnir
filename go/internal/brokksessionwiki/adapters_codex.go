@@ -312,15 +312,22 @@ func codexEqStr(value any, text string) bool {
 // NativeID is the id in the rollout's `session_meta` header record, else the
 // UUID in its file name.
 func (a *Codex) NativeID(key string) (string, bool) {
-	if id, ok := findInJSONLHeader(key, func(v any) (string, bool) {
+	id, ok, _ := a.NativeIDDefinitive(key)
+	return id, ok
+}
+
+func (a *Codex) NativeIDDefinitive(key string) (string, bool, bool) {
+	id, ok, definitive := findInJSONLHeaderDefinitive(key, func(v any) (string, bool) {
 		if !codexEqStr(jsIndex(v, "type"), "session_meta") {
 			return "", false
 		}
 		return jsNonblank(jsPath(v, "payload", "id"))
-	}); ok {
-		return id, true
+	})
+	if ok {
+		return id, true, definitive
 	}
-	return codexRolloutSuffix(key)
+	id, ok = codexRolloutSuffix(key)
+	return id, ok, definitive
 }
 
 func (a *Codex) Name() string { return "codex" }

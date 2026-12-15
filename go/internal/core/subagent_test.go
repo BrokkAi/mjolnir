@@ -1103,6 +1103,9 @@ func TestAChildHasHandedBackOnlyWhenItsFinalReportAnswersTheNewestPrompt(t *test
 func TestDelegationPolicyOffersATaskTypeOnlyWhenSubtleIsConfigured(t *testing.T) {
 	both := DelegationPolicy(4, true)
 	for _, part := range []string{
+		"The user selected Mjolnir delegation. The available tools are `spawn_worker`, `list_agents`, `send_message`, and `close`.",
+		"Expect roughly Haiku/Luna-class capability for `straightforward`, Sonnet/Terra-class for `subtle`, and Opus/Sol-class for orchestrators.",
+		"Delegate implementation where practical. Split independent work into parallel assignments. Keep work that requires substantially the same context together. Give each assignment a spec, an ownership boundary, and its tests.",
 		"Set `task_type` to `straightforward`",
 		"for bounded work with a single clear path",
 		"for multi-file implementation (even from a settled design), multi-stage\noperational runs or troubleshooting",
@@ -1117,7 +1120,7 @@ func TestDelegationPolicyOffersATaskTypeOnlyWhenSubtleIsConfigured(t *testing.T)
 	// straightforward work and keeps work that needs judgment.
 	one := DelegationPolicy(4, false)
 	for _, part := range []string{
-		"`close` tools; Mjolnir supplies the configured\nchild model and effort. Delegate straightforward work: ",
+		"child model and effort. Expect roughly Haiku/Luna-class capability for `straightforward`.\nDelegate straightforward work: ",
 		"Keep multi-file\nimplementation, troubleshooting, ambiguous diagnosis, design choices",
 		"Judge by scope and branching,\nnot brief length or command runtime.\nUp to 4 children",
 	} {

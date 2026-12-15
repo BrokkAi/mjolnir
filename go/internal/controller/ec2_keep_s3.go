@@ -14,8 +14,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -32,27 +33,25 @@ const (
 )
 
 var ec2KeepS3Hooks = struct {
-	endpoint            string
-	httpClient          *http.Client
-	executor            core.CommandExecutor
-	now                 func() time.Time
-	maxFrameBytes       int
-	batchBytes          uint64
-	credRefreshInterval time.Duration
-	multipartThreshold  uint64
-	partSize            uint64
-	exportCredentials   func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error)
-	restoreViaWorker    func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error
-	lookupEc2Host       func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error)
+	endpoint           string
+	httpClient         *http.Client
+	executor           core.CommandExecutor
+	now                func() time.Time
+	maxFrameBytes      int
+	batchBytes         uint64
+	multipartThreshold uint64
+	partSize           uint64
+	loadConfig         func(context.Context, *string) (aws.Config, error)
+	restoreViaWorker   func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error
+	lookupEc2Host      func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error)
 }{
-	maxFrameBytes:       core.KeepS3MaxFramePayloadBytes,
-	batchBytes:          ec2KeepS3BatchBytes,
-	credRefreshInterval: 4 * time.Minute,
-	multipartThreshold:  ec2KeepS3MultipartThreshold,
-	partSize:            ec2KeepS3PartSize,
-	exportCredentials:   targets.ExportAwsProcessCredentials,
-	restoreViaWorker:    targets.RestoreKeepS3ViaWorker,
-	lookupEc2Host:       core.LookupEc2HostForLocatorChecked,
+	maxFrameBytes:      core.KeepS3MaxFramePayloadBytes,
+	batchBytes:         ec2KeepS3BatchBytes,
+	multipartThreshold: ec2KeepS3MultipartThreshold,
+	partSize:           ec2KeepS3PartSize,
+	loadConfig:         targets.LoadAWSProfileConfig,
+	restoreViaWorker:   targets.RestoreKeepS3ViaWorker,
+	lookupEc2Host:      core.LookupEc2HostForLocatorChecked,
 }
 
 var ec2KeepS3DefaultBuckets = struct {
@@ -84,15 +83,11 @@ func ec2KeepS3Executor(executor core.CommandExecutor) core.CommandExecutor {
 	return core.ProcessExecutor{}
 }
 
-func ec2KeepS3Client(region string, credentials core.S3Credentials, expectedOwner string) core.S3Client {
-	return core.S3Client{
-		Region:        region,
-		Endpoint:      ec2KeepS3Hooks.endpoint,
-		Credentials:   credentials,
-		ExpectedOwner: expectedOwner,
-		HTTPClient:    ec2KeepS3Hooks.httpClient,
-		Now:           ec2KeepS3Now,
+func ec2KeepS3Client(region string, config aws.Config, expectedOwner string) s3Client {
+	if ec2KeepS3Hooks.httpClient != nil {
+		config.HTTPClient = ec2KeepS3Hooks.httpClient
 	}
+	return s3Client{Region: region, Endpoint: ec2KeepS3Hooks.endpoint, config: config, ExpectedOwner: expectedOwner}
 }
 
 func (c *Controller) resolveSessionKeepS3Policy(sessionID string) (core.Ec2KeepS3Policy, bool, error) {
@@ -361,7 +356,6 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 				saved.AwsProfile = &profile
 			}
 		}
-		executor := ec2KeepS3Executor(nil)
 		var cleanupErr error
 		if slices.Equal(files, saved.Manifest.Files) && !metadataChanged {
 			if saved.Manifest.PrunePending || len(saved.Manifest.PendingCleanup) > 0 {
@@ -369,12 +363,12 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 				for _, file := range files {
 					live[file.SHA256] = true
 				}
-				cleanupErr = retryKeepS3Cleanup(ctx, saved, live, executor)
+				cleanupErr = retryKeepS3Cleanup(ctx, saved, live)
 			}
 		} else {
 			saved.Manifest.Files = files
 			saved.UpdatedAtMs = ec2KeepS3Now().UnixMilli()
-			cleanupErr = commitAndPruneKeepS3(ctx, saved, previousBlobs, true, executor)
+			cleanupErr = commitAndPruneKeepS3(ctx, saved, previousBlobs, true)
 		}
 		if cleanupErr != nil {
 			return cleanupErr
@@ -385,12 +379,11 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		return nil
 	}
 
-	executor := ec2KeepS3Executor(nil)
 	expectedOwner := ""
 	if policy.IsDefaultBucket {
 		expectedOwner = policy.ExpectedAccount
 	}
-	creds := &keepS3CredSession{profile: policy.AwsProfile, region: resolvedRegion, expectedOwner: expectedOwner, executor: executor}
+	creds := &keepS3CredSession{profile: policy.AwsProfile, region: resolvedRegion, expectedOwner: expectedOwner}
 	s3, err := creds.client(ctx)
 	if err != nil {
 		return err
@@ -414,7 +407,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		}
 		resolvedRegion = region
 		creds.region = region
-		s3 = ec2KeepS3Client(region, creds.creds, expectedOwner)
+		s3 = ec2KeepS3Client(region, creds.config, expectedOwner)
 	}
 	if policy.IsDefaultBucket && len(toUpload) > 0 {
 		if err := ensureDefaultKeepBucket(ctx, &s3, policy); err != nil {
@@ -521,7 +514,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 			keepS3AddPending(newRecord, keepS3RecordDestination(saved))
 		}
 	}
-	if err := commitAndPruneKeepS3(ctx, newRecord, previousBlobs, matchingSaved, executor); err != nil {
+	if err := commitAndPruneKeepS3(ctx, newRecord, previousBlobs, matchingSaved); err != nil {
 		return err
 	}
 
@@ -537,22 +530,34 @@ func keepS3BlobKey(prefix, hash string) string { return prefix + "blobs/" + hash
 type keepS3CredSession struct {
 	profile               *string
 	region, expectedOwner string
-	executor              core.CommandExecutor
-	creds                 core.S3Credentials
-	exportedAt            time.Time
+	config                aws.Config
 	initialized           bool
 }
 
-func (c *keepS3CredSession) client(ctx context.Context) (core.S3Client, error) {
-	now := ec2KeepS3Now()
-	if !c.initialized || now.Sub(c.exportedAt) >= ec2KeepS3Hooks.credRefreshInterval || (c.creds.Expiration != nil && now.Add(2*time.Minute).After(*c.creds.Expiration)) {
-		creds, err := ec2KeepS3Hooks.exportCredentials(ctx, c.profile, c.executor)
-		if err != nil {
-			return core.S3Client{}, err
-		}
-		c.creds, c.exportedAt, c.initialized = creds, now, true
+func loadKeepS3Config(ctx context.Context, profile *string) (aws.Config, error) {
+	cfg, err := ec2KeepS3Hooks.loadConfig(ctx, profile)
+	if err == nil {
+		return cfg, nil
 	}
-	return ec2KeepS3Client(c.region, c.creds, c.expectedOwner), nil
+	if ctx.Err() != nil {
+		return aws.Config{}, ctx.Err()
+	}
+	if errors.Is(err, targets.ErrAWSProfileMFA) {
+		return aws.Config{}, targets.ErrAWSProfileMFA
+	}
+	return aws.Config{}, errors.New("could not load AWS configuration")
+}
+
+func (c *keepS3CredSession) client(ctx context.Context) (s3Client, error) {
+	if !c.initialized {
+		config, err := loadKeepS3Config(ctx, c.profile)
+		if err != nil {
+			return s3Client{}, err
+		}
+		c.config = config
+		c.initialized = true
+	}
+	return ec2KeepS3Client(c.region, c.config, c.expectedOwner), nil
 }
 
 func keepS3UploadCall(ctx context.Context, relay keepS3RelayClient, items []core.KeepS3UploadItem) (map[string]core.KeepS3UploadedItem, error) {
@@ -602,7 +607,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 				if len(items) > 0 && (f.Size > ec2KeepS3Hooks.batchBytes || batchBytes > ec2KeepS3Hooks.batchBytes-f.Size) {
 					break
 				}
-				url, err := s3.PresignPutObject(bucket, keepS3BlobKey(prefix, f.SHA256), ec2KeepS3PresignTTL)
+				url, err := s3.PresignPutObject(ctx, bucket, keepS3BlobKey(prefix, f.SHA256), ec2KeepS3PresignTTL)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -668,7 +673,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 			var offset uint64
 			number := 1
 			var hashState []byte
-			var completed []core.S3CompletedPart
+			var completed []s3CompletedPart
 			for offset < file.Size {
 				s3, err = creds.client(ctx)
 				if err != nil {
@@ -681,7 +686,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 					if len(item.Parts) > 0 && batchBytes+size > ec2KeepS3Hooks.batchBytes {
 						break
 					}
-					url, err := s3.PresignUploadPart(bucket, key, id, number, ec2KeepS3PresignTTL)
+					url, err := s3.PresignUploadPart(ctx, bucket, key, id, number, ec2KeepS3PresignTTL)
 					if err != nil {
 						return err
 					}
@@ -720,7 +725,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 					if part.PartNumber != item.Parts[j].PartNumber || part.ETag == "" {
 						return errors.New("keep S3 part response did not match the request")
 					}
-					completed = append(completed, core.S3CompletedPart{PartNumber: part.PartNumber, ETag: part.ETag})
+					completed = append(completed, s3CompletedPart{PartNumber: part.PartNumber, ETag: part.ETag})
 				}
 				hashState = entry.HashState
 				if !item.Final && len(hashState) == 0 {
@@ -752,7 +757,7 @@ type ec2KeepS3ActiveUpload struct {
 	done bool
 }
 
-func abortKeepS3Upload(s3 *core.S3Client, bucket string, upload *ec2KeepS3ActiveUpload) {
+func abortKeepS3Upload(s3 *s3Client, bucket string, upload *ec2KeepS3ActiveUpload) {
 	if upload == nil || upload.done {
 		return
 	}
@@ -794,7 +799,7 @@ func lockDefaultKeepBucket(ctx context.Context, key ec2KeepS3BucketKey) (func(),
 	}
 }
 
-func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core.Ec2KeepS3Policy) error {
+func ensureDefaultKeepBucket(ctx context.Context, s3 *s3Client, policy core.Ec2KeepS3Policy) error {
 	key := ec2KeepS3BucketKey{endpoint: s3.Endpoint, account: policy.ExpectedAccount, region: policy.Region, bucket: policy.Bucket}
 	unlock, err := lockDefaultKeepBucket(ctx, key)
 	if err != nil {
@@ -824,7 +829,7 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 			}
 		}
 		if createErr := s3.CreateBucket(ctx, policy.Bucket); createErr != nil {
-			var s3Err *core.S3Error
+			var s3Err *s3Error
 			if errors.As(createErr, &s3Err) && s3Err.Code == "BucketAlreadyExists" {
 				_ = store.ClearPendingKeepS3BucketSetup(setupKey)
 				return errors.New("the default EC2 keep S3 bucket name belongs to another AWS account; set keep_bucket = \"s3://<your-bucket>\" on the target")
@@ -858,17 +863,19 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 	return store.ClearPendingKeepS3BucketSetup(setupKey)
 }
 
-func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID string, destLocator *core.TargetsTargetLocator, destKeepDir string, executor core.CommandExecutor) error {
+func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID string, destLocator *core.TargetsTargetLocator, destKeepDir string, executor core.CommandExecutor) (err error) {
 	saved, err := store.LoadSessionKeepS3(sessionID)
 	if err != nil || saved == nil || saved.Manifest.Retired || len(saved.Manifest.Files) == 0 {
 		return err
 	}
 	executor = ec2KeepS3Executor(executor)
+	ctx, finish := core.CommandExecutorContext(ctx, executor, "restore EC2 keep S3")
+	defer finish(&err)
 	expectedOwner := ""
 	if saved.IsDefaultBucket {
 		expectedOwner = saved.Account
 	}
-	creds := &keepS3CredSession{profile: saved.AwsProfile, region: saved.Region, expectedOwner: expectedOwner, executor: executor}
+	creds := &keepS3CredSession{profile: saved.AwsProfile, region: saved.Region, expectedOwner: expectedOwner}
 	var total uint64
 	fitsBytes := true
 	for _, file := range saved.Manifest.Files {
@@ -885,7 +892,7 @@ func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID str
 		}
 		single := checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, Files: make([]checkpoint.KeepS3RestoreFile, 0, len(saved.Manifest.Files))}
 		for _, file := range saved.Manifest.Files {
-			url, err := s3.PresignGetObject(saved.Bucket, keepS3BlobKey(saved.Prefix, file.SHA256), ec2KeepS3PresignTTL)
+			url, err := s3.PresignGetObject(ctx, saved.Bucket, keepS3BlobKey(saved.Prefix, file.SHA256), ec2KeepS3PresignTTL)
 			if err != nil {
 				return err
 			}
@@ -934,7 +941,7 @@ func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID str
 			if len(spec.Files) > 0 && (file.Size > ec2KeepS3Hooks.batchBytes || batchBytes > ec2KeepS3Hooks.batchBytes-file.Size) {
 				break
 			}
-			url, err := s3.PresignGetObject(saved.Bucket, keepS3BlobKey(saved.Prefix, file.SHA256), ec2KeepS3PresignTTL)
+			url, err := s3.PresignGetObject(ctx, saved.Bucket, keepS3BlobKey(saved.Prefix, file.SHA256), ec2KeepS3PresignTTL)
 			if err != nil {
 				return err
 			}
@@ -1000,11 +1007,11 @@ func keepS3AddPending(record *store.SessionKeepS3Record, dest store.KeepS3Destin
 }
 
 // Persist successful removals so failed cleanup is retried without losing its destination.
-func drainKeepS3Pending(ctx context.Context, saved *store.SessionKeepS3Record, executor core.CommandExecutor) error {
+func drainKeepS3Pending(ctx context.Context, saved *store.SessionKeepS3Record) error {
 	var remaining []store.KeepS3Destination
 	var errs []error
 	for _, dest := range saved.Manifest.PendingCleanup {
-		if err := deleteKeepS3Destination(ctx, dest, executor); err != nil {
+		if err := deleteKeepS3Destination(ctx, dest); err != nil {
 			remaining = append(remaining, dest)
 			errs = append(errs, fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", dest.Bucket, dest.Prefix, err))
 		}
@@ -1018,16 +1025,18 @@ func drainKeepS3Pending(ctx context.Context, saved *store.SessionKeepS3Record, e
 	return errors.Join(errs...)
 }
 
-func (c *Controller) DeleteSessionKeepFromS3(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+func (c *Controller) DeleteSessionKeepFromS3(ctx context.Context, sessionID string, executor core.CommandExecutor) (err error) {
 	saved, err := store.LoadSessionKeepS3(sessionID)
 	if err != nil || saved == nil {
 		return err
 	}
 	executor = ec2KeepS3Executor(executor)
-	if err := drainKeepS3Pending(ctx, saved, executor); err != nil {
+	ctx, finish := core.CommandExecutorContext(ctx, executor, "delete EC2 keep S3")
+	defer finish(&err)
+	if err := drainKeepS3Pending(ctx, saved); err != nil {
 		return err
 	}
-	if err := deleteKeepS3Destination(ctx, keepS3RecordDestination(saved), executor); err != nil {
+	if err := deleteKeepS3Destination(ctx, keepS3RecordDestination(saved)); err != nil {
 		return fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, err)
 	}
 	return store.DeleteSessionKeepS3(sessionID)
@@ -1041,12 +1050,12 @@ func keepS3OwnedBlobHash(prefix, key string) (string, bool) {
 	return suffix, true
 }
 
-func deleteKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, executor core.CommandExecutor) error {
-	return pruneKeepS3Destination(ctx, dest, nil, executor)
+func deleteKeepS3Destination(ctx context.Context, dest store.KeepS3Destination) error {
+	return pruneKeepS3Destination(ctx, dest, nil)
 }
 
-func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, keepHashes map[string]bool, executor core.CommandExecutor) error {
-	credentials, err := ec2KeepS3Hooks.exportCredentials(ctx, dest.AwsProfile, executor)
+func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, keepHashes map[string]bool) error {
+	credentials, err := loadKeepS3Config(ctx, dest.AwsProfile)
 	if err != nil {
 		return err
 	}
@@ -1103,7 +1112,7 @@ func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, k
 		if err != nil {
 			return fmt.Errorf("list EC2 keep S3 object versions: %w", err)
 		}
-		versions = slices.DeleteFunc(versions, func(v core.S3ObjectVersion) bool { return !remove(v.Key) })
+		versions = slices.DeleteFunc(versions, func(v s3ObjectVersion) bool { return !remove(v.Key) })
 		if err := s3.DeleteObjectVersions(ctx, dest.Bucket, versions); err != nil && !isMissingKeepS3Bucket(err) {
 			return err
 		}
@@ -1113,7 +1122,7 @@ func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, k
 }
 
 // Publish the manifest before pruning objects, and retain cleanup work on failure.
-func commitAndPruneKeepS3(ctx context.Context, record *store.SessionKeepS3Record, previousBlobs map[string]string, matchingSaved bool, executor core.CommandExecutor) error {
+func commitAndPruneKeepS3(ctx context.Context, record *store.SessionKeepS3Record, previousBlobs map[string]string, matchingSaved bool) error {
 	entries := make([]core.KeepS3ManifestEntry, 0, len(record.Manifest.Files))
 	for _, file := range record.Manifest.Files {
 		entries = append(entries, core.KeepS3ManifestEntry{Path: file.Path, Size: file.Size, SHA256: file.SHA256})
@@ -1136,14 +1145,14 @@ func commitAndPruneKeepS3(ctx context.Context, record *store.SessionKeepS3Record
 	if err := store.SaveSessionKeepS3(record); err != nil {
 		return err
 	}
-	return retryKeepS3Cleanup(ctx, record, live, executor)
+	return retryKeepS3Cleanup(ctx, record, live)
 }
 
-func retryKeepS3Cleanup(ctx context.Context, record *store.SessionKeepS3Record, live map[string]bool, executor core.CommandExecutor) error {
-	pendingErr := drainKeepS3Pending(ctx, record, executor)
+func retryKeepS3Cleanup(ctx context.Context, record *store.SessionKeepS3Record, live map[string]bool) error {
+	pendingErr := drainKeepS3Pending(ctx, record)
 	var pruneErr error
 	if record.Manifest.PrunePending {
-		pruneErr = pruneKeepS3Destination(ctx, keepS3RecordDestination(record), live, executor)
+		pruneErr = pruneKeepS3Destination(ctx, keepS3RecordDestination(record), live)
 		if pruneErr == nil {
 			record.Manifest.PrunePending = false
 			record.UpdatedAtMs = ec2KeepS3Now().UnixMilli()
@@ -1154,12 +1163,12 @@ func retryKeepS3Cleanup(ctx context.Context, record *store.SessionKeepS3Record, 
 }
 
 func isAccessDeniedKeepS3(err error) bool {
-	var s3Err *core.S3Error
+	var s3Err *s3Error
 	return errors.As(err, &s3Err) && (s3Err.Status == http.StatusForbidden || s3Err.Code == "AccessDenied")
 }
 
 func isMissingKeepS3Bucket(err error) bool {
-	var s3Err *core.S3Error
+	var s3Err *s3Error
 	return errors.As(err, &s3Err) && (s3Err.Status == http.StatusNotFound || s3Err.Code == "NoSuchBucket" || s3Err.Code == "NotFound" || s3Err.Code == "NoSuchUpload")
 }
 
@@ -1171,7 +1180,7 @@ func (c *Controller) retireSessionKeepS3(ctx context.Context, sessionID string, 
 	return c.DeleteSessionKeepFromS3(ctx, sessionID, executor)
 }
 
-func PurgeRetiredSessionKeepS3(ctx context.Context, sessionID string, gate *core.RecoveryGate, executor core.CommandExecutor) (bool, error) {
+func PurgeRetiredSessionKeepS3(ctx context.Context, sessionID string, gate *core.RecoveryGate, executor core.CommandExecutor) (_ bool, err error) {
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if gate != nil {
@@ -1187,13 +1196,15 @@ func PurgeRetiredSessionKeepS3(ctx context.Context, sessionID string, gate *core
 	if err != nil || saved == nil || !saved.Manifest.Retired {
 		return false, err
 	}
-	if executor == nil {
-		executor = core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(workCtx)
+	if executor != nil {
+		var finish func(*error)
+		workCtx, finish = core.CommandExecutorContext(workCtx, executor, "purge EC2 keep S3")
+		defer finish(&err)
 	}
-	if err := drainKeepS3Pending(workCtx, saved, executor); err != nil {
+	if err := drainKeepS3Pending(workCtx, saved); err != nil {
 		return false, err
 	}
-	if err := deleteKeepS3Destination(workCtx, keepS3RecordDestination(saved), executor); err != nil {
+	if err := deleteKeepS3Destination(workCtx, keepS3RecordDestination(saved)); err != nil {
 		return false, err
 	}
 	return false, store.DeleteSessionKeepS3IfRetired(sessionID)

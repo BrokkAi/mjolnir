@@ -3368,6 +3368,9 @@ const (
 	// SessionFailureDeferredCleanup: a target cleanup that ran after the
 	// session quiesced failed. Not public: its text is a raw error.
 	SessionFailureDeferredCleanup SessionFailureKind = "deferred_cleanup"
+	// Only physical loss permits automatic disposal of a retained remote target.
+	SessionFailureTargetMissing SessionFailureKind = "target_missing"
+	SessionFailureHostRemoved   SessionFailureKind = "host_removed"
 )
 
 // Public is whether the failure's text is a sentence the controller
@@ -3377,7 +3380,7 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
-	case SessionFailureDeferredCleanup:
+	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved:
 		return false
 	}
 	return false
@@ -3396,7 +3399,7 @@ func (k SessionFailureKind) PrefixWords() l10n.Message {
 		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
 		return l10n.Msg(DestructionFailurePrefix)
-	case SessionFailureDeferredCleanup:
+	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved:
 		// Not published: its text is a raw error, with no sentence to begin.
 		return l10n.Message{}
 	}

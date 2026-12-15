@@ -54,7 +54,7 @@ var errKeptRowsMissing = errors.New("the resume cursor keeps stored messages the
 // paths. resume is the adapter's cursor for the rows written here (nil for
 // none); it is stored in the same row as the rows' count, in the same
 // transaction as the rows.
-func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte) error {
+func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte, nativeID *nativeIdentityRead) error {
 	// The parse vouches for the first KeptMessages stored rows without
 	// sending them. Check they exist before writing anything, so a caller
 	// can answer errKeptRowsMissing by parsing the session in full.
@@ -78,11 +78,18 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if session.Subagent {
 		kind = "sub"
 	}
+	// Retain the existing identity only when the adapter could not read it.
+	var nativeValue *string
+	keepNativeID := false
+	definitive := nativeID != nil && nativeID.definitive
+	if nativeID != nil {
+		nativeValue, keepNativeID = nativeID.value, !nativeID.definitive
+	}
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
-          reader, indexed_at, resume)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)`,
+		  reader, indexed_at, resume, native_id, native_id_token)
+		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,CASE WHEN ?16 THEN (SELECT native_id FROM files WHERE path = ?1) ELSE ?15 END, CASE WHEN ?16 THEN (SELECT native_id_token FROM files WHERE path = ?1) WHEN ?17 THEN printf('%d:%d', ?2, ?3) ELSE NULL END)`,
 		key,
 		mtime,
 		size,
@@ -97,6 +104,9 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 		Reader,
 		indexRFC3339(time.Now()),
 		resume,
+		nativeValue,
+		keepNativeID,
+		definitive,
 	); err != nil {
 		return err
 	}
@@ -327,6 +337,46 @@ type SyncProgress struct {
 	Total *int
 }
 
+// nativeIdentityRead distinguishes an absent ID from an unsuccessful read.
+type nativeIdentityRead struct {
+	value      *string
+	definitive bool
+}
+
+func definitiveNativeID(adapter Adapter, key string) *nativeIdentityRead {
+	id, ok, definitive := NativeIDDefinitive(adapter, key)
+	result := &nativeIdentityRead{definitive: definitive}
+	if ok && definitive && id != "" {
+		result.value = &id
+	}
+	return result
+}
+
+func updateNativeID(conn store.Queryer, key string, mtime, size int64, result *nativeIdentityRead) error {
+	if result == nil || !result.definitive {
+		return nil
+	}
+	_, err := conn.Exec(`UPDATE files SET native_id = ?, native_id_token = printf('%d:%d', mtime, size) WHERE path = ? AND mtime = ? AND size = ? AND (native_id_token IS NULL OR native_id_token != printf('%d:%d', mtime, size))`, result.value, key, mtime, size)
+	return err
+}
+
+func missingNativeIDs(conn store.Queryer) (map[string]bool, error) {
+	rows, err := conn.Query(`SELECT path FROM files WHERE native_id_token IS NULL OR native_id_token != printf('%d:%d', mtime, size)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	missing := map[string]bool{}
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		missing[path] = true
+	}
+	return missing, rows.Err()
+}
+
 // SyncWith brings the index up to date with an explicit adapter list instead
 // of the built-in registry. Files whose (mtime, size) changed since the last
 // run are re-parsed; archived rows whose source has returned unchanged are
@@ -388,6 +438,10 @@ func SyncWithProgress(conn *store.Connection, adapters []Adapter, since *int64, 
 	if err != nil {
 		return err
 	}
+	missing, err := missingNativeIDs(conn)
+	if err != nil {
+		return err
+	}
 	archivedTotal := 0
 	for adapterIndex, adapter := range adapters {
 		tool := adapter.Name()
@@ -406,7 +460,7 @@ func SyncWithProgress(conn *store.Connection, adapters []Adapter, since *int64, 
 			})
 		}
 		report(0, nil)
-		archived, err := syncAdapter(conn, adapter, known, since, outputMode, progress, report)
+		archived, err := syncAdapter(conn, adapter, known, missing, since, outputMode, progress, report)
 		if err != nil {
 			return err
 		}
@@ -427,6 +481,19 @@ func SyncWithProgress(conn *store.Connection, adapters []Adapter, since *int64, 
 	return nil
 }
 
+// FileChangeToken is the file-per-session indexer's change token.
+func FileChangeToken(path string) (int64, int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	var mtime int64
+	if modified := info.ModTime(); !modified.Before(time.Unix(0, 0)) {
+		mtime = modified.Unix()
+	}
+	return mtime, info.Size(), nil
+}
+
 // pendingFile is a discovered file whose change token differs from the
 // indexed one.
 type pendingFile struct {
@@ -441,6 +508,7 @@ func syncAdapter(
 	conn *store.Connection,
 	adapter Adapter,
 	known map[string]rowState,
+	missing map[string]bool,
 	since *int64,
 	outputMode ToolOutputMode,
 	progress bool,
@@ -459,6 +527,7 @@ func syncAdapter(
 	// 0), so the same change comparison works.
 	archived, shared, err := sharedStoreSync(conn, adapter, known, sharedStoreOptions{
 		since:      since,
+		missing:    missing,
 		outputMode: outputMode,
 		progress:   progress,
 	}, report)
@@ -474,7 +543,7 @@ func syncAdapter(
 	var pending []pendingFile
 	var restore []string
 	for _, file := range discovered.Files {
-		info, err := os.Stat(file)
+		mtime, size, err := FileChangeToken(file)
 		if err != nil {
 			// The file was just discovered, so it exists: a failed stat must
 			// keep it in `seen` (dropping it would let reconciliation archive
@@ -483,13 +552,13 @@ func syncAdapter(
 			seen = append(seen, file)
 			continue
 		}
-		var mtime int64
-		if modified := info.ModTime(); !modified.Before(time.Unix(0, 0)) {
-			mtime = modified.Unix()
-		}
-		size := info.Size()
 		key := file
 		old, found := known[key]
+		if found && old.mtime == mtime && old.size == size && missing[key] {
+			if err := updateNativeID(conn, key, mtime, size, definitiveNativeID(adapter, key)); err != nil {
+				return 0, err
+			}
+		}
 		switch {
 		case found && old.archived && old.mtime == mtime && old.size == size:
 			restore = append(restore, key)
@@ -561,7 +630,7 @@ func indexPendingFiles(
 			report(done, &total)
 			continue
 		}
-		if err := indexOne(tx, session, file.path, file.mtime, file.size, outputMode, nil); err != nil {
+		if err := indexOne(tx, session, file.path, file.mtime, file.size, outputMode, nil, definitiveNativeID(adapter, file.path)); err != nil {
 			return err
 		}
 		report(done, &total)

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -180,8 +181,10 @@ func AwsSyncSessionNamed(home string, root string, tokenFile string, awsCli stri
 	role := RoleConfig()
 	target.AwsCredentials = &core.AwsCredentialSource{
 		Environment: map[string]string{
-			"PATH":        awsCli,
-			"AWS_PROFILE": "bedrock",
+			"PATH":               awsCli,
+			"MJ_TEST_AWS_HELPER": "1",
+			"MJ_TEST_PYTHON":     core.TestPython(),
+			"AWS_PROFILE":        "bedrock",
 		},
 		Role:  &role,
 		Mints: true,
@@ -200,8 +203,53 @@ func RoleConfig() core.AwsRoleConfig {
 	}
 }
 
-// GrantingAwsCli is an `aws` that answers every `sts assume-role` with the
-// recorded output, expiring far in the future.
+// RunWithAWSHelperFixture lets test binaries that use credential sync dispatch the
+// private helper request to the per-test fixture while preserving its process
+// boundary and cancellation behavior.
+func RunWithAWSHelperFixture(run func() int) int {
+	if len(os.Args) == 2 && os.Args[1] == targets.AWSHelperArg && os.Getenv("MJ_TEST_AWS_HELPER") == "1" {
+		return runAWSFixture()
+	}
+	return run()
+}
+
+func runAWSFixture() int {
+	var request struct {
+		Profile     string              `json:"profile"`
+		Role        *core.AwsRoleConfig `json:"role"`
+		SessionName string              `json:"session_name"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	args := []string{filepath.Join(os.Getenv("PATH"), "aws")}
+	if request.Role == nil {
+		args = append(args, "configure", "export-credentials")
+	} else {
+		args = append(args, "sts", "assume-role", "--role-session-name", request.SessionName)
+	}
+	if request.Profile != "" {
+		args = append(args, "--profile", request.Profile)
+	}
+	if filepath.Ext(args[0]) == "" { // StandInProgram writes a .py on Windows.
+		if _, err := os.Stat(args[0] + ".py"); err == nil {
+			args[0] += ".py"
+		}
+	}
+	command := exec.Command(os.Getenv("MJ_TEST_PYTHON"), args...)
+	result, err := core.RunWithInput(command, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, _ = os.Stdout.Write(result.Stdout)
+	_, _ = os.Stderr.Write(result.Stderr)
+	return result.Status.ExitCode()
+}
+
+// GrantingAwsCli supplies a helper fixture that returns role credentials
+// expiring far in the future.
 func GrantingAwsCli(dir string) string {
 	bin := filepath.Join(dir, "granting-bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {

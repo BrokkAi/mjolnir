@@ -5,7 +5,6 @@ package targets
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -123,20 +122,30 @@ func (a *assumeRoleFakeAws) ExecuteCleanupWithTimeout(command *core.CommandSpec,
 }
 
 func (a *assumeRoleFakeAws) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	export := slices.Equal(command.Args[:2], []string{"configure", "export-credentials"})
-	if !export && !slices.Equal(command.Args[:2], []string{"sts", "assume-role"}) {
-		panic(fmt.Sprintf("unexpected command %q", command.Args))
+	panic("unexpected Execute")
+}
+func (a *assumeRoleFakeAws) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	var request awsHelperRequest
+	if err := json.NewDecoder(input).Decode(&request); err != nil {
+		panic(err)
 	}
+	export := request.Role == nil
+	if !slices.Equal(command.Args, []string{AWSHelperArg}) {
+		panic("unexpected command")
+	}
+	copyCommand := *command
+	copyCommand.Args = []string{"--role-session-name", request.SessionName}
+
 	if !command.SensitiveOutput {
 		panic("the assume-role command's output must be sensitive")
 	}
 	a.calls.Add(1)
 	a.mu.Lock()
-	a.commands = append(a.commands, *command)
+	a.commands = append(a.commands, copyCommand)
 	stderr := a.stderr
 	a.mu.Unlock()
 	if stderr != nil {
-		return core.CommandOutput{Status: 254, Stdout: []byte("private-key-material"), Stderr: []byte(*stderr)}, nil
+		return core.CommandOutput{Status: 254, Stdout: []byte("private-key-material"), Stderr: []byte("AWS refused request: AccessDenied")}, nil
 	}
 	stdout := recordedAssumeRoleOutput(a.t, a.clock.Now(), a.lifetime)
 	if export {
@@ -590,58 +599,4 @@ func TestTheRecordedAssumeRoleOutputBecomesProcessFormatCredentials(t *testing.T
 	if strings.Contains(err.Error(), "example-secret") {
 		t.Fatal(err)
 	}
-}
-
-// The command's output is sensitive: the notice holds the error code and
-// the operation, both identifier-shaped, and never free text from the CLI or
-// from a helper it ran.
-func TestAwsCliFailuresReportOnlyTheErrorCodeAndOperation(t *testing.T) {
-	denied := TestFixturesAccessDenied
-	// A multiline stderr: a helper's lines before and after, one of them a
-	// token-like secret, around the CLI's own error.
-	stderr := fmt.Sprintf("credential helper: token sk-live-0123456789abcdef\n%s\nhelper trace: AKIAIOSFODNN7EXAMPLE secret-access-key\n", denied)
-	if message := assumeRoleFailure([]byte(stderr), 254); message != "AWS refused AssumeRole: AccessDenied" {
-		t.Fatal(message)
-	}
-	// Another operation is named; a range check has none.
-	other := "aws: [ERROR]: An error occurred (ThrottlingException) when calling the GetCallerIdentity operation: token sk-live-0123456789abcdef\n"
-	if message := assumeRoleFailure([]byte(other), 254); message != "AWS refused AssumeRole: ThrottlingException (operation GetCallerIdentity)" {
-		t.Fatal(message)
-	}
-	rangeCheck := "\naws: [ERROR]: An error occurred (ParamValidation): Parameter validation failed:\nInvalid value for parameter DurationSeconds, value: 100, valid min value: 900\n"
-	if message := assumeRoleFailure([]byte(rangeCheck), 252); message != "AWS refused AssumeRole: ParamValidation" {
-		t.Fatal(message)
-	}
-	// A code or operation that is not identifier-shaped is not repeated.
-	spoofed := "An error occurred (sk-live-0123456789abcdef!) when calling the AssumeRole operation: x\nAn error occurred (AccessDenied) when calling the Assume Role/secret operation: x\n"
-	if message := assumeRoleFailure([]byte(spoofed), 255); strings.Contains(message, "sk-live") || strings.Contains(message, "secret") {
-		t.Fatal(message)
-	}
-	helper := "Traceback: secret-token-value"
-	if message := assumeRoleFailure([]byte(helper), 255); strings.Contains(message, "secret-token-value") || !strings.Contains(message, "255") {
-		t.Fatal(message)
-	}
-}
-
-func TestGoldenAssumeRoleCommandLines(t *testing.T) {
-	full := assumeRoleTestRole()
-	policy := `{"Version":"2012-10-17","Statement":[]}`
-	full.SessionPolicy = &policy
-	full.SessionPolicyARNs = []string{
-		"arn:aws:iam::aws:policy/AmazonBedrockReadOnly",
-		"arn:aws:iam::123456789012:policy/team-boundary",
-	}
-	duration := uint32(900)
-	full.DurationSeconds = &duration
-	full.SourceIdentity = true
-	environment := map[string]string{"AWS_PROFILE": "work"}
-	var rendered strings.Builder
-	for _, labelled := range []struct {
-		label string
-		role  core.AwsRoleConfig
-	}{{"default policy", assumeRoleTestRole()}, {"everything configured", full}} {
-		command := AssumeRoleCommand(&labelled.role, "work", SessionName(assumeRoleSession), environment)
-		fmt.Fprintf(&rendered, "# %s\n%s %s\n", labelled.label, command.Program, strings.Join(command.Args, "\n  "))
-	}
-	core.AssertGolden(t, "testdata", "aws-assume-role-command", rendered.String())
 }

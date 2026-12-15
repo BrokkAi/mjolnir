@@ -16,6 +16,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(sessionruntime.RunWithAWSHelperFixture(m.Run))
+}
+
 // An open AWS failure outlives the task that reported it: the replacement
 // task's first clean cycle is reported too, so the notices end the failure and
 // report a later recurrence.

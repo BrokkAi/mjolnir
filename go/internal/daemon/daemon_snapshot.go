@@ -59,7 +59,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
 		for session := range owner.activeRecords() {
-			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected {
+			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected && session.State != core.SessionStateParked {
 				continue
 			}
 			if active, ok := owner.lifecycle[session.ID]; ok &&
@@ -68,6 +68,13 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 			}
 			if !controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &ctrl.Config) {
 				continue
+			}
+			// An unresolved Move can wait indefinitely for manual recovery.
+			// The store rechecks Moves that start after this snapshot.
+			if committed := owner.committed(); session.State == core.SessionStateParked && committed != nil {
+				if move := committed.Moves.GetShared(session.ID); move != nil && !move.IsResolved() {
+					continue
+				}
 			}
 			observed = append(observed, removedHostObservation{id: session.ID, updatedAt: session.UpdatedAt})
 		}
@@ -89,8 +96,8 @@ func (r *RuntimeState) observeBackgroundPolicy(session *core.SessionRecord, conf
 
 // Quiet workers need no new view to retry a skipped or delayed operation.
 // This only queues observations; coordinators perform the actual I/O.
-func (r *RuntimeState) refreshBackgroundPolicies() {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+func (r *RuntimeState) refreshBackgroundPolicies(ctx context.Context, tasks *async.JoinSet[struct{}]) {
+	discards := withOwner(r, func(owner *runtimeStateOwner) members {
 		records := owner.controller().State.Sessions
 		// The owner's shared snapshot: no copy of the configuration per refresh.
 		config := owner.configSnapshot
@@ -102,8 +109,16 @@ func (r *RuntimeState) refreshBackgroundPolicies() {
 			}
 			r.observeBackgroundPolicy(session, &config, &policy)
 		}
-		return struct{}{}
+		pending := owner.pendingDiscards
+		owner.pendingDiscards = members{}
+		return pending
 	})
+	for id := range discards.Keys() {
+		tasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
+			r.discardLostSession(taskCtx, id)
+			return struct{}{}
+		})
+	}
 }
 
 func (r *RuntimeState) ReloadController(ctx context.Context) error {
@@ -196,6 +211,12 @@ func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID strin
 	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, false)
 }
 
+func releasePlacementConfig(guard *core.ConfigReadGuard, sessionID string) {
+	if err := guard.Close(); err != nil {
+		slog.Warn("could not release the configuration lock", "session_id", sessionID, "error", err)
+	}
+}
+
 func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
 	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, true)
 }
@@ -219,8 +240,9 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 		}
 	}
 	type missingTargetWrite struct {
-		state   core.SessionState
-		changed bool
+		state     core.SessionState
+		changed   bool
+		wasParked bool
 	}
 	failureReported := false
 	var changed missingTargetWrite
@@ -234,11 +256,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 				if err != nil {
 					return missingTargetWrite{}, err
 				}
-				defer func() {
-					if closeErr := guard.Close(); closeErr != nil {
-						slog.Warn("could not release the configuration lock", "session_id", sessionID, "error", closeErr)
-					}
-				}()
+				defer releasePlacementConfig(guard, sessionID)
 				session, err := store.ReadDurableSessionRecord(sessionID)
 				if err != nil {
 					return missingTargetWrite{}, err
@@ -249,6 +267,8 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 				if _, lost := controller.RemovedPlacementLoss(session, &config); !lost {
 					return missingTargetWrite{}, nil
 				}
+				state, written, err := store.MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
+				return missingTargetWrite{state: state, changed: written, wasParked: session.State == core.SessionStateParked}, err
 			}
 			state, written, err := store.MarkSessionTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
 			if err != nil {
@@ -282,15 +302,21 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 			return
 		}
 	}
-	stillCurrent := withOwner(r, func(owner *runtimeStateOwner) bool {
+	notify := withOwner(r, func(owner *runtimeStateOwner) bool {
 		session := owner.controller().State.Sessions.GetShared(sessionID)
-		return session != nil && changed.changed && session.State == changed.state && session.UpdatedAt == committedAt
-	})
-	if stillCurrent {
-		// Only physical missing-target evidence permits automatic discard.
+		if session == nil || !changed.changed || session.State != changed.state || session.UpdatedAt != committedAt {
+			return false
+		}
 		// A removed configuration entry leaves the worker's fate unknown.
 		if changed.state == core.SessionStateLost && !checkRemoved {
-			r.discardLostSession(ctx, sessionID)
+			owner.queueLeafDiscard(sessionID)
+			return false
+		}
+		return true
+	})
+	if notify {
+		if changed.wasParked {
+			slog.Info("retired parked session on removed host", "session_id", sessionID)
 		} else {
 			r.pushNotice(sessionID, detail)
 		}
@@ -432,7 +458,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 			// be skipped without a trace (B-5).
 			var idleReplacementBlockers []string
 			if core.CanSubmit(&facts) && !upgradeQuiet {
-				idleReplacementBlockers = slices.Clone(verdict.Reasons)
+				idleReplacementBlockers = verdict.Reasons()
 			}
 			if len(idleReplacementBlockers) > 0 {
 				previous, known := owner.backgroundPolicies[sessionID]

@@ -7,8 +7,8 @@ import { markConversationRead } from '../../api/client';
  * The browser's own scroll anchoring is disabled on the scroller
  * (`overflow-anchor: none`), so every correction happens here, synchronously,
  * in a layout effect. The conversation is either following the end or detached;
- * while following, auto-scroll can additionally be *paused* because a reply
- * taller than the viewport is streaming and its beginning must stay readable.
+ * while following, auto-scroll can additionally be paused to keep a tall
+ * streaming reply or a selected transcript hit readable.
  *
  * Nothing in this hook touches the transcript store: it only measures the
  * scroller and moves it, which is what makes the state transitions testable
@@ -62,7 +62,7 @@ export interface ConversationScroll {
   /** Attached to the streaming assistant row, for the viewport-height pause. */
   streamingRef: React.RefObject<HTMLDivElement | null>;
   mode: FollowMode;
-  /** Auto-follow stopped because the streaming reply is taller than the viewport. */
+  /** Auto-follow is paused to keep the current reading position. */
   paused: boolean;
   /** Whether a reply is currently streaming. */
   streaming: boolean;
@@ -70,13 +70,14 @@ export interface ConversationScroll {
   hasNew: boolean;
   showJumpPill: boolean;
   releaseFollow: () => void;
+  pauseFollow: () => void;
   follow: () => void;
   onScroll: () => void;
 }
 
 interface ScrollState {
   mode: FollowMode;
-  paused: boolean;
+  paused: false | 'tall' | 'reading';
   hasNew: boolean;
 }
 
@@ -109,16 +110,13 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const streamingRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<ScrollState>(INITIAL_STATE);
   const stateRef = useRef(state);
-  stateRef.current = state;
 
   const update = useCallback((change: Partial<ScrollState>) => {
-    setState(current => {
-      const next = { ...current, ...change };
-      if (next.mode === current.mode && next.paused === current.paused && next.hasNew === current.hasNew) {
-        return current;
-      }
-      return next;
-    });
+    const current = stateRef.current;
+    const next = { ...current, ...change };
+    if (next.mode === current.mode && next.paused === current.paused && next.hasNew === current.hasNew) return;
+    stateRef.current = next;
+    setState(next);
   }, []);
 
   const [pageActive, setPageActive] = useState(isPageActive);
@@ -171,7 +169,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
       const overshoot = viewportTop - replyTop;
       if (overshoot >= 1) {
         element.scrollTop = Math.max(0, element.scrollTop - overshoot);
-        update({ paused: true, hasNew: false });
+        update({ paused: 'tall', hasNew: false });
       }
     },
     [update],
@@ -209,7 +207,14 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
    */
   const releaseFollow = useCallback(() => {
     cancelScheduledFollow();
+    if (stateRef.current.paused === 'reading') return;
     update({ mode: 'detached', paused: false });
+  }, [cancelScheduledFollow, update]);
+
+  /** Keep the selected transcript position until the reader explicitly follows again. */
+  const pauseFollow = useCallback(() => {
+    cancelScheduledFollow();
+    update({ mode: 'following', paused: 'reading' });
   }, [cancelScheduledFollow, update]);
 
   const onScroll = useCallback(() => {
@@ -335,6 +340,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     const seq = latestSeq;
     const timer = setTimeout(() => {
       if (!isPageActive()) return;
+      if (stateRef.current.mode !== 'following' || stateRef.current.paused) return;
       if (markingRef.current && markingRef.current.seq >= seq) return; // already on its way
       const attempt = { seq };
       markingRef.current = attempt;
@@ -359,11 +365,12 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     contentRef,
     streamingRef,
     mode: state.mode,
-    paused: state.paused,
+    paused: Boolean(state.paused),
     streaming: streaming !== null,
     hasNew: state.hasNew,
-    showJumpPill: state.mode === 'detached' || state.paused,
+    showJumpPill: state.mode === 'detached' || Boolean(state.paused),
     releaseFollow,
+    pauseFollow,
     follow,
     onScroll,
   };

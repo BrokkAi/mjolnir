@@ -334,37 +334,31 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 		return nil, errors.New("invalid session id")
 	}
 	ownership := visibility.ownershipSnapshot()
-	if pointer, ok := ownership.exactChildPointer(id); ok {
-		return historyChildNotIndexed(id, pointer), nil
+	if pointer, ok := ownership.childPointers[id]; ok {
+		return historyChildNotIndexed(id, &pointer), nil
 	}
 	candidates, err := brokksessionwiki.Resolve(conn, id)
 	if err != nil {
 		return nil, err
 	}
-	for _, sessionID := range ownership.nativeSessionIDs(id) {
+	for sessionID, kind := range ownership.nativeSessionCandidates(id) {
 		rows, err := brokksessionwiki.Resolve(conn, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			if row.SessionID == sessionID {
-				candidates = append(candidates, row)
+		for _, match := range rows {
+			if match.Row.SessionID == sessionID {
+				candidates = append(candidates, brokksessionwiki.ResolveMatch{Row: match.Row, Kind: kind})
 			}
 		}
 	}
-	seen := map[string]struct{}{}
-	var visible []brokksessionwiki.SessionRow
-	for i := range candidates {
-		row := &candidates[i]
-		if visibility.isChildLenient(row) {
-			continue
+	visibleMatches := candidates[:0]
+	for _, candidate := range candidates {
+		if !visibility.isChildLenient(&candidate.Row) {
+			visibleMatches = append(visibleMatches, candidate)
 		}
-		if _, duplicate := seen[row.SessionID]; duplicate {
-			continue
-		}
-		seen[row.SessionID] = struct{}{}
-		visible = append(visible, *row)
 	}
+	visible := brokksessionwiki.SelectResolveMatches(visibleMatches)
 	resolved := func(index int) (sessionLookup, error) {
 		row := visible[index]
 		if err := historyFillTimes(conn, &row); err != nil {
@@ -372,30 +366,43 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 		}
 		return sessionLookupResolved{row: row}, nil
 	}
-	if position := slices.IndexFunc(visible, func(row brokksessionwiki.SessionRow) bool { return row.SessionID == id }); position >= 0 {
-		return resolved(position)
-	}
-	// An exact native UUID outranks other rows that merely share its prefix.
-	wanted := core.ASCIILowercase(id)
-	exact := func(row brokksessionwiki.SessionRow) bool {
-		if native, ok := brokksessionwiki.NativeIDOf(row.Path); ok && native == wanted {
-			return true
+
+	// Prefer a managed row only when all rows represent the same conversation.
+	identity := func(row brokksessionwiki.SessionRow) (core.NativeIdentity, bool) {
+		if row.Tool != mjolnirTool {
+			harness, native, ok := brokksessionwiki.ResolveWikiNative(row.Tool, row.Path, row.NativeID, nil)
+			return core.NativeIdentityKey(harness, native), ok
 		}
-		owner, ok := ownership.exactNativeSessionID(id)
-		return ok && owner == row.SessionID
+		var found core.NativeIdentity
+		var ok bool
+		for key, session := range ownership.nativeToSession {
+			if session != row.SessionID || !(key.NativeSessionID == id || brokksessionwiki.NativeIDPrefixQuery(id) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), core.ASCIILowercase(id))) {
+				continue
+			}
+			if ok && found != key {
+				return core.NativeIdentity{}, false
+			}
+			found, ok = key, true
+		}
+		return found, ok
 	}
-	if slices.ContainsFunc(visible, exact) {
-		visible = slices.DeleteFunc(visible, func(row brokksessionwiki.SessionRow) bool { return !exact(row) })
-	}
-	if len(visible) > 1 && !slices.ContainsFunc(visible, func(row brokksessionwiki.SessionRow) bool { return !exact(row) }) {
-		var preferred []int
+	if len(visible) > 1 {
+		key, same := identity(visible[0])
+		preferred := -1
 		for i, row := range visible {
+			other, known := identity(row)
+			if !known || other != key {
+				same = false
+			}
 			if row.Tool == mjolnirTool {
-				preferred = append(preferred, i)
+				if preferred >= 0 {
+					same = false
+				}
+				preferred = i
 			}
 		}
-		if len(preferred) == 1 {
-			return resolved(preferred[0])
+		if same && preferred >= 0 {
+			return resolved(preferred)
 		}
 	}
 	switch len(visible) {

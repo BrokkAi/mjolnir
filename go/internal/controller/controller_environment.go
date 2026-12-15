@@ -19,7 +19,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,6 +35,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 )
 
 // reclaimedWorker is one worker of a retiring environment and the backend
@@ -390,7 +391,7 @@ func isBareBackendLocator(target *core.TargetsTargetLocator) bool {
 // Remove private child roots before their enclosing target disappears.
 func (r *reclamation) removeTargets(ctx context.Context, executor core.CommandExecutor) error {
 	if prepared := r.environment.Placement.PreparedDestination; prepared != nil {
-		if err := destroyPreparedEnvironment(r, r.environment.OwnerSessionID, &prepared.Destination, executor); err != nil {
+		if err := destroyPreparedEnvironment(ctx, r, r.environment.OwnerSessionID, &prepared.Destination, executor); err != nil {
 			return err
 		}
 	}
@@ -491,7 +492,7 @@ func executeOwnedTargetCleanup(ctx context.Context, authority *reclamation, targ
 	if err != nil {
 		return err
 	}
-	if err := ignoreOutputs(plan.Execute(executor, workerstaging.ControlWorker{})); err != nil {
+	if err := ignoreOutputs(plan.ExecuteContext(ctx, executor, workerstaging.ControlWorker{})); err != nil {
 		absent, absentErr := targets.CleanupTargetIsConfirmedAbsent(target, sessionID, executor)
 		if absentErr != nil {
 			return absentErr
@@ -1378,15 +1379,15 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 		}
 		return current.State, nil
 	}
-	write := store.MarkSessionTargetMissingIfCurrent
-	if session.State == core.SessionStateError {
-		write = store.ReconfirmSessionTargetMissingIfCurrent
+	kind := core.SessionFailureHostRemoved
+	if loss.ec2 != nil {
+		kind = core.SessionFailureTargetMissing
 	}
-	state, ok, err := write(
-		session.ID,
+	state, ok, err := store.MarkResumeTargetMissingIfCurrent(
+		session,
 		"Session target is confirmed gone",
 		time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"),
-		session.UpdatedAt,
+		kind,
 	)
 	if err != nil {
 		return "", err
@@ -1453,7 +1454,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	gone := instance.ConfirmedTerminated
 	if !gone && changed {
 		var err error
-		gone, err = ec2InstanceGone(&instance, executor)
+		gone, err = ec2InstanceGone(context.Background(), &instance, executor)
 		if err != nil {
 			return nil, err
 		}
@@ -1538,7 +1539,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if instance.AwsProfile != nil {
 		profile = *instance.AwsProfile
 	}
-	gone, err := ec2InstanceGone(&instance, executor)
+	gone, err := ec2InstanceGone(context.Background(), &instance, executor)
 	if err != nil {
 		return nil, fmt.Errorf("EC2 host %s: the instance state could not be checked. Fix AWS access for region %s and profile %s, then run the command again: %w",
 			host, instance.Region, profile, err)
@@ -1558,102 +1559,38 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	return TargetLossClassificationLost{Value: &evidence}, nil
 }
 
-// jsonField is `value[key]` of a serde_json Value: Null unless value is an
-// object that has key.
-func jsonField(value any, key string) any {
-	if object, ok := value.(map[string]any); ok {
-		return object[key]
-	}
-	return nil
-}
-
-// jsonString is `value.as_str()`.
-func jsonString(value any) (string, bool) {
-	text, ok := value.(string)
-	return text, ok
-}
-
-func ec2InstanceGone(instance *core.Ec2InstanceRef, executor core.CommandExecutor) (bool, error) {
-	args := []string{"--no-cli-pager", "--region", instance.Region}
-	if instance.AwsProfile != nil {
-		args = append(args, "--profile", *instance.AwsProfile)
-	}
-	args = append(args, "ec2", "describe-instances", "--instance-ids", instance.InstanceID, "--output", "json")
-	command := core.NewCommandSpec("aws", args).WithPurpose("classify EC2 instance for Resume")
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return false, fmt.Errorf("query EC2 instance state: %w", err)
-	}
-	stderr := core.LossyUTF8(output.Stderr)
-	if output.Status != 0 && strings.Contains(stderr, "An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation") {
+func ec2InstanceGone(ctx context.Context, instance *core.Ec2InstanceRef, executor core.CommandExecutor) (_ bool, err error) {
+	ctx, finish := core.CommandExecutorContext(ctx, executor, "EC2 instance state query")
+	defer finish(&err)
+	cloud := NewEc2Cloud(&instance.Region, instance.AwsProfile, executor).withContext(ctx)
+	instances, err := cloud.DescribeInstances(&ec2.DescribeInstancesInput{InstanceIds: []string{instance.InstanceID}})
+	if Ec2AwsErrorCode(err, "InvalidInstanceID.NotFound") {
 		if instance.Account == nil || *instance.Account == "" {
 			return false, errors.New("EC2 host record has no account; instance absence is unconfirmed")
 		}
-		account := *instance.Account
-		args := []string{"--no-cli-pager", "--region", instance.Region}
-		if instance.AwsProfile != nil {
-			args = append(args, "--profile", *instance.AwsProfile)
-		}
-		args = append(args, "sts", "get-caller-identity", "--output", "json")
-		verify := core.NewCommandSpec("aws", args).WithPurpose("verify EC2 account for Resume")
-		identity, err := executor.Execute(&verify)
+		account, err := cloud.Account(ctx)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("AWS caller identity query failed: %w", err)
 		}
-		if identity.Status != 0 {
-			return false, errors.New("AWS caller identity query failed")
-		}
-		var decoded any
-		if err := json.Unmarshal(identity.Stdout, &decoded); err != nil {
-			return false, fmt.Errorf("decode AWS caller identity: %w", err)
-		}
-		if actual, ok := jsonString(jsonField(decoded, "Account")); !ok || actual != account {
+		if account != *instance.Account {
 			return false, errors.New("AWS caller account does not match EC2 host record")
 		}
 		return true, nil
 	}
-	if output.Status != 0 {
-		return false, fmt.Errorf("EC2 instance state query failed: %s", strings.TrimSpace(stderr))
-	}
-	_, state, err := strictEc2Instance(output.Stdout, instance.InstanceID)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("EC2 instance state query failed: %w", err)
 	}
+	if len(instances) != 1 || aws.ToString(instances[0].InstanceId) != instance.InstanceID {
+		return false, errors.New("EC2 response does not identify the requested instance")
+	}
+	if instances[0].State == nil || instances[0].State.Name == "" {
+		return false, errors.New("EC2 response missing instance state")
+	}
+	state := instances[0].State.Name
 	if state == "shutting-down" {
 		return false, errors.New("the EC2 instance is still shutting down; retry shortly")
 	}
 	return state == "terminated", nil
-}
-
-// strictEc2Instance accepts only a single instance with the requested ID.
-func strictEc2Instance(data []byte, expectedID string) (any, string, error) {
-	var response any
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, "", fmt.Errorf("decode EC2 instance state: %w", err)
-	}
-	reservations, ok := jsonField(response, "Reservations").([]any)
-	if !ok {
-		return nil, "", errors.New("EC2 response missing reservations")
-	}
-	var instances []any
-	for _, reservation := range reservations {
-		listed, ok := jsonField(reservation, "Instances").([]any)
-		if !ok {
-			return nil, "", errors.New("EC2 response missing instances")
-		}
-		instances = append(instances, listed...)
-	}
-	if len(instances) != 1 {
-		return nil, "", errors.New("EC2 response does not identify the requested instance")
-	}
-	if id, ok := jsonString(jsonField(instances[0], "InstanceId")); !ok || id != expectedID {
-		return nil, "", errors.New("EC2 response does not identify the requested instance")
-	}
-	state, ok := jsonString(jsonField(jsonField(instances[0], "State"), "Name"))
-	if !ok || state == "" {
-		return nil, "", errors.New("EC2 response missing instance state")
-	}
-	return instances[0], state, nil
 }
 
 func classifyResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) resumeEnvironment {
@@ -1689,7 +1626,7 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 		return resumeEnvironmentAbsent{}, nil
 	case targets.TargetAvailabilityUnreachable:
 		if instance, found := lookup(&backend); found {
-			gone, err := ec2InstanceGone(&instance, executor)
+			gone, err := ec2InstanceGone(ctx, &instance, executor)
 			if err != nil {
 				return nil, err
 			}

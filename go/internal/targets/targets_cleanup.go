@@ -3,12 +3,14 @@
 package targets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 )
 
 func ClosePlan(locator *core.TargetsTargetLocator, sessionID string) (WorkerControlPlan, error) {
@@ -21,20 +23,17 @@ func RetireMoveTargetPlan(locator *core.TargetsTargetLocator, sessionID string) 
 	return closePlanScoped(locator, sessionID, false, nil)
 }
 
-// TerminateEc2InstanceCommand: termination needs the durable AWS identity
-// even before SSH has an address.
-func TerminateEc2InstanceCommand(profile string, region string, instanceID string) (core.CommandSpec, error) {
+// TerminateEc2Instance uses the durable AWS identity even before SSH has an address.
+func TerminateEc2Instance(ctx context.Context, profile, region, instanceID string) error {
 	if !core.ValidEc2InstanceID(instanceID) {
-		return core.CommandSpec{}, errors.New("refusing cleanup: invalid EC2 instance ID")
+		return errors.New("refusing cleanup: invalid EC2 instance ID")
 	}
-	// EC2 TerminateInstances is idempotent for an already-terminated
-	// instance.
-	return core.NewCommandSpec("aws", []string{
-		"--profile", profile,
-		"--region", region,
-		"ec2", "terminate-instances",
-		"--instance-ids", instanceID,
-	}).WithPurpose("terminate exact EC2 session instance"), nil
+	cfg, err := LoadAWSConfig(ctx, &profile, region)
+	if err != nil {
+		return err
+	}
+	_, err = ec2.NewFromConfig(cfg).TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{instanceID}})
+	return err
 }
 
 // closePlanScoped builds a session's close plan; stopped is the proof that
@@ -158,11 +157,10 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 			removeSharedCacheArgument,
 		}).WithPurpose("remove Apple session container and Git cache snapshot")))
 	case core.TargetsTargetLocatorAwsEc2:
-		terminate, err := TerminateEc2InstanceCommand(locator.Profile, locator.Region, locator.InstanceID)
-		if err != nil {
-			return WorkerControlPlan{}, err
+		if !core.ValidEc2InstanceID(locator.InstanceID) {
+			return WorkerControlPlan{}, errors.New("refusing cleanup: invalid EC2 instance ID")
 		}
-		command = ControlCommandFromCommandSpec(terminate)
+		return WorkerControlPlan{description: description, ec2Cleanup: &ec2Cleanup{profile: locator.Profile, region: locator.Region, instanceID: locator.InstanceID}}, nil
 	case core.TargetsTargetLocatorSshHostBare:
 		script := stopScript().MapScript(func(kill string) string {
 			return fmt.Sprintf("%s\nrm -rf -- %s %s\n", kill,
@@ -817,6 +815,10 @@ type StoppedWorkerProof interface {
 
 func (p *StoppedCleanupPlan[P]) Execute(executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
 	return p.plan.Execute(executor, stager)
+}
+
+func (p *StoppedCleanupPlan[P]) ExecuteContext(ctx context.Context, executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
+	return p.plan.ExecuteContext(ctx, executor, stager)
 }
 
 // ensureStoppedRoot refuses a proof whose worker root is no longer the one

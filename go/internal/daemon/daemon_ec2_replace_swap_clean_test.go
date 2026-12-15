@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -257,6 +260,7 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 				})
 			}
 			var notice string
+			ec2ReplacementAWSFixture(t, swapCleanupExecutor{fail: tc.fail})
 			deps := ec2SwapCleanDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return swapCleanupExecutor{fail: tc.fail} }, notify: func(s string) { notice = s }}
 			got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), r, row, deps)
 			if err != nil || got.Phase != core.Ec2ReplacementPhaseCompleted {
@@ -351,11 +355,13 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 		t.Fatalf("claim %v %v", ok, err)
 	}
 
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "started")
-	script := fmt.Sprintf("#!/bin/sh\nprintf started > %q\nexec sleep 60\n", filepath.ToSlash(marker))
-	core.InstallFakeCommand(bin, "aws", script)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	started := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		close(started)
+		<-req.Context().Done()
+	}))
+	ec2ReplacementAWSEndpoint(t, server)
 	doneCleanup := make(chan error, 1)
 	go func() {
 		got, err := runEc2ReplacementCleanOldHostPhase(context.Background(), r, row, ec2SwapCleanDeps{recordsRoot: root})
@@ -364,17 +370,12 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 		}
 		doneCleanup <- err
 	}()
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		} else if !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		select {
-		case err := <-doneCleanup:
-			t.Fatalf("cleanup returned before AWS subprocess started: %v", err)
-		case <-time.After(10 * time.Millisecond):
-		}
+	select {
+	case <-started:
+	case err := <-doneCleanup:
+		t.Fatalf("cleanup returned before AWS request started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("AWS request did not start")
 	}
 	core.UpgradeGate().BeginDraining()
 	select {
@@ -383,7 +384,7 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("drain did not cancel running AWS subprocess")
+		t.Fatal("drain did not cancel running AWS request")
 	}
 	saved, err := store.LoadEc2HostReplacement("box")
 	if err != nil || saved == nil || saved.Phase != core.Ec2ReplacementPhaseCleaningOldHost {
@@ -517,6 +518,7 @@ func TestEc2ReplacementSwapAndCleanupContinuesPastUnrelatedTombstoneFailure(t *t
 		t.Fatalf("claim: %v", err)
 	}
 	notice := ""
+	ec2ReplacementAWSFixture(t, swapCleanupExecutor{})
 	d := ec2SwapCleanDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return swapCleanupExecutor{} }, notify: func(msg string) { notice = msg }}
 	got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), r, row, d)
 	if err != nil || got.Phase != core.Ec2ReplacementPhaseCompleted || !strings.Contains(notice, "Replaced Spot host") {

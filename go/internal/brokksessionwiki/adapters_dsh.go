@@ -70,6 +70,10 @@ func (a *Dsh) homeDir() (string, bool) {
 // NativeID is the literal session id: a bridge file's own `id`, or a native
 // session's header id.
 func (a *Dsh) NativeID(key string) (string, bool) {
+	id, ok, _ := a.NativeIDDefinitive(key)
+	return id, ok
+}
+func (a *Dsh) NativeIDDefinitive(key string) (string, bool, bool) {
 	nativeLayout := false
 	if parent, ok := cdaParent(key); ok {
 		if grandparent, ok := cdaParent(parent); ok {
@@ -79,9 +83,9 @@ func (a *Dsh) NativeID(key string) (string, bool) {
 		}
 	}
 	if extension, ok := cdaExtension(key); ok && extension == "json" && !nativeLayout && !cdaIsDir(key) {
-		return jsonFileID(key)
+		return jsonFileIDDefinitive(key)
 	}
-	return dshNativeID(key)
+	return dshNativeIDDefinitive(key)
 }
 
 // Name is the tool name of the sessions this adapter reads.

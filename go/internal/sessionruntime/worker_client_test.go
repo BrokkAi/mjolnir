@@ -1686,7 +1686,7 @@ func codexSyncTarget(t *testing.T, home string, sessionID string, sessionRefresh
 }
 
 func awsBedrockSource(bin string, extra map[string]string, role *core.AwsRoleConfig) *core.AwsCredentialSource {
-	environment := map[string]string{"PATH": bin, "AWS_PROFILE": "bedrock"}
+	environment := map[string]string{"PATH": bin, "AWS_PROFILE": "bedrock", "MJ_TEST_AWS_HELPER": "1", "MJ_TEST_PYTHON": core.TestPython()}
 	for name, value := range extra {
 		environment[name] = value
 	}
@@ -1790,12 +1790,11 @@ func TestUnscopedAwsAuthWakeReexportsOnlyForTheIsolatedSession(t *testing.T) {
 	}
 }
 
-// accessDeniedReply is AWS's recorded refusal, as a file the stand-in `aws`
-// can print.
+// accessDeniedReply provides the sanitized helper refusal for the fixture to print.
 func accessDeniedReply(t *testing.T, directory string) string {
 	t.Helper()
 	path := filepath.Join(directory, "access-denied.txt")
-	if err := os.WriteFile(path, []byte(targets.TestFixturesAccessDenied), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("AWS refused request: AccessDenied"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -1828,9 +1827,8 @@ func TestRoleScopedSessionsReceiveAssumedCredentialsAndNeverTheUnscopedExport(t 
 		t.Fatal(err)
 	}
 	calls := filepath.Join(scratch, "calls")
-	// A stand-in for the AWS CLI: `configure export-credentials` is the
-	// unscoped export and must never run; `sts assume-role` prints the
-	// recorded output or the recorded AccessDenied line.
+	// The helper fixture rejects an unscoped export and returns the recorded
+	// role credentials or the sanitized AccessDenied response.
 	StandInProgram(bin, "aws", fmt.Sprintf("if sys.argv[1:2] == [\"configure\"]:\n"+
 		"    sys.stderr.write(\"unscoped export ran\\n\")\n"+
 		"    sys.exit(99)\n"+
@@ -1988,7 +1986,7 @@ func TestAFastSessionIsInstalledWhileASlowOneIsStillMinting(t *testing.T) {
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The stand-in AWS CLI answers at once, except for a session that names a
+	// The helper fixture answers at once, except for a session that names a
 	// file to wait for: its call finishes only after that file exists. The
 	// test's own deadline bounds a regression that runs sessions serially.
 	StandInProgram(bin, "aws", "wait_for = os.environ.get(\"MJ_AWS_WAIT_FOR\", \"\")\n"+
@@ -2035,8 +2033,7 @@ func TestAFastSessionIsInstalledWhileASlowOneIsStillMinting(t *testing.T) {
 	}
 }
 
-// refusingAwsCli is an `aws` that refuses every `sts assume-role` with the
-// recorded AccessDenied line.
+// refusingAwsCli supplies a helper fixture that refuses role assumption.
 func refusingAwsCli(t *testing.T, dir string) string {
 	t.Helper()
 	bin := filepath.Join(dir, "bin")
@@ -2972,6 +2969,10 @@ func (e shortLivedExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec,
 	return e.Execute(command)
 }
 
+func (e shortLivedExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
 func (shortLivedExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
 	var recorded map[string]any
 	if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
@@ -3569,7 +3570,7 @@ func TestObsoleteCredentialsAreWithdrawnBeforeAStuckMintAndTheStepSaysSo(t *test
 
 // A mint belongs to the renewal task that awaits it. When the task is
 // superseded (its target changed, though not the role or the environment the
-// cache is keyed by), the AWS CLI it started is terminated, so the cache
+// cache is keyed by), the helper it started is terminated, so the cache
 // entry's lock is released and the replacement is not left waiting on a helper
 // nobody wants.
 //
@@ -3777,7 +3778,7 @@ func TestASessionThatBreaksItsAwsConfigurationStillHasHostCredentialsWithdrawn(t
 			t.Fatalf("%s: %#v", test.name, outcomes)
 		}
 		if !exists(started) {
-			t.Fatalf("%s: AWS CLI was not invoked", test.name)
+			t.Fatalf("%s: AWS helper was not invoked", test.name)
 		}
 	}
 }
@@ -6150,6 +6151,8 @@ func TestAwsRenewalUsesThePinnedProfileForScopedAndUnscopedSessions(t *testing.T
 	config := core.DefaultConfig().WithLocalTargets()
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
 	profile.Environment.Insert("PATH", cli)
+	profile.Environment.Insert("MJ_TEST_AWS_HELPER", "1")
+	profile.Environment.Insert("MJ_TEST_PYTHON", core.TestPython())
 	var state core.StateState
 	sourceConfig := filepath.Join(home, "config.toml")
 	bedrock := "model_provider = \"amazon-bedrock-runtime\"\n[model_providers.amazon-bedrock-runtime.aws]\n"

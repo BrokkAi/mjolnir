@@ -335,18 +335,29 @@ func LocateNativeSession(
 // the session's own directory, and Muse names the directory above
 // `session.jsonl`.
 func NativeSessionIDFromPath(harness core.HarnessKind, path string) (string, bool) {
+	id, ok, _ := NativeSessionIDFromPathDefinitive(harness, path)
+	return id, ok
+}
+
+// NativeSessionIDFromPathDefinitive distinguishes failed source reads from path fallbacks.
+func NativeSessionIDFromPathDefinitive(harness core.HarnessKind, path string) (string, bool, bool) {
 	if harness == core.HarnessKindCodex && strings.ContainsRune(path, '\u001f') {
-		return "", false
+		return "", false, true
 	}
-	// Rust's `path.to_str()?`: a path that is not UTF-8 has no readable name.
 	if !utf8.ValidString(path) {
-		return "", false
+		return "", false, true
 	}
 	adapter := importAdapter(harness, nil)
 	if adapter == nil {
-		return "", false
+		return "", false, true
 	}
-	return adapter.NativeID(path)
+	if a, ok := adapter.(interface {
+		NativeIDDefinitive(string) (string, bool, bool)
+	}); ok {
+		return a.NativeIDDefinitive(path)
+	}
+	id, ok := adapter.NativeID(path)
+	return id, ok, true
 }
 
 // ReadNativeTranscript projects one native session into the canonical

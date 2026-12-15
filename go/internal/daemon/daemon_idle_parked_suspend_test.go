@@ -1789,3 +1789,52 @@ func TestIdleParkedRechecksWakeDestinationAfterSweep(t *testing.T) {
 		t.Fatal("wake destination refusal did not notify parent")
 	}
 }
+
+func TestIdleParkedSkipsRemovedHostBeforeAndAfterPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("child", parent.WorkspaceID, core.SessionStateParked)
+	machine, err := core.NewMachineID("removed")
+	resumeMust(t, err)
+	child.MachineID = &machine
+	child.TargetTemplateID = "removed"
+	child.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/child"}
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	resumeMust(t, store.SaveParkedSubagentSession(&child, child.UpdatedAt))
+	state := testRuntimeStateLoadingTheStore(t)
+	sweep := idleParkedSuspender{state: state, cfg: idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}}
+	checkSkipped := func() {
+		t.Helper()
+		exists, err := store.MailboxEventExists(core.SubagentAutoSuspendBlockedKey(parent.ID, child.ID, child.UpdatedAt))
+		resumeMust(t, err)
+		saved := resumeDurableRecord(t, child.ID)
+		if exists || len(sweep.retries) != 0 || saved.State != core.SessionStateParked {
+			t.Fatalf("notice = %v, retries = %v, state = %s", exists, sweep.retries, saved.State)
+		}
+	}
+	// The startup sweep precedes the removed-host watcher. An old backoff
+	// must disappear because this placement is no longer a candidate.
+	sweep.retries = map[idleParkedKey]idleParkedRetry{{child.ID, child.UpdatedAt}: {next: time.Now().Add(time.Hour)}}
+	resumeMust(t, sweep.runOnce(t.Context()))
+	checkSkipped()
+
+	// A rename keeps the host eligible. Remove it during preparation,
+	// before the admitted lifecycle reads its configuration.
+	resumeMust(t, os.MkdirAll(filepath.Dir(core.ConfigPath()), 0o755))
+	resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n[targets.removed]\nkind = \"bare\"\nmachine = \"renamed\"\n"), 0o600))
+	reached, proceed, remove := hookPair(&suspendPreparedTestHook)
+	defer remove()
+	done := make(chan error, 1)
+	go func() { done <- sweep.runOnce(t.Context()) }()
+	waitHook(t, reached, "preparation for renamed host")
+	resumeMust(t, os.WriteFile(core.ConfigPath(), nil, 0o600))
+	proceed <- struct{}{}
+	resumeMust(t, <-done)
+	checkSkipped()
+}

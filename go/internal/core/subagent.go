@@ -430,7 +430,8 @@ func choiceList(label string, choices []SessionConfigChoice) string {
 // twoTaskTypes is how the delegation policy describes spawn choices when
 // both task types are offered.
 const twoTaskTypes = "Mjolnir supplies the configured\n" +
-	"child model and effort for each task type. Set `task_type` to `straightforward`\n" +
+	"child model and effort for each task type. Expect roughly Haiku/Luna-class capability for `straightforward`, Sonnet/Terra-class for `subtle`, and Opus/Sol-class for orchestrators.\n" +
+	"Set `task_type` to `straightforward`\n" +
 	"for bounded work with a single clear path: locating and mapping code, running\n" +
 	"exact build, test, or gate commands, and small mechanical edits. Use `subtle`\n" +
 	"for multi-file implementation (even from a settled design), multi-stage\n" +
@@ -444,7 +445,8 @@ const twoTaskTypes = "Mjolnir supplies the configured\n" +
 // configured. There is no type to choose, so the parent delegates
 // straightforward work and keeps work that needs judgment.
 const oneTaskType = "Mjolnir supplies the configured\n" +
-	"child model and effort. Delegate straightforward work: bounded tasks with a\n" +
+	"child model and effort. Expect roughly Haiku/Luna-class capability for `straightforward`.\n" +
+	"Delegate straightforward work: bounded tasks with a\n" +
 	"single clear path, including locating and mapping code, running exact build,\n" +
 	"test, or gate commands, and small mechanical edits. Keep multi-file\n" +
 	"implementation, troubleshooting, ambiguous diagnosis, design choices, and\n" +
@@ -595,7 +597,7 @@ func deserializeTerminalLastCompletedOrdinal(raw json.RawMessage) *uint64 {
 
 // ReportNotificationNextAction is guidance for parents whose older workers
 // still call a removed wait tool.
-const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status (include_stopped true to include closed children), send_message for follow-ups, and close to cancel."
+const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use send_message for follow-ups and close to cancel."
 
 // LineRange is an inclusive, one-based line range within a file.
 type LineRange struct {

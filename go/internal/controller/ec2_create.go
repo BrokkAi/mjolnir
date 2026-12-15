@@ -4,24 +4,32 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"fmt"
-	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"os"
-	"path/filepath"
-	"slices"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Ec2PrepareInertAttemptLocked creates the durable attempt before its job links it.
@@ -91,37 +99,26 @@ func Ec2BuildReplacementPlacements(ctx context.Context, cloud *Ec2Cloud, spec *E
 	cloud = cloud.withContext(ctx)
 	zones := slices.Clone(spec.Zones)
 	if spec.Subnet != nil {
-		answer, err := cloud.Ec2("describe-subnets", Ec2Object("SubnetIds", []any{*spec.Subnet}))
+		clients, err := cloud.clients(ctx)
 		if err != nil {
 			return nil, err
 		}
-		subnets, err := RequiredArray(ValueMember(answer, "Subnets"), "AWS returned no Subnets")
+		out, err := clients.ec2.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: []string{*spec.Subnet}})
 		if err != nil {
 			return nil, err
 		}
-		if len(subnets) != 1 {
+		if len(out.Subnets) != 1 {
 			return nil, fmt.Errorf("AWS returned no unique subnet %s", *spec.Subnet)
 		}
-		zone, err := RequiredString(ValueMember(subnets[0], "AvailabilityZone"), "subnet has no availability zone")
-		if err != nil {
-			return nil, err
+		if out.Subnets[0].AvailabilityZone == nil {
+			return nil, errors.New("subnet has no availability zone")
 		}
-		zones = []string{zone}
+		zones = []string{*out.Subnets[0].AvailabilityZone}
 	} else if len(zones) == 0 {
-		answer, err := cloud.Ec2("describe-availability-zones", Ec2Object("Filters", []any{Ec2Object("Name", "zone-type", "Values", []any{"availability-zone"}), Ec2Object("Name", "state", "Values", []any{"available"})}))
+		var err error
+		zones, err = cloud.AvailabilityZones()
 		if err != nil {
 			return nil, err
-		}
-		listed, err := RequiredArray(ValueMember(answer, "AvailabilityZones"), "AWS returned no AvailabilityZones")
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range listed {
-			zone, err := RequiredString(ValueMember(item, "ZoneName"), "availability zone has no name")
-			if err != nil {
-				return nil, err
-			}
-			zones = append(zones, zone)
 		}
 		slices.Sort(zones)
 		zones = slices.Compact(zones)
@@ -178,62 +175,48 @@ func ec2GenerateKey(executor core.CommandExecutor, key string) (core.CommandOutp
 	return core.CheckedCommandOutput(&command, output)
 }
 
-// ec2GetOrCreateIAM is the IAM resource, and whether this call created it.
-func ec2GetOrCreateIAM(cloud *Ec2Cloud, get, create string, lookup, request any) (any, bool, error) {
-	found, err := cloud.Call("iam", []string{get}, lookup)
-	if err != nil && Ec2AwsErrorCode(err, "NoSuchEntity") {
-		created, err := cloud.Call("iam", []string{create}, request)
-		// A create for another target can share this role.
-		if err != nil && Ec2AwsErrorCode(err, "EntityAlreadyExists") {
-			existing, err := cloud.Call("iam", []string{get}, lookup)
-			return existing, false, err
-		}
-		return created, err == nil, err
+// ec2PrepareMbxInstanceProfile prepares the shared cache role and profile.
+func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity *sts.GetCallerIdentityOutput, remote string) (string, error) {
+	clients, err := cloud.clients(cloud.ctx)
+	if err != nil {
+		return "", err
 	}
-	return found, false, err
-}
-
-// ec2PrepareMbxInstanceProfile is the IAM instance profile that lets a
-// Nitro host read the S3 build cache, created when it does not exist.
-func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity any, remote string) (string, error) {
 	bucket, prefix, err := core.MbxS3Location(remote)
 	if err != nil {
 		return "", err
 	}
-	arn, _ := ValueString(ValueMember(identity, "Arn"))
-	rest, hasPrefix := strings.CutPrefix(arn, "arn:")
+	rest, ok := strings.CutPrefix(aws.ToString(identity.Arn), "arn:")
 	partition, _, hasPartition := strings.Cut(rest, ":")
-	if !hasPrefix || !hasPartition {
+	if !ok || !hasPartition {
 		return "", l10n.Errorf("AWS identity has no ARN partition")
 	}
 	digestBytes := sha256.Sum256([]byte(bucket + "/" + prefix))
 	digest := core.LowerHex(digestBytes[:])
 	name := "mjolnir-nitro-mbx-" + digest[:8]
 	description := "Mjolnir Nitro build cache scope " + digest
-	trust, err := jsonvalue.Marshal(Ec2Object(
-		"Version", "2012-10-17",
-		"Statement", []any{Ec2Object(
-			"Effect", "Allow",
-			"Principal", Ec2Object("Service", "ec2.amazonaws.com"),
-			"Action", "sts:AssumeRole",
-		)},
-	))
+	trust, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect": "Allow", "Principal": map[string]string{"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole",
+		}},
+	})
 	if err != nil {
 		return "", err
 	}
-	role, created, err := ec2GetOrCreateIAM(cloud, "get-role", "create-role",
-		Ec2Object("RoleName", name),
-		Ec2Object(
-			"RoleName", name,
-			"Description", description,
-			"AssumeRolePolicyDocument", string(trust),
-		))
+	role, err := clients.iam.GetRole(cloud.ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
+	created := false
+	if awsOperationCode(err, iam.ServiceID, "GetRole", "NoSuchEntity") {
+		_, err = clients.iam.CreateRole(cloud.ctx, &iam.CreateRoleInput{RoleName: aws.String(name), Description: aws.String(description), AssumeRolePolicyDocument: aws.String(string(trust))})
+		if awsOperationCode(err, iam.ServiceID, "CreateRole", "EntityAlreadyExists") {
+			role, err = clients.iam.GetRole(cloud.ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
+		} else {
+			created = err == nil
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	// CreateRole's response omits the description, so only a role that
-	// already existed is checked against it.
-	if !created && !ValueIs(ValueMember(ValueMember(role, "Role"), "Description"), description) {
+	if !created && (role.Role == nil || aws.ToString(role.Role.Description) != description) {
 		return "", l10n.Errorf("IAM role %s already exists for a different purpose", name)
 	}
 	bucketARN := "arn:" + partition + ":s3:::" + bucket
@@ -241,94 +224,88 @@ func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity any, remote string) 
 	if prefix != "" {
 		objectPattern = prefix + "/*"
 	}
-	// S3 checks bucket-level ListBucket when deciding the status of a
-	// missing GetObject. A conditional list grant can turn a miss into 403.
-	policy, err := jsonvalue.Marshal(Ec2Object(
-		"Version", "2012-10-17",
-		"Statement", []any{
-			Ec2Object("Effect", "Allow", "Action", "s3:GetObject", "Resource", bucketARN+"/"+objectPattern),
-			Ec2Object("Effect", "Allow", "Action", "s3:ListBucket", "Resource", bucketARN),
+	policy, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{
+			map[string]string{"Effect": "Allow", "Action": "s3:GetObject", "Resource": bucketARN + "/" + objectPattern},
+			map[string]string{"Effect": "Allow", "Action": "s3:ListBucket", "Resource": bucketARN},
 		},
-	))
+	})
 	if err != nil {
 		return "", err
 	}
-	if _, err := cloud.Call("iam", []string{"put-role-policy"}, Ec2Object(
-		"RoleName", name,
-		"PolicyName", "mjolnir-nitro-mbx-read",
-		"PolicyDocument", string(policy),
-	)); err != nil {
+	if _, err := clients.iam.PutRolePolicy(cloud.ctx, &iam.PutRolePolicyInput{RoleName: aws.String(name), PolicyName: aws.String("mjolnir-nitro-mbx-read"), PolicyDocument: aws.String(string(policy))}); err != nil {
 		return "", err
 	}
-	lookup := Ec2Object("InstanceProfileName", name)
-	profile, _, err := ec2GetOrCreateIAM(cloud, "get-instance-profile", "create-instance-profile", lookup, lookup)
-	if err != nil {
-		return "", err
-	}
-	roles, hasRoles := ValueArray(ValueMember(ValueMember(profile, "InstanceProfile"), "Roles"))
-	if hasRoles && len(roles) == 0 {
-		if err := func() error {
-			_, err := cloud.Call("iam", []string{"add-role-to-instance-profile"},
-				Ec2Object("InstanceProfileName", name, "RoleName", name))
+	lookup := &iam.GetInstanceProfileInput{InstanceProfileName: aws.String(name)}
+	profile, err := clients.iam.GetInstanceProfile(cloud.ctx, lookup)
+	if awsOperationCode(err, iam.ServiceID, "GetInstanceProfile", "NoSuchEntity") {
+		made, createErr := clients.iam.CreateInstanceProfile(cloud.ctx, &iam.CreateInstanceProfileInput{InstanceProfileName: aws.String(name)})
+		if awsOperationCode(createErr, iam.ServiceID, "CreateInstanceProfile", "EntityAlreadyExists") {
+			profile, err = clients.iam.GetInstanceProfile(cloud.ctx, lookup)
+		} else {
+			err = createErr
 			if err == nil {
-				return nil
+				profile = &iam.GetInstanceProfileOutput{InstanceProfile: made.InstanceProfile}
 			}
-			// A concurrent create can have added the same role already.
-			if !Ec2AwsErrorCode(err, "LimitExceeded") {
-				return err
-			}
-			observed, lookupErr := cloud.Call("iam", []string{"get-instance-profile"}, lookup)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if profile.InstanceProfile != nil && len(profile.InstanceProfile.Roles) == 0 {
+		_, err = clients.iam.AddRoleToInstanceProfile(cloud.ctx, &iam.AddRoleToInstanceProfileInput{InstanceProfileName: aws.String(name), RoleName: aws.String(name)})
+		if awsOperationCode(err, iam.ServiceID, "AddRoleToInstanceProfile", "LimitExceeded") {
+			observed, lookupErr := clients.iam.GetInstanceProfile(cloud.ctx, lookup)
 			if lookupErr != nil {
-				return lookupErr
+				return "", lookupErr
 			}
-			if !ec2ProfileHasRole(observed, name) {
-				return err
+			if ec2ProfileHasRole(observed.InstanceProfile, name) {
+				err = nil
 			}
-			return nil
-		}(); err != nil {
+		}
+		if err != nil {
 			return "", err
 		}
-	} else if !ec2ProfileHasRole(profile, name) {
+	} else if !ec2ProfileHasRole(profile.InstanceProfile, name) {
 		return "", l10n.Errorf("IAM instance profile %s has an unexpected role", name)
 	}
 	return name, nil
 }
 
-// ec2ProfileHasRole is whether the instance profile holds exactly the role
-// of that name.
-func ec2ProfileHasRole(profile any, name string) bool {
-	roles, ok := ValueArray(ValueMember(ValueMember(profile, "InstanceProfile"), "Roles"))
-	return ok && len(roles) == 1 && ValueIs(ValueMember(roles[0], "RoleName"), name)
+func ec2ProfileHasRole(profile *iamtypes.InstanceProfile, name string) bool {
+	return profile != nil && len(profile.Roles) == 1 && aws.ToString(profile.Roles[0].RoleName) == name
 }
 
-// ec2LaunchInstance runs the instance, with the IAM instance profile when
-// there is one, and reports whether it launched with it.
-func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request jsonvalue.Object, profile *string, progress func(string)) (any, bool, error) {
+func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request *ec2.RunInstancesInput, profile *string, progress func(string)) (*ec2.RunInstancesOutput, bool, error) {
+	clients, err := cloud.clients(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 	if profile == nil {
-		launched, err := cloud.Ec2("run-instances", request)
+		launched, err := clients.ec2.RunInstances(ctx, request)
 		return launched, false, err
 	}
-	request = request.Clone()
-	request.Set("IamInstanceProfile", Ec2Object("Name", *profile))
+	requestCopy := *request
+	request = &requestCopy
+	request.IamInstanceProfile = &types.IamInstanceProfileSpecification{Name: profile}
 	backoff := 250 * time.Millisecond
 	for {
-		launched, err := cloud.Ec2("run-instances", request)
+		launched, err := clients.ec2.RunInstances(ctx, request)
 		if err == nil {
 			return launched, true, nil
 		}
+		operation, failure := ec2Refusal(err)
 		switch {
-		case Ec2AwsPermissionDenied(err):
-			// A RunInstances denial can encode the missing action. Only a
-			// successful launch without the profile isolates the denial.
-			request.SwapDelete("IamInstanceProfile")
-			instance, retryErr := cloud.Ec2("run-instances", request)
+		case operation == "RunInstances" && awsPermissionDenied(failure):
+			request.IamInstanceProfile = nil
+			instance, retryErr := clients.ec2.RunInstances(ctx, request)
 			if retryErr != nil {
 				return nil, false, l10n.Errorf("launch with IAM instance profile %s was denied: %s: %w", *profile, err, retryErr)
 			}
 			ec2Progress(progress, l10n.F("Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s", *profile, *profile, err))
 			return instance, false, nil
-		case Ec2AwsErrorCode(err, "InvalidParameterValue") && strings.Contains(err.Error(), "Invalid IAM Instance Profile"):
-			lookup := Ec2Object("InstanceProfileName", *profile)
+		case operation == "RunInstances" && failure != nil && failure.ErrorCode() == "InvalidParameterValue" && strings.Contains(failure.ErrorMessage(), "Invalid IAM Instance Profile"):
 			for {
 				ec2Progress(progress, l10n.F("EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.", *profile, ec2DurationDebug(backoff)))
 				timer := time.NewTimer(backoff)
@@ -338,19 +315,18 @@ func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request jsonvalue.O
 					return nil, false, ctx.Err()
 				case <-timer.C:
 				}
-				// The AWS CLI's standard retry behavior caps backoff at 20s.
 				backoff = min(backoff*2, 20*time.Second)
-				observed, err := cloud.Call("iam", []string{"get-instance-profile"}, lookup)
+				observed, err := clients.iam.GetInstanceProfile(ctx, &iam.GetInstanceProfileInput{InstanceProfileName: profile})
 				if err == nil {
-					if ec2ProfileHasRole(observed, *profile) {
+					if ec2ProfileHasRole(observed.InstanceProfile, *profile) {
 						break
 					}
-					if roles, ok := ValueArray(ValueMember(ValueMember(observed, "InstanceProfile"), "Roles")); ok && len(roles) == 0 {
+					if observed.InstanceProfile != nil && len(observed.InstanceProfile.Roles) == 0 {
 						continue
 					}
 					return nil, false, l10n.Errorf("IAM instance profile %s has an unexpected role", *profile)
 				}
-				if Ec2AwsErrorCode(err, "NoSuchEntity") {
+				if awsOperationCode(err, iam.ServiceID, "GetInstanceProfile", "NoSuchEntity") {
 					continue
 				}
 				return nil, false, err
@@ -377,55 +353,76 @@ const ec2CloudInitWait = `cloud-init status --wait; status=$?; if [ "$status" -n
 // ec2NitroVerifyCommand checks the Nitro host after its reboot.
 const ec2NitroVerifyCommand = `set -eu; version=$(uname -r | cut -d- -f1); printf '%s\n' "$version" | awk -F. '{ if (($1*1000000+$2*1000+$3) < (6*1000000+18*1000+51)) exit 1 }' || { echo 'Nitro host kernel must be at least 6.18.51' >&2; exit 1; }; sudo dmesg | grep -F 'nitro_enclaves: CMA pool' || { echo 'Nitro Enclaves CMA pool was not initialized' >&2; exit 1; }`
 
-func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2ProvisionPlacement, cloud *Ec2Cloud, executor core.CommandExecutor, record *Ec2Record, root string, identity any, lookups *Ec2ProvisionLookups) (Ec2Record, error) {
+func ec2OperationKeyPairs(ctx context.Context, client *ec2.Client, operation string) ([]types.KeyPairInfo, error) {
+	out, err := client.DescribeKeyPairs(ctx, &ec2.DescribeKeyPairsInput{Filters: Ec2ManagedFilters(&operation)})
+	if err != nil {
+		return nil, err
+	}
+	if out.KeyPairs == nil {
+		return nil, errors.New("EC2 response omitted key pair inventory")
+	}
+	return out.KeyPairs, nil
+}
+
+func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2ProvisionPlacement, cloud *Ec2Cloud, executor core.CommandExecutor, record *Ec2Record, root string, identity *sts.GetCallerIdentityOutput, lookups *Ec2ProvisionLookups) (Ec2Record, error) {
+	if lookups == nil {
+		lookups = &Ec2ProvisionLookups{}
+	}
+	clients, err := cloud.clients(ctx)
+	if err != nil {
+		return Ec2Record{}, err
+	}
 	if record.InstanceID == nil {
-		offerings, err := cloud.Ec2("describe-instance-type-offerings", Ec2Object(
-			"LocationType", "availability-zone",
-			"Filters", []any{
-				Ec2Object("Name", "instance-type", "Values", []any{placement.instanceType}),
-				Ec2Object("Name", "location", "Values", []any{placement.zone}),
+		paginator := ec2.NewDescribeInstanceTypeOfferingsPaginator(clients.ec2, &ec2.DescribeInstanceTypeOfferingsInput{
+			LocationType: types.LocationTypeAvailabilityZone,
+			Filters: []types.Filter{
+				{Name: aws.String("instance-type"), Values: []string{placement.instanceType}},
+				{Name: aws.String("location"), Values: []string{placement.zone}},
 			},
-		))
-		if err != nil {
-			return Ec2Record{}, err
+		})
+		offered := false
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return Ec2Record{}, err
+			}
+			if len(page.InstanceTypeOfferings) != 0 {
+				offered = true
+				break
+			}
 		}
-		offered, err := RequiredArray(ValueMember(offerings, "InstanceTypeOfferings"), "AWS returned no InstanceTypeOfferings")
-		if err != nil {
-			return Ec2Record{}, err
-		}
-		if len(offered) == 0 {
+		if !offered {
 			return Ec2Record{}, Ec2PlacementUnavailable(l10n.F("%s is not offered in %s", placement.instanceType, placement.zone))
 		}
 	}
-	info, err := lookups.call(cloud, "ec2", "describe-instance-types", Ec2Object("InstanceTypes", []any{placement.instanceType}))
+	info, err := ec2CachedLookup(&lookups.instanceTypes, cloud, placement.instanceType, func() (*ec2.DescribeInstanceTypesOutput, error) {
+		return clients.ec2.DescribeInstanceTypes(ctx, &ec2.DescribeInstanceTypesInput{InstanceTypes: []types.InstanceType{types.InstanceType(placement.instanceType)}})
+	})
 	if err != nil {
 		return Ec2Record{}, err
 	}
-	types, _ := ValueArray(ValueMember(info, "InstanceTypes"))
-	if len(types) == 0 {
+	if len(info.InstanceTypes) == 0 {
 		return Ec2Record{}, l10n.Errorf("AWS returned no instance type")
 	}
-	instanceType := types[0]
-	if args.runtime == Ec2Runtime("nitro") && !ValueIs(ValueMember(instanceType, "NitroEnclavesSupport"), "supported") {
+	instanceType := info.InstanceTypes[0]
+	if args.runtime == Ec2Runtime("nitro") && string(instanceType.NitroEnclavesSupport) != "supported" {
 		return Ec2Record{}, Ec2PlacementUnavailable(l10n.F("%s does not support Nitro Enclaves", placement.instanceType))
 	}
-	architecture, err := RequiredArray(ValueMember(ValueMember(instanceType, "ProcessorInfo"), "SupportedArchitectures"), "instance type has no CPU architecture")
-	if err != nil {
-		return Ec2Record{}, err
+	if instanceType.ProcessorInfo == nil || instanceType.ProcessorInfo.SupportedArchitectures == nil {
+		return Ec2Record{}, errors.New("instance type has no CPU architecture")
 	}
+	architecture := instanceType.ProcessorInfo.SupportedArchitectures
 	var amiArchitecture, platform string
 	switch {
-	case slices.ContainsFunc(architecture, func(value any) bool { return ValueIs(value, "x86_64") }):
+	case slices.Contains(architecture, types.ArchitectureTypeX8664):
 		amiArchitecture, platform = "amd64", "linux/amd64"
-	case slices.ContainsFunc(architecture, func(value any) bool { return ValueIs(value, "arm64") }):
+	case slices.Contains(architecture, types.ArchitectureTypeArm64):
 		amiArchitecture, platform = "arm64", "linux/arm64"
 	default:
 		return Ec2Record{}, l10n.Errorf("instance type does not support Ubuntu amd64 or arm64")
 	}
-	storage := ValueMember(instanceType, "InstanceStorageInfo")
-	storageSize, hasStorage := ValueUnsigned(ValueMember(storage, "TotalSizeInGB"))
-	nvmeSupport, hasNvme := ValueString(ValueMember(storage, "NvmeSupport"))
-	localNVMe := args.runtime == Ec2Runtime("podman") && hasStorage && storageSize > 0 && hasNvme && nvmeSupport != "unsupported"
+	storage := instanceType.InstanceStorageInfo
+	localNVMe := args.runtime == Ec2Runtime("podman") && storage != nil && storage.TotalSizeInGB != nil && *storage.TotalSizeInGB > 0 && storage.NvmeSupport != "" && string(storage.NvmeSupport) != "unsupported"
 	if args.zfsCache && !localNVMe {
 		return Ec2Record{}, Ec2PlacementUnavailable(l10n.F("%s has no local NVMe instance storage for --zfs-cache", placement.instanceType))
 	}
@@ -434,21 +431,20 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 	if record.InstanceID != nil {
 		id = *record.InstanceID
 	} else {
-		var subnetAnswer any
+		subnetInput := &ec2.DescribeSubnetsInput{}
 		if args.subnet != nil {
-			subnetAnswer, err = cloud.Ec2("describe-subnets", Ec2Object("SubnetIds", []any{*args.subnet}))
+			subnetInput.SubnetIds = []string{*args.subnet}
 		} else {
-			subnetAnswer, err = cloud.Ec2("describe-subnets", Ec2Object("Filters", []any{
-				Ec2Object("Name", "availability-zone", "Values", []any{placement.zone}),
-				Ec2Object("Name", "default-for-az", "Values", []any{"true"}),
-			}))
+			subnetInput.Filters = []types.Filter{{Name: aws.String("availability-zone"), Values: []string{placement.zone}}, {Name: aws.String("default-for-az"), Values: []string{"true"}}}
 		}
-		if err != nil {
-			return Ec2Record{}, err
-		}
-		subnets, err := RequiredArray(ValueMember(subnetAnswer, "Subnets"), "AWS returned no Subnets")
-		if err != nil {
-			return Ec2Record{}, err
+		var subnets []types.Subnet
+		paginator := ec2.NewDescribeSubnetsPaginator(clients.ec2, subnetInput)
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return Ec2Record{}, err
+			}
+			subnets = append(subnets, page.Subnets...)
 		}
 		if len(subnets) == 0 && args.subnet == nil {
 			return Ec2Record{}, Ec2PlacementUnavailable(l10n.F("%s has no default subnet; trying the next placement", placement.zone))
@@ -456,17 +452,17 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		if len(subnets) != 1 {
 			return Ec2Record{}, l10n.Errorf("no unique default subnet in %s; pass --subnet", placement.zone)
 		}
-		if !ValueIs(ValueMember(subnets[0], "AvailabilityZone"), placement.zone) {
+		if aws.ToString(subnets[0].AvailabilityZone) != placement.zone {
 			return Ec2Record{}, l10n.Errorf("--subnet is outside --zone")
 		}
-		subnetID, err := RequiredString(ValueMember(subnets[0], "SubnetId"), "subnet has no ID")
-		if err != nil {
-			return Ec2Record{}, err
+		if subnets[0].SubnetId == nil {
+			return Ec2Record{}, errors.New("subnet has no ID")
 		}
-		vpc, err := RequiredString(ValueMember(subnets[0], "VpcId"), "subnet has no VPC")
-		if err != nil {
-			return Ec2Record{}, err
+		subnetID := *subnets[0].SubnetId
+		if subnets[0].VpcId == nil {
+			return Ec2Record{}, errors.New("subnet has no VPC")
 		}
+		vpc := *subnets[0].VpcId
 		ssmArchitecture := amiArchitecture
 		if amiArchitecture == "amd64" {
 			ssmArchitecture = "x86_64"
@@ -478,35 +474,35 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		case Ec2Runtime("nitro"):
 			parameterName = fmt.Sprintf("/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.18-%s", ssmArchitecture)
 		}
-		parameter, err := lookups.call(cloud, "ssm", "get-parameter", Ec2Object("Name", parameterName))
+		parameter, err := ec2CachedLookup(&lookups.parameters, cloud, parameterName, func() (*ssm.GetParameterOutput, error) {
+			return clients.ssm.GetParameter(ctx, &ssm.GetParameterInput{Name: aws.String(parameterName)})
+		})
 		if err != nil {
 			return Ec2Record{}, err
 		}
-		ami, err := RequiredString(ValueMember(ValueMember(parameter, "Parameter"), "Value"), "Ubuntu SSM parameter has no image ID")
-		if err != nil {
-			return Ec2Record{}, err
+		if parameter.Parameter == nil || parameter.Parameter.Value == nil {
+			return Ec2Record{}, errors.New("Ubuntu SSM parameter has no image ID")
 		}
+		ami := *parameter.Parameter.Value
 		rootDevice := "/dev/xvda"
 		if args.runtime == Ec2Runtime("podman") {
-			image, err := lookups.call(cloud, "ec2", "describe-images", Ec2Object(
-				"ImageIds", []any{ami},
-				"Owners", []any{"099720109477"},
-			))
+			image, err := ec2CachedLookup(&lookups.images, cloud, ami, func() (*ec2.DescribeImagesOutput, error) {
+				return clients.ec2.DescribeImages(ctx, &ec2.DescribeImagesInput{ImageIds: []string{ami}, Owners: []string{"099720109477"}})
+			})
 			if err != nil {
 				return Ec2Record{}, err
 			}
-			images, _ := ValueArray(ValueMember(image, "Images"))
-			if len(images) == 0 {
+			if len(image.Images) == 0 {
 				return Ec2Record{}, l10n.Errorf("image is not published by Canonical")
 			}
-			rootDevice, err = RequiredString(ValueMember(images[0], "RootDeviceName"), "Ubuntu image has no root device")
-			if err != nil {
-				return Ec2Record{}, err
+			if image.Images[0].RootDeviceName == nil {
+				return Ec2Record{}, errors.New("Ubuntu image has no root device")
 			}
+			rootDevice = *image.Images[0].RootDeviceName
 		}
 		var cidr string
 		switch {
-		case lookups != nil && lookups.cidr != nil:
+		case lookups.cidr != nil:
 			cidr = *lookups.cidr
 		case args.sshCIDR != nil:
 			cidr = *args.sshCIDR
@@ -516,9 +512,7 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 				return Ec2Record{}, err
 			}
 		}
-		if lookups != nil {
-			lookups.cidr = &cidr
-		}
+		lookups.cidr = &cidr
 		record.State = Ec2RecordStateActive
 		if err := record.Save(root); err != nil {
 			return Ec2Record{}, err
@@ -541,11 +535,7 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		if err != nil {
 			return Ec2Record{}, err
 		}
-		keysAnswer, err := cloud.Ec2("describe-key-pairs", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
-		if err != nil {
-			return Ec2Record{}, err
-		}
-		keys, err := RequiredArray(ValueMember(keysAnswer, "KeyPairs"), "AWS returned no KeyPairs")
+		keys, err := ec2OperationKeyPairs(ctx, clients.ec2, record.Operation)
 		if err != nil {
 			return Ec2Record{}, err
 		}
@@ -553,39 +543,46 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 			return Ec2Record{}, fmt.Errorf("operation %s has multiple key pairs", record.Operation)
 		}
 		if len(keys) == 0 {
-			if _, err := cloud.Ec2("import-key-pair", Ec2Object("KeyName", keyName, "PublicKeyMaterial", base64.StdEncoding.EncodeToString(publicKey), "TagSpecifications", []any{Ec2Tags(record, "key-pair")})); err != nil {
+			if _, err := clients.ec2.ImportKeyPair(ctx, &ec2.ImportKeyPairInput{
+				KeyName: aws.String(keyName), PublicKeyMaterial: publicKey,
+				TagSpecifications: []types.TagSpecification{Ec2Tags(record, types.ResourceTypeKeyPair)},
+			}); err != nil {
 				return Ec2Record{}, err
 			}
 		}
-		groupsAnswer, err := cloud.Ec2("describe-security-groups", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
-		if err != nil {
-			return Ec2Record{}, err
-		}
-		groups, err := RequiredArray(ValueMember(groupsAnswer, "SecurityGroups"), "AWS returned no SecurityGroups")
+		groups, err := cloud.SecurityGroups(&ec2.DescribeSecurityGroupsInput{Filters: Ec2ManagedFilters(&record.Operation)})
 		if err != nil {
 			return Ec2Record{}, err
 		}
 		if len(groups) > 1 {
 			return Ec2Record{}, fmt.Errorf("operation %s has multiple security groups", record.Operation)
 		}
-		var group any
+		var groupID *string
 		if len(groups) == 1 {
-			group = groups[0]
+			groupID = groups[0].GroupId
 		} else {
 			hostKind := "Podman"
 			if args.runtime == Ec2Runtime("nitro") {
 				hostKind = "Nitro"
 			}
-			group, err = cloud.Ec2("create-security-group", Ec2Object("GroupName", keyName, "Description", fmt.Sprintf("Mjolnir %s host %s", hostKind, record.Target), "VpcId", vpc, "TagSpecifications", []any{Ec2Tags(record, "security-group")}))
+			group, err := clients.ec2.CreateSecurityGroup(ctx, &ec2.CreateSecurityGroupInput{
+				GroupName: aws.String(keyName), Description: aws.String(fmt.Sprintf("Mjolnir %s host %s", hostKind, record.Target)),
+				VpcId: aws.String(vpc), TagSpecifications: []types.TagSpecification{Ec2Tags(record, types.ResourceTypeSecurityGroup)},
+			})
 			if err != nil {
 				return Ec2Record{}, err
 			}
+			groupID = group.GroupId
 		}
-		groupID, err := RequiredString(ValueMember(group, "GroupId"), "AWS returned no security group ID")
-		if err != nil {
-			return Ec2Record{}, err
+		if groupID == nil {
+			return Ec2Record{}, errors.New("AWS returned no security group ID")
 		}
-		_, err = cloud.Ec2("authorize-security-group-ingress", Ec2Object("GroupId", groupID, "IpPermissions", []any{Ec2Object("IpProtocol", "tcp", "FromPort", int64(22), "ToPort", int64(22), "IpRanges", []any{Ec2Object("CidrIp", cidr)})}))
+		_, err = clients.ec2.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{
+			GroupId: groupID, IpPermissions: []types.IpPermission{{
+				IpProtocol: aws.String("tcp"), FromPort: aws.Int32(22), ToPort: aws.Int32(22),
+				IpRanges: []types.IpRange{{CidrIp: aws.String(cidr)}},
+			}},
+		})
 		if err != nil && !Ec2AwsErrorCode(err, "InvalidPermission.Duplicate") {
 			return Ec2Record{}, err
 		}
@@ -596,86 +593,70 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		case Ec2Runtime("nitro"):
 			bootstrapScript = Ec2NitroBootstrap(amiArchitecture)
 		}
-		dataEBS := Ec2Object(
-			"VolumeSize", int64(*args.diskGiB),
-			"VolumeType", "gp3",
-			"Encrypted", true,
-			"DeleteOnTermination", true,
-		)
-		// AWS owns gp3 limits and the size/IOPS/throughput ratios, including
-		// regional differences; omitted performance settings use its defaults.
+		// EC2's SDK represents these API values as signed 32-bit integers.
+		if *args.diskGiB > math.MaxInt32 || args.diskMbps != nil && *args.diskMbps > math.MaxInt32 || args.diskIops != nil && *args.diskIops > math.MaxInt32 {
+			return Ec2Record{}, errors.New("EC2 volume settings exceed AWS integer range")
+		}
+		dataEBS := &types.EbsBlockDevice{VolumeSize: aws.Int32(int32(*args.diskGiB)), VolumeType: types.VolumeTypeGp3, Encrypted: aws.Bool(true), DeleteOnTermination: aws.Bool(true)}
 		if args.diskMbps != nil {
-			dataEBS.Set("Throughput", int64(*args.diskMbps))
+			dataEBS.Throughput = aws.Int32(int32(*args.diskMbps))
 		}
 		if args.diskIops != nil {
-			dataEBS.Set("Iops", int64(*args.diskIops))
+			dataEBS.Iops = aws.Int32(int32(*args.diskIops))
 		}
-		var blockDevices []any
+		var blockDevices []types.BlockDeviceMapping
 		switch args.runtime {
 		case Ec2Runtime("podman"):
-			blockDevices = []any{
-				Ec2Object(
-					"DeviceName", rootDevice,
-					"Ebs", Ec2Object(
-						"VolumeSize", int64(ec2PodmanOSDiskGiB),
-						"VolumeType", "gp3",
-						"Encrypted", true,
-						"DeleteOnTermination", true,
-					),
-				),
-				Ec2Object("DeviceName", ec2PodmanDataDevice, "Ebs", dataEBS),
+			blockDevices = []types.BlockDeviceMapping{
+				{DeviceName: aws.String(rootDevice), Ebs: &types.EbsBlockDevice{
+					VolumeSize: aws.Int32(ec2PodmanOSDiskGiB), VolumeType: types.VolumeTypeGp3,
+					Encrypted: aws.Bool(true), DeleteOnTermination: aws.Bool(true),
+				}},
+				{DeviceName: aws.String(ec2PodmanDataDevice), Ebs: dataEBS},
 			}
 		case Ec2Runtime("nitro"):
-			blockDevices = []any{Ec2Object("DeviceName", rootDevice, "Ebs", dataEBS)}
+			blockDevices = []types.BlockDeviceMapping{{DeviceName: aws.String(rootDevice), Ebs: dataEBS}}
 		}
-		metadataOptions := Ec2Object("HttpTokens", "required", "HttpEndpoint", "enabled")
-		tagSpecifications := []any{Ec2Tags(record, "instance"), Ec2Tags(record, "volume")}
+		metadataOptions := &types.InstanceMetadataOptionsRequest{HttpTokens: types.HttpTokensStateRequired, HttpEndpoint: types.InstanceMetadataEndpointStateEnabled}
+		tagSpecifications := []types.TagSpecification{Ec2Tags(record, types.ResourceTypeInstance), Ec2Tags(record, types.ResourceTypeVolume)}
 		if args.spot {
-			tagSpecifications = append(tagSpecifications, Ec2Tags(record, "spot-instances-request"))
+			tagSpecifications = append(tagSpecifications, Ec2Tags(record, types.ResourceTypeSpotInstancesRequest))
 		}
 		if args.runtime == Ec2Runtime("nitro") {
-			metadataOptions.Set("HttpPutResponseHopLimit", int64(1))
+			metadataOptions.HttpPutResponseHopLimit = aws.Int32(1)
 		}
-		launchRequest := Ec2Object(
-			"ImageId", ami, "InstanceType", placement.instanceType, "MinCount", int64(1), "MaxCount", int64(1),
-			"KeyName", keyName, "ClientToken", record.Operation, "Placement", Ec2Object("AvailabilityZone", placement.zone),
-			"NetworkInterfaces", []any{Ec2Object(
-				"DeviceIndex", int64(0), "SubnetId", subnetID, "Groups", []any{groupID},
-				"AssociatePublicIpAddress", true, "DeleteOnTermination", true,
-			)},
-			"BlockDeviceMappings", blockDevices,
-			"MetadataOptions", metadataOptions,
-			"UserData", base64.StdEncoding.EncodeToString([]byte(bootstrapScript)),
-			"TagSpecifications", tagSpecifications,
-		)
+		launchRequest := &ec2.RunInstancesInput{
+			ImageId: aws.String(ami), InstanceType: types.InstanceType(placement.instanceType),
+			MinCount: aws.Int32(1), MaxCount: aws.Int32(1), KeyName: aws.String(keyName),
+			ClientToken: aws.String(record.Operation), Placement: &types.Placement{AvailabilityZone: aws.String(placement.zone)},
+			NetworkInterfaces: []types.InstanceNetworkInterfaceSpecification{{
+				DeviceIndex: aws.Int32(0), SubnetId: aws.String(subnetID), Groups: []string{*groupID},
+				AssociatePublicIpAddress: aws.Bool(true), DeleteOnTermination: aws.Bool(true),
+			}},
+			BlockDeviceMappings: blockDevices, MetadataOptions: metadataOptions,
+			UserData: aws.String(base64.StdEncoding.EncodeToString([]byte(bootstrapScript))), TagSpecifications: tagSpecifications,
+		}
 		if args.spot {
-			options := Ec2Object("SpotInstanceType", "one-time", "InstanceInterruptionBehavior", "terminate")
-			if args.spotMaxPrice != nil {
-				options.Set("MaxPrice", *args.spotMaxPrice)
+			launchRequest.InstanceMarketOptions = &types.InstanceMarketOptionsRequest{
+				MarketType: types.MarketTypeSpot,
+				SpotOptions: &types.SpotMarketOptions{
+					SpotInstanceType:             types.SpotInstanceTypeOneTime,
+					InstanceInterruptionBehavior: types.InstanceInterruptionBehaviorTerminate, MaxPrice: args.spotMaxPrice,
+				},
 			}
-			launchRequest.Set("InstanceMarketOptions", Ec2Object("MarketType", "spot", "SpotOptions", options))
 		}
 		if args.runtime == Ec2Runtime("nitro") {
-			launchRequest.Set("EnclaveOptions", Ec2Object("Enabled", true))
+			launchRequest.EnclaveOptions = &types.EnclaveOptionsRequest{Enabled: aws.Bool(true)}
 		}
 		var profile *string
 		if args.mbxRemote != nil {
 			name, err := ec2PrepareMbxInstanceProfile(cloud, identity, *args.mbxRemote)
+			action, failure := awsServiceFailure(err, iam.ServiceID)
 			switch {
 			case err == nil:
 				profile = &name
-			case Ec2AwsPermissionDenied(err):
-				var failure *Ec2AwsFailure
-				errors.As(err, &failure)
-				var action strings.Builder
-				for _, part := range strings.Split(failure.Operation, "-") {
-					if part == "" {
-						continue
-					}
-					action.WriteString(strings.ToUpper(part[:1]))
-					action.WriteString(part[1:])
-				}
-				ec2Progress(args.progress, l10n.F("Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.", err, action.String()))
+			case awsPermissionDenied(failure):
+				ec2Progress(args.progress, l10n.F("Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.", err, action))
 			default:
 				return Ec2Record{}, err
 			}
@@ -692,11 +673,11 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		if args.mbxRemoteEnabled != nil {
 			*args.mbxRemoteEnabled = remote
 		}
-		launchedInstance := ValueElement(ValueMember(launched, "Instances"), 0)
-		id, err = RequiredString(ValueMember(launchedInstance, "InstanceId"), "AWS launch response has no instance ID")
-		if err != nil {
-			return Ec2Record{}, err
+		if len(launched.Instances) == 0 || launched.Instances[0].InstanceId == nil {
+			return Ec2Record{}, errors.New("AWS launch response has no instance ID")
 		}
+		launchedInstance := launched.Instances[0]
+		id = *launchedInstance.InstanceId
 		record.InstanceID = &id
 		if record.LaunchSpec != nil {
 			record.LaunchSpec.CreatedZone = placement.zone
@@ -706,9 +687,7 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		record.LaunchAcknowledged = true
 		if args.spot {
 			record.SpotRequestID = nil
-			if requestID, ok := ValueString(ValueMember(launchedInstance, "SpotInstanceRequestId")); ok {
-				record.SpotRequestID = &requestID
-			}
+			record.SpotRequestID = launchedInstance.SpotInstanceRequestId
 		}
 		record.LaunchUncertain = args.spot && record.SpotRequestID == nil
 		if err := record.Save(root); err != nil {
@@ -720,32 +699,27 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 
 	}
 	ec2Progress(args.progress, l10n.F("Launched %s; waiting for EC2 running state and cloud-init.", id))
-	if _, waitErr := cloud.Call("ec2", []string{"wait", "instance-running"}, Ec2Object("InstanceIds", []any{id})); waitErr != nil {
+	if waitErr := cloud.WaitRunning([]string{id}); waitErr != nil {
 		if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, core.ErrOperationCancelled) || ctx.Err() != nil {
 			return Ec2Record{}, waitErr
 		}
 		if _, authErr := IsEc2AuthError(waitErr); authErr {
 			return Ec2Record{}, waitErr
 		}
-		probe, probeErr := cloud.Ec2("describe-instances", Ec2Object("InstanceIds", []any{id}))
-		if probeErr == nil {
-			if encoded, err := jsonvalue.Marshal(probe); err == nil {
-				if _, state, err := strictEc2Instance(encoded, id); err == nil && (state == "terminated" || state == "shutting-down") {
-					return Ec2Record{}, ec2PostLaunchFailure(waitErr)
-				}
-			}
+		probe, probeErr := cloud.DescribeInstances(&ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+		if probeErr == nil && len(probe) == 1 && aws.ToString(probe[0].InstanceId) == id && probe[0].State != nil && (probe[0].State.Name == types.InstanceStateNameTerminated || probe[0].State.Name == types.InstanceStateNameShuttingDown) {
+			return Ec2Record{}, ec2PostLaunchFailure(waitErr)
 		}
 		return Ec2Record{}, waitErr
 	}
-	live, err := cloud.Ec2("describe-instances", Ec2Object("InstanceIds", []any{id}))
+	live, err := cloud.DescribeInstances(&ec2.DescribeInstancesInput{InstanceIds: []string{id}})
 	if err != nil {
 		return Ec2Record{}, err
 	}
-	liveInstance := ValueElement(ValueMember(ValueElement(ValueMember(live, "Reservations"), 0), "Instances"), 0)
-	host, err := RequiredString(ValueMember(liveInstance, "PublicIpAddress"), "instance has no public IPv4; use a public subnet")
-	if err != nil {
-		return Ec2Record{}, err
+	if len(live) == 0 || live[0].PublicIpAddress == nil {
+		return Ec2Record{}, errors.New("instance has no public IPv4; use a public subnet")
 	}
+	host := *live[0].PublicIpAddress
 	connect := func(address string) (core.SshConnection, error) {
 		if args.runtime == Ec2Runtime("nitro") {
 			return Ec2ConnectionForUser(record, root, address, "ec2-user")
@@ -809,7 +783,7 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		return Ec2Record{}, err
 	}
 	host = address
-	if _, err := cloud.Ec2("associate-address", Ec2Object("InstanceId", id, "AllocationId", allocation)); err != nil {
+	if _, err := clients.ec2.AssociateAddress(ctx, &ec2.AssociateAddressInput{InstanceId: aws.String(id), AllocationId: aws.String(allocation)}); err != nil {
 		return Ec2Record{}, ec2PostLaunchFailure(err)
 	}
 	ssh, err = connect(host)
@@ -947,14 +921,23 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 	if record.Target != opts.TargetName || record.Region != opts.Region || found && record.ReplacementJobID != nil && (opts.ReplacementJobID == nil || *record.ReplacementJobID != *opts.ReplacementJobID) {
 		return Ec2Record{}, errors.New("EC2 attempt does not match target or region")
 	}
-	identity, err := opts.Lookups.call(cloud, "sts", "get-caller-identity", Ec2Object())
+	if opts.Lookups == nil {
+		opts.Lookups = &Ec2ProvisionLookups{}
+	}
+	clients, err := cloud.clients(ctx)
 	if err != nil {
 		return *record, err
 	}
-	account, err := RequiredString(ValueMember(identity, "Account"), "AWS identity has no account ID")
+	identity, err := ec2CachedLookup(&opts.Lookups.identities, cloud, "identity", func() (*sts.GetCallerIdentityOutput, error) {
+		return clients.sts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	})
 	if err != nil {
 		return *record, err
 	}
+	if identity.Account == nil {
+		return *record, errors.New("AWS identity has no account ID")
+	}
+	account := *identity.Account
 	if opts.ExpectedAccount != "" && account != opts.ExpectedAccount {
 		return *record, l10n.Errorf("AWS account %s differs from expected account %s", account, opts.ExpectedAccount)
 	}
@@ -965,40 +948,39 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 	if err != nil {
 		return *record, err
 	}
-	var matched any
+	var matched *types.Instance
 	for _, instance := range instances {
-		operation, _ := Ec2Tag(instance, "mj:operation")
-		target, _ := Ec2Tag(instance, "mj:target")
-		if target == opts.TargetName && operation != opts.OperationID && !slices.Contains(opts.ExcludeOperations, operation) && !ValueIs(ValueMember(ValueMember(instance, "State"), "Name"), "terminated") {
+		operation, _ := Ec2Tag(instance.Tags, "mj:operation")
+		target, _ := Ec2Tag(instance.Tags, "mj:target")
+		terminated := instance.State != nil && instance.State.Name == types.InstanceStateNameTerminated
+		if target == opts.TargetName && operation != opts.OperationID && !slices.Contains(opts.ExcludeOperations, operation) && !terminated {
 			return *record, fmt.Errorf("managed EC2 host %s already exists in %s", opts.TargetName, opts.Region)
 		}
-		if operation == opts.OperationID && !ValueIs(ValueMember(ValueMember(instance, "State"), "Name"), "terminated") {
+		if operation == opts.OperationID && !terminated {
 			if matched != nil {
 				return *record, errors.New("multiple instances match EC2 operation")
 			}
-			matched = instance
+			copy := instance
+			matched = &copy
 		}
 	}
 	if record.InstanceID == nil && matched == nil {
-		listed, err := ec2DescribeListed(cloud, []any{Ec2Object("Name", "client-token", "Values", []any{opts.OperationID})})
+		listed, err := cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{{Name: aws.String("client-token"), Values: []string{opts.OperationID}}}})
 		if err != nil {
 			return *record, err
 		}
 		for _, instance := range listed {
-			if ValueIs(ValueMember(instance, "ClientToken"), opts.OperationID) && !ValueIs(ValueMember(ValueMember(instance, "State"), "Name"), "terminated") {
+			if aws.ToString(instance.ClientToken) == opts.OperationID && (instance.State == nil || instance.State.Name != types.InstanceStateNameTerminated) {
 				if matched != nil {
 					return *record, errors.New("multiple instances match EC2 client token")
 				}
-				matched = instance
+				copy := instance
+				matched = &copy
 			}
 		}
 	}
 	if record.InstanceID == nil && opts.Spot {
-		result, err := cloud.Ec2("describe-spot-instance-requests", Ec2Object("Filters", Ec2ManagedFilters(&opts.OperationID)))
-		if err != nil {
-			return *record, err
-		}
-		requests, err := RequiredArray(ValueMember(result, "SpotInstanceRequests"), "AWS returned no SpotInstanceRequests")
+		requests, err := cloud.SpotRequests(&ec2.DescribeSpotInstanceRequestsInput{Filters: Ec2ManagedFilters(&opts.OperationID)})
 		if err != nil {
 			return *record, err
 		}
@@ -1006,11 +988,9 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 			return *record, errors.New("multiple Spot requests match EC2 operation")
 		}
 		if len(requests) == 1 {
-			if id, ok := ValueString(ValueMember(requests[0], "SpotInstanceRequestId")); ok {
-				record.SpotRequestID = &id
-			}
-			if id, ok := ValueString(ValueMember(requests[0], "InstanceId")); ok && id != "" {
-				record.InstanceID = &id
+			record.SpotRequestID = requests[0].SpotInstanceRequestId
+			if aws.ToString(requests[0].InstanceId) != "" {
+				record.InstanceID = requests[0].InstanceId
 			}
 			if record.InstanceID == nil && matched == nil {
 				return *record, ErrEc2ProvisionUncertainEmpty
@@ -1018,14 +998,11 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 		}
 	}
 	if matched != nil && record.InstanceID == nil {
-		id, err := RequiredString(ValueMember(matched, "InstanceId"), "instance has no ID")
-		if err != nil {
-			return *record, err
+		if matched.InstanceId == nil {
+			return *record, errors.New("instance has no ID")
 		}
-		record.InstanceID = &id
-		if id, ok := ValueString(ValueMember(matched, "SpotInstanceRequestId")); ok {
-			record.SpotRequestID = &id
-		}
+		record.InstanceID = matched.InstanceId
+		record.SpotRequestID = matched.SpotInstanceRequestId
 	}
 	if record.LaunchUncertain && record.InstanceID == nil {
 		return *record, ErrEc2ProvisionUncertainEmpty
@@ -1074,34 +1051,26 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 // Ec2ProvisionLookups caches immutable lookups for one interactive create.
 // Replacement attempts omit this cache so each attempt verifies credentials.
 type Ec2ProvisionLookups struct {
-	values map[string]any
-	cidr   *string
+	instanceTypes map[string]*ec2.DescribeInstanceTypesOutput
+	parameters    map[string]*ssm.GetParameterOutput
+	images        map[string]*ec2.DescribeImagesOutput
+	identities    map[string]*sts.GetCallerIdentityOutput
+	cidr          *string
 }
 
-func (l *Ec2ProvisionLookups) call(cloud *Ec2Cloud, service, operation string, input any) (any, error) {
-	if l == nil {
-		return cloud.Call(service, []string{operation}, input)
-	}
-	body, err := jsonvalue.Marshal(input)
-	if err != nil {
-		return nil, err
-	}
-	region := ""
-	if cloud.Region != nil {
-		region = *cloud.Region
-	}
-	key := region + "\x00" + service + "\x00" + operation + "\x00" + string(body)
-	if value, ok := l.values[key]; ok {
+func ec2CachedLookup[T any](cache *map[string]T, cloud *Ec2Cloud, key string, lookup func() (T, error)) (T, error) {
+	key = aws.ToString(cloud.Region) + "\x00" + key
+	if value, ok := (*cache)[key]; ok {
 		return value, nil
 	}
-	value, err := cloud.Call(service, []string{operation}, input)
+	value, err := lookup()
 	if err != nil {
-		return nil, err
+		return value, err
 	}
-	if l.values == nil {
-		l.values = map[string]any{}
+	if *cache == nil {
+		*cache = map[string]T{}
 	}
-	l.values[key] = value
+	(*cache)[key] = value
 	return value, nil
 }
 

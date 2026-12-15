@@ -381,7 +381,7 @@ func TestAV9IndexUpgradesToV10AndKeepsEveryDurableRow(t *testing.T) {
 	}
 	defer func() { conn.Close() }()
 
-	if rows, err := Resolve(conn, "live1"); err != nil || len(rows) != 1 {
+	if rows, err := ResolveOrdered(conn, "live1"); err != nil || len(rows) != 1 {
 		t.Fatalf("resolve live1: %d, %v", len(rows), err)
 	}
 	hits, err := Search(conn, "platypus", 10, nil, nil)
@@ -432,7 +432,7 @@ func TestAV9IndexUpgradesToV10AndKeepsEveryDurableRow(t *testing.T) {
 	}
 
 	// ...is back in the live cache, flagged archived, searchable and readable.
-	rows, err := Resolve(conn, "old1")
+	rows, err := ResolveOrdered(conn, "old1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestAV9IndexUpgradesToV10AndKeepsEveryDurableRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sid := range []string{"old1", newSessionID} {
-		rows, err := Resolve(conn, sid)
+		rows, err := ResolveOrdered(conn, sid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -537,7 +537,7 @@ func TestV9LargeConversationRepairsKeepTheirRevisionGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			if rows, err := Resolve(conn, "live1"); err != nil || len(rows) != 1 {
+			if rows, err := ResolveOrdered(conn, "live1"); err != nil || len(rows) != 1 {
 				t.Fatalf("resolve live1: %d, %v", len(rows), err)
 			}
 			hits, err := Search(conn, "platypus", 10, nil, nil)
@@ -632,6 +632,10 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
           VALUES('/s/x.jsonl',7,8,'sx','claude-code','/p','kept title',
                  '2026-06-10T10:00:00+00:00','2026-06-10T11:00:00+00:00',3,'main',1);
         PRAGMA user_version = 10`)
+	oldRows, err := Recent(raw, 10, nil, nil, nil, true)
+	if err != nil || len(oldRows) != 1 || oldRows[0].NativeID != nil {
+		t.Fatalf("read old cache before repair: %+v, %v", oldRows, err)
+	}
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -651,6 +655,13 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
 	if indexedAt != nil {
 		t.Fatalf("pre-existing row indexed_at = %q, want NULL (unknown)", *indexedAt)
 	}
+	var nativeID *string
+	if err := conn.QueryRow("SELECT native_id FROM files WHERE session_id = 'sx'").Scan(&nativeID); err != nil {
+		t.Fatal(err)
+	}
+	if nativeID != nil {
+		t.Fatalf("pre-existing identity = %v; want unknown", nativeID)
+	}
 	title, err := queryString(conn, "SELECT title FROM files WHERE session_id = 'sx'")
 	if err != nil {
 		t.Fatal(err)
@@ -658,6 +669,9 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
 	if title != "kept title" {
 		t.Fatalf("title after upgrade: %q", title)
 	}
+	// Repair an index that already has native_id but predates its token.
+	mustExec(t, conn, "UPDATE files SET native_id='preserved-id' WHERE session_id='sx'; ALTER TABLE files DROP COLUMN native_id_token")
+
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -672,6 +686,12 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}()
+	var retained string
+	var token *string
+	if err := conn.QueryRow("SELECT native_id, native_id_token FROM files WHERE session_id='sx'").Scan(&retained, &token); err != nil || retained != "preserved-id" || token != nil {
+		t.Fatalf("identity token repair: id=%q token=%v error=%v", retained, token, err)
+	}
+
 	if rows, err := queryInt(conn, "SELECT count(*) FROM files"); err != nil || rows != 1 {
 		t.Fatalf("rows after reopen: %d, %v", rows, err)
 	}

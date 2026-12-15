@@ -53,7 +53,7 @@ func TestIndexRedactsSecretsInMessagesTitlesAndSummaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := indexOne(tx, session, "/s.jsonl", 0, 0, ToolOutputModeFull, nil); err != nil {
+	if err := indexOne(tx, session, "/s.jsonl", 0, 0, ToolOutputModeFull, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -278,6 +278,297 @@ func writeRollout(t *testing.T, path string, texts []string) {
 	}
 }
 
+type nativeIDFailureAdapter struct {
+	Adapter
+	fail  bool
+	noID  bool
+	reads int
+}
+
+func (a *nativeIDFailureAdapter) NativeIDDefinitive(key string) (string, bool, bool) {
+	a.reads++
+	if a.fail {
+		return "wrong-fallback", true, false
+	}
+	if a.noID {
+		return "", false, true
+	}
+	return NativeIDDefinitive(a.Adapter, key)
+}
+
+type nativeIDReplacingAdapter struct {
+	Adapter
+	replace func()
+}
+
+func (a *nativeIDReplacingAdapter) NativeIDDefinitive(key string) (string, bool, bool) {
+	if a.replace != nil {
+		replace := a.replace
+		a.replace = nil
+		replace()
+	}
+	return NativeIDDefinitive(a.Adapter, key)
+}
+
+func TestSyncRepairsSourceReplacedDuringNativeIDRead(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions/2026/01/01/rollout-2026-01-01T10-00-00-11111111-1111-4111-8111-111111111111.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"type":"session_meta","payload":{"id":"old-id","cwd":"/repo"}}` + "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"old message"}}` + "\n"
+	replacement := `{"type":"session_meta","payload":{"id":"replacement-id","cwd":"/repo"}}` + "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"replacement message"}}` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldMtime, oldSize, err := FileChangeToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &nativeIDReplacingAdapter{Adapter: CodexInHome(home), replace: func() {
+		if err := os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	conn := memoryIndex(t)
+	read := func() (int64, int64, string, string) {
+		t.Helper()
+		var mtime, size int64
+		var id, message string
+		err := conn.QueryRow(`SELECT f.mtime, f.size, f.native_id, m.text FROM files f JOIN messages m ON m.session_id=f.session_id WHERE f.path=?`, path).Scan(&mtime, &size, &id, &message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mtime, size, id, message
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	mtime, size, id, message := read()
+	if mtime != oldMtime || size != oldSize || id != "replacement-id" || message != "old message" {
+		t.Fatalf("first sync: token=(%d,%d) id=%q message=%q", mtime, size, id, message)
+	}
+	newMtime, newSize, err := FileChangeToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newSize == oldSize {
+		t.Fatal("replacement must change the indexed token")
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	mtime, size, id, message = read()
+	if mtime != newMtime || size != newSize || id != "replacement-id" || message != "replacement message" {
+		t.Fatalf("second sync: token=(%d,%d), want (%d,%d); id=%q message=%q", mtime, size, newMtime, newSize, id, message)
+	}
+}
+
+func TestStaleMarkersKeepNativeIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mark func(*store.Connection) error
+	}{
+		{"tool output", func(c *store.Connection) error { _, err := SetToolOutputMode(c, ToolOutputModeFull); return err }},
+		{"codex MCP", func(c *store.Connection) error { return reparseCodexForMCPErrors(c) }},
+		{"error snippet", func(c *store.Connection) error { return reparseEnvelopeErrorSnippets(c) }},
+		{"reader fixes", func(c *store.Connection) error { return reparseAfterReaderFixes(c) }},
+		{"large sessions", func(c *store.Connection) error { return reparseLargeWindowedSessions(c) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := memoryIndex(t)
+			mustExec(t, c, `INSERT INTO files(path, session_id, tool, title, mtime, size, reader, native_id) VALUES ('/native', 'native', 'codex', '[large] transcript', 7, 9, 0, 'Header-ID');
+    INSERT INTO messages(session_id, role, text) VALUES ('native', 'tool', '⇒ error · failure — {');`)
+			if err := tc.mark(c); err != nil {
+				t.Fatal(err)
+			}
+			var mtime, size int64
+			var id *string
+			if err := c.QueryRow("SELECT mtime, size, native_id FROM files WHERE session_id='native'").Scan(&mtime, &size, &id); err != nil {
+				t.Fatal(err)
+			}
+			if mtime != -1 || size != -1 || id == nil || *id != "Header-ID" {
+				t.Fatalf("stale row: mtime=%d size=%d id=%v", mtime, size, id)
+			}
+		})
+	}
+}
+
+func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions/2026/01/01")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-01-01T10-00-00-11111111-1111-4111-8111-111111111111.jsonl")
+	body := `{"type":"session_meta","payload":{"id":"UPPER-Header-ID","cwd":"/repo"}}` + "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"fixture"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &nativeIDFailureAdapter{Adapter: CodexInHome(home), fail: true}
+	conn := memoryIndex(t)
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	var id *string
+	read := func() {
+		t.Helper()
+		if err := conn.QueryRow(`SELECT native_id FROM files WHERE path=?`, path).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if id != nil {
+		t.Fatalf("failed identity read cached %q", *id)
+	}
+	adapter.fail = false
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "UPPER-Header-ID" {
+		t.Fatalf("unchanged row identity: %v", id)
+	}
+	// A row from before native_id_token is read once, even when it has an ID.
+	if _, err := conn.Exec("UPDATE files SET native_id_token=NULL WHERE path=?", path); err != nil {
+		t.Fatal(err)
+	}
+	reads := adapter.reads
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads+1 {
+		t.Fatalf("pre-column row read %d times", adapter.reads-reads)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads+1 {
+		t.Fatalf("verified row was read again: %d", adapter.reads-reads)
+	}
+	if _, err := SetToolOutputMode(conn, ToolOutputModeFull); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if id == nil || *id != "UPPER-Header-ID" {
+		t.Fatalf("stale row identity: %v", id)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(body, "UPPER-Header-ID", "Second-Header-ID", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Second-Header-ID" {
+		t.Fatalf("rewritten row identity: %v", id)
+	}
+	var previousToken string
+	if err := conn.QueryRow("SELECT native_id_token FROM files WHERE path=?", path).Scan(&previousToken); err != nil {
+		t.Fatal(err)
+	}
+	// A successful reparse with a failed identity read retains the old ID.
+	adapter.fail = true
+	third := strings.Replace(body, "UPPER-Header-ID", "Third-Header-ID", 1)
+	third = strings.Replace(third, "fixture", "updated transcript", 1) + "\n"
+	if err := os.WriteFile(path, []byte(third), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Second-Header-ID" {
+		t.Fatalf("nondefinitive reparse identity: %v", id)
+	}
+	var retainedToken string
+	if err := conn.QueryRow("SELECT native_id_token FROM files WHERE path=?", path).Scan(&retainedToken); err != nil || retainedToken != previousToken {
+		t.Fatalf("nondefinitive token: got %q want %q: %v", retainedToken, previousToken, err)
+	}
+	_, expectedSize, err := FileChangeToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexedSize int64
+	if err := conn.QueryRow("SELECT size FROM files WHERE path=?", path).Scan(&indexedSize); err != nil {
+		t.Fatal(err)
+	}
+	messages := storedRows(t, conn, path)
+	if indexedSize != expectedSize || len(messages) != 1 || messages[0].text != "updated transcript" {
+		t.Fatalf("reparse did not update revision and messages: size=%d want=%d rows=%+v", indexedSize, expectedSize, messages)
+	}
+	// Without another source change the stale identity is retried on the next sync.
+	adapter.fail = false
+	reads = adapter.reads
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Third-Header-ID" || adapter.reads != reads+1 {
+		t.Fatalf("identity retry: id=%v reads=%d", id, adapter.reads-reads)
+	}
+	var tokenCurrent bool
+	if err := conn.QueryRow("SELECT native_id_token = printf('%d:%d', mtime, size) FROM files WHERE path=?", path).Scan(&tokenCurrent); err != nil || !tokenCurrent {
+		t.Fatalf("retried token current=%v: %v", tokenCurrent, err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads+1 {
+		t.Fatal("definitive identity was read again")
+	}
+	adapter.fail, adapter.noID = false, true
+	if err := os.WriteFile(path, []byte(third+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id != nil {
+		t.Fatalf("definitively absent identity: %v", *id)
+	}
+	reads = adapter.reads
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads {
+		t.Fatal("definitively absent identity was read again")
+	}
+	adapter.noID = false
+	if err := os.WriteFile(path, []byte(third+"\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Third-Header-ID" {
+		t.Fatalf("definitive reparse identity: %v", id)
+	}
+	if _, err := SetToolOutputMode(conn, ToolOutputModeSummary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetToolOutputMode(conn, ToolOutputModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Third-Header-ID" || archivedAtOf(t, conn, path) == nil {
+		t.Fatalf("vanished stale row: id=%v archived=%v", id, archivedAtOf(t, conn, path))
+	}
+}
+
+func TestSyncFillsUnchangedSharedNativeID(t *testing.T) {
+	home := t.TempDir()
+	dshPath := filepath.Join(home, "sessions", "different-name.json")
+	if err := os.MkdirAll(filepath.Dir(dshPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dshPath, []byte(`{"id":"dsh-header-id","cwd":"/repo","messages":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	museRoot := filepath.Join(home, "muse")
+	musePath := filepath.Join(museRoot, "2026", "01", "01", "other-directory", "session.jsonl")
+	cdaWriteLines(t, musePath, museRecord(1, "runtime.session.metadata", map[string]any{"record": map[string]any{"workspace_root": "/repo"}}))
+	adapters := []Adapter{DshInHome(home), MuseInSessionsRoot(museRoot).KeepConfiguredPaths()}
+	conn := memoryIndex(t)
+	mustSync(t, conn, adapters, nil)
+	for _, fixture := range []struct{ path, want string }{{dshPath, "dsh-header-id"}, {musePath, "session-1"}} {
+		var id *string
+		if err := conn.QueryRow(`SELECT native_id FROM files WHERE path=?`, fixture.path).Scan(&id); err != nil || id == nil || *id != fixture.want {
+			t.Fatalf("initial shared ID: %v %v, want %s", id, err, fixture.want)
+		}
+	}
+	if _, err := conn.Exec(`UPDATE files SET native_id=NULL, native_id_token=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, adapters, nil)
+	for _, fixture := range []struct{ path, want string }{{dshPath, "dsh-header-id"}, {musePath, "session-1"}} {
+		var id *string
+		if err := conn.QueryRow(`SELECT native_id FROM files WHERE path=?`, fixture.path).Scan(&id); err != nil || id == nil || *id != fixture.want {
+			t.Fatalf("unchanged shared ID: %v %v, want %s", id, err, fixture.want)
+		}
+	}
+}
+
 type storedRow struct {
 	id   int64
 	text string
@@ -338,6 +629,9 @@ func indexTwoRollouts(t *testing.T, texts []string) (string, []Adapter, *store.C
 // sync cost the whole session in FTS deletes and inserts.
 func TestASyncAfterAnAppendWritesOnlyTheNewMessage(t *testing.T) {
 	path, adapters, conn := indexTwoRollouts(t, []string{"alpha", "bravo"})
+	if _, err := conn.Exec("UPDATE files SET native_id = 'old' WHERE path = ?", path); err != nil {
+		t.Fatal(err)
+	}
 	before := storedRows(t, conn, path)
 	// FTS5 writes one `msgs_docsize` row for each document it adds and
 	// deletes one for each document it removes.
@@ -354,6 +648,13 @@ func TestASyncAfterAnAppendWritesOnlyTheNewMessage(t *testing.T) {
 
 	writeRollout(t, path, []string{"alpha", "bravo", "charlie"})
 	mustSync(t, conn, adapters, nil)
+	var nativeID *string
+	if err := conn.QueryRow("SELECT native_id FROM files WHERE path = ?", path).Scan(&nativeID); err != nil {
+		t.Fatal(err)
+	}
+	if nativeID != nil {
+		t.Fatalf("rewritten identity = %v; want NULL", nativeID)
+	}
 
 	after := storedRows(t, conn, path)
 	if len(after) != 3 || !slices.Equal(after[:2], before) {
@@ -504,7 +805,7 @@ func TestAChangeToFullOutputAloneReplacesTheRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := indexOne(tx, session(output), "/full-change.jsonl", 1, 1, ToolOutputModeFull, nil); err != nil {
+		if err := indexOne(tx, session(output), "/full-change.jsonl", 1, 1, ToolOutputModeFull, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {

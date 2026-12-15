@@ -10,6 +10,10 @@ import (
 func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.HarnessKind, string, bool) {
 	var kind core.HarnessKind
 	switch tool {
+	case "dsh":
+		kind = core.HarnessKindDsh
+	case "muse":
+		kind = core.HarnessKindMuse
 	case "claude-code":
 		kind = core.HarnessKindClaude
 	case "codex":
@@ -32,6 +36,7 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 			return "", "", false
 		}
 	}
+	kind = core.NativeIdentityKey(kind, "").Harness
 	if nativeID != nil && *nativeID != "" {
 		return kind, *nativeID, true
 	}
@@ -49,7 +54,11 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 		_, id, ok := strings.Cut(path, "\x1f")
 		return kind, id, ok && id != ""
 	default:
-		id, ok := NativeIDOf(path)
+		name, ok := fileNameOf(path)
+		if !ok {
+			return kind, "", false
+		}
+		id, ok := findUUIDLiteral(name)
 		return kind, id, ok
 	}
 }

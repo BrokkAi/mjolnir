@@ -5,8 +5,11 @@ package brokksessionwiki
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -55,7 +58,7 @@ func qrySeed(t *testing.T, conn *store.Connection, tool, path string) string {
 
 func qryResolve(t *testing.T, conn store.Queryer, prefix string) []SessionRow {
 	t.Helper()
-	rows, err := Resolve(conn, prefix)
+	rows, err := ResolveOrdered(conn, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +89,11 @@ func TestNativeIDUppercaseIsNormalizedToLowercase(t *testing.T) {
 	if !ok || got != "ab000000-0000-4000-8000-0000000000ff" {
 		t.Fatalf("got %q, %v", got, ok)
 	}
+	harness, id, ok := ResolveWikiNative("codex", p, nil, nil)
+	if !ok || harness != core.HarnessKindCodex || id != "AB000000-0000-4000-8000-0000000000FF" {
+		t.Fatalf("literal fallback: %s %q %v", harness, id, ok)
+	}
+
 }
 
 func TestResolveByFullNativeID(t *testing.T) {
@@ -119,6 +127,96 @@ func TestResolveByNativePrefixHexAndDashed(t *testing.T) {
 	if b[0].SessionID != sid {
 		t.Fatalf("got %q, want %q", b[0].SessionID, sid)
 	}
+}
+
+func TestResolveByStoredNativeID(t *testing.T) {
+	c := qryMem(t)
+	if _, err := c.Exec("ALTER TABLE files ADD COLUMN native_id TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	sid := qrySeed(t, c, "codex", "/source/other.jsonl")
+	if _, err := c.Exec("UPDATE files SET native_id = 'DSH-Literal' WHERE session_id = ?", sid); err != nil {
+		t.Fatal(err)
+	}
+	rows := qryResolve(t, c, "DSH-Literal")
+	if len(rows) != 1 || rows[0].SessionID != sid || rows[0].NativeID == nil || *rows[0].NativeID != "DSH-Literal" {
+		t.Fatalf("stored native identity: %+v", rows)
+	}
+	if got := qryResolve(t, c, "dsh-lite"); len(got) != 0 {
+		t.Fatalf("non-native prefix matched: %+v", got)
+	}
+	for i, item := range []struct{ tool, id string }{{"dsh", "ProjectAlpha"}, {"opencode", "ses_AbCd1234"}, {"opencode", "ses_abcd1234"}, {"dsh", "Dsh:ID"}, {"dsh", "dsh:ID"}} {
+		path := fmt.Sprintf("/source/%d", i)
+		sid := qrySeed(t, c, item.tool, path)
+		if _, err := c.Exec("UPDATE files SET native_id=? WHERE session_id=?", item.id, sid); err != nil {
+			t.Fatal(err)
+		}
+		hits := qryResolve(t, c, item.id)
+		if len(hits) != 1 || hits[0].SessionID != sid {
+			t.Fatalf("literal %q = %+v, want %s", item.id, hits, sid)
+		}
+	}
+	if got := qryResolve(t, c, "projecta"); len(got) != 0 {
+		t.Fatalf("arbitrary prefix matched: %+v", got)
+	}
+
+	// Raw matches retain each kind; shared ordering selects the exact session ID.
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool, native_id) VALUES('/source/session', 'Case:ID', 'dsh', NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool, native_id) VALUES('/source/native', 'other', 'dsh', 'Case:ID')"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Resolve(c, "Case:ID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundShort, foundLiteral bool
+	for _, hit := range raw {
+		foundShort = foundShort || hit.Row.SessionID == "Case:ID" && hit.Kind == ResolveExactSessionID
+		foundLiteral = foundLiteral || hit.Row.SessionID == "other" && hit.Kind == ResolveNativeLiteral
+	}
+	if !foundShort || !foundLiteral {
+		t.Fatalf("raw resolve omitted match kinds: %+v", raw)
+	}
+	ordered := SelectResolveMatches(raw)
+	if len(ordered) != 1 || ordered[0].SessionID != "Case:ID" {
+		t.Fatalf("ordered resolve: %+v", ordered)
+	}
+
+	upper := "ABCDEF12-3456-4789-ABCD-0123456789AB"
+	upperSID := qrySeed(t, c, "codex", "/archive/"+upper+".jsonl")
+	lowerSID := qrySeed(t, c, "codex", "/live/"+strings.ToLower(upper)+".jsonl")
+	if _, err := c.Exec("UPDATE files SET archived_at='now' WHERE session_id=?", upperSID); err != nil {
+		t.Fatal(err)
+	}
+	hits := qryResolve(t, c, upper)
+	if len(hits) != 1 || hits[0].SessionID != upperSID || !hits[0].Archived {
+		t.Fatalf("literal path UUID vs %s: %+v", lowerSID, hits)
+	}
+
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool, native_id) VALUES('/source/short', 'ab-other', 'dsh', NULL), ('/source/dsh-ab', 'dsh-ab', 'dsh', 'ab')"); err != nil {
+		t.Fatal(err)
+	}
+	ordered = qryResolve(t, c, "ab")
+	if len(ordered) != 1 || ordered[0].SessionID != "dsh-ab" {
+		t.Fatalf("literal over short: %+v", ordered)
+	}
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool) VALUES('/source/exact-ab', 'ab', 'dsh')"); err != nil {
+		t.Fatal(err)
+	}
+	ordered = qryResolve(t, c, "ab")
+	if len(ordered) != 1 || ordered[0].SessionID != "ab" {
+		t.Fatalf("exact session over literal: %+v", ordered)
+	}
+
+	pathID := "ses_short:with+punctuation"
+	pathSID := qrySeed(t, c, "opencode", "/source/opencode.db\x1f"+pathID)
+	got := qryResolve(t, c, pathID)
+	if len(got) != 1 || got[0].SessionID != pathSID {
+		t.Fatalf("literal NULL path ID: %+v", got)
+	}
+
 }
 
 func TestResolveStillMatchesShortIDUnchanged(t *testing.T) {

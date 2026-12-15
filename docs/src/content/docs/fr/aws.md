@@ -1,7 +1,7 @@
 ---
 title: "Machines AWS EC2"
 description: "Créer, lister et détruire des hôtes Podman EC2 persistants pour les sessions Mjolnir avec mj ec2."
-sourceHash: "2bdda3dc3b92"
+sourceHash: "9a84b45d849e"
 ---
 
 Mjolnir provisionne des hôtes EC2 persistants avec Podman. Les sessions partagent
@@ -10,7 +10,20 @@ L'hôte reste en place jusqu'à ce que `mj ec2 destroy` le résilie.
 
 ## Hôtes Podman persistants
 
-Utilisez les identifiants de l'AWS CLI déjà configurés sur votre contrôleur, ainsi qu'OpenSSH :
+Mjolnir utilise AWS SDK for Go v2 pour envoyer directement les requêtes AWS et
+résout les identifiants avec la chaîne d'identifiants AWS standard. OpenSSH est
+nécessaire pour gérer l'hôte. L'installation d'AWS CLI est facultative.
+
+Le SDK n'utilise pas les identifiants `AssumeRole` mis en cache par AWS CLI et
+ne demande pas de MFA via `mfa_serial`. Pour les opérations sans surveillance,
+utilisez un profil IAM Identity Center (SSO) déjà connecté ou configurez
+`credential_process` avec un fournisseur non interactif capable de renouveler
+les identifiants.
+
+Les hôtes EC2 et les instantanés existants réutilisent le nom de profil AWS
+enregistré. En changeant de fournisseur, conservez ce nom de profil, le compte
+AWS, le rôle et la région, et vérifiez que le fournisseur fournit l'identité
+finale sans demander de MFA via `mfa_serial`.
 
 ```console
 mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory-gib 8
@@ -107,8 +120,9 @@ des signatures sans rapport ne sont jamais formatés.
 
 `list` affiche les hôtes balisés et les créations locales inachevées. Sans `--region`, il
 interroge les régions de vos enregistrements de provisionnement sauvegardés pour le profil AWS choisi,
-ou la région par défaut de l'AWS CLI lorsqu'il n'y a aucun enregistrement. Passez `--region` pour découvrir
-des hôtes créés depuis un autre contrôleur. Ajoutez `--json` pour une sortie lisible par machine
+ou utilise la région par défaut configurée pour le SDK lorsqu'il n'y a aucun
+enregistrement. Passez `--region` pour découvrir des hôtes créés depuis un
+autre contrôleur. Ajoutez `--json` pour une sortie lisible par machine
 avec `create` et `list`.
 
 Chaque création affiche un ID d'opération et une commande de nettoyage avant d'allouer des

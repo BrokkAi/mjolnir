@@ -1353,6 +1353,78 @@ type CommandExecutor interface {
 	PauseDeadline() *DeadlinePause
 }
 
+// CommandExecutorContext shares the executor cancellation and deadline with context-based work.
+func CommandExecutorContext(parent context.Context, executor CommandExecutor, purpose string) (context.Context, func(*error)) {
+	return commandExecutorContext(parent, executor, purpose, true)
+}
+
+// CommandExecutorCancellationContext preserves the executor's cancellation without a per-command bound.
+func CommandExecutorCancellationContext(parent context.Context, executor CommandExecutor, purpose string) (context.Context, func(*error)) {
+	return commandExecutorContext(parent, executor, purpose, false)
+}
+
+func commandExecutorContext(parent context.Context, executor CommandExecutor, purpose string, useBound bool) (context.Context, func(*error)) {
+	ctx, cancel := context.WithCancel(parent)
+	var timeout time.Duration
+	var bounded bool
+	switch e := executor.(type) {
+	case *CleanupTimeout:
+		timeout, bounded = e.timeout, true
+	case BoundedProcessExecutor:
+		timeout, bounded = e.timeout, true
+	case *BoundedProcessExecutor:
+		timeout, bounded = e.timeout, true
+	}
+	if useBound && bounded {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, timeout)
+		previous := cancel
+		cancel = func() { stop(); previous() }
+	}
+	done := make(chan struct{})
+	// The poller records the cause before cancelling; done publishes it.
+	var executorStopped, executorCancelled bool
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			if executor.CancellationRequested() {
+				executorStopped = true
+				executorCancelled = executor.CancellationRequestedWithoutDeadline()
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return ctx, func(err *error) {
+		cancel()
+		<-done
+		if executorStopped && errors.Is(*err, context.Canceled) {
+			if executorCancelled {
+				*err = errors.Join(OperationCancelled("operation cancelled"), *err)
+			} else {
+				*err = errors.Join(fmt.Errorf("%s timed out: %w", purpose, context.DeadlineExceeded), *err)
+			}
+		}
+	}
+}
+
+// RunWithCommandExecutorContext runs one context-based operation under the executor's cancellation and bound.
+func RunWithCommandExecutorContext(parent context.Context, executor CommandExecutor, purpose string, work func(context.Context) error) (err error) {
+	ctx, finish := CommandExecutorContext(parent, executor, purpose)
+	defer finish(&err)
+	return work(ctx)
+}
+
 // CommandFileExecutor is an executor that streams a command's stdout into
 // a file itself. Executors without it get the Rust trait's default
 // execute_to_file through ExecuteCommandToFile.

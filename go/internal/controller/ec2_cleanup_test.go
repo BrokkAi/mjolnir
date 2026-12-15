@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,11 +32,11 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	executor := &spotFixtureExecutor{responses: map[string]string{
-		"describe-instances":       `{"Reservations":[]}`,
-		"describe-addresses":       `{"Addresses":[]}`,
+		"describe-instances":       `<Response><reservationSet/></Response>`,
+		"describe-addresses":       `<Response><addressesSet/></Response>`,
 		"describe-security-groups": "ERROR:AccessDenied",
 	}}
-	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, NewEc2Cloud(nil, nil, executor), record, true); err == nil {
+	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), record, true); err == nil {
 		t.Fatal("cloud failure was ignored")
 	}
 	saved, _, err := LoadEc2Record(root, record.Operation)
@@ -45,9 +46,17 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 	if saved == nil || !saved.ReplacementTombstone || saved.State != Ec2RecordStateActive {
 		t.Fatalf("partial cleanup lost active tombstone: %+v", saved)
 	}
-	executor.responses["describe-security-groups"] = `{"SecurityGroups":[]}`
-	executor.responses["describe-key-pairs"] = `{"KeyPairs":[]}`
-	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, NewEc2Cloud(nil, nil, executor), saved, true); err != nil {
+	executor.responses["describe-security-groups"] = `<Response><securityGroupInfo/></Response>`
+	executor.responses["describe-key-pairs"] = `<Response/>`
+	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, configPath, executor.cloud(t), saved, true); err == nil {
+		t.Fatal("missing key pair inventory was accepted as empty")
+	}
+	saved, _, err = LoadEc2Record(root, record.Operation)
+	if err != nil || saved == nil || !saved.ReplacementTombstone || saved.State != Ec2RecordStateActive {
+		t.Fatalf("missing key pair inventory lost active tombstone: %+v %v", saved, err)
+	}
+	executor.responses["describe-key-pairs"] = `<Response><keySet/></Response>`
+	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), saved, true); err != nil {
 		t.Fatal(err)
 	}
 	saved, found, err := LoadEc2Record(root, record.Operation)
@@ -71,12 +80,12 @@ func TestEc2CleanupPendingAllocation(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "id_ed25519"), []byte("key"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			addresses := `{"Addresses":[]}`
+			addresses := `<Response><addressesSet/></Response>`
 			if found {
-				addresses = fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, rec.Operation)
+				addresses = fmt.Sprintf(`<Response><addressesSet><item><allocationId>eipalloc-1</allocationId><tagSet><item><key>mj:managed-by</key><value>mj-ec2</value></item><item><key>mj:operation</key><value>%s</value></item></tagSet></item></addressesSet></Response>`, rec.Operation)
 			}
-			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[]}`, "describe-addresses": addresses, "release-address": `{}`, "describe-security-groups": `{"SecurityGroups":[]}`, "describe-key-pairs": `{"KeyPairs":[]}`}}
-			err = Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), rec, true)
+			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": `<Response><reservationSet/></Response>`, "describe-addresses": addresses, "release-address": `<Response/>`, "describe-security-groups": `<Response><securityGroupInfo/></Response>`, "describe-key-pairs": `<Response><keySet/></Response>`}}
+			err = Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec, true)
 			saved, exists, e := LoadEc2Record(root, rec.Operation)
 			if e != nil || !exists {
 				t.Fatalf("record missing: %v", e)
@@ -113,8 +122,8 @@ func TestEc2DestroyValidatesBeforeDisarming(t *testing.T) {
 			if err := Ec2SaveAttempt(rec, root); err != nil {
 				t.Fatal(err)
 			}
-			exec := &spotFixtureExecutor{responses: map[string]string{"get-caller-identity": `{"Account":"` + tc.account + `"}`, "describe-addresses": `{"Addresses":[]}`, "describe-security-groups": "ERROR:AccessDenied"}}
-			err := Ec2Destroy(t.Context(), root, cfg, rec.Operation, NewEc2Cloud(tc.region, tc.profile, exec))
+			exec := &spotFixtureExecutor{responses: map[string]string{"get-caller-identity": `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>` + tc.account + `</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, "describe-addresses": `<Response><addressesSet/></Response>`, "describe-spot-instance-requests": `<Response><spotInstanceRequestSet/></Response>`, "describe-instances": `<Response><reservationSet/></Response>`, "describe-security-groups": "ERROR:AccessDenied"}}
+			err := Ec2Destroy(t.Context(), root, cfg, rec.Operation, func() *Ec2Cloud { c := exec.cloud(t); c.Region, c.AwsProfile = tc.region, tc.profile; return c }())
 			if err == nil {
 				t.Fatal("expected failure")
 			}
@@ -135,47 +144,57 @@ type replayAddressExecutor struct {
 	described                              int
 }
 
-func (e *replayAddressExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
-	args := strings.Join(cmd.Args, " ")
-	result := func(s string) (core.CommandOutput, error) { return core.CommandOutput{Stdout: []byte(s)}, nil }
-	ownerTags := fmt.Sprintf(`"Tags":[{"Key":"mj:managed-by","Value":"%s"},{"Key":"mj:operation","Value":"%s"}]`, ec2Manager, e.operation)
-	switch {
-	case strings.Contains(args, "describe-instances"):
-		return result(`{"Reservations":[]}`)
-	case strings.Contains(args, "describe-addresses"):
-		if strings.Contains(args, "AllocationIds") {
-			if e.released {
-				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (InvalidAllocationID.NotFound) when calling Test: gone")}, nil
+func (e *replayAddressExecutor) cloud(t *testing.T) *Ec2Cloud {
+	return ec2FixtureCloud(t, e, func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		op := r.Form.Get("Action")
+		ownerTags := fmt.Sprintf(`<tagSet><item><key>mj:managed-by</key><value>%s</value></item><item><key>mj:operation</key><value>%s</value></item></tagSet>`, ec2Manager, e.operation)
+		response := func(body string) (*http.Response, error) { return ec2FixtureResponse(r, 200, body), nil }
+		address := func(extra string) string {
+			return `<Response><addressesSet><item><allocationId>eipalloc-1</allocationId>` + extra + `</item></addressesSet></Response>`
+		}
+		switch op {
+		case "DescribeInstances":
+			return response(`<Response><reservationSet/></Response>`)
+		case "DescribeAddresses":
+			if r.Form.Get("AllocationId.1") != "" {
+				if e.released {
+					return ec2FixtureResponse(r, 400, `<Response><Errors><Error><Code>InvalidAllocationID.NotFound</Code></Error></Errors></Response>`), nil
+				}
+				if e.retagged {
+					return response(address(`<tagSet><item><key>mj:managed-by</key><value>other</value></item></tagSet>`))
+				}
+				if e.foreign {
+					return response(address(`<associationId>assoc</associationId><instanceId>i-other</instanceId>` + ownerTags))
+				}
+				return response(address(ownerTags))
 			}
-			if e.retagged {
-				return result(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"other"}]}]}`)
+			e.described++
+			if e.described == 1 && !e.released {
+				return response(address(ownerTags))
 			}
-			if e.foreign {
-				return result(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc","InstanceId":"i-other",` + ownerTags + `}]}`)
+			return response(`<Response><addressesSet/></Response>`)
+		case "ReleaseAddress":
+			saved, ok, err := LoadEc2Record(e.root, e.operation)
+			if err != nil || !ok || saved.EipAllocationPending || saved.EipAllocationID == nil || *saved.EipAllocationID != "eipalloc-1" {
+				e.t.Fatalf("allocation not saved before release: %+v %v", saved, err)
 			}
-			return result(`{"Addresses":[{"AllocationId":"eipalloc-1",` + ownerTags + `}]}`)
+			e.released = true
+			return response(`<Response/>`)
+		case "DescribeSecurityGroups":
+			if e.failGroup {
+				return ec2FixtureResponse(r, 400, `<Response><Errors><Error><Code>AccessDenied</Code></Error></Errors></Response>`), nil
+			}
+			return response(`<Response><securityGroupInfo/></Response>`)
+		case "DescribeKeyPairs":
+			return response(`<Response><keySet/></Response>`)
+		default:
+			t.Fatalf("unexpected AWS action %s", op)
+			return nil, nil
 		}
-		e.described++
-		if e.described == 1 && !e.released {
-			return result(`{"Addresses":[{"AllocationId":"eipalloc-1",` + ownerTags + `}]}`)
-		}
-		return result(`{"Addresses":[]}`)
-	case strings.Contains(args, "release-address"):
-		saved, ok, err := LoadEc2Record(e.root, e.operation)
-		if err != nil || !ok || saved.EipAllocationPending || saved.EipAllocationID == nil || *saved.EipAllocationID != "eipalloc-1" {
-			e.t.Fatalf("allocation not saved before release: %+v %v", saved, err)
-		}
-		e.released = true
-		return result(`{}`)
-	case strings.Contains(args, "describe-security-groups"):
-		if e.failGroup {
-			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (AccessDenied) when calling Test: denied")}, nil
-		}
-		return result(`{"SecurityGroups":[]}`)
-	case strings.Contains(args, "describe-key-pairs"):
-		return result(`{"KeyPairs":[]}`)
-	}
-	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %s", args)
+	})
 }
 func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 	for _, tc := range []struct {
@@ -194,7 +213,7 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 				t.Fatal(err)
 			}
 			exec := &replayAddressExecutor{t: t, root: root, operation: rec.Operation, failGroup: true, foreign: tc.foreign, retagged: tc.retagged}
-			err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), rec, true)
+			err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec, true)
 			if err == nil {
 				t.Fatal("expected failure")
 			}
@@ -212,7 +231,7 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 				t.Fatalf("record: %+v %v", saved, err)
 			}
 			exec.failGroup = false
-			if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), saved, true); err != nil {
+			if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), saved, true); err != nil {
 				t.Fatal(err)
 			}
 		})
