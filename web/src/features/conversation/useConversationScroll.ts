@@ -7,8 +7,8 @@ import { markConversationRead } from '../../api/client';
  * The browser's own scroll anchoring is disabled on the scroller
  * (`overflow-anchor: none`), so every correction happens here, synchronously,
  * in a layout effect. The conversation is either following the end or detached;
- * while following, auto-scroll can additionally be *paused* because a reply
- * taller than the viewport is streaming and its beginning must stay readable.
+ * while following, auto-scroll can additionally be paused to keep a tall
+ * streaming reply or a selected transcript hit readable.
  *
  * Nothing in this hook touches the transcript store: it only measures the
  * scroller and moves it, which is what makes the state transitions testable
@@ -77,7 +77,7 @@ export interface ConversationScroll {
 
 interface ScrollState {
   mode: FollowMode;
-  paused: boolean;
+  paused: false | 'tall' | 'reading';
   hasNew: boolean;
 }
 
@@ -169,7 +169,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
       const overshoot = viewportTop - replyTop;
       if (overshoot >= 1) {
         element.scrollTop = Math.max(0, element.scrollTop - overshoot);
-        update({ paused: true, hasNew: false });
+        update({ paused: 'tall', hasNew: false });
       }
     },
     [update],
@@ -207,14 +207,14 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
    */
   const releaseFollow = useCallback(() => {
     cancelScheduledFollow();
-    if (stateRef.current.paused) return;
+    if (stateRef.current.paused === 'reading') return;
     update({ mode: 'detached', paused: false });
   }, [cancelScheduledFollow, update]);
 
   /** Keep the selected transcript position until the reader explicitly follows again. */
   const pauseFollow = useCallback(() => {
     cancelScheduledFollow();
-    update({ mode: 'following', paused: true });
+    update({ mode: 'following', paused: 'reading' });
   }, [cancelScheduledFollow, update]);
 
   const onScroll = useCallback(() => {
@@ -365,10 +365,10 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     contentRef,
     streamingRef,
     mode: state.mode,
-    paused: state.paused,
+    paused: Boolean(state.paused),
     streaming: streaming !== null,
     hasNew: state.hasNew,
-    showJumpPill: state.mode === 'detached' || state.paused,
+    showJumpPill: state.mode === 'detached' || Boolean(state.paused),
     releaseFollow,
     pauseFollow,
     follow,

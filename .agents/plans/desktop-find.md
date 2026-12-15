@@ -20,6 +20,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:26Z) Preserve the selected text offsets through in-place replacements and observe the active pane for resizing independently of the window.
 - [x] (2026-12-15 15:42Z) Pause the selected transcript through its own scroll controller and restore ellipses when labels naturally return to the start.
 - [x] (2026-12-15 15:48Z) End Find scrolling on explicit resume. Observe scrolling viewports without treating ordinary growth of clipped messages as a resize.
+- [x] (2026-12-15 15:51Z) Drop the selection when its occurrence disappears. Leave the remaining matches highlighted for explicit navigation. Preserve automatic tall-reply disclosure behavior separately from Find's pause.
 
 
 ## Surprises & Discoveries
@@ -40,6 +41,8 @@ Use the browser's live range for text edits that shift a match. Save the endpoin
 Selecting a transcript hit pauses that transcript's automatic scrolling and read receipts, even if the hit is already visible. The existing reading pause survives Escape and a scroll near the bottom. Jump to bottom or Send resumes following. A label keeps its position after Escape and gets its ellipsis back when its own scroll offset returns to zero.
 
 Typing a query or stepping to a match starts a Find navigation. The containing transcript cancels it when the reader resumes following. A rescan keeps updating highlights and counts, but cannot revive canceled scrolling even when streaming Markdown is replaced with its final rendering.
+
+Automatic replacement could unexpectedly pause the other conversation in a split. When the selected occurrence disappears, show 0 of N and clear the active highlight. Enter selects the first remaining match and Shift+Enter selects the last. A live update alone cannot transfer the reading pause to another pane.
 
 
 ## Outcomes & Retrospective

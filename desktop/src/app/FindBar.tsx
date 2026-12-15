@@ -18,13 +18,14 @@ export function openFind(): void {
 
 interface Results {
   matches: Range[];
+  // -1 means the selected hit disappeared. Only the reader can pick another.
   active: number;
   selected: StaticRange | null;
 }
 
 function select(matches: Range[], active: number): Results {
   // A live Range loses its offsets when React updates a text node in place.
-  return { matches, active, selected: matches.length ? new StaticRange(matches[active]) : null };
+  return { matches, active, selected: matches[active] ? new StaticRange(matches[active]) : null };
 }
 
 function samePosition(a: AbstractRange, b: AbstractRange): boolean {
@@ -33,16 +34,15 @@ function samePosition(a: AbstractRange, b: AbstractRange): boolean {
 }
 
 function refresh(matches: Range[], previous: Results | null): Results {
-  if (!previous?.selected) return select(matches, 0);
+  if (!previous?.selected) return select(matches, previous?.active ?? 0);
   // Incremental edits can shift a live range. Replacing nodeValue instead
   // collapses it, in which case the saved endpoints still identify the hit.
   const live = previous.matches[previous.active];
   const selected = live.collapsed ? previous.selected : live;
   const kept = matches.findIndex(range => samePosition(range, selected));
-  if (kept < 0) return select(matches, Math.min(previous.active, Math.max(0, matches.length - 1)));
-  return samePosition(previous.selected, selected)
-    ? { matches, active: kept, selected: previous.selected }
-    : select(matches, kept);
+  // A rescan can retain the selection, never transfer it to another pane.
+  if (kept < 0) return select(matches, -1);
+  return { matches, active: kept, selected: previous.selected };
 }
 
 const SCROLLABLE = /auto|scroll|hidden/;
@@ -90,9 +90,6 @@ export function FindBar() {
   const [results, setResults] = useState<Results | null>(null);
   const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  // Only typing or stepping authorizes a new scroll. Rescans may replace
-  // all the DOM ranges after the reader has chosen Jump to bottom.
-  const navigation = useRef<AbortController | null>(null);
 
   const close = useCallback((restoreFocus = false) => {
     setOpened(null);
@@ -179,7 +176,7 @@ export function FindBar() {
   }, [query, close]);
 
   useLayoutEffect(() => {
-    if (!results?.matches.length) return;
+    if (!results?.selected) return;
     const range = results.matches[results.active];
     const active = new Highlight(range);
     active.priority = 1;
@@ -195,8 +192,8 @@ export function FindBar() {
     if (range && !range.collapsed) revealMatch(range);
   });
   useLayoutEffect(() => {
-    const request = navigation.current;
-    if (!selected || !request || request.signal.aborted) return;
+    if (!selected) return;
+    const request = new AbortController();
     selected.startContainer.dispatchEvent(new CustomEvent(FIND_SELECTION, { bubbles: true, detail: request }));
     const observer = new ResizeObserver(reveal);
     observer.observe(document.documentElement);
@@ -205,22 +202,18 @@ export function FindBar() {
       // is content arriving, not a change to the reader's viewport.
       if (/auto|scroll/.test(getComputedStyle(element).overflow)) observer.observe(element);
     }
-    const stop = () => observer.disconnect();
-    request.signal.addEventListener('abort', stop);
-    return () => {
-      request.signal.removeEventListener('abort', stop);
-      stop();
-    };
+    request.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+    return () => request.abort();
   }, [selected]);
 
   if (!opened || away || route !== opened.route) return null;
   const matches = results?.matches;
   const count = results && (results.matches.length ? tf('%d of %d', results.active + 1, results.matches.length) : t('No results'));
   const step = (direction: number) => {
-    navigation.current = new AbortController();
     setResults(current => {
       if (!current?.matches.length) return current;
       const size = current.matches.length;
+      if (current.active < 0) return select(current.matches, direction > 0 ? 0 : size - 1);
       return select(current.matches, (current.active + direction + size) % size);
     });
     input.current?.focus();
@@ -233,11 +226,7 @@ export function FindBar() {
     }}>
       <input ref={input} autoFocus type="search" autoComplete="off" spellCheck={false}
         aria-label={t('Find in page')} placeholder={t('Find in page')} value={query}
-        onChange={event => {
-          navigation.current = new AbortController();
-          setResults(null);
-          setQuery(event.target.value);
-        }}
+        onChange={event => { setResults(null); setQuery(event.target.value); }}
         className="w-64 min-w-0 rounded border border-line bg-bg px-2 py-1 text-fg outline-none focus:border-accent" />
       <span role="status" aria-label={count || undefined} className="min-w-24 whitespace-nowrap px-1 text-center text-xs text-muted tabular-nums">{count}</span>
       <button type="button" title={t('Previous match')} aria-label={t('Previous match')} disabled={!matches?.length} onClick={() => step(-1)} className="rounded p-1 hover:bg-raised disabled:opacity-40"><ChevronUp size={16} aria-hidden /></button>

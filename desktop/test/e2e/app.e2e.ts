@@ -271,8 +271,19 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '2 of 2');
     await page.keyboard.press('Shift+Enter');
     await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 2');
-    // When the first hit disappears, the remaining hit must scroll into view.
+    await page.waitForFunction(() => {
+      const box = document.querySelector('#find-scroll')!.getBoundingClientRect();
+      const hit = document.querySelector('#find-scroll p')!.getBoundingClientRect();
+      return hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
+    });
+    // Removing the selected hit leaves the remaining occurrence unselected
+    // and keeps the reader's position until they explicitly choose it.
+    const beforeRemoval = await page.locator('#find-scroll').evaluate(element => element.scrollTop);
     await page.locator('#find-scroll p').first().evaluate(element => { element.textContent = 'updated'; });
+    await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '0 of 1' &&
+      (CSS.highlights.get('mj-find-active')?.size ?? 0) === 0);
+    assert.equal(await page.locator('#find-scroll').evaluate(element => element.scrollTop), beforeRemoval);
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => {
       const box = document.querySelector('#find-scroll')!.getBoundingClientRect();
       const hit = document.querySelector('#find-scroll p:last-child')!.getBoundingClientRect();

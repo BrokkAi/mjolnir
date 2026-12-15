@@ -479,6 +479,30 @@ describe('useConversationScroll', () => {
       expect(markConversationRead).toHaveBeenCalledExactlyOnceWith('s1', 6);
     });
 
+    it('detaches a tall-reply pause on disclosure and resumes receipts on returning to the bottom', () => {
+      const apiRef: { current: ConversationScroll | null } = { current: null };
+      render(<Harness apiRef={apiRef} canMarkRead latestSeq={5} streaming="row-1" />);
+      const scroller = screen.getByTestId('conversation-scroll');
+      installGeometry(scroller, { scrollHeight: 1000, clientHeight: 500 });
+      stubRect(scroller, 0);
+      stubRect(screen.getByTestId('streaming-row'), -120);
+      act(() => vi.advanceTimersByTime(16));
+      expect(apiRef.current?.paused).toBe(true);
+      settle();
+      expect(markConversationRead).not.toHaveBeenCalled();
+
+      act(() => apiRef.current?.releaseFollow());
+      expect(apiRef.current?.mode).toBe('detached');
+      expect(apiRef.current?.paused).toBe(false);
+      settle();
+      expect(markConversationRead).not.toHaveBeenCalled();
+
+      scrollTo(scroller, 500);
+      expect(apiRef.current?.mode).toBe('following');
+      settle();
+      expect(markConversationRead).toHaveBeenCalledExactlyOnceWith('s1', 5);
+    });
+
     it('sends nothing while the page is hidden or unfocused, and sends when the person returns', () => {
       const apiRef: { current: ConversationScroll | null } = { current: null };
       visibility = 'hidden';
