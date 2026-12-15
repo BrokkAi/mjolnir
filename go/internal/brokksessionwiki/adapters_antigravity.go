@@ -886,6 +886,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	var validity jsonlValidity
 	var retained []any
 	for _, line := range lines {
 		if v, ok := jsParse(line); ok {
@@ -909,7 +910,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 	// outside a conversation window. Pending input is reduced to bounded
 	// edits.
 	err = ForEachLine(path, func(line string) {
-		v, ok := jsParse(line)
+		v, ok := validity.parse(line)
 		if !ok {
 			return
 		}
@@ -971,6 +972,9 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 		}
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := validity.err(); err != nil {
 		return nil, err
 	}
 	var messages []Message
@@ -1042,6 +1046,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 		Title:                  titleFromMessages(messages),
 		Messages:               messages,
 		RawCwd:                 rawCwd,
+		ActionsPartial:         windowed,
 		OperationalEditedPaths: dedupRawPaths(rawPaths),
 	}, nil
 }

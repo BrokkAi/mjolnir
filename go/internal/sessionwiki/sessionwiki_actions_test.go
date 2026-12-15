@@ -1084,7 +1084,7 @@ func TestHistoryIndexedActionsUseSelectedFileWitness(t *testing.T) {
 	}
 	other = selected + ".other"
 	row := &brokksessionwiki.SessionRow{SessionID: "duplicate", Path: other}
-	collection := historyActionCollection{}
+	collection := historyActionCollection{partialSQL: "0"}
 	if err := collection.collectIndexed(context.Background(), db, row, nil); err != nil || collection.consulted || !collection.incomplete {
 		t.Fatalf("wrong file witness: %+v err=%v", collection, err)
 	}
@@ -1093,7 +1093,7 @@ func TestHistoryIndexedActionsUseSelectedFileWitness(t *testing.T) {
 		t.Fatalf("wrong file drilldown: %+v %v", action, err)
 	}
 	row.Path = selected
-	collection = historyActionCollection{}
+	collection = historyActionCollection{partialSQL: "0"}
 	if err := collection.collectIndexed(context.Background(), db, row, nil); err != nil || !collection.consulted || collection.incomplete || len(collection.actions) != 1 {
 		t.Fatalf("selected file: %+v err=%v", collection, err)
 	}
@@ -1218,13 +1218,14 @@ func TestHistoryActionNegativeIndexIsNotSelected(t *testing.T) {
 func TestHistoryActionsKeepVerifiedRowsAfterRefreshFailure(t *testing.T) {
 	TagsTestingLock(t)
 	db := TagsTestingIsolatedIndex(t)
-	for _, id := range []string{"failed", "healthy"} {
+	for _, id := range []string{"failed", "healthy", "windowed"} {
 		TagsTestingIndexRow(t, db, id, "codex")
 		historyExec(t, db, `INSERT INTO messages(session_id,role,text) VALUES (?1,'user','hello'),(?1,'tool','output')`, id)
 		historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id=?1`, id)
 		historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error) VALUES (?1,1,'call','shell','verified',1)`, id)
 	}
 	historyExec(t, db, `UPDATE mj_tool_actions_sessions SET refresh_failed=1 WHERE session_id='failed'`)
+	historyExec(t, db, `UPDATE mj_tool_actions_sessions SET actions_partial=1 WHERE session_id='windowed'`)
 	run := func(conn store.Queryer, query core.HistoryQuery) any {
 		t.Helper()
 		result, err := historyQueryIn(conn, historyTestRequest(query))
@@ -1243,11 +1244,15 @@ func TestHistoryActionsKeepVerifiedRowsAfterRefreshFailure(t *testing.T) {
 	if testJSONAt(detail, "preview") != "verified" {
 		t.Fatalf("retained detail: %#v", detail)
 	}
-	for _, tc := range []struct{ id, coverage string }{{"healthy", "complete"}, {"failed", "partial"}} {
+	for _, tc := range []struct{ id, coverage string }{{"healthy", "complete"}, {"failed", "partial"}, {"windowed", "partial"}} {
 		aggregate := run(db, core.HistoryQueryReadSession{SessionID: tc.id, Aggregate: true})
 		if testJSONAt(aggregate, "actions_coverage") != tc.coverage || testJSONAt(testJSONAt(aggregate, "actions"), "total") != int64(1) {
 			t.Fatalf("aggregate %s: %#v", tc.id, aggregate)
 		}
+	}
+	windowed := run(db, core.HistoryQueryQueryActions{SessionID: actionPtr("windowed"), Limit: 10})
+	if testJSONAt(windowed, "actions_coverage") != "partial" || testJSONAt(windowed, "total_matched") != int64(1) {
+		t.Fatalf("windowed source: %#v", windowed)
 	}
 	healthy := run(db, core.HistoryQueryQueryActions{SessionID: actionPtr("healthy"), Limit: 10})
 	if testJSONAt(healthy, "actions_coverage") != "complete" || testJSONAt(healthy, "total_matched") != int64(1) {
@@ -1260,6 +1265,11 @@ func TestHistoryActionsKeepVerifiedRowsAfterRefreshFailure(t *testing.T) {
 	}
 	// Old read-only indexes have no failure column and require no DDL.
 	historyExec(t, db, `ALTER TABLE mj_tool_actions_sessions DROP COLUMN refresh_failed`)
+	legacyWindowed := run(db, core.HistoryQueryQueryActions{SessionID: actionPtr("windowed"), Limit: 10})
+	if testJSONAt(legacyWindowed, "actions_coverage") != "partial" {
+		t.Fatalf("partial flag without refresh column: %#v", legacyWindowed)
+	}
+	historyExec(t, db, `ALTER TABLE mj_tool_actions_sessions DROP COLUMN actions_partial`)
 	path, err := brokksessionwiki.DBPath()
 	if err != nil {
 		t.Fatal(err)

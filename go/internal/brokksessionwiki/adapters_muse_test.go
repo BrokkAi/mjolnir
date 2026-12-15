@@ -818,6 +818,9 @@ func TestWindowedSessionsKeepLastNativeWorkspaceAndBothWriteFamilies(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
+		if session.ActionsPartial != (window != nil) {
+			t.Fatalf("partial=%t, window=%v", session.ActionsPartial, window)
+		}
 		if session.RawCwd == nil || *session.RawCwd != "/middle/final  " {
 			t.Fatalf("got %v", session.RawCwd)
 		}

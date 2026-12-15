@@ -267,6 +267,7 @@ func TestMjToolActionRefreshStatusUpgradeAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, conn, `ALTER TABLE mj_tool_actions_sessions DROP COLUMN refresh_failed`)
+	mustExec(t, conn, `ALTER TABLE mj_tool_actions_sessions DROP COLUMN actions_partial`)
 	path, err := DBPath()
 	if err != nil {
 		t.Fatal(err)
@@ -278,12 +279,12 @@ func TestMjToolActionRefreshStatusUpgradeAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	available, err := HasMjToolActionRefreshStatus(readonly)
-	if err != nil || available {
-		t.Fatalf("old read-only schema: available=%t err=%v", available, err)
-	}
-	if available, err = HasMjToolActions(readonly); err != nil || !available {
+	available, err := HasMjToolActions(readonly)
+	if err != nil || !available {
 		t.Fatalf("old action tables: available=%t err=%v", available, err)
+	}
+	if columns, err := MjToolActionStatus(readonly); err != nil || columns.ActionsPartial || columns.RefreshFailed {
+		t.Fatalf("old status columns: %+v, %v", columns, err)
 	}
 	if err := readonly.Close(); err != nil {
 		t.Fatal(err)
@@ -293,12 +294,17 @@ func TestMjToolActionRefreshStatusUpgradeAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if available, err = HasMjToolActionRefreshStatus(conn); err != nil || !available {
-		t.Fatalf("upgraded schema: available=%t err=%v", available, err)
+	if columns, err := MjToolActionStatus(conn); err != nil || !columns.RefreshFailed || !columns.ActionsPartial {
+		t.Fatalf("upgraded schema: columns=%+v err=%v", columns, err)
 	}
 	var failed int
 	if err := conn.QueryRow(`SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&failed); err != nil || failed != 0 {
 		t.Fatalf("upgrade default: failed=%d err=%v", failed, err)
+	}
+	session.ActionsPartial = true
+	indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+	if err := archiveSession(conn, session.Path, session.ID); err != nil {
+		t.Fatal(err)
 	}
 	mustExec(t, conn, `UPDATE mj_tool_actions_sessions SET refresh_failed=1`)
 	mustExec(t, conn, `DROP TABLE msgs; DROP TABLE messages; DROP TABLE files`)
@@ -315,9 +321,23 @@ func TestMjToolActionRefreshStatusUpgradeAndArchive(t *testing.T) {
 	if err := conn.QueryRow(`SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&failed); err != nil || failed != 1 {
 		t.Fatalf("rebuild status: failed=%d err=%v", failed, err)
 	}
+	var partial int
+	if err := conn.QueryRow(`SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&partial); err != nil || partial != 1 {
+		t.Fatalf("rebuild partial: %d, %v", partial, err)
+	}
+	if err := restoreUnchanged(conn, []string{session.Path}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(`SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&partial); err != nil || partial != 1 {
+		t.Fatalf("restored partial: %d, %v", partial, err)
+	}
+	session.ActionsPartial = false
 	indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
 	if err := conn.QueryRow(`SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&failed); err != nil || failed != 0 {
 		t.Fatalf("successful refresh: failed=%d err=%v", failed, err)
+	}
+	if err := conn.QueryRow(`SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&partial); err != nil || partial != 0 {
+		t.Fatalf("full refresh partial: %d, %v", partial, err)
 	}
 }
 

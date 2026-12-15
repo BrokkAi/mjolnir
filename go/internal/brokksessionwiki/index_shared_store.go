@@ -164,6 +164,9 @@ func syncAliased(
 		reportIndexed(tool, total, failed)
 	}
 	if shared.HadError {
+		if err := markUnobserved(conn, adapter, known, aliases.unobserved); err != nil {
+			return 0, err
+		}
 		warnIncomplete(tool)
 		return 0, nil
 	}
@@ -260,7 +263,6 @@ func syncStore(
 	options sharedStoreOptions,
 	onProgress func(done int, total *int),
 ) (int, error) {
-	tool := adapter.Name()
 	root, hasRoot := adapter.Root()
 	storePresent := hasRoot && pathExists(root)
 	seen := make([]string, 0, len(shared.Keys))
@@ -294,20 +296,9 @@ func syncStore(
 	}
 	pendingTotal := len(pending)
 	onProgress(0, &pendingTotal)
-	archived := 0
-	if shared.HadError {
-		warnIncomplete(tool)
-	} else {
-		scope, hasScope := adapter.ReconcileScope()
-		var scopePtr *string
-		if hasScope {
-			scopePtr = &scope
-		}
-		count, err := archiveOrPrune(conn, tool, seen, storePresent, scopePtr)
-		if err != nil {
-			return 0, err
-		}
-		archived = count
+	archived, err := reconcileDiscovery(conn, adapter, known, seen, shared.HadError, storePresent)
+	if err != nil {
+		return 0, err
 	}
 	if len(pending) > 0 {
 		if err := indexSharedPending(conn, adapter, pending, known, options, onProgress); err != nil {

@@ -516,6 +516,9 @@ func TestWindowedReadsKeepMetadataHeadAndRecentTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !session.ActionsPartial {
+		t.Fatal("windowed actions must be partial")
+	}
 	if !strings.HasPrefix(session.Title, "[large] first prompt") {
 		t.Fatalf("title = %q", session.Title)
 	}

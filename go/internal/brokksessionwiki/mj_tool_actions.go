@@ -2,6 +2,7 @@ package brokksessionwiki
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -37,16 +38,24 @@ func ensureMjToolActionsSchema(conn store.Queryer) error {
 		msg_count INTEGER NOT NULL,
 		archived INTEGER NOT NULL DEFAULT 0,
 		refresh_failed INTEGER NOT NULL DEFAULT 0,
+		actions_partial INTEGER NOT NULL DEFAULT 0,
 		schema_version INTEGER NOT NULL DEFAULT 1
 	);`)
 	if err != nil {
 		return err
 	}
-	present, err := HasMjToolActionRefreshStatus(conn)
-	if err != nil || present {
+	columns, err := MjToolActionStatus(conn)
+	if err != nil {
 		return err
 	}
-	_, err = conn.Exec(`ALTER TABLE mj_tool_actions_sessions ADD COLUMN refresh_failed INTEGER NOT NULL DEFAULT 0`)
+	if !columns.RefreshFailed {
+		if _, err := conn.Exec(`ALTER TABLE mj_tool_actions_sessions ADD COLUMN refresh_failed INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !columns.ActionsPartial {
+		_, err = conn.Exec(`ALTER TABLE mj_tool_actions_sessions ADD COLUMN actions_partial INTEGER NOT NULL DEFAULT 0`)
+	}
 	return err
 }
 
@@ -60,9 +69,29 @@ func HasMjToolActions(conn store.Queryer) (bool, error) {
 	)`)
 }
 
-// HasMjToolActionRefreshStatus checks for the optional refresh status without DDL.
-func HasMjToolActionRefreshStatus(conn store.Queryer) (bool, error) {
-	return queryBool(conn, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('mj_tool_actions_sessions') WHERE name = 'refresh_failed')`)
+// MjToolActionStatusColumns describes optional columns on older indexes.
+type MjToolActionStatusColumns struct {
+	RefreshFailed  bool
+	ActionsPartial bool
+}
+
+// MjToolActionStatus probes optional action status columns without DDL.
+func MjToolActionStatus(conn store.Queryer) (MjToolActionStatusColumns, error) {
+	var columns MjToolActionStatusColumns
+	err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('mj_tool_actions_sessions') WHERE name='refresh_failed'), EXISTS(SELECT 1 FROM pragma_table_info('mj_tool_actions_sessions') WHERE name='actions_partial')`).Scan(&columns.RefreshFailed, &columns.ActionsPartial)
+	return columns, err
+}
+
+// PartialSQL projects whether either available status marks a partial result.
+func (c MjToolActionStatusColumns) PartialSQL() string {
+	terms := []string{"0"}
+	if c.RefreshFailed {
+		terms = append(terms, "w.refresh_failed")
+	}
+	if c.ActionsPartial {
+		terms = append(terms, "w.actions_partial")
+	}
+	return strings.Join(terms, " OR ")
 }
 
 func deleteMjToolActions(conn store.Queryer, sessionID string) error {
@@ -117,12 +146,12 @@ func syncMjToolActions(tx store.Queryer, session *Session, key string, mtime, si
 		}
 	}
 	_, err = tx.Exec(`INSERT INTO mj_tool_actions_sessions (
-		session_id, path, mtime, size, msg_count, archived, schema_version
-	) VALUES (?1,?2,?3,?4,?5,0,1)
+		session_id, path, mtime, size, msg_count, archived, schema_version, actions_partial
+	) VALUES (?1,?2,?3,?4,?5,0,1,?6)
 	ON CONFLICT(session_id) DO UPDATE SET
 		path=excluded.path, mtime=excluded.mtime, size=excluded.size,
-		msg_count=excluded.msg_count, archived=0, refresh_failed=0, schema_version=1`,
-		session.ID, key, mtime, size, int64(session.KeptMessages+len(session.Messages)))
+		msg_count=excluded.msg_count, archived=0, refresh_failed=0, schema_version=1, actions_partial=excluded.actions_partial`,
+		session.ID, key, mtime, size, int64(session.KeptMessages+len(session.Messages)), session.ActionsPartial)
 	return err
 }
 

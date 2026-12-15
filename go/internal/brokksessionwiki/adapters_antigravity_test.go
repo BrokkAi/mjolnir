@@ -233,6 +233,9 @@ func TestWindowedTranscriptsKeepMiddleEditProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if whole.ActionsPartial || !window.ActionsPartial {
+		t.Fatalf("whole partial=%t, window partial=%t", whole.ActionsPartial, window.ActionsPartial)
+	}
 	if !slices.Equal(whole.OperationalEditedPaths, window.OperationalEditedPaths) {
 		t.Fatalf("whole %q, window %q", whole.OperationalEditedPaths, window.OperationalEditedPaths)
 	}

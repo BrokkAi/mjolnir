@@ -864,3 +864,21 @@ func TestCodexEmptyIDUniqueMCPFailureWithoutOutput(t *testing.T) {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
+
+func TestCodexWindowedValidRecordOnlyInMiddle(t *testing.T) {
+	middle := `{"type":"session_meta","payload":{"cwd":"/fixture"}}`
+	bad := strings.Repeat("x", 80) + "\n"
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, []byte(bad+middle+"\n"+bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	windowLimitsOverride.Store(&[3]uint64{120, 90, 90})
+	defer windowLimitsOverride.Store(nil)
+	session, err := CodexDefault().Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !session.ActionsPartial || session.Project != "/fixture" {
+		t.Fatalf("partial=%t project=%q", session.ActionsPartial, session.Project)
+	}
+}

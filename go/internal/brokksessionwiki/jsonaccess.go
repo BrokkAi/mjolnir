@@ -5,11 +5,34 @@
 package brokksessionwiki
 
 import (
+	"errors"
 	"math"
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
+
+// jsonlValidity tracks whether a nonempty stream contains any valid JSON row.
+type jsonlValidity struct {
+	seen  bool
+	valid bool
+}
+
+func (v *jsonlValidity) parse(line string) (any, bool) {
+	value, ok := jsParse(line)
+	if v != nil {
+		v.seen = true
+		v.valid = v.valid || ok
+	}
+	return value, ok
+}
+
+func (v *jsonlValidity) err() error {
+	if v.seen && !v.valid {
+		return errors.New("nonempty JSONL has no valid JSON records")
+	}
+	return nil
+}
 
 // jsParse is `serde_json::from_str::<Value>(text).ok()`.
 func jsParse(text string) (any, bool) {

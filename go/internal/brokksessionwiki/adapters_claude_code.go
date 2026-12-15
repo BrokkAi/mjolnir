@@ -123,12 +123,13 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 	}
 
 	native := &claudeEvidence{}
+	var validity jsonlValidity
 	var messages []Message
 	var summary, aiTitle *string
 	var started, ended *time.Time
 
 	for _, line := range lines {
-		v, ok := jsParse(line)
+		v, ok := validity.parse(line)
 		if !ok {
 			continue
 		}
@@ -223,10 +224,13 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 	}
 
 	if windowed {
-		native, err = claudeScanNative(path)
+		native, err = claudeScanNative(path, &validity)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := validity.err(); err != nil {
+		return nil, err
 	}
 	rawPaths := native.takePaths()
 	if name, ok := fileNameOf(path); ok {
@@ -240,7 +244,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 				return nil, err
 			}
 			for _, file := range files {
-				evidence, err := claudeScanNative(file)
+				evidence, err := claudeScanNative(file, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -284,6 +288,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 		Subagent:               cdaHasComponent(path, "subagents"),
 		Messages:               messages,
 		RawCwd:                 rawCwd,
+		ActionsPartial:         windowed,
 		OperationalEditedPaths: dedupRawPaths(rawPaths),
 		CompactedPrefix:        native.compactedPrefix,
 	}, nil
@@ -450,10 +455,11 @@ func (e *claudeEvidence) takePaths() []string {
 	return paths
 }
 
-func claudeScanNative(path string) (*claudeEvidence, error) {
+func claudeScanNative(path string, validity *jsonlValidity) (*claudeEvidence, error) {
 	evidence := &claudeEvidence{}
 	err := ForEachLine(path, func(line string) {
-		if record, ok := jsParse(line); ok {
+		record, ok := validity.parse(line)
+		if ok {
 			evidence.observe(record)
 		}
 	})

@@ -194,8 +194,9 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	}
 	var messages []Message
 	var evidence grokHistoryEvidence
+	var validity jsonlValidity
 	for _, line := range lines {
-		record, ok := jsParse(line)
+		record, ok := validity.parse(line)
 		if !ok {
 			continue
 		}
@@ -301,12 +302,16 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	}
 	if windowed {
 		if err := ForEachLine(history, func(line string) {
-			if record, ok := jsParse(line); ok {
+			record, ok := validity.parse(line)
+			if ok {
 				evidence.observe(record)
 			}
 		}); err != nil {
 			return nil, err
 		}
+	}
+	if err := validity.err(); err != nil {
+		return nil, err
 	}
 	touched := evidence.applied()
 	if windowed {
@@ -322,6 +327,7 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 		Title:                  title,
 		Messages:               messages,
 		RawCwd:                 rawCwd,
+		ActionsPartial:         windowed,
 		OperationalEditedPaths: dedupRawPaths(touched),
 		CompactedPrefix:        evidence.compactedPrefix,
 	}

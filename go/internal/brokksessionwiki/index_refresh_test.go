@@ -2,11 +2,15 @@ package brokksessionwiki
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 type refreshFailAdapter struct {
@@ -204,5 +208,221 @@ func TestRefreshFailureAlias(t *testing.T) {
 	}
 	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path LIKE '%/old%'"); got != 0 {
 		t.Fatalf("unseen alias indexed below cutoff: %d", got)
+	}
+}
+
+type refreshPartialFiles struct {
+	Adapter
+	paths      []string
+	omit       string
+	incomplete bool
+}
+
+func (a *refreshPartialFiles) Discover() Discovered {
+	var files []string
+	for _, path := range a.paths {
+		if path != a.omit {
+			files = append(files, path)
+		}
+	}
+	return Discovered{Files: files, HadError: a.incomplete}
+}
+
+type refreshPartialStore struct {
+	Adapter
+	omit       string
+	incomplete bool
+	before     func()
+}
+
+func (a *refreshPartialStore) Store() *Store {
+	store := a.Adapter.Store()
+	if store == nil {
+		return nil
+	}
+	copyStore := *store
+	copyStore.Keys = nil
+	for _, entry := range store.Keys {
+		if !strings.Contains(entry.Key, a.omit) || a.omit == "" {
+			copyStore.Keys = append(copyStore.Keys, entry)
+		}
+	}
+	copyStore.HadError = a.incomplete
+	if a.before != nil {
+		before := a.before
+		a.before = nil
+		before()
+	}
+	return &copyStore
+}
+
+func TestRefreshFailureStat(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		t.Run(fmt.Sprintf("archived=%t", archived), func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, "session.jsonl")
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := memoryIndex(t)
+			session := actionTestSession("stat-session", path)
+			session.Tool = "codex"
+			tx, err := c.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := indexOne(tx, session, path, info.ModTime().Unix(), info.Size(), ToolOutputModeSummary, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if archived {
+				if err := archiveSession(c, path, session.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := &refreshPartialFiles{Adapter: CodexInHome(home), paths: []string{path}}
+			hidden := path + ".hidden"
+			if err := os.Rename(path, hidden); err != nil {
+				t.Fatal(err)
+			}
+			mustSync(t, c, []Adapter{a}, nil)
+			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", session.ID); got != 1 {
+				t.Fatalf("stat failure=%d", got)
+			}
+			if actionCount(t, c, session.ID) != 1 {
+				t.Fatal("lost indexed action")
+			}
+			if archived && syncTestInt(t, c, "SELECT count(*) FROM archive WHERE session_id=?1", session.ID) != 1 {
+				t.Fatal("lost archive")
+			}
+			if err := os.Rename(hidden, path); err != nil {
+				t.Fatal(err)
+			}
+			mustSync(t, c, []Adapter{a}, nil)
+			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", session.ID); got != 0 {
+				t.Fatalf("recovery=%d", got)
+			}
+			if actionCount(t, c, session.ID) != 1 {
+				t.Fatal("lost action on recovery")
+			}
+		})
+	}
+}
+
+func TestRefreshFailureIncompleteShared(t *testing.T) {
+	c := memoryIndex(t)
+	base := &fakeStore{keys: []StoreKey{{Key: "/data/one/live", Token: 42}, {Key: "/data/one/archived", Token: 42}}, scope: strPtr("/data/one/")}
+	a := &refreshPartialStore{Adapter: base}
+	mustSync(t, c, []Adapter{a}, nil)
+	outside := &fakeStore{keys: []StoreKey{{Key: "/data/two/other", Token: 42}}, scope: strPtr("/data/two/")}
+	mustSync(t, c, []Adapter{outside}, nil)
+	if err := archiveSession(c, "/data/one/archived", "archived"); err != nil {
+		t.Fatal(err)
+	}
+	a.omit = "/data/one/"
+	a.incomplete = true
+	mustSync(t, c, []Adapter{a}, nil)
+	for id, want := range map[string]int64{"live": 1, "archived": 0, "other": 0} {
+		if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != want {
+			t.Fatalf("%s failed=%d want %d", id, got, want)
+		}
+	}
+	a.omit = "live"
+	a.incomplete = false
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='live'"); got != 1 {
+		t.Fatalf("complete discovery of absence cleared failure=%d", got)
+	}
+	a.omit = ""
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='live'"); got != 0 {
+		t.Fatalf("recovery=%d", got)
+	}
+}
+
+func TestRefreshFailureIncompleteAlias(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	nativeAgeFixtures(t, home, "grok-build")
+	c := nativeAgeMemory(t)
+	a := &refreshPartialStore{Adapter: nativeAgeAliasReader("grok-build", home, true)}
+	mustSync(t, c, []Adapter{a}, nil)
+	alias := filepath.Join(filepath.Dir(home), "alias")
+	if err := core.InstallDirectoryLink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	a.Adapter = nativeAgeAliasReader("grok-build", alias, true)
+	var id string
+	if err := c.QueryRow("SELECT session_id FROM files WHERE path LIKE '%/old%' LIMIT 1").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	a.omit = "/old"
+	a.incomplete = true
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
+		t.Fatalf("alias incomplete=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT sum(refresh_failed) FROM mj_tool_actions_sessions"); got != 1 {
+		t.Fatalf("observed alias was marked: %d failures", got)
+	}
+	a.omit = ""
+	a.incomplete = false
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+		t.Fatalf("alias recovery=%d", got)
+	}
+	path := filepath.Join(home, "sessions/%2Fwork/old/chat_history.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.omit = "/old"
+	a.incomplete = true
+	a.before = func() { mustSync(t, c, []Adapter{nativeAgeAliasReader("grok-build", home, true)}, nil) }
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+		t.Fatalf("stale inventory marked newer row=%d", got)
+	}
+}
+
+func TestRefreshFailureIncompleteFiles(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions/2026/01/01")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	lost := filepath.Join(dir, "rollout-2026-01-01T10-00-00-lost.jsonl")
+	visible := filepath.Join(dir, "rollout-2026-01-01T11-00-00-visible.jsonl")
+	writeRollout(t, lost, []string{"lost"})
+	writeRollout(t, visible, []string{"visible"})
+	c := memoryIndex(t)
+	a := &refreshPartialFiles{Adapter: CodexInHome(home), paths: []string{lost, visible}}
+	mustSync(t, c, []Adapter{a}, nil)
+	lostID := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", lost)
+	visibleID := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", visible)
+	a.incomplete = true
+	a.omit = lost
+	mustSync(t, c, []Adapter{a}, nil)
+	for id, want := range map[string]int64{lostID: 1, visibleID: 0} {
+		if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != want {
+			t.Fatalf("%s failed=%d want %d", id, got, want)
+		}
+	}
+	a.omit = ""
+	a.incomplete = false
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", lostID); got != 0 {
+		t.Fatalf("recovery=%d", got)
 	}
 }

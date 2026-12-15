@@ -451,17 +451,97 @@ type pendingFile struct {
 // setRefreshFailure changes only the witness belonging to the observed row.
 // A successful concurrent index replaces that row.
 func setRefreshFailure(conn store.Queryer, old existingKey, mtime, size int64, failed bool) error {
-	if old.sessionID == "" || (!failed && !old.refreshFailed) {
+	return setRefreshStatus(conn, old, failed, &refreshSource{mtime, size})
+}
+
+type refreshSource struct{ mtime, size int64 }
+
+func setRefreshStatus(conn store.Queryer, old existingKey, failed bool, source *refreshSource) error {
+	if old.sessionID == "" || old.refreshFailed == failed {
 		return nil
+	}
+	var mtime, size any
+	if source != nil {
+		mtime, size = source.mtime, source.size
 	}
 	_, err := conn.Exec(`UPDATE mj_tool_actions_sessions SET refresh_failed = ?1
 		WHERE session_id = ?2 AND path = ?3 AND refresh_failed != ?1
-		AND ((?1 = 1 AND (mtime != ?4 OR size != ?5)) OR (?1 = 0 AND mtime = ?4 AND size = ?5))
+		AND ((?1 = 1 AND (?4 IS NULL OR mtime != ?4 OR size != ?5)) OR (?1 = 0 AND mtime = ?4 AND size = ?5))
 		AND EXISTS (SELECT 1 FROM files f WHERE f.path = ?3 AND f.session_id = ?2
 		AND f.rowid = ?6 AND f.mtime = ?7 AND f.size = ?8 AND (f.archived_at IS NOT NULL) = ?9
 		AND (?1 = 1 OR `+MjToolActionsValidConditionSQL("f", "mj_tool_actions_sessions")+`))`,
 		failed, old.sessionID, old.key, mtime, size, old.rowid, old.state.mtime, old.state.size, old.state.archived)
 	return err
+}
+
+// markUnobserved keeps the prior index when discovery is incomplete while
+// recording that unseen live sources in this adapter's scope were unverified.
+func markUnobserved(conn *store.Connection, adapter Adapter, known map[string]existingKey, missing func(string) bool) error {
+	rows, err := conn.Query("SELECT path FROM files WHERE tool = ?1", adapter.Name())
+	if err != nil {
+		return err
+	}
+	var pending []existingKey
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			rows.Close()
+			return err
+		}
+		old, found := known[path]
+		if found && !old.state.archived && !old.refreshFailed && missing(path) {
+			pending = append(pending, old)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	tx, err := conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, old := range pending {
+		if err := setRefreshStatus(tx, old, true, nil); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func unobservedInScope(adapter Adapter, seen []string) func(string) bool {
+	observed := make(map[string]struct{}, len(seen))
+	for _, path := range seen {
+		observed[path] = struct{}{}
+	}
+	scope, scoped := adapter.ReconcileScope()
+	var scopePtr *string
+	if scoped {
+		scopePtr = &scope
+	}
+	return func(path string) bool {
+		_, found := observed[path]
+		return !found && pathInScope(path, scopePtr)
+	}
+}
+
+func reconcileDiscovery(conn *store.Connection, adapter Adapter, known map[string]existingKey, seen []string, incomplete, storePresent bool) (int, error) {
+	if incomplete {
+		if err := markUnobserved(conn, adapter, known, unobservedInScope(adapter, seen)); err != nil {
+			return 0, err
+		}
+		warnIncomplete(adapter.Name())
+		return 0, nil
+	}
+	scope, scoped := adapter.ReconcileScope()
+	var scopePtr *string
+	if scoped {
+		scopePtr = &scope
+	}
+	return archiveOrPrune(conn, adapter.Name(), seen, storePresent, scopePtr)
 }
 
 // syncAdapter indexes one adapter and returns how many sessions it newly
@@ -507,7 +587,12 @@ func syncAdapter(
 		if err != nil {
 			// The file was just discovered, so it exists: a failed stat must
 			// keep it in `seen` (dropping it would let reconciliation archive
-			// a live session) and be warned, not swallowed.
+			// a live session) and mark its witness unverified.
+			if old, found := known[file]; found {
+				if err := setRefreshStatus(conn, old, true, nil); err != nil {
+					return 0, err
+				}
+			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to stat %s: %v\n", tool, file, err)
 			seen = append(seen, file)
 			continue
@@ -554,23 +639,9 @@ func syncAdapter(
 	pendingTotal := len(pending)
 	report(0, &pendingTotal)
 
-	// Same guard the shared-store path has: a partial walk (an unreadable
-	// directory) means `seen` is incomplete - reconciling deletions off it
-	// would archive live sessions, so wait for a clean walk.
-	archivedHere := 0
-	if discovered.HadError {
-		fmt.Fprintf(os.Stderr,
-			"[%s] some session directories could not be read; skipping deletion reconciliation this run\n", tool)
-	} else {
-		scope, hasScope := adapter.ReconcileScope()
-		var scopePtr *string
-		if hasScope {
-			scopePtr = &scope
-		}
-		archivedHere, err = archiveOrPrune(conn, tool, seen, storePresent, scopePtr)
-		if err != nil {
-			return 0, err
-		}
+	archivedHere, err := reconcileDiscovery(conn, adapter, known, seen, discovered.HadError, storePresent)
+	if err != nil {
+		return 0, err
 	}
 	if len(pending) == 0 {
 		return archivedHere, nil
@@ -696,6 +767,10 @@ func deleteSessionMsgsFrom(conn store.Queryer, sessionID string, firstID int64) 
 	return err
 }
 
+func pathInScope(key string, scope *string) bool {
+	return scope == nil || strings.HasPrefix(key, *scope)
+}
+
 // archiveOrPrune reconciles the index with a tool's store after discovery.
 // Sessions whose original file disappeared are archived (kept in the durable
 // `archive` table and flagged in `files`, with messages left in place so
@@ -712,10 +787,9 @@ func archiveOrPrune(conn store.Queryer, tool string, seen []string, storePresent
 	// else under the same tool name belongs to another store and must be left
 	// alone. Filtering happens here, not with SQL `LIKE`: keys are paths and
 	// `_` is a LIKE wildcard.
-	inScope := func(key string) bool { return scope == nil || strings.HasPrefix(key, *scope) }
 	seenSet := map[string]struct{}{}
 	for _, key := range seen {
-		if inScope(key) {
+		if pathInScope(key, scope) {
 			seenSet[key] = struct{}{}
 		}
 	}
@@ -752,7 +826,7 @@ func archiveOrPrune(conn store.Queryer, tool string, seen []string, storePresent
 	}
 	var gone []livePath
 	for _, row := range allLive {
-		if !inScope(row.path) {
+		if !pathInScope(row.path, scope) {
 			continue
 		}
 		if _, ok := seenSet[row.path]; !ok {

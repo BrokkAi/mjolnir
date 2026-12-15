@@ -353,6 +353,9 @@ func TestGrokLargeHistoryKeepsMiddleConversationAndBoundsToolOutput(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !session.ActionsPartial {
+		t.Fatal("windowed actions must be partial")
+	}
 	if !strings.HasPrefix(session.Title, "[windowed]") {
 		t.Fatalf("title %q", session.Title)
 	}

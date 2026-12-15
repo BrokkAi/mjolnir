@@ -377,11 +377,12 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 		return nil, err
 	}
 	var evidence kimiWireEvidence
+	var validity jsonlValidity
 	var messages []Message
 	started, hasStarted := kgTimestamp(jsIndex(state, "createdAt"))
 	ended, hasEnded := kgTimestamp(jsIndex(state, "updatedAt"))
 	for _, line := range lines {
-		record, ok := jsParse(line)
+		record, ok := validity.parse(line)
 		if !ok {
 			continue
 		}
@@ -470,10 +471,13 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 		title = titleFromMessages(messages)
 	}
 	if windowed {
-		evidence, err = kimiWireEvidenceOf(wire)
+		evidence, err = kimiWireEvidenceOf(wire, &validity)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := validity.err(); err != nil {
+		return nil, err
 	}
 	compactedPrefix := evidence.compactedPrefix
 	touched := evidence.applied()
@@ -486,7 +490,7 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 			continue
 		}
 		// Every wire owns a separate call-id namespace.
-		sub, err := kimiWireEvidenceOf(subWire)
+		sub, err := kimiWireEvidenceOf(subWire, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -505,6 +509,7 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 		Title:                  title,
 		Messages:               messages,
 		RawCwd:                 rawCwd,
+		ActionsPartial:         windowed,
 		OperationalEditedPaths: dedupRawPaths(touched),
 		CompactedPrefix:        compactedPrefix,
 	}, nil
@@ -578,10 +583,11 @@ func (e *kimiWireEvidence) applied() []string {
 	return paths
 }
 
-func kimiWireEvidenceOf(path string) (kimiWireEvidence, error) {
+func kimiWireEvidenceOf(path string, validity *jsonlValidity) (kimiWireEvidence, error) {
 	var evidence kimiWireEvidence
 	err := ForEachLine(path, func(line string) {
-		if record, ok := jsParse(line); ok {
+		record, ok := validity.parse(line)
+		if ok {
 			evidence.observe(record)
 		}
 	})

@@ -943,11 +943,11 @@ func prepareIndex(conn *store.Connection, path string) error {
 	if err != nil {
 		return err
 	}
-	hasRefreshStatus, err := HasMjToolActionRefreshStatus(conn)
+	status, err := MjToolActionStatus(conn)
 	if err != nil {
 		return err
 	}
-	if !hasActions || !hasRefreshStatus {
+	if !hasActions || !status.RefreshFailed || !status.ActionsPartial {
 		if _, err := immediateTransaction(conn, func() (struct{}, error) {
 			return struct{}{}, ensureMjToolActionsSchema(conn)
 		}); err != nil {

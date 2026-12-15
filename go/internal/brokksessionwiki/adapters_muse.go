@@ -307,8 +307,12 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		if err := ForEachLine(path, func(line string) { provenance.line(line, stream) }); err != nil {
 			return nil, err
 		}
+		projection.validity = provenance.validity
 		projection.cwd = provenance.cwd
 		projection.rawPaths = provenance.rawPaths
+	}
+	if err := projection.validity.err(); err != nil {
+		return nil, err
 	}
 	title := ""
 	if projection.title != nil {
@@ -331,6 +335,7 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		Subagent:               false,
 		Messages:               projection.messages,
 		RawCwd:                 projection.cwd,
+		ActionsPartial:         windowed,
 		OperationalEditedPaths: dedupRawPaths(projection.rawPaths),
 		CompactedPrefix:        false,
 	}, nil
@@ -503,6 +508,7 @@ func museFrameChildren(children any, depth int, budget *museFrameBudget, emit fu
 }
 
 type museProjection struct {
+	validity       jsonlValidity
 	provenanceOnly bool
 	cwd            *string
 	title          *string
@@ -529,7 +535,7 @@ func newMuseProjection(provenanceOnly bool) *museProjection {
 }
 
 func (p *museProjection) line(line string, stream *string) {
-	value, ok := jsParse(line)
+	value, ok := p.validity.parse(line)
 	if !ok {
 		return
 	}

@@ -670,12 +670,18 @@ extends to known managed children and retained, published native child records.
 - `unavailable` means Mjolnir could check none of the requested sources.
   For example, this happens when every session ID is unresolved.
 
-If a live or archived source changes and Mjolnir cannot parse it, the
-last verified actions stay searchable and count toward totals. Coverage
-is `partial` because those totals may be out of date. Mjolnir clears the
-warning after a successful refresh or when it verifies that the original
-source has returned. Each incremental sync retries changed indexed sources
-even when their modification times fall outside the discovery window.
+If a directory scan fails, Mjolnir keeps the last verified actions for
+live sessions it could not check. The same applies if Mjolnir finds a
+live or archived transcript but cannot read its metadata or parse it.
+Those actions stay searchable and count toward totals. Coverage is
+`partial` because those totals may be out of date. A successful refresh
+or a verified return of the original source clears this warning. Each
+incremental sync retries changed indexed sources regardless of age.
+
+For very large native transcripts, Mjolnir may read tool calls only from
+the beginning and end of the file. Dialogue from the middle can still
+appear in search results. Action coverage stays `partial` after archiving
+because the totals can omit calls and failures from the middle.
 
 If another SessionWiki writer replaces an archived transcript, Mjolnir
 checks the saved source path, modification time, size and message count

@@ -44,11 +44,11 @@ func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *History
 	if query.Role != nil {
 		result.Set("filtered_messages", len(matching))
 	}
-	available, hasRefreshStatus, err := actionIndexCapabilities(conn)
+	available, partialSQL, err := actionIndexCapabilities(conn)
 	if err != nil {
 		return nil, err
 	}
-	collection := historyActionCollection{incomplete: !available, hasRefreshStatus: hasRefreshStatus}
+	collection := historyActionCollection{incomplete: !available, partialSQL: partialSQL}
 	if available {
 		if err := collection.collectIndexed(ctx, conn, row, indices); err != nil {
 			return nil, err

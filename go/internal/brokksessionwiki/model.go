@@ -151,9 +151,11 @@ type Session struct {
 	// CompactedPrefix: the source begins with compacted history before its
 	// first real prompt.
 	CompactedPrefix bool
-	Started         *time.Time
-	Ended           *time.Time
-	Title           string
+	// ActionsPartial reports that the parser omitted some tool actions.
+	ActionsPartial bool
+	Started        *time.Time
+	Ended          *time.Time
+	Title          string
 	// Subagent is true for subagent transcripts spawned inside a parent
 	// session.
 	Subagent bool

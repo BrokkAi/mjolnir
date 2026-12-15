@@ -607,6 +607,7 @@ func dshParseNative(key string) (*Session, error) {
 		Subagent:               subagent,
 		Messages:               messages,
 		RawCwd:                 rawCwd,
+		ActionsPartial:         windowed,
 		OperationalEditedPaths: dedupRawPaths(editedPaths),
 	}, nil
 }

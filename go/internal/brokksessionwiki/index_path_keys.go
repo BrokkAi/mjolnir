@@ -343,6 +343,12 @@ func (k *pathKeys) unchangedSinceSnapshot(key string, current existingKey) bool 
 		old.state.size == current.state.size
 }
 
+func (k *pathKeys) unobserved(key string) bool {
+	snapshot, known := k.snapshots[key]
+	_, seen := k.seen[pathMapKey(snapshot.identity)]
+	return known && !seen
+}
+
 // reconcile archives or prunes the rows unchanged since the snapshot whose
 // identity discovery no longer lists.
 func (k *pathKeys) reconcile(conn store.Queryer, storePresent bool) (int, error) {
@@ -353,8 +359,7 @@ func (k *pathKeys) reconcile(conn store.Queryer, storePresent bool) (int, error)
 	var protected []string
 	for _, row := range current {
 		snapshot, known := k.snapshots[row.key]
-		_, seen := k.seen[pathMapKey(snapshot.identity)]
-		missing := known && snapshot.row == row && !seen
+		missing := known && snapshot.row == row && k.unobserved(row.key)
 		if !missing {
 			protected = append(protected, row.key)
 		}
