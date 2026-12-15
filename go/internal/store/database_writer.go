@@ -66,18 +66,24 @@ type CommittedPublication struct {
 type queuedPromptHistory struct {
 	sessionID, bundleID, commandID, text string
 	abandoned                            bool
-	flushOnly                            bool
 	done                                 chan error
+	completion                           chan struct{}
+}
+
+// promptHistoryFence is the completion of the last accepted prompt-history
+// write and the stopped channel of the writer that accepted it. It lives in
+// the process-wide slot rather than on the writer so a read starting while
+// shutdown drains the queue still waits for the accepted prompt.
+type promptHistoryFence struct {
+	completion chan struct{}
+	stopped    <-chan struct{}
 }
 
 type DatabaseWriter struct {
-	promptHistoryMu    sync.Mutex
-	promptHistoryQueue []queuedPromptHistory
-	// promptHistoryUnwritten counts accepted prompts not yet written, queued
-	// or in the batch being written; a flush with none to wait for returns.
-	promptHistoryUnwritten int
-	promptHistoryClosed    bool
-	promptHistoryNotify    chan struct{}
+	promptHistoryMu     sync.Mutex
+	promptHistoryQueue  []queuedPromptHistory
+	promptHistoryClosed bool
+	promptHistoryNotify chan struct{}
 
 	id     uint64
 	sender chan databaseWriterMessage
@@ -325,6 +331,10 @@ func (o *DatabaseWriterOwner) shutdownInner() error {
 type databaseWriterSlotState struct {
 	mu     sync.Mutex
 	writer *DatabaseWriter
+	// promptFence is the last accepted prompt-history write. It outlives
+	// slot.writer so a recall beginning during shutdown waits for accepted
+	// prompts to drain instead of reading early.
+	promptFence *promptHistoryFence
 }
 
 var databaseWriterSlotValue databaseWriterSlotState
@@ -525,10 +535,6 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 						return
 					}
 					for _, prompt := range queue {
-						if prompt.flushOnly {
-							prompt.done <- nil
-							continue
-						}
 						label := "record_user_prompt"
 						if prompt.abandoned {
 							label = "record_abandoned_prompt"
@@ -541,9 +547,7 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 								err = recordUserPromptWithConn(connection, prompt.sessionID, prompt.commandID, prompt.text)
 							}
 						}
-						writer.promptHistoryMu.Lock()
-						writer.promptHistoryUnwritten--
-						writer.promptHistoryMu.Unlock()
+						close(prompt.completion)
 						if prompt.done != nil {
 							prompt.done <- err
 						} else if err != nil {
@@ -622,10 +626,6 @@ func submitPromptHistory(ctx context.Context, label string, item queuedPromptHis
 	writer := slot.writer
 	if writer == nil {
 		slot.mu.Unlock()
-		if item.flushOnly {
-			// Without a writer this process accepted no prompt to wait for.
-			return nil
-		}
 		return errDatabaseWriterUnavailable(label)
 	}
 	writer.promptHistoryMu.Lock()
@@ -634,17 +634,9 @@ func submitPromptHistory(ctx context.Context, label string, item queuedPromptHis
 		slot.mu.Unlock()
 		return errors.New("database writer stopped")
 	}
-	if item.flushOnly && writer.promptHistoryUnwritten == 0 {
-		// Every prompt accepted before this flush is already written; do not
-		// wait behind unrelated writes.
-		writer.promptHistoryMu.Unlock()
-		slot.mu.Unlock()
-		return nil
-	}
-	if !item.flushOnly {
-		writer.promptHistoryUnwritten++
-	}
+	item.completion = make(chan struct{})
 	writer.promptHistoryQueue = append(writer.promptHistoryQueue, item)
+	slot.promptFence = &promptHistoryFence{completion: item.completion, stopped: writer.stopped}
 	select {
 	case writer.promptHistoryNotify <- struct{}{}:
 	default:
@@ -688,10 +680,27 @@ func EnqueueUserPrompt(sessionID, commandID, text string) {
 // prompt-history read starts with it: a send returns while its prompt may
 // still wait in the queue, and recall right after must show it.
 func FlushUserPrompts(ctx context.Context) error {
-	return submitPromptHistory(ctx, "flush_user_prompts", queuedPromptHistory{
-		flushOnly: true,
-		done:      make(chan error, 1),
-	})
+	slot := databaseWriterSlot()
+	slot.mu.Lock()
+	fence := slot.promptFence
+	slot.mu.Unlock()
+	if fence == nil {
+		// Without a writer this process has accepted no prompt to wait for.
+		return nil
+	}
+	select {
+	case <-fence.completion:
+		return nil
+	case <-fence.stopped:
+		select {
+		case <-fence.completion:
+			return nil
+		default:
+			return errors.New("database writer stopped before prompt history was stored")
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // writerSchemaState refuses incompatible stores, rollback, and unreadable

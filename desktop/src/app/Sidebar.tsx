@@ -161,6 +161,9 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
   const child = depth > 0;
   const isReviewer = child && Boolean(meta) && row.subagent_parent_id !== undefined &&
     Boolean((parentRow ?? selectSessionRow(useSessionStore.getState(), row.subagent_parent_id))?.reviewer_session_ids?.includes(row.id));
+  const showProject = groupBy !== 'project';
+  const showTarget = groupBy !== 'target';
+  const showProfile = Boolean(row.profile_id);
 
   return (
     <>
@@ -218,15 +221,22 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
               <span className="min-w-0 truncate">{isReviewer ? t('reviewer') : t('sub-agent')}</span>
             ) : (
               <>
-                {groupBy !== 'project' && <span className="min-w-0 truncate">{projectOf(row)}</span>}
-                {groupBy === 'attention' && <span className="shrink-0">·</span>}
-                {groupBy !== 'target' && (
+                {showProject && <span className="min-w-0 truncate">{projectOf(row)}</span>}
+                {showProject && (showTarget || showProfile) && <span className="shrink-0">·</span>}
+                {showTarget && (
                   <span className="inline-flex min-w-0 items-center gap-1">
                     <TargetIcon kind={targetKind(meta, row.target_id)} size={11} />
                     <span className="truncate">{row.target_id}</span>
                   </span>
                 )}
+                {showTarget && showProfile && <span className="shrink-0">·</span>}
               </>
+            )}
+            {child && showProfile && <span className="shrink-0">·</span>}
+            {showProfile && (
+              <span className="min-w-0 truncate" title={t('Profile (subscription)')}>
+                {row.profile_id}
+              </span>
             )}
             {decisions > 0 && (
               <button
