@@ -21,8 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +88,58 @@ func importedLoginsPrepare(environment map[string]string) (ImportedLogins, error
 		return ImportedLogins{}, err
 	}
 	return ImportedLogins{path: path, entries: entries}, nil
+}
+
+// importOpencodeLogins runs OpenCode's own login import before a bridge
+// starts. POSIX launches import in their shell wrapper; Windows launches the
+// executable directly, so the worker performs the same step first, with the
+// environment and executable the supervisor is about to start.
+func importOpencodeLogins(ctx context.Context, launch *LaunchSpec, loginsPath string) error {
+	info, err := os.Stat(loginsPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect the staged OpenCode logins %s: %w", loginsPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	executable := launch.Command
+	environment := maps.Clone(launch.Environment)
+	if launch.BridgeSpecPath != nil {
+		supervisor, err := AcpSupervisorSpecRead(*launch.BridgeSpecPath)
+		if err != nil {
+			return err
+		}
+		executable = supervisor.Command
+		environment = supervisorEnvironment(&supervisor, environment)
+	}
+	if executable == "" {
+		return errors.New("the OpenCode launch names no executable")
+	}
+	command := exec.Command(executable, "auth", "import", "--standalone", loginsPath)
+	command.Env = workerRuntimeEnvironmentList(environment)
+	command.Dir = launch.Cwd
+	output, err := core.Capture(ctx, command)
+	if err != nil {
+		return fmt.Errorf("import OpenCode logins: %w", err)
+	}
+	if output.Status == nil || !output.Status.Success() {
+		status := "unknown exit"
+		if output.Status != nil {
+			status = output.Status.String()
+		}
+		detail := strings.TrimSpace(string(output.Stderr))
+		if detail == "" {
+			detail = strings.TrimSpace(string(output.Stdout))
+		}
+		if detail != "" {
+			return fmt.Errorf("import OpenCode logins failed: %s: %s", status, detail)
+		}
+		return fmt.Errorf("import OpenCode logins failed: %s", status)
+	}
+	return nil
 }
 
 // changed says whether the staged export now differs from the one this

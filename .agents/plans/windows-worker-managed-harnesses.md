@@ -59,6 +59,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [ ] Milestone 3: native Kimi Code, Grok and Muse Windows artifact support was folded into Milestone 2 after review; their live answer proof remains pending usable account quota and login.
 - [ ] Milestone 4: managed upgrade preparation landed as 56bbea098; the upgrade track's Milestone 3 joint live proof remains. Windows space measurements are deferred to #1967.
 - [x] Milestone 5: Claude stripped-credentials check landed as b5bd902d7 and passed on Windows and Linux.
+- [x] (2026-12-15) OpenCode launches on Windows: the pinned `windows-x64` artifact installs `opencode.exe`, the managed launch starts it directly with ACP args, and the worker runs `opencode auth import --standalone` before each bridge starts in place of the POSIX shell wrapper. The Windows refusal and the separate OpenCode reviewer refusal are removed.
 
 
 ## Surprises & Discoveries
