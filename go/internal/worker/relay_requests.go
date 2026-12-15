@@ -1303,19 +1303,22 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		count := max(len(state.QueuedPrompts), facts.QueuedCommands)
 		return core.SuspendBusyReasonQueuedPrompts{Count: count, Detail: stringPointer(fmt.Sprintf("%d queued prompt(s) are waiting to be sent", count))}
 	}
-	mailboxKeys := map[string]struct{}{}
-	for _, key := range state.UndeliveredMailboxEventKeys {
-		mailboxKeys[key] = struct{}{}
+	// Non-waking notices wait for a future prompt and travel in the
+	// checkpoint. A wake owns the next turn, and a hook is already delivering
+	// its leased events, even the non-waking ones.
+	busyEvents := 0
+	if lease := r.hookLease(); lease != nil {
+		busyEvents = len(lease.Events)
 	}
-	if r.activeHookLease != nil {
-		for _, event := range r.activeHookLease.Events {
-			mailboxKeys[event.Key] = struct{}{}
+	for _, event := range r.unleasedPendingMailboxEvents() {
+		if event.Wake {
+			busyEvents++
 		}
 	}
-	if len(mailboxKeys) != 0 {
+	if busyEvents != 0 {
 		return core.SuspendBusyReasonUndeliveredMailbox{
-			Count:  len(mailboxKeys),
-			Detail: stringPointer(fmt.Sprintf("%d mailbox event(s) are awaiting delivery", len(mailboxKeys))),
+			Count:  busyEvents,
+			Detail: stringPointer(fmt.Sprintf("%d mailbox event(s) are awaiting delivery", busyEvents)),
 		}
 	}
 	if !noLiveHarness {
