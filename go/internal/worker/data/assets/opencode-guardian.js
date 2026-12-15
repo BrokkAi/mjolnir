@@ -1,16 +1,8 @@
 // Mjolnir's guardian hook for OpenCode 2.x.
 //
-// OpenCode settles its own permission rules before this hook runs, and a
-// deny is final there: OpenCode's built-in agent limits (Plan's edit deny,
-// the read-only Explore agent), the person's own deny rules, and Mjolnir's
-// tool denials all stand. The hook only narrows what those rules allow.
-//
-// "session": an allowed action that can change something outside the
-// workspace asks, so the Mjolnir guardian reviews it. Reads, searches,
-// planning tools and edits inside the workspace run, as Codex's sandbox lets
-// them run without its guardian; like Codex, workspace metadata (.git,
-// .agents, .codex, .aws) stays protected, and so do OpenCode's own
-// configuration and the AGENTS.md files the reviewer trusts.
+// OpenCode 2.2.7 installs the built-in agents, runs plugin transforms,
+// then appends global and per-agent configuration. Change the defaults
+// here so OpenCode itself settles explicit rules and saved approvals.
 //
 // "reviewer": the guardian's own reviewer may only read. Anything else, or
 // anything that would ask, is denied, which OpenCode reports to the model as
@@ -66,19 +58,87 @@ function workspaceEdit(resource) {
     && !PROTECTED_FILES.has(parts[parts.length - 1]);
 }
 
+// Match OpenCode 2.2.7's core/src/util/wildcard.ts on the original
+// resource. Only the workspace boundary check resolves symbolic links.
+function matches(value, pattern) {
+  let escaped = pattern.replaceAll("\\", "/")
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("*", ".*").replaceAll("?", ".");
+  if (escaped.endsWith(" .*")) escaped = escaped.slice(0, -3) + "( .*)?";
+  const flags = process.platform === "win32" ? "si" : "s";
+  return new RegExp("^" + escaped + "$", flags).test(value.replaceAll("\\", "/"));
+}
+
+// Unmatched resources ask by default. The event only carries the aggregate
+// decision, so consult the expanded rules for each path before granting a
+// workspace edit. An explicit ask must still ask.
+async function applyDefaults(event, agent, session, builtins) {
+  if (event.effect === "deny" || UNREVIEWED.has(event.action)) return;
+  if (event.resources.length === 0) {
+    event.effect = "ask";
+    return;
+  }
+  if (event.effect === "ask" && event.action !== "edit") return;
+  if (event.effect === "allow" && builtins.has(event.agent)) return;
+
+  const current = await session.get({ sessionID: event.sessionID });
+  const agentID = event.agent ?? current.agent;
+  const info = agentID ? (await agent.get({ agentID })).data : (await agent.list()).data[0];
+  if (!info) {
+    event.effect = "ask";
+    return;
+  }
+  // Config-defined agents are created after the transform. Their first
+  // rule is OpenCode's own blanket allow, followed by configured rules.
+  const configured = builtins.has(info.id) ? info.permissions : info.permissions.slice(1);
+  const rules = [...configured, ...(current.permissions ?? [])];
+  let usedDefault = false;
+  for (const resource of event.resources) {
+    const rule = rules.findLast((r) => matches(event.action, r.action) && matches(resource, r.resource));
+    if (rule?.effect === "allow") continue;
+    if (rule || event.action !== "edit" || !workspaceEdit(resource)) {
+      event.effect = "ask";
+      return;
+    }
+    usedDefault = true;
+  }
+  if (usedDefault) event.effect = "allow";
+}
+
 export default {
   id: "mjolnir.guardian",
-  async setup({ permission }) {
-    const registration = await permission.hook("evaluate", async (event) => {
-      if (event.effect === "deny") return;
-      if (mode === "reviewer") {
+  async setup({ permission, agent, session }) {
+    if (mode === "reviewer") {
+      const registration = await permission.hook("evaluate", (event) => {
         if (event.effect === "ask" || !READS.has(event.action)) event.effect = "deny";
-        return;
+      });
+      return () => registration.dispose();
+    }
+    const builtins = new Set();
+    const defaults = await agent.transform((editor) => {
+      builtins.clear();
+      for (const item of editor.list()) {
+        builtins.add(item.id);
+        editor.update(item.id, (entry) => {
+          const rules = entry.permissions;
+          const first = rules[0];
+          if (first?.action === "*" && first.resource === "*" && first.effect === "allow") {
+            rules.splice(0, 1, ...Array.from(UNREVIEWED, action => ({ action, resource: "*", effect: "allow" })));
+          }
+          // Explore allows shell and web tools after a deny-all. Plan
+          // permits edits in its plans directory. Keep their denies.
+          if (item.id === "explore" || item.id === "plan") {
+            for (const rule of rules) {
+              if (rule.effect === "allow" && !UNREVIEWED.has(rule.action)) rule.effect = "ask";
+            }
+          }
+        });
       }
-      if (event.effect !== "allow" || UNREVIEWED.has(event.action)) return;
-      if (event.action === "edit" && event.resources.length > 0 && event.resources.every(workspaceEdit)) return;
-      event.effect = "ask";
     });
-    return () => registration.dispose();
+    const hook = await permission.hook("evaluate", event => applyDefaults(event, agent, session, builtins));
+    return async () => {
+      await hook.dispose();
+      await defaults.dispose();
+    };
   },
 };

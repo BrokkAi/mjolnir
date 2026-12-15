@@ -116,26 +116,26 @@ has a sandbox: commands run directly on the host. Under configured approvals
 Kimi Code asks before the tools its permission rules do not allow, and DSH,
 with dsh-acp's `permission_mode` `ask`, asks before every write, command, and
 MCP tool call (only its file tools are confined to the workspace roots).
-OpenCode's own default allows every tool without asking, so Mjolnir adds a
-plugin whose permission hook runs after OpenCode's rules. An action those rules
-allow asks instead, unless it is a read or search, a planning tool, one of
-OpenCode's own sub-agents (whose calls pass through the same hook), or an edit
-inside the workspace. Edits that resolve outside the workspace, through a
-symbolic link included (one whose target does not exist yet too), and edits to
+OpenCode allows every tool by default. Mjolnir's plugin changes that default
+so the guardian reviews commands and MCP calls. OpenCode's explicit permission
+rules take precedence. An `allow` rule skips review for matching actions,
+including when a project supplies the rule. A blanket allow skips review
+for every action it covers.
+
+By default, reads, searches, planning tools, OpenCode's own sub-agents and
+ordinary edits inside the workspace run without review. Sub-agents' own calls
+follow the same rules. The guardian reviews edits that resolve outside the
+workspace (including through a symbolic link to a missing target) and edits to
 `.git`, `.agents`, `.codex`, `.aws`, `.opencode`, `opencode.json`,
-`opencode.jsonc`, or an `AGENTS.md`, in any letter case, ask too, as Codex
-keeps its own workspace metadata out of reach. Every deny stands: yours,
-and OpenCode's own (Plan mode cannot edit, its read-only agents stay
-read-only). Your own allow rules still go to the guardian. OpenCode's tools
+`opencode.jsonc`, or `AGENTS.md`, in any letter case. OpenCode enforces
+denials, including Plan mode's edit restrictions. OpenCode's tools
 that never consult its permissions (`worktree_create`, `worktree_remove`,
 `session_move`, the artifact and schedule tools that create, update, delete,
 pause, or resume, and OpenCode Console's event-watch tools) are turned off.
-Each of those requests goes to the Mjolnir guardian.
 
 Under configured approvals Mjolnir also pre-approves the GitHub CLI (`gh`),
 because an agent's issue, pull-request, and review work is ordinary session
-work. Every worker start writes the approval into the configuration the
-harness already reads, so a profile staged by an older release converges too:
+work. The worker applies the approval each time it starts.
 
 | Harness | GitHub CLI approval |
 | --- | --- |
@@ -144,19 +144,13 @@ harness already reads, so a profile staged by an older release converges too:
 | Kimi Code | an allow rule in `permission.rules` in its staged `config.toml` |
 | Grok Build | `Bash(gh *)` and `Bash(gh)` in `permission.allow` in its staged `config.toml` |
 | Muse Code | the `gh` prefix in muse-acp's `MUSE_ACP_ALLOW_COMMAND_PREFIXES` |
-| OpenCode | `shell` rules in the session's own `OPENCODE_CONFIG_CONTENT` document |
+| OpenCode | The worker checks the shell command in the permission request and approves a single literal `gh` invocation. |
 | Antigravity | `command(gh)` in agy's staged project grants; a person's own `deny` rule still wins |
 | DSH | no configuration of its own: the worker answers its `gh` permission requests |
 
-OpenCode reads its configuration documents in order and takes the last rule
-that matches, and a project's `opencode.json` and a profile's
-`OPENCODE_CONFIG_CONTENT` both follow the staged file. Mjolnir therefore
-asserts OpenCode's approval in the document it supplies last, so a later
-blanket rule cannot shadow it. The staged files are part of the
-[profile staging allowlist](/profiles/#what-a-sessions-staged-home-holds),
-so the setting reaches every session. A harness with neither a configuration
-file for commands (DSH) nor session-scoped tool options keeps its approval on
-the ACP boundary instead.
+OpenCode applies its own rules first. When it asks about a command,
+Mjolnir's `gh` approval covers a single invocation. A compound command
+such as `gh issue list && make` goes to the guardian.
 
 ## The Mjolnir guardian
 
