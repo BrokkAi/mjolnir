@@ -889,62 +889,26 @@ func (e *Ec2GrantManager[S, C]) runInstaller(target *Ec2GrantTarget, attemptID u
 	if err == nil {
 		return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
 	}
-	switch classifyEc2Error(err).(type) {
-	case Ec2ApiErrorDuplicate:
-		// Rule already existed; inspect description to distinguish
-		// Mjolnir's rule from an external user-managed rule.
-		rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
-		if err != nil {
-			if err := e.unregisterUserOnly(key, operationID); err != nil {
-				return AcquireOutcomeFallbackToDaemonStream, err
-			}
-			return AcquireOutcomeFallbackToDaemonStream, nil
-		}
-		matching := findMatchingRule(rules, key)
-		switch {
-		case matching != nil && ec2DescriptionIs(matching.Description, ourDesc):
-			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
-		case matching != nil:
-			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateExternal)
-		default:
-			// Eventual consistency: AWS reported Duplicate, so a
-			// pre-existing user-managed rule may exist. NEVER
-			// revoke a rule whose ownership is unknown; release
-			// this user, leave `Installing` for reconciliation, and
-			// fall back to daemon stream.
-			if err := e.unregisterUserOnly(key, operationID); err != nil {
-				return AcquireOutcomeFallbackToDaemonStream, err
-			}
-			return AcquireOutcomeFallbackToDaemonStream, nil
-		}
-	default:
-		// Ambiguous failure: query AWS before changing state.
-		rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
-		if err != nil {
-			// Query itself failed: leave record in `Installing` for
-			// background/startup reconciliation, release this user,
-			// and fall back to daemon stream.
-			if err := e.unregisterUserOnly(key, operationID); err != nil {
-				return AcquireOutcomeFallbackToDaemonStream, err
-			}
-			return AcquireOutcomeFallbackToDaemonStream, nil
-		}
-		if rule := findMatchingRule(rules, key); rule != nil {
-			if ec2DescriptionIs(rule.Description, ourDesc) {
-				return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
-			}
-			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateExternal)
-		}
-		// Absent on first check: move to `Removing` with `absent_checks = 1`
-		// and NEVER call `revoke_ingress` without positively observing
-		// our own description. Reconciliation will either observe our
-		// description later and revoke it, or drop the record on a
-		// second separated absent check.
-		if err := e.transitionInstallingToRemovingWithoutRevoke(key, attemptID); err != nil {
-			return AcquireOutcomeFallbackToDaemonStream, err
-		}
-		return AcquireOutcomeFallbackToDaemonStream, nil
+	_, duplicate := classifyEc2Error(err).(Ec2ApiErrorDuplicate)
+	// Authorization may have succeeded even if Move cancellation hid its
+	// response. Resolve ownership with the cleanup client before releasing it.
+	rules, err := e.cleanupClient.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
+	if err != nil {
+		return AcquireOutcomeFallbackToDaemonStream, e.unregisterUserOnly(key, operationID)
 	}
+	if rule := findMatchingRule(rules, key); rule != nil {
+		if ec2DescriptionIs(rule.Description, ourDesc) {
+			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
+		}
+		return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateExternal)
+	}
+	if duplicate {
+		// A pre-existing external rule may not be visible yet. Leave its
+		// unknown ownership for reconciliation; never revoke it blindly.
+		return AcquireOutcomeFallbackToDaemonStream, e.unregisterUserOnly(key, operationID)
+	}
+	// Record the first absent check without revoking; reconciliation checks again.
+	return AcquireOutcomeFallbackToDaemonStream, e.transitionInstallingToRemovingWithoutRevoke(key, attemptID)
 }
 
 // ec2DescriptionIs is `description.as_deref() == Some(expected)`.

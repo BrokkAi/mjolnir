@@ -39,7 +39,11 @@ On 2026-12-15 the owner chose the sixth review's two fixes. Require the SDK's se
 
 On 2026-12-15 Codex made prepared destination cleanup independent of Move cancellation while preserving its worker permit, command timeouts and daemon shutdown. The SDK controls refresh timing for the read-only Nitro build cache. It refreshes early, but when metadata is unavailable near expiry the next attempt can wait 60–90 seconds. A rejected token produces a visible S3 error. A local expiry check would drop usable credentials because the SDK caps the reported lifetime at one hour.
 
+On 2026-12-15 Codex consolidated the ownership check after an uncertain or duplicate temporary ingress authorization. It now runs with the same client as revocation so Move cancellation cannot prevent cleanup of an observed Mjolnir rule. An external rule stays external. If the rule is still invisible, the existing durable reconciliation states apply.
+
 ## Outcomes & Retrospective
+
+The daemon Move cleanup and stopped-session purge tests now use local SDK endpoints. Cancellation during prepared destination rollback passed under the race detector, as did the replacement and superseded Move scenarios. A separate isolated Nitro test let credentials expire, failed the metadata refresh and observed an S3 ExpiredToken error. A later read succeeded with new credentials after SDK backoff. The run took 77 seconds.
 
 The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker. The initial SDK build measured 97,268,704 and 39,923,975 bytes respectively. An isolated smoke test with an empty PATH, fixture credentials and a local AWS endpoint verified EC2 listing, credential resolution and STS identity with the built executable. The controller race suite, lint, sumcheck and Linux, macOS and Windows vet passed. A local HTTP fixture accepted the EC2 request and withheld its response headers. With one attempt the built CLI failed in 60.2 seconds. No live cloud resources were used.
 
