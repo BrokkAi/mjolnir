@@ -113,8 +113,6 @@ let phase: 'attaching' | 'attached' | 'ended' = 'ended';
 let attempt: AbortController | null = null;
 /** One retry timer belongs to the current attempt; wake can cancel it. */
 let retryTimer: number | null = null;
-/** The aborted attempt's owner starts the wake reconnect in its finally block. */
-let reconnectRequested = false;
 let disposed = false;
 /** Consecutive attempts that did not attach, for the wait before the next. */
 let failures = 0;
@@ -185,7 +183,6 @@ async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<v
         if (!response?.ok) discardUncertainInput(ownerShell, queuedAfterAttempt);
       }
     }
-    if (!response) break;
     await response.arrayBuffer().catch(() => undefined);
     // A non-success response does not prove whether the worker accepted bytes.
     if (!response.ok) break;
@@ -198,7 +195,6 @@ async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<v
 function ended(message: string): void {
   if (retryTimer !== null) window.clearTimeout(retryTimer);
   retryTimer = null;
-  reconnectRequested = false;
   phase = 'ended';
   shell = null;
   attempt = null;
@@ -240,25 +236,35 @@ function attach(): void {
   const controller = new AbortController();
   attempt = controller;
   fit.fit();
-  void attachAttempt(controller).finally(() => {
-    // Retire this attachment's stream and any input request that still uses it,
-    // including when it has already stopped being the current attempt.
-    controller.abort();
-    if (attempt !== controller) return;
-    if (reconnectRequested && phase !== 'ended' && !disposed) {
-      reconnectRequested = false;
-      failures = 0;
-      attempt = null;
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-      retryTimer = null;
-      attach();
-    } else if (retryTimer === null) {
-      attempt = null;
-    }
-  });
+  void attachAttempt(controller)
+    .catch(error => {
+      console.warn('Terminal attach failed unexpectedly', error);
+      return null;
+    })
+    .then(message => {
+      const woke = controller.signal.aborted;
+      // Retire this attachment's stream and any input request that still uses it,
+      // including when it has already stopped being the current attempt.
+      controller.abort();
+      if (attempt !== controller) return;
+      if (disposed) return;
+      if (woke) {
+        failures = 0;
+        attempt = null;
+        attach();
+        return;
+      }
+      if (message !== null) {
+        ended(message);
+        return;
+      }
+      phase = 'attaching';
+      failures += 1;
+      reattachLater(controller);
+    });
 }
 
-async function attachAttempt(controller: AbortController): Promise<void> {
+async function attachAttempt(controller: AbortController): Promise<string | null> {
   let response: Response;
   try {
     response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal`, {
@@ -267,26 +273,21 @@ async function attachAttempt(controller: AbortController): Promise<void> {
       signal: controller.signal,
     });
   } catch (error) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted) return null;
     if (error instanceof ApiError && error.status === 401) {
-      ended(t('You are signed out of this daemon.'));
-      return;
+      return t('You are signed out of this daemon.');
     }
-    failures += 1;
-    reattachLater(controller);
-    return;
+    return null;
   }
+  if (controller.signal.aborted) return null;
   const id = response.headers.get(TERMINAL_ID_HEADER);
   if (!response.ok || !id || !response.body) {
     // 502 and 503 are the daemon or the worker being away for a moment.
     if (response.status === 502 || response.status === 503) {
       await response.arrayBuffer().catch(() => undefined);
-      failures += 1;
-      reattachLater(controller);
-      return;
+      return null;
     }
-    ended(tf('Could not open a terminal: %s', await describe(response)));
-    return;
+    return tf('Could not open a terminal: %s', await describe(response));
   }
   if (shell?.id !== id) shell = { id, next: 0 };
   const attached = shell;
@@ -307,6 +308,7 @@ async function attachAttempt(controller: AbortController): Promise<void> {
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (controller.signal.aborted) return null;
       if (done) break;
       buffered += decoder.decode(value, { stream: true });
       for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
@@ -335,15 +337,8 @@ async function attachAttempt(controller: AbortController): Promise<void> {
   } catch {
     // The stream was cut: the daemon stopped or restarted, or the network did.
   }
-  if (controller.signal.aborted) return;
-  if (outcome !== null) {
-    ended(outcome);
-    return;
-  }
-  // Cut without an ending: the shell is still there. Attach again.
-  phase = 'attaching';
-  failures += 1;
-  reattachLater(controller);
+  if (controller.signal.aborted) return null;
+  return outcome;
 }
 
 /** End the shell for good, then tell the window, which removes this frame. */
@@ -351,7 +346,6 @@ async function end(): Promise<void> {
   const ending = shell;
   if (retryTimer !== null) window.clearTimeout(retryTimer);
   retryTimer = null;
-  reconnectRequested = false;
   attempt?.abort();
   attempt = null;
   phase = 'ended';
@@ -441,7 +435,6 @@ window.addEventListener('message', event => {
       attach();
     } else if (action === 'abort') {
       phase = 'attaching';
-      reconnectRequested = true;
       attempt?.abort();
     } else if (action === 'attach') {
       attach();
@@ -466,7 +459,6 @@ window.addEventListener('pagehide', () => {
   disposed = true;
   if (retryTimer !== null) window.clearTimeout(retryTimer);
   retryTimer = null;
-  reconnectRequested = false;
   attempt?.abort();
   attempt = null;
 });
