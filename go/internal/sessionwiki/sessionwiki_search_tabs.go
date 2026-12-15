@@ -471,20 +471,18 @@ func escapeIDPrefix(query string) string {
 }
 
 // The ownership decision is current per query; only the native file decision
-// is cached against the index's own change token.
+// is cached against the index's own change token. Only a decision is cached:
+// a source that could not be read is tried again on the next search, since
+// restoring access does not change the index's token.
 type tabChildKey struct {
 	id, path string
 	mtime    int64
 }
-type tabChildResult struct {
-	child bool
-	err   error
-}
 
 var tabChildMemo = struct {
 	sync.Mutex
-	entries map[tabChildKey]tabChildResult
-}{entries: make(map[tabChildKey]tabChildResult)}
+	entries map[tabChildKey]bool
+}{entries: make(map[tabChildKey]bool)}
 
 func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime int64) bool {
 	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
@@ -492,16 +490,19 @@ func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime int64)
 	}
 	key := tabChildKey{row.SessionID, row.Path, mtime}
 	tabChildMemo.Lock()
-	result, found := tabChildMemo.entries[key]
+	child, found := tabChildMemo.entries[key]
+	var err error
 	if !found {
-		result.child, result.err = isChild(row, &topLevelSnapshot{}, v.cache)
-		tabChildMemo.entries[key] = result
+		child, err = isChild(row, &topLevelSnapshot{}, v.cache)
+		if err == nil {
+			tabChildMemo.entries[key] = child
+		}
 	}
 	tabChildMemo.Unlock()
-	if result.err != nil {
-		slog.Warn("skipping an indexed session whose source could not be classified", "session_id", row.SessionID, "error", result.err.Error())
-		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(result.err)))
+	if err != nil {
+		slog.Warn("skipping an indexed session whose source could not be classified; the next search tries again", "session_id", row.SessionID, "error", err.Error())
+		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(err)))
 		return true
 	}
-	return result.child
+	return child
 }

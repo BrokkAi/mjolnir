@@ -469,4 +469,22 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 	if !tabChild(visibility(), &row, 2) {
 		t.Fatal("new index mtime did not reclassify the source")
 	}
+
+	// A source that cannot be read is skipped, but not remembered: once it
+	// reads again the next search classifies it under the same index token.
+	unreadable := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000003.jsonl")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failing := brokksessionwiki.SessionRow{SessionID: unreadable, Path: unreadable, Tool: "codex", Kind: "main"}
+	if !tabChild(visibility(), &failing, 1) {
+		t.Fatal("unreadable source was admitted")
+	}
+	if err := os.Remove(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	topLevelTestWrite(t, unreadable, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000003"}}`+"\n")
+	if tabChild(visibility(), &failing, 1) {
+		t.Fatal("a source that reads again stayed skipped under the same index token")
+	}
 }
