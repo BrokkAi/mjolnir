@@ -6589,3 +6589,65 @@ func decisionProposalNote(out store.ProposeDecisionOutcome) string {
 	}
 	return "Card is open in Priority (Decisions). Continue independent work while waiting for the mailbox reply."
 }
+
+// usagePricingSnapshot captures live billing and catalog inputs before store I/O.
+func (a *ApiBackend) usagePricingSnapshot() (store.UsagePricingContext, core.Config, error) {
+	config, err := a.profileCatalog().Live()
+	if err != nil {
+		return store.UsagePricingContext{}, core.Config{}, err
+	}
+	catalogs := core.ModelCatalogs(profilecatalog.AdvertisedModels())
+	pricing := store.UsagePricingContext{Catalogs: &catalogs, ProfileBilling: make(map[string]wiretypes.QuotaBilling, len(config.Profiles)), ProfileHarness: make(map[string]core.HarnessKind, len(config.Profiles))}
+	reports := a.quotaReports.Lock()
+	for id, profile := range config.Profiles {
+		var report *wiretypes.ProfileQuota
+		if publication, ok := (*reports)[id]; ok {
+			report = publication.EffectiveReport(id)
+		}
+		pricing.ProfileBilling[id] = wiretypes.ProfileQuotaBillingFor(profile.Kind, report)
+		pricing.ProfileHarness[id] = profile.Kind
+	}
+	a.quotaReports.Unlock()
+	return pricing, config, nil
+}
+
+func (a *ApiBackend) Usage(ctx context.Context, sessionID string, afterSeq uint64, limit int) (*core.UsagePage, error) {
+	pricing, _, err := a.usagePricingSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return joinBlocking(ctx, func() (*core.UsagePage, error) {
+		return store.LoadSessionUsageWithPricing(sessionID, afterSeq, limit, pricing)
+	})
+}
+
+func (a *ApiBackend) UsageTree(ctx context.Context, parent string) (*core.UsageTree, error) {
+	pricing, _, err := a.usagePricingSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return joinBlocking(ctx, func() (*core.UsageTree, error) { return store.LoadUsageTreeWithPricing(ctx, parent, pricing) })
+}
+
+func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
+	return joinBlocking(ctx, func() (*core.UsageRollupReport, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pricing, config, err := a.usagePricingSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		var providers map[string]string
+		if query.Provider != nil {
+			providers = make(map[string]string, len(config.Profiles))
+			for id, profile := range config.Profiles {
+				provider := profile.QuotaProvider()
+				if _, known := provider.LaunchPreferenceKey(); known {
+					providers[id] = provider.DisplayName()
+				}
+			}
+		}
+		return store.LoadUsageRollup(ctx, query, pricing, providers)
+	})
+}

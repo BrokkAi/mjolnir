@@ -1440,3 +1440,21 @@ func apiDecode[T any](response *http.Response) (T, error) {
 	}
 	return value, nil
 }
+
+func (c *apiClient) usageRollup(ctx context.Context, query core.UsageRollupQuery) (core.UsageRollupReport, error) {
+	request := newAPIRequest(http.MethodGet, c.url("/usage/rollup"))
+	for _, value := range []struct {
+		key   string
+		value *string
+	}{{"project", query.Project}, {"workspace", query.Workspace}, {"provider", query.Provider}, {"profile", query.Profile}, {"since", query.Since}, {"until", query.Until}} {
+		if value.value != nil {
+			request.withQuery([2]string{value.key, *value.value})
+		}
+	}
+	request.withQuery([2]string{"top", strconv.Itoa(query.Top)}, [2]string{"active_only", strconv.FormatBool(query.ActiveOnly)}, [2]string{"details", strconv.FormatBool(query.Details)}).withTimeout(requestTimeout)
+	response, err := c.send(ctx, request)
+	if err != nil {
+		return core.UsageRollupReport{}, err
+	}
+	return apiDecode[core.UsageRollupReport](response)
+}

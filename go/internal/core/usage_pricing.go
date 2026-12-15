@@ -22,6 +22,17 @@ import (
 	"strings"
 )
 
+// PricingScheduleLabel identifies the baseline rates and later model additions.
+const PricingScheduleBaseline = "2026-10-14"
+const PricingScheduleLabel = "base_2026-10-14_with_additions"
+const PricingBasisAPIList = "api_list_rates"
+
+// PricingEstimateExclusions returns the charges omitted from estimates. Provider
+// reported costs are not subject to these exclusions.
+func PricingEstimateExclusions() []string {
+	return []string{"tools", "speed_or_region_premiums", "extended_context_premiums"}
+}
+
 // UsagePricingNormalizeModel normalizes provider qualifiers and context
 // hints without losing versions. (Rust usage::pricing::normalize_model,
 // prefixed because model_catalog has its own NormalizeModel.)

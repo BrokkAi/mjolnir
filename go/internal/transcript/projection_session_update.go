@@ -173,6 +173,7 @@ func projectToolCall(
 			return fmt.Errorf("ACP tool call %s conflicts with transcript item %s", call.ToolCallID, stableID)
 		}
 		body.Call = core.OpaqueToolCallFromValue(value)
+		carryFrozenToolPresentation(presentation, body.Presentation)
 		body.Presentation = presentation
 		item.Body = body
 		item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
@@ -275,6 +276,7 @@ func projectToolCallUpdate(
 				(body.Presentation.OutputLineCount != nil &&
 					(status == acp.ToolCallStatusPending || status == acp.ToolCallStatusInProgress)) {
 				presentation := ToolCallPresentation(&materializedCall)
+				carryFrozenToolPresentation(&presentation, body.Presentation)
 				body.Presentation = &presentation
 			}
 			body.Call = core.OpaqueToolCallFromValue(value)
@@ -372,8 +374,21 @@ func toolCallUpdateHasFields(update *schema.ToolCallUpdate) bool {
 		update.Content != nil || update.Locations != nil || update.RawInput != nil || update.RawOutput != nil
 }
 
-// storedToolCallPresentation is the presentation stored with a call, given
-// its ACP JSON.
+func carryFrozenToolPresentation(next, prior *core.ToolCallPresentation) {
+	if next == nil || prior == nil {
+		return
+	}
+	next.RetainedParams = prior.RetainedParams
+	if prior.DurationMs != nil {
+		duration := *prior.DurationMs
+		next.DurationMs = &duration
+	}
+	if prior.CommandPreview != nil {
+		preview := *prior.CommandPreview
+		next.CommandPreview = &preview
+	}
+}
+
 func storedToolCallPresentation(value json.RawMessage) (*core.ToolCallPresentation, error) {
 	call, err := unstableToolCall(value)
 	if err != nil {
@@ -623,7 +638,7 @@ func pushSystemWithWords(mutation *core.MaterializedSessionMutation, event *core
 }
 
 func upsert(mutation *core.MaterializedSessionMutation, item core.TranscriptItem) {
-	enrichSettledTool(&item.Body)
+	enrichSettledToolAt(&item.Body, item.CreatedAtMs, item.LastChangedAtMs)
 	for i, candidate := range mutation.Transcript {
 		if current, ok := candidate.(core.TranscriptMutationUpsert); ok && current.Item.StableID == item.StableID {
 			mutation.Transcript[i] = core.TranscriptMutationUpsert{Item: item}

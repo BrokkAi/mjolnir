@@ -235,6 +235,7 @@ type SubagentBackend interface {
 	// Transcript is a page of transcript items after afterSeq; nil when the
 	// session has none.
 	Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (*core.TranscriptPage, error)
+	UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error)
 	Usage(ctx context.Context, sessionID string, afterSeq uint64, limit int) (*core.UsagePage, error)
 	// FinishedReview is one finished review's per-role output, or the latest
 	// when reviewID is nil. The rows outlive the reviewer child sessions.
@@ -704,4 +705,8 @@ func backend(state *serverState) (SubagentBackend, error) {
 		return nil, ApiFailureUnavailablef("this server has no subagent backend installed")
 	}
 	return state.subagent, nil
+}
+
+func (SubagentBackendDefaults) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
+	return store.LoadUsageRollup(ctx, query, store.UsagePricingContext{}, nil)
 }

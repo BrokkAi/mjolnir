@@ -14,22 +14,17 @@ import (
 // document "at least 8 characters").
 const sessionIDPrefixLength = 8
 
-// mjolnirSummaryTool is the Mjolnir MCP tool a summary names, when the
-// summary path may render it through the allowlist: only a name carrying
-// the `mj-agents` or `mj-review` server, in any harness spelling. A bare
-// tool name could be any server's (`fetch`, `request_review`), so it
-// keeps the generic rendering, as do the other `mj-*` servers
-// (mj-memory, mj-util).
+// mjolnirSummaryTool restricts arguments for every Mjolnir server.
 func mjolnirSummaryTool(name string) (core.MjolnirMCPTool, bool) {
 	if tool, _, ok := core.ParseMjolnirMCPToolTitle(name); ok &&
-		(tool.Server == core.SubagentMCPServer || tool.Server == core.ReviewMCPServer) {
+		core.IsProtectedMjolnirMCPServer(tool.Server) {
 		return tool, true
 	}
 	return core.MjolnirMCPTool{}, false
 }
 
 // mjolnirQualifiedToolName qualifies a bare tool name with its server
-// when the server is Mjolnir's mj-agents or mj-review, in any spelling
+// when the server belongs to Mjolnir, in any spelling
 // Codex records (`mj_agents`, `mcp__mj_agents`, `mj-agents`). Codex
 // records MCP calls as separate server and tool fields — a paired
 // `function_call`'s namespace, an unpaired `mcp_tool_call_end`'s
@@ -40,7 +35,7 @@ func mjolnirSummaryTool(name string) (core.MjolnirMCPTool, bool) {
 func mjolnirQualifiedToolName(server, tool string) string {
 	for _, candidate := range []string{server, strings.TrimPrefix(server, "mcp__")} {
 		if parsed, ok := core.ParseMjolnirMCPTool(candidate + "." + tool); ok &&
-			(parsed.Server == core.SubagentMCPServer || parsed.Server == core.ReviewMCPServer) {
+			core.IsProtectedMjolnirMCPServer(parsed.Server) {
 			return parsed.Server + "." + parsed.Tool
 		}
 	}

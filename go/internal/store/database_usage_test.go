@@ -3,7 +3,9 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -1407,5 +1409,58 @@ func TestTurnSelectionCustomModelIdentityAfterReload(t *testing.T) {
 	usageMust(t, conn.QueryRow(`SELECT model, model_identity FROM session_turn_selections WHERE session_id='root' AND command_id='turn'`).Scan(&model, &identity))
 	if model != "opus" || identity != "claude-opus-5-5" {
 		t.Fatalf("selection: %q %q", model, identity)
+	}
+}
+
+func TestUsageTreeAndSummaryRespectContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage-cancel.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	connection, err := openReader(path)
+	usageMust(t, err)
+	defer connection.Close()
+	tx, err := connection.Begin()
+	usageMust(t, err)
+	defer tx.Rollback()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// The transaction wrapper passes cancellation to the summary's SQL.
+	if _, err := sessionSummary(tx.WithContext(ctx), "root"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("summary SQL cancellation: %v", err)
+	}
+	if _, err := loadUsageTreeFromContext(ctx, path, "root"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("tree cancellation: %v", err)
+	}
+}
+
+func TestUsageTreeDoesNotPriceReusedProfileForDifferentHarness(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage-harness.sqlite")
+	for _, id := range []string{"snapshot", "legacy"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+		turn := usageCompleted(t, "turn", 2, 1_000_000)
+		turn.Usage.OutputTokens = 0
+		turn.Usage.TotalTokens = 1_000_000
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{
+			{Configuration: usageConfiguration(t, map[string]string{"model": "opus"}), ActiveTurn: usageActiveTurn("turn", 1)},
+			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
+		})
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_turn_selections SET profile='reused', harness_kind='codex', model_identity=CASE WHEN session_id='snapshot' THEN 'claude-opus-5-5' ELSE NULL END`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	catalogs := core.ModelCatalogs{"reused": {{Value: "opus", Name: "Opus 5"}}}
+	pricing := UsagePricingContext{Catalogs: &catalogs, ProfileHarness: map[string]core.HarnessKind{"reused": core.HarnessKindClaude}}
+	legacy, err := loadUsageTreeFromContext(context.Background(), path, "legacy", pricing)
+	usageMust(t, err)
+	if legacy.Summary.Coverage.MissingCostTurns != 1 || legacy.Summary.Coverage.EstimatedCostTurns != 0 {
+		t.Fatalf("reused profile priced legacy turn: %+v", legacy.Summary)
+	}
+	snapshot, err := loadUsageTreeFromContext(context.Background(), path, "snapshot", pricing)
+	usageMust(t, err)
+	if snapshot.Summary.TurnCostUsdTicks != 4*core.UsdTicksPerDollar || snapshot.Summary.Coverage.EstimatedCostTurns != 1 {
+		t.Fatalf("stored model identity not priced: %+v", snapshot.Summary)
 	}
 }

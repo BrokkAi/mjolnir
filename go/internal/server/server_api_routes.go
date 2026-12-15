@@ -213,6 +213,7 @@ func router(state *serverState) *Router {
 		Route(get, "/subagent-options", subagentOptions).
 		Route(get, "/options", options).
 		Route(get, "/usage/report", usageReport).
+		Route(get, "/usage/rollup", usageRollup).
 		Route(get, "/guardian/stats", guardianStats).
 		Route(patch, "/sessions/{session_id}/config", setConfig).
 		Route(get, "/workspaces", listWorkspaces).

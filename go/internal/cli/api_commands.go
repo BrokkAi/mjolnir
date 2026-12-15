@@ -647,6 +647,10 @@ func requestedTranscriptRoles(args *transcriptArgs) ([]core.TranscriptRole, erro
 
 // usageArgs are the arguments of `mj usage`.
 type usageArgs struct {
+	project, provider, profile, since, until *string
+	top                                      *int
+	activeOnly, details                      bool
+	workspace                                workspaceName
 	// session reads one session, including accounting retained after
 	// cleanup. Required unless parent; conflicts with parent.
 	session *string
@@ -666,16 +670,32 @@ type usageArgs struct {
 // bind declares the usage options on cmd.
 func (args *usageArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	meta.option("session", "Read one session, including accounting retained after cleanup", storeOptional(&args.session), requiredUnlessPresent("parent"), conflictsWith("parent"))
-	meta.option("parent", "Read this session and every descendant, including cleaned-up children", storeOptional(&args.parent), requiredUnlessPresent("session"), conflictsWith("session"))
+	meta.option("session", "Read one session, including accounting retained after cleanup", storeOptional(&args.session), conflictsWith("parent"))
+	meta.option("parent", "Read this session and every descendant, including cleaned-up children", storeOptional(&args.parent), conflictsWith("session"))
 	meta.option("after_seq", "Return entries after this sequence number (one session only)", storeU64(&args.afterSeq, 0), conflictsWith("parent"))
 	meta.option("limit", "Most entries to return in one page (one session only)", storeUsize(&args.limit), conflictsWith("parent"))
+	meta.option("project", "Filter by project", storeOptional(&args.project), conflictsWith("session", "parent"))
+	meta.option("provider", "Filter by provider", storeOptional(&args.provider), conflictsWith("session", "parent"))
+	meta.option("profile", "Filter by profile", storeOptional(&args.profile), conflictsWith("session", "parent"))
+	meta.option("since", "Include turns completed on or after this time", storeOptional(&args.since), conflictsWith("session", "parent"))
+	meta.option("until", "Include turns completed on or before this time", storeOptional(&args.until), conflictsWith("session", "parent"))
+	meta.option("top", "Show this many sessions; 0 shows all", storeUsize(&args.top), conflictsWith("session", "parent"))
+	meta.flag(&args.activeOnly, "active_only", "Show active sessions only", conflictsWith("session", "parent"))
+	meta.flag(&args.details, "details", "Show all sessions", conflictsWith("session", "parent"))
+	args.workspace.bind(cmd)
 	meta.flag(&args.json, "json", jsonHelp)
 	leaf(cmd, run)
 }
 
 // usage reads recorded token usage and coverage.
-func usage(ctx context.Context, args usageArgs) error {
+func usage(ctx context.Context, args usageArgs, requestedWorkspace *string) error {
+	workspace := args.workspace.or(requestedWorkspace)
+	if (args.session != nil || args.parent != nil) && workspace != nil {
+		return l10n.Errorf("--workspace cannot be combined with --session or --parent")
+	}
+	if args.session == nil && args.parent == nil && (args.afterSeq != nil || args.limit != nil) {
+		return l10n.Errorf("--after-seq and --limit require --session")
+	}
 	if args.json {
 		speakEnglish()
 	}
@@ -695,7 +715,20 @@ func usage(ctx context.Context, args usageArgs) error {
 		return nil
 	}
 	if args.session == nil {
-		return l10n.Errorf("usage requires --session or --parent")
+		top := 5
+		if args.top != nil {
+			top = *args.top
+		}
+		query := core.UsageRollupQuery{Project: args.project, Workspace: workspace, Provider: args.provider, Profile: args.profile, Since: args.since, Until: args.until, Top: top, ActiveOnly: args.activeOnly, Details: args.details}
+		report, err := api.usageRollup(ctx, query)
+		if err != nil {
+			return err
+		}
+		if args.json {
+			return printJSON(report)
+		}
+		printLines(usageRollupLines(&report))
+		return nil
 	}
 	page, err := api.usage(ctx, *args.session, args.afterSeq, args.limit)
 	if err != nil {
@@ -706,6 +739,57 @@ func usage(ctx context.Context, args usageArgs) error {
 	}
 	printLines(usageLines(&page))
 	return nil
+}
+
+func usageRollupLines(report *core.UsageRollupReport) []string {
+	source := report.Valuation.CostSources
+	known := l10n.T("unknown")
+	if report.HasKnownCost {
+		known = "$" + turnCostUSD(report.TurnCostUsdTicks)
+	}
+	lower := ""
+	if report.IsLowerBound {
+		lower = l10n.T(" [lower bound]")
+	}
+	lines := []string{
+		l10n.F("Sessions: %d (%d destroyed or archived)", report.SessionCount, report.DestroyedSessionCount),
+		l10n.F("Known turn spend: %s USD (%s provider, %s estimated)%s", known, "$"+turnCostUSD(source.ProviderUsdTicks), "$"+turnCostUSD(source.EstimatedUsdTicks), lower),
+		l10n.F("Coverage: %d/%d turns priced; %d missing usage, %d missing cost, %d unfinished", source.ProviderTurns+source.EstimatedTurns, report.Coverage.RecordedTurns, report.Coverage.MissingReports, report.Coverage.MissingCostTurns, report.Coverage.UnfinishedTurns),
+		usageValuationLine(&report.Valuation),
+		l10n.F("Sessions with unknown cost: %d", report.UnknownCostSessions),
+	}
+	if report.UnresolvedProjectRoots > 0 {
+		lines = append(lines, l10n.Count(report.UnresolvedProjectRoots,
+			"%d session was omitted because its project is unknown",
+			"%d sessions were omitted because their projects are unknown",
+			report.UnresolvedProjectRoots))
+	}
+	if report.UnresolvedProviderTurns > 0 {
+		lines = append(lines, l10n.Count(report.UnresolvedProviderTurns,
+			"%d turn was omitted because its provider is unknown",
+			"%d turns were omitted because their providers are unknown",
+			report.UnresolvedProviderTurns))
+	}
+	if report.CurrentProfileProviderTurns > 0 {
+		lines = append(lines, l10n.Count(report.CurrentProfileProviderTurns,
+			"%d turn was checked against the current profile provider settings, which may differ from past settings",
+			"%d turns were checked against the current profile provider settings, which may differ from past settings",
+			report.CurrentProfileProviderTurns))
+	}
+	for _, row := range report.Sessions {
+		cost := usageCostText(row.TurnCostUsdTicks, row.HasKnownCost, row.IsLowerBound)
+		lines = append(lines, l10n.F("%s  %s  %s", core.SanitizeTerminalText(row.SessionID), cost, core.SanitizeTerminalText(row.Title)))
+	}
+	return lines
+}
+
+func usageValuationLine(valuation *core.ValuationMetadata) string {
+	a := valuation.Assumptions
+	profiles := l10n.Tc("usage tree", "none")
+	if len(a.SubscriptionProfiles) > 0 {
+		profiles = core.SanitizeTerminalText(strings.Join(a.SubscriptionProfiles, ", "))
+	}
+	return l10n.F("Assumptions: API list rates %s; subscription API equivalents %d (%s); alias repriced %d; requested-model fallback %d; unknown billing %d", valuation.PricingSchedule, a.SubscriptionAPIEquivalentTurns, profiles, a.CatalogAliasRepricedTurns, a.RequestedModelFallbackTurns, a.BillingUnknownTurns)
 }
 
 // sortedKeys is a map's keys in order, as a BTreeMap iterates.
@@ -738,6 +822,17 @@ func turnCostUSD(ticks uint64) string {
 	return core.ProviderTurnCostFromUsdTicks(ticks, false).Usd
 }
 
+func usageCostText(ticks uint64, known, lower bool) string {
+	if !known {
+		return l10n.T("unknown")
+	}
+	suffix := ""
+	if lower {
+		suffix = l10n.T(" [lower bound]")
+	}
+	return l10n.F("$%s USD%s", turnCostUSD(ticks), suffix)
+}
+
 // usageTreeLines is what `mj usage --parent` prints without `--json`.
 func usageTreeLines(tree *core.UsageTree) []string {
 	coverage := tree.Summary.Coverage
@@ -758,6 +853,9 @@ func usageTreeLines(tree *core.UsageTree) []string {
 		l10n.F("priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
 			turnCostUSD(tree.Summary.TurnCostUsdTicks), coverage.ProviderCostTurns, coverage.EstimatedCostTurns, coverage.MissingCostTurns),
 	)
+	if tree.Summary.Valuation != nil {
+		lines = append(lines, usageValuationLine(tree.Summary.Valuation))
+	}
 	for _, session := range tree.Sessions {
 		task, parent := l10n.Tc("usage tree", "root"), l10n.Tc("usage tree", "none")
 		if session.TaskName != nil {
@@ -822,6 +920,9 @@ func usageLines(page *core.UsagePage) []string {
 	}
 	lines = append(lines, l10n.F("priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)",
 		turnCostUSD(page.TurnCostUsdTicks), coverage.ProviderCostTurns, coverage.EstimatedCostTurns, coverage.MissingCostTurns))
+	if page.Valuation != nil {
+		lines = append(lines, usageValuationLine(page.Valuation))
+	}
 	lines = append(lines, modelUsageLines(page.ByModel)...)
 	if coverage.UnfinishedTurns > 0 {
 		lines = append(lines, l10n.F("%d started turns without a completion report", coverage.UnfinishedTurns))

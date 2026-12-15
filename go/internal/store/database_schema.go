@@ -98,6 +98,42 @@ type Queryer interface {
 	Prepare(query string) (*sql.Stmt, error)
 }
 
+// WithContext binds statements in this transaction to ctx.
+// Prepared statements must still be executed with a context.
+func (t *Transaction) WithContext(ctx context.Context) Queryer {
+	return contextQueryer{transaction: t, ctx: ctx}
+}
+
+type contextQueryer struct {
+	transaction *Transaction
+	ctx         context.Context
+}
+
+func (q contextQueryer) Exec(query string, args ...any) (sql.Result, error) {
+	return q.transaction.ExecContext(q.ctx, query, args...)
+}
+func (q contextQueryer) Query(query string, args ...any) (*sql.Rows, error) {
+	return q.transaction.QueryContext(q.ctx, query, args...)
+}
+func (q contextQueryer) QueryRow(query string, args ...any) *sql.Row {
+	return q.transaction.QueryRowContext(q.ctx, query, args...)
+}
+func (q contextQueryer) Prepare(query string) (*sql.Stmt, error) {
+	return q.transaction.PrepareContext(q.ctx, query)
+}
+func (q contextQueryer) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	return q.Exec(query, args...)
+}
+func (q contextQueryer) QueryContext(_ context.Context, query string, args ...any) (*sql.Rows, error) {
+	return q.Query(query, args...)
+}
+func (q contextQueryer) QueryRowContext(_ context.Context, query string, args ...any) *sql.Row {
+	return q.QueryRow(query, args...)
+}
+func (q contextQueryer) PrepareContext(_ context.Context, query string) (*sql.Stmt, error) {
+	return q.Prepare(query)
+}
+
 // TransactionBehavior is rusqlite's TransactionBehavior: how a transaction
 // begins.
 type TransactionBehavior int

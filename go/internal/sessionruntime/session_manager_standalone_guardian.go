@@ -314,6 +314,31 @@ func hydrateReferencedToolDetails(projection *core.MaterializedSession, events [
 			continue
 		}
 		full := *item
+		if compactTool, ok := item.Body.(core.TranscriptBodyTool); ok && compactTool.Presentation != nil {
+			if hydratedTool, ok := body.(core.TranscriptBodyTool); ok {
+				presentation := core.DefaultToolCallPresentation()
+				if hydratedTool.Presentation != nil {
+					presentation = *hydratedTool.Presentation
+				}
+				presentation.RetainedParams = compactTool.Presentation.RetainedParams
+				if presentation.ExitCode == nil {
+					presentation.ExitCode = compactTool.Presentation.ExitCode
+				}
+				if presentation.Signal == nil {
+					presentation.Signal = compactTool.Presentation.Signal
+				}
+				if compactTool.Presentation.DurationMs != nil {
+					duration := *compactTool.Presentation.DurationMs
+					presentation.DurationMs = &duration
+				}
+				if compactTool.Presentation.CommandPreview != nil {
+					preview := *compactTool.Presentation.CommandPreview
+					presentation.CommandPreview = &preview
+				}
+				hydratedTool.Presentation = &presentation
+				body = hydratedTool
+			}
+		}
 		full.Body = body
 		hydrated[item.StableID] = [2]*core.TranscriptItem{item, &full}
 		projection.Transcript[index] = &full

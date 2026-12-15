@@ -1013,6 +1013,43 @@ func (c *UsageCoverage) IsPartial() bool {
 	return c.FullTurnReports < c.RecordedTurns || c.UnfinishedTurns > 0
 }
 
+// HasCostGaps reports whether known turn costs omit any recorded or unfinished work.
+func (c *UsageCoverage) HasCostGaps() bool {
+	return c.MissingCostTurns > 0 || c.IsPartial()
+}
+
+// HasKnownCost reports whether any turn has a provider or estimated cost.
+func (c *UsageCoverage) HasKnownCost() bool {
+	return c.ProviderCostTurns > 0 || c.EstimatedCostTurns > 0
+}
+
+type UsageCostSources struct {
+	PartialProviderCostTurns uint64 `json:"partial_provider_cost_turns"`
+	IncompleteReportTurns    uint64 `json:"incomplete_report_turns"`
+	ProviderUsdTicks         uint64 `json:"provider_usd_ticks"`
+	EstimatedUsdTicks        uint64 `json:"estimated_usd_ticks"`
+	ProviderTurns            uint64 `json:"provider_turns"`
+	EstimatedTurns           uint64 `json:"estimated_turns"`
+	MissingCostTurns         uint64 `json:"missing_cost_turns"`
+}
+
+type UsageValuationAssumptions struct {
+	UsageBilledTurns               uint64   `json:"usage_billed_turns"`
+	SubscriptionAPIEquivalentTurns uint64   `json:"subscription_api_equivalent_turns,omitempty"`
+	SubscriptionProfiles           []string `json:"subscription_profiles,omitempty"`
+	BillingUnknownTurns            uint64   `json:"billing_unknown_turns,omitempty"`
+	CatalogAliasRepricedTurns      uint64   `json:"catalog_alias_repriced_turns,omitempty"`
+	RequestedModelFallbackTurns    uint64   `json:"requested_model_fallback_turns,omitempty"`
+}
+
+type ValuationMetadata struct {
+	PricingSchedule string                    `json:"pricing_schedule"`
+	PricingBasis    string                    `json:"pricing_basis"`
+	Exclusions      []string                  `json:"exclusions"`
+	CostSources     UsageCostSources          `json:"cost_sources"`
+	Assumptions     UsageValuationAssumptions `json:"assumptions"`
+}
+
 type UsageCounterTotal struct {
 	Tokens uint64 `json:"tokens"`
 	// ReportedTurns is the number of full-turn reports supplying this
@@ -1021,6 +1058,7 @@ type UsageCounterTotal struct {
 }
 
 type UsagePage struct {
+	Valuation    *ValuationMetadata        `json:"valuation,omitempty"`
 	SessionID    string                    `json:"session_id"`
 	Turns        []MaterializedTurnOutcome `json:"turns"`
 	NextAfterSeq uint64                    `json:"next_after_seq"`
@@ -1110,6 +1148,7 @@ func (t *UsageModelTotal) UnmarshalJSON(data []byte) error {
 }
 
 type UsageSummary struct {
+	Valuation           *ValuationMetadata           `json:"valuation,omitempty"`
 	Totals              map[string]UsageCounterTotal `json:"totals"`
 	Coverage            UsageCoverage                `json:"coverage"`
 	ByModel             []UsageModelTotal            `json:"by_model"`
