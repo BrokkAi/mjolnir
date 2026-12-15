@@ -148,8 +148,13 @@ func verdJoinSubmissions(manager *testRemoteManager, failures []client.SubmitFai
 			call()
 		}()
 	}
-	accepted := manager.answerSubmissions(failures)
-	group.Wait()
+	done := make(chan struct{})
+	go func() {
+		group.Wait()
+		close(done)
+	}()
+	accepted := manager.answerSubmissionsUntil(failures, done)
+	<-done
 	return accepted
 }
 
