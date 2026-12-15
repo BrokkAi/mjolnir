@@ -287,14 +287,14 @@ export function isSeparateCardFailure(entry: ActivityEntry): boolean {
     Boolean(entry.item.row.notification_card) && isFailedSession(entry.item.row);
 }
 
-/** Remove accepted dismissals while retaining a concurrent failure beside a card. */
+/** Whether an accepted dismissal covers this event. */
+export function isAcceptedActivity(entry: ActivityEntry, accepted: Record<string, AcceptedDismissal>): boolean {
+  if (entry.kind !== 'notification' || isSeparateCardFailure(entry)) return false;
+  return acceptedMatches(entry.item.row, accepted);
+}
+
 export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, AcceptedDismissal>): ActivityEntry[] {
-  return entries.filter(entry => {
-    if (entry.kind !== 'notification') return true;
-    const { row } = entry.item;
-    if (isSeparateCardFailure(entry)) return true;
-    return !acceptedMatches(row, accepted);
-  });
+  return entries.filter(entry => !isAcceptedActivity(entry, accepted));
 }
 
 export interface ActivityQueue {
@@ -306,14 +306,14 @@ export interface ActivityQueue {
 export function retainActivity(
   published: readonly ActivityEntry[],
   previous?: ActivityQueue,
-  hiddenDecisionIds: ReadonlySet<string> = new Set(),
+  hiddenIds: ReadonlySet<string> = new Set(),
   suppress: ReadonlySet<string> = new Set(),
 ): ActivityQueue {
   const byId = new Map(published.map(entry => [entry.id, entry]));
   const entries: ActivityEntry[] = [];
   const discarded = new Set<string>();
   for (const id of suppress) {
-    if (byId.delete(id) || hiddenDecisionIds.has(id)) discarded.add(id);
+    if (byId.delete(id) || hiddenIds.has(id)) discarded.add(id);
   }
   if (previous) {
     for (const old of previous.entries) {
@@ -322,7 +322,7 @@ export function retainActivity(
       byId.delete(old.id);
     }
     for (const id of previous.discarded) {
-      if (byId.delete(id) || hiddenDecisionIds.has(id)) discarded.add(id);
+      if (byId.delete(id) || hiddenIds.has(id)) discarded.add(id);
     }
   }
   const arrivals = Array.from(byId.values());

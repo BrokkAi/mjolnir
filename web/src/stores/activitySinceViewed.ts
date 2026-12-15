@@ -3,6 +3,7 @@ import {
   activityDecisionId,
   failureActivityId,
   filterAcceptedActivity,
+  isAcceptedActivity,
   isFailedSession,
   notificationsIgnored,
   projectActivity,
@@ -35,7 +36,7 @@ export function getPriorityActivityEntries(): readonly ActivityEntry[] {
   const state = useSessionStore.getState();
   const failures = visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds);
   const published = projectActivity(Object.values(state.sessionsById), state.decisionCards, failures);
-  return filterAcceptedActivity(retainActivity(published).entries, state.acceptedDismissals);
+  return retainActivity(filterAcceptedActivity(published, state.acceptedDismissals)).entries;
 }
 
 /** Called by the displayed Activity view, including when it unmounts. */
@@ -87,7 +88,7 @@ export function installActivitySinceViewed(): () => void {
     const published = projectActivity(rows, session.decisionCards, failures, episodes);
     const unmuted = new Set(rows.filter(row => !notificationsIgnored(row) && mutedSessions.has(row.id)).map(row => row.id));
     mutedSessions = new Set(rows.filter(notificationsIgnored).map(row => row.id));
-    const hiddenDecisionIds = new Set(session.decisionCards.filter(card =>
+    const hiddenIds = new Set(session.decisionCards.filter(card =>
       card.status === 'open' && card.kind !== 'review_checkin' && card.hidden_in_priority === true,
     ).map(card => activityDecisionId(card.decision_id)));
     const suppress = new Set<string>();
@@ -103,8 +104,13 @@ export function installActivitySinceViewed(): () => void {
         }
       }
     }
-    queue = retainActivity(published, queue, hiddenDecisionIds, suppress);
-    const entries = filterAcceptedActivity(queue.entries, session.acceptedDismissals);
+    const eligible: ActivityEntry[] = [];
+    for (const entry of published) {
+      if (isAcceptedActivity(entry, session.acceptedDismissals)) hiddenIds.add(entry.id);
+      else eligible.push(entry);
+    }
+    queue = retainActivity(eligible, queue, hiddenIds, suppress);
+    const entries = queue.entries;
     const ids = new Set(entries.map(entry => entry.id));
     if (viewing && document.visibilityState === 'visible') seen = ids;
     let count = 0;

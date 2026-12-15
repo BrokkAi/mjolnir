@@ -138,7 +138,7 @@ it('suppresses muted history on unmute, including delayed decisions, but shows l
     completed_ordinal: index + 1, completed_at_ms: index + 1,
     kind: 'important' as const, message: 'none' as const,
   }));
-  const card = (last: number) => ({ badge: 'needs_input' as const, holder: null, dismissal: null, since_ms: 1,
+  const card = (last: number) => ({ badge: 'needs_input' as const, holder: null, dismissal: { read_through: 1002 }, since_ms: 1,
     entries: makeEntries(last), form: { request_id: 'form', raised_at_ms: 1, message: 'Old form' } });
   const active = liveRow('s', { attention: 'failed', notification_card: card(1001),
     notification_dismissal: { failure: { generation: 1, state: 'error' } } });
@@ -165,6 +165,11 @@ it('suppresses muted history on unmute, including delayed decisions, but shows l
   act(() => useSessionStore.setState({ sessionsById: { s: { ...active, notification_card: card(1002) }, other: liveRow('other') } }));
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
   expect(result.current.count).toBe(0);
+  // An accepted card may temporarily hide the same IDs; clearing it must not
+  // resurrect the history suppressed at unmute.
+  act(() => useSessionStore.setState({ acceptedDismissals: { s: { card: true, target: JSON.stringify({ read_through: 1002 }) } } }));
+  act(() => useSessionStore.setState({ acceptedDismissals: {} }));
+  expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
   // Decision visibility changes arrive after the unmute row.
   act(() => useSessionStore.setState({ decisionCards: [ordinary, { ...hiddenNew, hidden_in_priority: false }, checkin, other] }));
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);

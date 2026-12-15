@@ -280,3 +280,83 @@ it('keeps discarded events out of the shared queue when a newer card is dismisse
     useSessionStore.setState({ dispatchAction: previousDispatch });
   }
 });
+
+it('frees an accepted card slot before a new arrival and keeps the oldest event', async () => {
+  const launches = Array.from({ length: 999 }, (_, index) => ({
+    id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
+  }));
+  const row = liveRow('s', {
+    attention: 'important', notification_card: { badge: 'important', since_ms: 3, holder: null, form: null,
+      dismissal: { read_through: 1 },
+      entries: [{ completed_ordinal: 1, completed_at_ms: 3, kind: 'important', message: 'none' }] },
+  });
+  const previousDispatch = useSessionStore.getState().dispatchAction;
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
+    sessionsById: { s: row }, decisionCards: [], dispatchAction: vi.fn().mockResolvedValue({ accepted: true }) });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
+  try {
+    expect(result.current.entries).toHaveLength(1000);
+    act(() => setActivityViewing(true));
+    act(() => setActivityViewing(false));
+    await act(async () => useSessionStore.getState().dismissNotification(row));
+    expect(result.current.entries).toHaveLength(999);
+    const arrival = { id: 'new', workspace_id: 'w', created_at_ms: 1 };
+    act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: [...launches, arrival] } })));
+    expect(result.current.entries).toHaveLength(1000);
+    expect(result.current.count).toBe(1);
+    expect(result.current.entries?.[0].id).toBe('launch-failure:0000');
+    expect(result.current.entries?.at(-1)?.id).toBe('launch-failure:new');
+    act(() => useSessionStore.setState({ sessionsById: { s: liveRow('s', { attention: 'idle' }) }, acceptedDismissals: {} }));
+    expect(result.current.entries).toHaveLength(1000);
+    expect(result.current.entries?.[0].id).toBe('launch-failure:0000');
+    expect(result.current.count).toBe(1);
+    expect(getPriorityActivityEntries()).toEqual(result.current.entries);
+  } finally {
+    act(() => { setActivityViewing(false); stop(); });
+    useSessionStore.setState({ dispatchAction: previousDispatch });
+  }
+});
+
+it('does not resurrect an evicted card when its accepted dismissal changes', async () => {
+  const launches = Array.from({ length: 1000 }, (_, index) => ({
+    id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
+  }));
+  const row = liveRow('s', {
+    attention: 'important', notification_card: { badge: 'important', since_ms: 1, holder: null, form: null,
+      dismissal: { read_through: 1 },
+      entries: [{ completed_ordinal: 1, completed_at_ms: 1, kind: 'important', message: 'none' }] },
+  });
+  const previousDispatch = useSessionStore.getState().dispatchAction;
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
+    sessionsById: { s: row }, decisionCards: [], dispatchAction: vi.fn().mockResolvedValue({ accepted: true }) });
+  const stop = installActivitySinceViewed();
+  try {
+    expect(getPriorityActivityEntries().some(entry => entry.id === 'completion:s:1')).toBe(false);
+    await act(async () => useSessionStore.getState().dismissNotification(row));
+    act(() => useSessionStore.setState({ acceptedDismissals: {} }));
+    expect(getPriorityActivityEntries()).toHaveLength(1000);
+    expect(getPriorityActivityEntries().some(entry => entry.id === 'completion:s:1')).toBe(false);
+  } finally {
+    act(() => stop());
+    useSessionStore.setState({ dispatchAction: previousDispatch });
+  }
+});
+
+it('removes accepted cards before the cap even without a mounted tracker', () => {
+  const launches = Array.from({ length: 1000 }, (_, index) => ({
+    id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
+  }));
+  const row = liveRow('s', {
+    attention: 'important', notification_card: { badge: 'important', since_ms: 3, holder: null, form: null,
+      dismissal: { read_through: 1 },
+      entries: [{ completed_ordinal: 1, completed_at_ms: 3, kind: 'important', message: 'none' }] },
+  });
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
+    sessionsById: { s: row }, decisionCards: [],
+    acceptedDismissals: { s: { card: true, target: JSON.stringify({ read_through: 1 }) } } });
+  const entries = getPriorityActivityEntries();
+  expect(entries).toHaveLength(1000);
+  expect(entries[0].id).toBe('launch-failure:0000');
+  expect(entries.some(entry => entry.id === 'completion:s:1')).toBe(false);
+});

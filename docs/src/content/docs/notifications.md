@@ -9,7 +9,7 @@ New events appear at the bottom in the order your dashboard receives them. If a 
 
 The Activity count shows events still in the feed that you haven't seen since you last viewed Activity in that dashboard. It stays at zero while you're watching. Each new dashboard starts with its own count. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed. Removing an event won't bring back an older one that the feed dropped.
 
-Muting a session removes its summaries from Activity. When you unmute it, that dashboard shows only new updates from the session. Earlier summaries and updates that arrived while muted stay out of the feed and its unseen count. You can still read them in the conversation.
+Muting a session removes its summaries from Activity. When your dashboard sees that the session is unmuted, it treats all summaries in that first update as history, even if one just arrived. Only later arrivals appear in Activity and count toward the badge. You can still read earlier messages in the conversation.
 
 **Decisions** groups open Decision Cards and questions by session. Its count still shows everything awaiting a decision, even if you already saw it in Activity. Use Previous and Next to step between them.
 
