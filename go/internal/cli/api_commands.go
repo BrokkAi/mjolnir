@@ -751,6 +751,18 @@ func usageRollupLines(report *core.UsageRollupReport) []string {
 			"%d sessions were omitted because their projects are unknown",
 			report.UnresolvedProjectRoots))
 	}
+	if report.UnresolvedProviderTurns > 0 {
+		lines = append(lines, l10n.Count(report.UnresolvedProviderTurns,
+			"%d turn was omitted because its provider is unknown",
+			"%d turns were omitted because their providers are unknown",
+			report.UnresolvedProviderTurns))
+	}
+	if report.CurrentProfileProviderTurns > 0 {
+		lines = append(lines, l10n.Count(report.CurrentProfileProviderTurns,
+			"%d turn was checked against the current profile provider settings, which may differ from past settings",
+			"%d turns were checked against the current profile provider settings, which may differ from past settings",
+			report.CurrentProfileProviderTurns))
+	}
 	for _, row := range report.Sessions {
 		cost := usageCostText(row.TurnCostUsdTicks, row.HasKnownCost, row.IsLowerBound)
 		lines = append(lines, l10n.F("%s  %s  %s", core.SanitizeTerminalText(row.SessionID), cost, core.SanitizeTerminalText(row.Title)))

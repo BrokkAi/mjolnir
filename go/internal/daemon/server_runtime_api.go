@@ -4913,7 +4913,7 @@ func (a *ApiBackend) usagePricingSnapshot() (store.UsagePricingContext, core.Con
 		return store.UsagePricingContext{}, core.Config{}, err
 	}
 	catalogs := core.ModelCatalogs(profilecatalog.AdvertisedModels())
-	pricing := store.UsagePricingContext{Catalogs: &catalogs, ProfileBilling: make(map[string]wiretypes.QuotaBilling, len(config.Profiles))}
+	pricing := store.UsagePricingContext{Catalogs: &catalogs, ProfileBilling: make(map[string]wiretypes.QuotaBilling, len(config.Profiles)), ProfileHarness: make(map[string]core.HarnessKind, len(config.Profiles))}
 	reports := a.quotaReports.Lock()
 	for id, profile := range config.Profiles {
 		var report *wiretypes.ProfileQuota
@@ -4921,6 +4921,7 @@ func (a *ApiBackend) usagePricingSnapshot() (store.UsagePricingContext, core.Con
 			report = publication.EffectiveReport(id)
 		}
 		pricing.ProfileBilling[id] = wiretypes.ProfileQuotaBillingFor(profile.Kind, report)
+		pricing.ProfileHarness[id] = profile.Kind
 	}
 	a.quotaReports.Unlock()
 	return pricing, config, nil
@@ -4941,7 +4942,7 @@ func (a *ApiBackend) UsageTree(ctx context.Context, parent string) (*core.UsageT
 	if err != nil {
 		return nil, err
 	}
-	return joinBlocking(ctx, func() (*core.UsageTree, error) { return store.LoadUsageTreeWithPricing(parent, pricing) })
+	return joinBlocking(ctx, func() (*core.UsageTree, error) { return store.LoadUsageTreeWithPricing(ctx, parent, pricing) })
 }
 
 func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) (any, error) {
@@ -4980,15 +4981,21 @@ func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) 
 }
 
 func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
-	pricing, config, err := a.usagePricingSnapshot()
-	if err != nil {
-		return nil, err
-	}
-	providers := map[string]string{}
-	for id, profile := range config.Profiles {
-		providers[id] = profile.QuotaProvider().DisplayName()
-	}
 	return joinBlocking(ctx, func() (*core.UsageRollupReport, error) {
+		pricing, config, err := a.usagePricingSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		var providers map[string]string
+		if query.Provider != nil {
+			providers = make(map[string]string, len(config.Profiles))
+			for id, profile := range config.Profiles {
+				provider := profile.QuotaProvider()
+				if _, known := provider.LaunchPreferenceKey(); known {
+					providers[id] = provider.DisplayName()
+				}
+			}
+		}
 		var wiki map[string]store.WikiRootMeta
 		unavailable := false
 		connection, err := brokksessionwiki.OpenReadonly()

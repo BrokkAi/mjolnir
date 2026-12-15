@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
@@ -125,7 +126,7 @@ func TestUsageRollupFiltersDescendantTurnProfiles(t *testing.T) {
 	}
 	conn, err = open(path)
 	usageMust(t, err)
-	_, err = conn.Exec(`UPDATE session_turn_selections SET profile=CASE session_id WHEN 'root' THEN 'api' ELSE 'subscription' END`)
+	_, err = conn.Exec(`UPDATE session_turn_selections SET harness_kind=NULL, profile=CASE session_id WHEN 'root' THEN 'api' ELSE 'subscription' END`)
 	usageMust(t, err)
 	usageMust(t, conn.Close())
 	profile, provider := "subscription", "Anthropic"
@@ -133,6 +134,76 @@ func TestUsageRollupFiltersDescendantTurnProfiles(t *testing.T) {
 	usageMust(t, err)
 	if report.SessionCount != 1 || report.Coverage.RecordedTurns != 1 || report.Totals["input_tokens"].Tokens != 20 {
 		t.Fatalf("report: %+v", report)
+	}
+}
+
+func TestUsageRollupProviderAttribution(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "providers.sqlite")
+	for _, id := range []string{"fixed", "dynamic", "missing", "mismatch", "legacy", "unknown", "placeholder"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+		turn := usageCompleted(t, "done", 2, 1_000_000)
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{
+			{Configuration: usageConfiguration(t, map[string]string{"model": "opus"}), ActiveTurn: usageActiveTurn("done", 1)},
+			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
+		})
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	for _, row := range []struct{ id, profile, harness string }{
+		{"fixed", "reused", core.HarnessKindClaude.ID()},
+		{"dynamic", "open", core.HarnessKindOpenCode.ID()},
+		{"missing", "removed", core.HarnessKindOpenCode.ID()},
+		{"mismatch", "reused", core.HarnessKindOpenCode.ID()},
+		{"legacy", "open", ""},
+		{"unknown", "open", "future-harness"},
+		{"placeholder", "unavailable", core.HarnessKindOpenCode.ID()},
+	} {
+		var harness any
+		if row.harness != "" {
+			harness = row.harness
+		}
+		_, err = conn.Exec(`UPDATE session_turn_selections SET profile=?2,harness_kind=?3,model_identity='claude-opus-5-5' WHERE session_id=?1`, row.id, row.profile, harness)
+		usageMust(t, err)
+		_, err = conn.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,harness_kind,started_at_ms) VALUES (?1,'pending',?2,?3,1)`, row.id, row.profile, harness)
+		usageMust(t, err)
+	}
+	usageMust(t, conn.Close())
+	pricing := UsagePricingContext{
+		ProfileHarness: map[string]core.HarnessKind{"reused": core.HarnessKindCodex, "open": core.HarnessKindOpenCode, "unavailable": core.HarnessKindOpenCode},
+		ProfileBilling: map[string]wiretypes.QuotaBilling{"reused": wiretypes.QuotaBillingSubscription},
+	}
+	providers := map[string]string{"reused": "OpenAI", "open": "OpenAI"}
+	provider := "anthropic"
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Provider: &provider}, pricing, providers, nil, nil)
+	usageMust(t, err)
+	if report.Coverage.RecordedTurns != 1 || report.Coverage.UnfinishedTurns != 1 || report.UnresolvedProviderTurns != 8 || report.CurrentProfileProviderTurns != 4 {
+		t.Fatalf("provider attribution: %+v", report)
+	}
+	if report.Valuation.Assumptions.BillingUnknownTurns != 1 || report.Valuation.Assumptions.SubscriptionAPIEquivalentTurns != 0 || report.TurnCostUsdTicks == 0 {
+		t.Fatalf("reused profile valuation: %+v", report.Valuation)
+	}
+	profile := "reused"
+	all, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile}, pricing, nil, nil, nil)
+	usageMust(t, err)
+	filtered, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, pricing, providers, nil, nil)
+	usageMust(t, err)
+	// The mismatched dynamic-harness turn is unknown under the provider filter;
+	// the fixed-harness row retains its cost and billing assumption in both.
+	if filtered.TurnCostUsdTicks*2 != all.TurnCostUsdTicks || all.Valuation.Assumptions.BillingUnknownTurns != 2 || filtered.Valuation.Assumptions.BillingUnknownTurns != 1 {
+		t.Fatalf("filter changed valuation: all=%+v filtered=%+v", all, filtered)
+	}
+	profile = "removed"
+	onlyMissing, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, pricing, providers, nil, nil)
+	usageMust(t, err)
+	if onlyMissing.UnresolvedProviderTurns != 2 || onlyMissing.CurrentProfileProviderTurns != 0 {
+		t.Fatalf("profile gating: %+v", onlyMissing)
+	}
+	after := time.UnixMilli(100).Add(time.Nanosecond)
+	window, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Provider: &provider, SinceTime: &after}, pricing, providers, nil, nil)
+	usageMust(t, err)
+	if window.UnresolvedProviderTurns != 0 || window.CurrentProfileProviderTurns != 0 || window.Coverage.RecordedTurns != 0 {
+		t.Fatalf("time gating: %+v", window)
 	}
 }
 

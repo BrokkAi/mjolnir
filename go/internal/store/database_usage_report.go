@@ -21,7 +21,7 @@ import (
 // selected time window once, regardless of how many historical descendants
 // its roots retain.
 const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profile,
-            COALESCE(s.category, a.category), a.kind, s.model_identity
+            COALESCE(s.category, a.category), a.kind, s.model_identity, s.harness_kind
     FROM session_turn_usage u
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
@@ -375,8 +375,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		defer rows.Close()
 		for rows.Next() {
 			var row turnRow
+			var harness *string
 			if err := rows.Scan(&row.member, &row.body, &row.selection.Model, &row.selection.Effort,
-				&row.turnProfile, &row.category, &row.kind, &row.identity); err != nil {
+				&row.turnProfile, &row.category, &row.kind, &row.identity, &harness); err != nil {
 				return err
 			}
 			turnRows = append(turnRows, row)

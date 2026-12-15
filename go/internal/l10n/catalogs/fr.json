@@ -673,6 +673,14 @@
       "one": "%d appel d'outil",
       "other": "%d appels d'outil"
     },
+    "%d turn was checked against the current profile provider settings, which may differ from past settings": {
+      "one": "%d tour a été vérifié selon les paramètres actuels du fournisseur du profil, qui peuvent différer des paramètres précédents",
+      "other": "%d tours ont été vérifiés selon les paramètres actuels du fournisseur du profil, qui peuvent différer des paramètres précédents"
+    },
+    "%d turn was omitted because its provider is unknown": {
+      "one": "%d tour a été omis car son fournisseur est inconnu",
+      "other": "%d tours ont été omis car leurs fournisseurs sont inconnus"
+    },
     "%d unreachable": {
       "one": "%d injoignable",
       "other": "%d injoignables"

@@ -173,29 +173,7 @@ func (b *historyQueryBudget) install(conn *store.Connection) (store.Queryer, fun
 	if err != nil {
 		return nil, nil, fmt.Errorf("install the history query deadline: %w", err)
 	}
-	return historyContextQueryer{ctx: b.ctx, transaction: transaction}, func() { transaction.Rollback() }, nil
-}
-
-// historyContextQueryer runs every statement under ctx.
-type historyContextQueryer struct {
-	ctx         context.Context
-	transaction *store.Transaction
-}
-
-func (q historyContextQueryer) Exec(query string, args ...any) (sql.Result, error) {
-	return q.transaction.ExecContext(q.ctx, query, args...)
-}
-
-func (q historyContextQueryer) Query(query string, args ...any) (*sql.Rows, error) {
-	return q.transaction.QueryContext(q.ctx, query, args...)
-}
-
-func (q historyContextQueryer) QueryRow(query string, args ...any) *sql.Row {
-	return q.transaction.QueryRowContext(q.ctx, query, args...)
-}
-
-func (q historyContextQueryer) Prepare(query string) (*sql.Stmt, error) {
-	return q.transaction.PrepareContext(q.ctx, query)
+	return transaction.WithContext(b.ctx), func() { transaction.Rollback() }, nil
 }
 
 // historyRunBounded is Rust's `run_bounded`: run work as blocking work under
@@ -726,7 +704,7 @@ func historyRunQueryContext(ctx context.Context, conn store.Queryer, request *co
 			return nil, err
 		}
 		if query.Aggregate {
-			return historyReadAggregate(conn, visibility.historyDeps, visibility.ownershipSnapshot(), row, messages, &query)
+			return historyReadAggregate(ctx, conn, visibility.historyDeps, visibility.ownershipSnapshot(), row, messages, &query)
 		}
 		if query.SliceBegin != nil || query.SliceEnd != nil {
 			return historyReadSlice(visibility.ownershipSnapshot(), row, messages, &query)

@@ -673,6 +673,14 @@
       "one": "%d llamada a herramienta",
       "other": "%d llamadas a herramientas"
     },
+    "%d turn was checked against the current profile provider settings, which may differ from past settings": {
+      "one": "%d turno se comprobó con la configuración actual del proveedor del perfil, que puede diferir de la configuración anterior",
+      "other": "%d turnos se comprobaron con la configuración actual del proveedor del perfil, que puede diferir de la configuración anterior"
+    },
+    "%d turn was omitted because its provider is unknown": {
+      "one": "Se omitió %d turno porque se desconoce su proveedor",
+      "other": "Se omitieron %d turnos porque se desconocen sus proveedores"
+    },
     "%d unreachable": {
       "one": "%d inaccesible",
       "other": "%d inaccesibles"

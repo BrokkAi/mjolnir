@@ -61,20 +61,22 @@ func (m UsageRollupModel) MarshalJSON() ([]byte, error) {
 }
 
 type UsageRollupReport struct {
-	Query                  UsageRollupQuery             `json:"query"`
-	SessionCount           uint64                       `json:"session_count"`
-	DestroyedSessionCount  uint64                       `json:"destroyed_session_count"`
-	UnknownCostSessions    uint64                       `json:"unknown_cost_sessions"`
-	UnresolvedProjectRoots uint64                       `json:"unresolved_project_roots,omitempty"`
-	WikiUnavailable        bool                         `json:"wiki_unavailable,omitempty"`
-	Totals                 map[string]UsageCounterTotal `json:"totals"`
-	Coverage               UsageCoverage                `json:"coverage"`
-	TurnCostUsdTicks       uint64                       `json:"turn_cost_usd_ticks"`
-	HasKnownCost           bool                         `json:"has_known_cost"`
-	IsLowerBound           bool                         `json:"is_lower_bound"`
-	Valuation              ValuationMetadata            `json:"valuation"`
-	Sessions               []UsageRollupSession         `json:"sessions"`
-	ByModel                []UsageRollupModel           `json:"by_model"`
+	Query                       UsageRollupQuery             `json:"query"`
+	SessionCount                uint64                       `json:"session_count"`
+	DestroyedSessionCount       uint64                       `json:"destroyed_session_count"`
+	UnknownCostSessions         uint64                       `json:"unknown_cost_sessions"`
+	UnresolvedProviderTurns     uint64                       `json:"unresolved_provider_turns,omitempty"`
+	CurrentProfileProviderTurns uint64                       `json:"current_profile_provider_turns,omitempty"`
+	UnresolvedProjectRoots      uint64                       `json:"unresolved_project_roots,omitempty"`
+	WikiUnavailable             bool                         `json:"wiki_unavailable,omitempty"`
+	Totals                      map[string]UsageCounterTotal `json:"totals"`
+	Coverage                    UsageCoverage                `json:"coverage"`
+	TurnCostUsdTicks            uint64                       `json:"turn_cost_usd_ticks"`
+	HasKnownCost                bool                         `json:"has_known_cost"`
+	IsLowerBound                bool                         `json:"is_lower_bound"`
+	Valuation                   ValuationMetadata            `json:"valuation"`
+	Sessions                    []UsageRollupSession         `json:"sessions"`
+	ByModel                     []UsageRollupModel           `json:"by_model"`
 }
 
 func (r UsageRollupReport) MarshalJSON() ([]byte, error) {

@@ -530,7 +530,19 @@ mj new --workspace eval --bundle product --target builder \
   cannot be combined with rollup filters. When filtering by project, the
   report counts omitted sessions whose project is unknown. If a container
   path matches several bundles, use the checkout path on the host to select
-  the project. The rollup reports coverage gaps
+  the project.
+
+  `--provider` filters by the company that meters the profile's quota.
+  Mjolnir uses the harness recorded at turn start when that determines the
+  provider. For configurable providers and older turns without a recorded
+  harness, it uses the current settings of the recorded profile if compatible.
+  Changing that profile's endpoint can change which historical turns match.
+  The report counts turns checked using current settings, including those
+  that did not match. It separately counts turns omitted because the provider
+  could not be determined. Use `--profile` to filter by the recorded name
+  even after deleting a profile.
+
+  The rollup reports coverage gaps
   separately from valuation assumptions: API list-rate baseline dated
   2026-10-14 with later model additions, subscription profiles valued at
   API-equivalent rates, catalog alias repricing, requested-model fallback

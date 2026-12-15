@@ -1,6 +1,7 @@
 package sessionwiki
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,7 @@ type aggregateAction struct {
 	signal, snippet         sql.NullString
 }
 
-func historyReadAggregate(conn store.Queryer, deps *HistoryDeps, ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow, messages []indexedMessage, query *core.HistoryQueryReadSession) (any, error) {
+func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *HistoryDeps, ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow, messages []indexedMessage, query *core.HistoryQueryReadSession) (any, error) {
 	matching := make([]*indexedMessage, 0, len(messages))
 	for i := range messages {
 		if historyMatchesRole(query.Role, messages[i].role) {
@@ -200,7 +201,7 @@ func historyReadAggregate(conn store.Queryer, deps *HistoryDeps, ownership *topL
 					return nil, err
 				}
 			}
-			tree, err := store.LoadUsageTreeWithPricing(row.SessionID, pricing)
+			tree, err := store.LoadUsageTreeWithPricing(ctx, row.SessionID, pricing)
 			if err != nil {
 				return nil, err
 			}

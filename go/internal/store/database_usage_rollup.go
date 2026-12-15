@@ -188,10 +188,30 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		if query.Profile != nil && (p == nil || *p != *query.Profile) {
 			return false
 		}
-		if query.Provider != nil && (p == nil || !strings.EqualFold(profileProviders[*p], *query.Provider)) {
-			return false
-		}
 		return true
+	}
+	matchProvider := func(profile, harness *string) bool {
+		if query.Provider == nil {
+			return true
+		}
+		if harness != nil {
+			kind, err := core.ParseHarnessKind(*harness)
+			if err != nil {
+				report.UnresolvedProviderTurns++
+				return false
+			}
+			if provider, ok := core.FixedHarnessQuotaProvider(kind); ok {
+				return strings.EqualFold(provider.DisplayName(), *query.Provider)
+			}
+		}
+		if profile != nil {
+			if current := profileProviders[*profile]; current != "" {
+				report.CurrentProfileProviderTurns++
+				return strings.EqualFold(current, *query.Provider)
+			}
+		}
+		report.UnresolvedProviderTurns++
+		return false
 	}
 	since, until := int64(math.MinInt64), int64(math.MaxInt64)
 	if query.SinceTime != nil {
@@ -214,8 +234,8 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		for rows.Next() {
 			var member, body string
 			var selection core.UsageSelection
-			var profile, category, kind, identity *string
-			if err := rows.Scan(&member, &body, &selection.Model, &selection.Effort, &profile, &category, &kind, &identity); err != nil {
+			var profile, category, kind, identity, harness *string
+			if err := rows.Scan(&member, &body, &selection.Model, &selection.Effort, &profile, &category, &kind, &identity, &harness); err != nil {
 				return err
 			}
 			rootID, ok := owners[member]
@@ -231,12 +251,16 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 			if query.SinceTime != nil && t.Before(*query.SinceTime) || query.UntilTime != nil && t.After(*query.UntilTime) {
 				continue
 			}
+			pricingProfile := pricing.compatibleProfile(profile, harness)
+			if !matchProvider(pricingProfile, harness) {
+				continue
+			}
 			summary := &root.summary
 			summary.Coverage.RecordedTurns++
 			usage := turn.Usage
 			switch {
 			case usage != nil && usage.Scope == core.UsageScopeTurn:
-				value, err := addFullTurn(summary, pricing, usage, selection, profile, identity)
+				value, err := addFullTurn(summary, pricing, usage, selection, pricingProfile, identity)
 				if err != nil {
 					return err
 				}
@@ -296,7 +320,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	if query.SinceTime == nil && query.UntilTime == nil {
 		err = func() error {
-			rows, err := tx.Query(`SELECT s.session_id,s.profile FROM session_turn_selections s
+			rows, err := tx.Query(`SELECT s.session_id,s.profile,s.harness_kind FROM session_turn_selections s
         WHERE NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)
         AND (s.started_at_ms IS NOT NULL OR EXISTS (SELECT 1 FROM materialized_sessions m WHERE m.session_id=s.session_id AND COALESCE(json_extract(m.active_turn_json,'$.steered_into'),json_extract(m.active_turn_json,'$.command_id'))=s.command_id) OR NOT EXISTS (SELECT 1 FROM api_events e WHERE e.session_id=s.session_id AND json_extract(e.body,'$.type')='turn_started' AND json_extract(e.body,'$.data.turn.steered_into') IS NOT NULL AND json_extract(e.body,'$.data.turn.command_id')=s.command_id))`)
 			if err != nil {
@@ -305,11 +329,11 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 			defer rows.Close()
 			for rows.Next() {
 				var id string
-				var profile *string
-				if err := rows.Scan(&id, &profile); err != nil {
+				var profile, harness *string
+				if err := rows.Scan(&id, &profile, &harness); err != nil {
 					return err
 				}
-				if root, ok := owners[id]; ok && matchesProfile(profile) {
+				if root, ok := owners[id]; ok && matchesProfile(profile) && matchProvider(pricing.compatibleProfile(profile, harness), harness) {
 					roots[root].summary.Coverage.UnfinishedTurns++
 				}
 			}

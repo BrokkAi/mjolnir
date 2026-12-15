@@ -64,12 +64,40 @@ func TestUsageRollupLinesReportUnknownProjectOmissions(t *testing.T) {
 	}
 }
 
+func TestUsageRollupLinesReportProviderFilterCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		count                    uint64
+		wantOmitted, wantCurrent string
+	}{
+		{},
+		{1, "1 turn was omitted because its provider is unknown", "1 turn was checked against the current profile provider settings, which may differ from past settings"},
+		{2, "2 turns were omitted because their providers are unknown", "2 turns were checked against the current profile provider settings, which may differ from past settings"},
+	} {
+		report := core.UsageRollupReport{UnresolvedProviderTurns: tc.count, CurrentProfileProviderTurns: tc.count}
+		text := strings.Join(usageRollupLines(&report), "\n")
+		if tc.count == 0 {
+			if strings.Contains(text, "provider is unknown") || strings.Contains(text, "current profile provider settings") {
+				t.Fatalf("unexpected provider coverage for zero count: %s", text)
+			}
+			continue
+		}
+		for _, want := range []string{tc.wantOmitted, tc.wantCurrent} {
+			if !strings.Contains(text, want) {
+				t.Errorf("missing %q in %s", want, text)
+			}
+		}
+	}
+}
+
 func TestUsageRollupJSONKeepsZeroAndUnknownDistinct(t *testing.T) {
-	report := core.UsageRollupReport{Sessions: []core.UsageRollupSession{{SessionID: "zero", HasKnownCost: true}, {SessionID: "unknown"}}}
+	report := core.UsageRollupReport{UnresolvedProviderTurns: 2, CurrentProfileProviderTurns: 3, Sessions: []core.UsageRollupSession{{SessionID: "zero", HasKnownCost: true}, {SessionID: "unknown"}}}
 	output := captureStdout(t, func() error { return printJSON(report) })
 	var decoded core.UsageRollupReport
 	if err := json.Unmarshal([]byte(output), &decoded); err != nil {
 		t.Fatal(err)
+	}
+	if decoded.UnresolvedProviderTurns != 2 || decoded.CurrentProfileProviderTurns != 3 {
+		t.Fatalf("provider counts: %s", output)
 	}
 	if len(decoded.Sessions) != 2 || !decoded.Sessions[0].HasKnownCost || decoded.Sessions[1].HasKnownCost {
 		t.Fatalf("output: %s", output)

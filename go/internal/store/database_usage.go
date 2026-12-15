@@ -4,6 +4,7 @@ package store
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -643,58 +644,51 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	}
 	summary := core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}, Valuation: newValuation()}
 	var groups usageGroups
-	type usageRow struct {
-		identity  *string
-		body      string
-		profile   *string
-		selection core.UsageSelection
-	}
-	var turnRows []usageRow
 	err := func() error {
-		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile, s.model_identity FROM session_turn_usage u
+		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile, s.model_identity, s.harness_kind FROM session_turn_usage u
         LEFT JOIN session_turn_selections s USING(session_id, command_id) WHERE u.session_id=?1 ORDER BY u.completed_ordinal`, session)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var row usageRow
-			if err := rows.Scan(&row.body, &row.selection.Model, &row.selection.Effort, &row.profile, &row.identity); err != nil {
+			var body string
+			var identity, profile, harness *string
+			var selection core.UsageSelection
+			if err := rows.Scan(&body, &selection.Model, &selection.Effort, &profile, &identity, &harness); err != nil {
 				return err
 			}
-			turnRows = append(turnRows, row)
+			turn, err := deserializeTurnOutcome(body)
+			if err != nil {
+				return err
+			}
+			summary.Coverage.RecordedTurns++
+			usage := turn.Usage
+			switch {
+			case usage != nil && usage.Scope == core.UsageScopeTurn:
+				value, err := addFullTurn(&summary, pricing, usage, selection, pricing.compatibleProfile(profile, harness), identity)
+				if err != nil {
+					return err
+				}
+				for _, group := range value.groups {
+					if err := mergeTotals(groups.entry(group.selection), group.totals); err != nil {
+						return err
+					}
+				}
+			case usage != nil && usage.Scope == core.UsageScopeLastRequest:
+				summary.Coverage.LastRequestReports++
+			case usage != nil:
+				summary.Coverage.UnspecifiedReports++
+			default:
+				summary.Coverage.MissingReports++
+			}
 		}
 		return rows.Err()
 	}()
 	if err != nil {
 		return core.UsageSummary{}, err
 	}
-	for _, row := range turnRows {
-		turn, err := deserializeTurnOutcome(row.body)
-		if err != nil {
-			return core.UsageSummary{}, err
-		}
-		summary.Coverage.RecordedTurns++
-		usage := turn.Usage
-		switch {
-		case usage != nil && usage.Scope == core.UsageScopeTurn:
-			value, err := addFullTurn(&summary, pricing, usage, row.selection, row.profile, row.identity)
-			if err != nil {
-				return core.UsageSummary{}, err
-			}
-			for _, group := range value.groups {
-				if err := mergeTotals(groups.entry(group.selection), group.totals); err != nil {
-					return core.UsageSummary{}, err
-				}
-			}
-		case usage != nil && usage.Scope == core.UsageScopeLastRequest:
-			summary.Coverage.LastRequestReports++
-		case usage != nil:
-			summary.Coverage.UnspecifiedReports++
-		default:
-			summary.Coverage.MissingReports++
-		}
-	}
+
 	legacy := map[string]struct{}{}
 	err = func() error {
 		rows, err := connection.Query(`SELECT command_id, started_at_ms FROM session_turn_selections s
@@ -776,11 +770,18 @@ func LoadUsageTree(parent string) (*core.UsageTree, error) {
 	return loadUsageTreeFrom(DatabasePath(), parent)
 }
 
-func LoadUsageTreeWithPricing(parent string, pricing UsagePricingContext) (*core.UsageTree, error) {
-	return loadUsageTreeFrom(DatabasePath(), parent, pricing)
+func LoadUsageTreeWithPricing(ctx context.Context, parent string, pricing UsagePricingContext) (*core.UsageTree, error) {
+	return loadUsageTreeFromContext(ctx, DatabasePath(), parent, pricing)
 }
 
 func loadUsageTreeFrom(path, parent string, contexts ...UsagePricingContext) (*core.UsageTree, error) {
+	return loadUsageTreeFromContext(context.Background(), path, parent, contexts...)
+}
+
+func loadUsageTreeFromContext(ctx context.Context, path, parent string, contexts ...UsagePricingContext) (*core.UsageTree, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var pricing UsagePricingContext
 	if len(contexts) > 0 {
 		pricing = contexts[0]
@@ -795,7 +796,8 @@ func loadUsageTreeFrom(path, parent string, contexts ...UsagePricingContext) (*c
 		return nil, err
 	}
 	defer tx.Rollback()
-	exists, err := contextExists(tx, parent)
+	query := tx.WithContext(ctx)
+	exists, err := contextExists(query, parent)
 	if err != nil || !exists {
 		return nil, err
 	}
@@ -807,7 +809,7 @@ func loadUsageTreeFrom(path, parent string, contexts ...UsagePricingContext) (*c
 	}
 	var identities []identity
 	err = func() error {
-		rows, err := tx.Query(`WITH RECURSIVE tree(id) AS (
+		rows, err := query.Query(`WITH RECURSIVE tree(id) AS (
         SELECT ?1 UNION SELECT a.child_session_id FROM subagent_accounting a JOIN tree t ON a.parent_session_id=t.id)
         SELECT t.id, a.parent_session_id, a.task_name, EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=t.id)
         FROM tree t LEFT JOIN subagent_accounting a ON a.child_session_id=t.id ORDER BY t.id`, parent)
@@ -831,7 +833,10 @@ func loadUsageTreeFrom(path, parent string, contexts ...UsagePricingContext) (*c
 	var groups usageGroups
 	sessions := make([]core.UsageTreeSession, 0, len(identities))
 	for _, member := range identities {
-		memberSummary, err := sessionSummary(tx, member.sessionID, pricing)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		memberSummary, err := sessionSummary(query, member.sessionID, pricing)
 		if err != nil {
 			return nil, err
 		}
@@ -850,6 +855,9 @@ func loadUsageTreeFrom(path, parent string, contexts ...UsagePricingContext) (*c
 			OperationalSessionPresent: member.present,
 			Summary:                   memberSummary,
 		})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	summary.ByModel = groups.modelTotals()
 	return &core.UsageTree{ParentSessionID: parent, Sessions: sessions, Summary: summary}, nil

@@ -13,6 +13,16 @@ import (
 type UsagePricingContext struct {
 	Catalogs       *core.ModelCatalogs
 	ProfileBilling map[string]wiretypes.QuotaBilling
+	ProfileHarness map[string]core.HarnessKind
+}
+
+func (p UsagePricingContext) compatibleProfile(profile, harness *string) *string {
+	if profile != nil && harness != nil {
+		if current, ok := p.ProfileHarness[*profile]; ok && current.ID() != *harness {
+			return nil
+		}
+	}
+	return profile
 }
 
 func newValuation() *core.ValuationMetadata {

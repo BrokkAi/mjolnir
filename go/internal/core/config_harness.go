@@ -2338,25 +2338,35 @@ func (h HarnessProfile) Equal(other HarnessProfile) bool {
 	return reflect.DeepEqual(h, other)
 }
 
-// QuotaProvider reads the harness's own provider configuration. Call on a
-// background goroutine, never from a UI event or render loop.
-func (h HarnessProfile) QuotaProvider() QuotaProvider {
-	switch h.Kind {
+// FixedHarnessQuotaProvider identifies harnesses with a fixed quota provider.
+func FixedHarnessQuotaProvider(kind HarnessKind) (QuotaProvider, bool) {
+	switch kind {
 	// Claude's collector reads Anthropic's fixed OAuth usage endpoint,
 	// regardless of the model-request base URL. Bedrock is usage priced and
 	// has no subscription allowance to attribute elsewhere.
 	case HarnessKindClaude:
-		return QuotaProviderAnthropic{}
+		return QuotaProviderAnthropic{}, true
 	case HarnessKindAntigravity:
-		return QuotaProviderGoogle{}
+		return QuotaProviderGoogle{}, true
 	case HarnessKindMcode:
-		return QuotaProviderOther{Value: "MiniMax"}
+		return QuotaProviderOther{Value: "MiniMax"}, true
 	case HarnessKindGrok:
-		return QuotaProviderXAI{}
+		return QuotaProviderXAI{}, true
 	case HarnessKindKimi:
-		return QuotaProviderMoonshot{}
+		return QuotaProviderMoonshot{}, true
 	case HarnessKindDsh:
-		return QuotaProviderDeepSeek{}
+		return QuotaProviderDeepSeek{}, true
+	}
+	return nil, false
+}
+
+// QuotaProvider reads the harness's own provider configuration. Call on a
+// background goroutine, never from a UI event or render loop.
+func (h HarnessProfile) QuotaProvider() QuotaProvider {
+	if provider, fixed := FixedHarnessQuotaProvider(h.Kind); fixed {
+		return provider
+	}
+	switch h.Kind {
 	case HarnessKindMuse, HarnessKindMuseNative:
 		endpoints := MuseQuotaEndpointsOf(h.Environment.Resolved())
 		return quotaProviderFromEndpoint("meta", &endpoints.Mint)

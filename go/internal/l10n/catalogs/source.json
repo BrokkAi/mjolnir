@@ -2139,6 +2139,18 @@
       ],
       "other": "%d tool calls"
     },
+    "%d turn was checked against the current profile provider settings, which may differ from past settings": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ],
+      "other": "%d turns were checked against the current profile provider settings, which may differ from past settings"
+    },
+    "%d turn was omitted because its provider is unknown": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ],
+      "other": "%d turns were omitted because their providers are unknown"
+    },
     "%d unreachable": {
       "in": [
         "internal/tui/notify.go"
