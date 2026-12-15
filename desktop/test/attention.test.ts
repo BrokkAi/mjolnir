@@ -25,6 +25,8 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   const model = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
   const parent = { id: 'parent', attention: 'working', created_at: '2026-01-01T00:00:00Z' };
   const child = { id: 'child', subagent_parent_id: 'parent', attention: 'needs_input', created_at: '2026-01-01T00:00:01Z' };
+  const suspended = { id: 'suspended', lifecycle: 'suspended', attention: 'needs_input', created_at: '2026-01-01T00:00:02Z' };
   assert.equal(model.effectiveAttention(child, new Map([['child', 1]])), 'needs_input');
+  assert.equal(model.effectiveAttention(suspended, new Map([['suspended', 1]])), 'needs_input');
   assert.equal(model.buildTree({ parent, child }).treeAttention(parent), 'needs_input');
 });

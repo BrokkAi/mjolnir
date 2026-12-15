@@ -517,3 +517,10 @@ it('uses the daemon working verdict over a stale raw idle activity', async () =>
   const legacy = { ...row, activity_details: { state: 'idle' } } as unknown as SessionRow;
   expect(sessionActivityLabel(legacy)).toBe('Working');
 });
+
+it('keeps Suspended status text when a suspended session has a pending decision', async () => {
+  const { sessionActivityLabel, statusTone } = await import('../SessionCard');
+  const row = liveRow('suspended-decision', { lifecycle: 'suspended', state: 'stopped', attention: 'needs_input', is_idle: false, activity: '' });
+  expect(statusTone(row)).toBe('waiting');
+  expect(sessionActivityLabel(row)).toBe('Suspended');
+});

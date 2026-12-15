@@ -388,22 +388,6 @@ func unreadFrontier(runtimeArg *wiretypes.RuntimeProjection, id string) (uint64,
 // The request owner is the worker. Pre-64 workers retain the latest-turn rule;
 // remove that compatibility branch when relay protocols below 64 are retired.
 func semanticQuestion(runtimeArg *wiretypes.RuntimeProjection, id string) (core.InferredQuestion, bool) {
-	verdict := runtimeArg.Verdicts.GetShared(id)
-	if verdict != nil {
-		return semanticQuestionWhenIdle(runtimeArg, id, verdict.Idle)
-	}
-	record := runtimeArg.Records.GetShared(id)
-	view := runtimeArg.Sessions.GetShared(id)
-	if record == nil || view == nil || view.Operational == nil {
-		return core.InferredQuestion{}, false
-	}
-	return semanticQuestionWhenIdle(runtimeArg, id, view.Operational.Get().DashboardIdle(record.HarnessKind, core.EpochMillis()).State == core.DashboardIdleIdle)
-}
-
-func semanticQuestionWhenIdle(runtimeArg *wiretypes.RuntimeProjection, id string, idle bool) (core.InferredQuestion, bool) {
-	if !idle {
-		return core.InferredQuestion{}, false
-	}
 	view := runtimeArg.Sessions.GetShared(id)
 	if view == nil || view.Operational == nil {
 		return core.InferredQuestion{}, false
@@ -411,6 +395,10 @@ func semanticQuestionWhenIdle(runtimeArg *wiretypes.RuntimeProjection, id string
 	live := view.Operational.Get()
 	tail := runtimeArg.Transcripts.GetShared(id)
 	if tail == nil {
+		return core.InferredQuestion{}, false
+	}
+	activity := live.ActivityState()
+	if !activity.IsIdle() {
 		return core.InferredQuestion{}, false
 	}
 	if live.RelayProtocolVersion != nil && *live.RelayProtocolVersion >= core.RelayOpenRequestProtocol {
@@ -920,11 +908,11 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			continue
 		}
 		record := runtimeArg.Records.GetShared(id)
-		if record == nil || record.Archived || (record.State != core.SessionStateRunning && record.State != core.SessionStateParked) {
+		if record == nil || record.Archived || (record.State != core.SessionStateRunning && record.State != core.SessionStateParked && record.State != core.SessionStateStopped) {
 			continue
 		}
 		state := attention[id]
-		if state == core.SessionAttentionInactive || state == core.SessionAttentionFailed || state == core.SessionAttentionUnreachable || state == core.SessionAttentionUnknown {
+		if state == core.SessionAttentionFailed || state == core.SessionAttentionUnreachable || state == core.SessionAttentionUnknown || (state == core.SessionAttentionInactive && record.State != core.SessionStateStopped) {
 			continue
 		}
 		var lifecycle *wiretypes.RuntimeLifecycleKind
@@ -938,6 +926,12 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			continue
 		}
 		attention[id] = core.SessionAttentionNeedsInput
+		// Clear any legacy non-NeedsInput dismissal target (such as an unread
+		// reply read_through) so session-level "Dismiss notification" never
+		// clears an older notification while leaving the Decision Card open.
+		if notifCard, ok := cards[id]; !ok || notifCard.Badge != core.NotificationKindNeedsInput || notifCard.Dismissal == nil {
+			delete(targets, id)
+		}
 	}
 	// Muting suppresses publication, but acknowledgement still clears the
 	// visible attention state using the computed card's exact target.

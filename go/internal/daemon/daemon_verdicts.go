@@ -461,7 +461,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.Commit
 		default:
 		}
 	}
-	_, hasQuestion := semanticQuestionWhenIdle(runtimeArg, id, dashboard.State == core.DashboardIdleIdle)
+	_, hasQuestion := semanticQuestion(runtimeArg, id)
 	question := !form && hasQuestion
 	unfinishedTurn := state.HasLiveWorker() && live != nil && (running || form || question)
 	activeWork := false

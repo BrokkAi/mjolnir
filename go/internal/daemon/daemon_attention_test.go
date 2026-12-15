@@ -1439,4 +1439,78 @@ func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
 	if verdict := runtime.Verdicts.GetShared("parent"); !verdict.Working {
 		t.Fatalf("working verdict = %+v", verdict)
 	}
+
+	// Opening a Decision Card on an idle session with an unread reply clears the
+	// stale read_through dismissal target so session-menu dismiss cannot act on
+	// the old unread reply while the decision remains pending.
+	previous = runtime
+	runtime.Records.GetMut("parent").NotificationsIgnored = false
+	runtime.DecisionCards.Remove("decision")
+	live.Activity = core.ActivityState{Kind: core.ActivityStateIdle}
+	live.HarnessTurn = nil
+	attnSetOperational(&runtime, "parent", &live)
+	unreadOrd := uint64(12)
+	unreadMat := core.MaterializedSessionEmpty("parent")
+	unreadMat.AppliedEventOrdinal = unreadOrd
+	unreadMat.Transcript = []*core.TranscriptItem{{
+		StableID:                  "agent",
+		Position:                  1,
+		LatestContentEventOrdinal: &unreadOrd,
+		Body: core.TranscriptBodyAgent{
+			Chunks: []json.RawMessage{json.RawMessage(`{"content": {"type": "text", "text": "Finished draft"}}`)},
+		},
+	}}
+	runtime.Transcripts.Insert("parent", attnTail(&unreadMat, 0))
+	publish()
+	if got := runtime.Metadata.NotificationDismissals.GetShared("parent"); got == nil {
+		t.Fatal("precondition: expected unread read_through dismissal target")
+	}
+	previous = runtime
+	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent"})
+	publish()
+	expect(core.SessionAttentionNeedsInput, true)
+	if got := runtime.Metadata.NotificationDismissals.GetShared("parent"); got != nil {
+		t.Fatalf("decision card left stale legacy dismissal target %+v", *got)
+	}
+
+	// Suspending a session with a visible open Decision Card preserves NeedsInput
+	// attention so Desktop/Web dashboards still highlight the pending decision.
+	previous = runtime
+	runtime.Records.GetMut("parent").State = core.SessionStateStopped
+	publish()
+	expect(core.SessionAttentionNeedsInput, true)
+}
+
+func TestRetainedOlderWorkerQuestionSurvivesUnknownDashboardIdle(t *testing.T) {
+	runtime := attnRuntime()
+	cfg := *runtime.Metadata.Config.Get()
+	cfg.Profiles = maps.Clone(cfg.Profiles)
+	cfg.Profiles["kimi"] = core.HarnessProfile{Kind: core.HarnessKindKimi}
+	runtime.Metadata.Config = core.NewSharedSnapshot(cfg)
+	runtime.Records.GetMut("parent").HarnessKind = core.HarnessKindKimi
+	runtime.Records.GetMut("parent").LastProfile = "kimi"
+	relay := core.NewRelaySnapshot("parent")
+	relay.Execution = core.RelayExecutionStateIdle
+	protocol := uint32(core.RelayOpenRequestProtocol)
+	question := core.InferredQuestion{TurnID: "turn-1", CompletedOrdinal: 7}
+	live := relay.OperationalState()
+	live.RelayProtocolVersion = &protocol
+	unknown := false
+	live.BackgroundWorkKnown = &unknown
+	live.OpenRequest = &core.OpenRequest{Question: question}
+	attnSetOperational(&runtime, "parent", &live)
+	mat := core.MaterializedSessionEmpty("parent")
+	mat.AppliedEventOrdinal = 7
+	runtime.Transcripts.Insert("parent", attnTail(&mat, 0))
+	var previous wiretypes.RuntimeProjection
+	attnUpdate(&previous, &runtime)
+	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.Idle {
+		t.Fatalf("precondition: expected DashboardIdleUnknown (Idle=false), got %+v", verdict)
+	}
+	if got := *runtime.Metadata.SessionAttention.GetShared("parent"); got != core.SessionAttentionNeedsInput {
+		t.Fatalf("retained older Kimi worker attention = %v, want needs_input", got)
+	}
+	if runtime.Metadata.NotificationCards == nil || !runtime.Metadata.NotificationCards.ContainsKey("parent") {
+		t.Fatal("retained older Kimi worker lost its published question card")
+	}
 }

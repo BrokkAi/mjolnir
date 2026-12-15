@@ -741,7 +741,7 @@ func sessionActivityLine(
 		unreachableStatus = true
 	case lastKnownActivity(core.ActivityStateCheckingQuota):
 		status = l10n.T("Checking quota")
-	case facts.needsInput() && waitingChild == nil:
+	case facts.state.IsActive() && facts.needsInput() && waitingChild == nil:
 		status = l10n.T("Question")
 	default:
 		if label, ok := reviewStatusLabel(reviews); ok {
