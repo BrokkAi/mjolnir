@@ -32,7 +32,7 @@ func RedactSecrets(s string) string {
 
 var structuredAuth = regexp.MustCompile(`(?i)(authorization\s*:\s*)?\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]+)`)
 var structuredURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/"'@:]+:[^\s/"'@]+@`)
-var structuredHeader = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])([a-z][a-z0-9_-]*)([ \t]*:[ \t]*)("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s,;'"|&]+)`)
+var structuredHeader = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])([a-z][a-z0-9_-]*)([ \t]*:[ \t]*)`)
 var structuredAssignment = regexp.MustCompile(`(?i)(^|[^a-z0-9_!=<>-])((?:--)?[a-z_][a-z0-9_-]*)=("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
 var structuredJSONKey = regexp.MustCompile(`("(?:\\.|[^"\\])*")\s*:`)
 var variableReference = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\})$`)
@@ -111,6 +111,84 @@ func splitSecretQuote(value string) (string, string, string) {
 	return "", value, ""
 }
 
+func headerValueBoundary(prefix, raw string) string {
+	if len(prefix) == 1 && (prefix[0] == '\'' || prefix[0] == '"') {
+		if end := headerQuoteEnd(raw, prefix[0]); end >= 0 {
+			return raw[:end]
+		}
+		return raw
+	}
+	if len(raw) > 0 && (raw[0] == '\'' || raw[0] == '"') {
+		if end := headerQuoteEnd(raw[1:], raw[0]); end >= 0 {
+			return raw[:end+2]
+		}
+	}
+	return raw
+}
+
+func headerQuoteEnd(value string, quote byte) int {
+	for i := 0; i < len(value); i++ {
+		if value[i] != quote {
+			continue
+		}
+		backslashes := 0
+		for j := i - 1; j >= 0 && value[j] == '\\'; j-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+func alreadyRedactedAuthHeader(key, value string) bool {
+	if !strings.EqualFold(key, "authorization") && !strings.EqualFold(key, "proxy-authorization") {
+		return false
+	}
+	_, value, _ = splitSecretQuote(value)
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "bearer [redacted:bearer]", "basic [redacted:basic]":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactStructuredHeaders(s string) string {
+	matches := structuredHeader.FindAllStringSubmatchIndex(s, -1)
+	var out strings.Builder
+	written := 0
+	for _, match := range matches {
+		if match[0] < written {
+			continue
+		}
+		key := s[match[4]:match[5]]
+		if !credentialKey(key) {
+			continue
+		}
+		valueStart := match[1]
+		lineEnd := valueStart + strings.IndexAny(s[valueStart:], "\r\n")
+		if lineEnd < valueStart {
+			lineEnd = len(s)
+		}
+		value := headerValueBoundary(s[match[2]:match[3]], s[valueStart:lineEnd])
+		valueEnd := valueStart + len(value)
+		out.WriteString(s[written:valueStart])
+		if alreadyRedactedAuthHeader(key, value) {
+			out.WriteString(value)
+		} else {
+			out.WriteString(redactCommandValue(value, false))
+		}
+		written = valueEnd
+	}
+	if written == 0 {
+		return s
+	}
+	out.WriteString(s[written:])
+	return out.String()
+}
+
 func redactStructuredSecrets(s string) string {
 	s = structuredAuth.ReplaceAllStringFunc(s, func(match string) string {
 		parts := structuredAuth.FindStringSubmatch(match)
@@ -124,18 +202,7 @@ func redactStructuredSecrets(s string) string {
 		start := strings.Index(match, "://") + 3
 		return match[:start] + redactCommandValue(match[start:len(match)-1], true) + "@"
 	})
-	s = structuredHeader.ReplaceAllStringFunc(s, func(match string) string {
-		parts := structuredHeader.FindStringSubmatch(match)
-		if !credentialKey(parts[2]) {
-			return match
-		}
-		_, value, _ := splitSecretQuote(parts[4])
-		if (strings.EqualFold(parts[2], "authorization") || strings.EqualFold(parts[2], "proxy-authorization")) &&
-			(strings.EqualFold(value, "bearer") || strings.EqualFold(value, "basic")) {
-			return match
-		}
-		return parts[1] + parts[2] + parts[3] + redactCommandValue(parts[4], false)
-	})
+	s = redactStructuredHeaders(s)
 	s = redactEmbeddedJSON(s)
 	s = structuredAssignment.ReplaceAllStringFunc(s, func(match string) string {
 		parts := structuredAssignment.FindStringSubmatch(match)

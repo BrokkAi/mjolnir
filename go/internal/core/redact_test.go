@@ -180,6 +180,36 @@ func TestRedactCredentialHeaderForms(t *testing.T) {
 	}
 }
 
+func TestRedactAuthorizationHeaderValuesToBoundary(t *testing.T) {
+	const value = "Token opaquecredential"
+	for input, want := range map[string]string{
+		`Authorization: ` + value:                                                 `Authorization: [redacted:secret]`,
+		`Proxy-Authorization: ` + value:                                           `Proxy-Authorization: [redacted:secret]`,
+		`Authorization: [redacted:secret] opaquecredential`:                       `Authorization: [redacted:secret]`,
+		`Authorization: Bearer opaquecredential`:                                  `Authorization: Bearer [redacted:bearer]`,
+		`Proxy-Authorization: Basic opaquecredential`:                             `Proxy-Authorization: Basic [redacted:basic]`,
+		`curl -H 'Authorization: ` + value + `' --next keep-this-arg`:             `curl -H 'Authorization: [redacted:secret]' --next keep-this-arg`,
+		`curl -H 'Proxy-Authorization: ` + value + `' --next keep-this-arg`:       `curl -H 'Proxy-Authorization: [redacted:secret]' --next keep-this-arg`,
+		`curl https://example.org -H 'Authorization: ` + value + `'`:              `curl https://example.org -H 'Authorization: [redacted:secret]'`,
+		`curl -H 'Accept: application/json' -H 'X-API-Key: opaquecredential'`:     `curl -H 'Accept: application/json' -H 'X-API-Key: [redacted:secret]'`,
+		`curl -H 'Authorization: ` + value + `' -H 'X-API-Key: opaquecredential'`: `curl -H 'Authorization: [redacted:secret]' -H 'X-API-Key: [redacted:secret]'`,
+	} {
+		got := RedactSecrets(input)
+		if got != want {
+			t.Errorf("RedactSecrets(%q) = %q, want %q", input, got, want)
+		}
+		if repeated := RedactSecrets(got); repeated != want {
+			t.Errorf("repeated RedactSecrets(%q) = %q, want %q", input, repeated, want)
+		}
+	}
+
+	input := []string{"curl", "-H", "Proxy-Authorization: " + value, "--next", "keep-this-arg"}
+	want := []string{"curl", "-H", "Proxy-Authorization: [redacted:secret]", "--next", "keep-this-arg"}
+	if got := RedactCommandArgs(input); !reflect.DeepEqual(got, want) {
+		t.Errorf("RedactCommandArgs(%q) = %q, want %q", input, got, want)
+	}
+}
+
 func TestRedactCredentialStringsResemblingScalars(t *testing.T) {
 	for _, value := range []string{"true", "FALSE", "0", "1", "null", "nil", "none"} {
 		for input, want := range map[string]string{
