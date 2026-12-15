@@ -208,12 +208,23 @@ func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, afte
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
 }
 
-func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (WikiSearchPage, error) {
-	// user_only is sent only when set, so an older daemon that refuses
-	// unknown query fields still answers an unchecked search.
+type WikiSearchScope struct {
+	Tab    WikiSearchTab
+	Recent bool
+}
+
+func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, scope *WikiSearchScope) (WikiSearchPage, error) {
+	// Optional fields are sent only when set, so an older daemon that refuses
+	// unknown query fields still answers a default search.
 	pairs := [][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}}
 	if userOnly {
 		pairs = append(pairs, [2]string{"user_only", "true"})
+	}
+	if scope != nil {
+		if scope.Recent {
+			pairs = append(pairs, [2]string{"order", "recent"})
+		}
+		pairs = append(pairs, [2]string{"tab", string(scope.Tab)})
 	}
 	return httpGetJSONQueryOnce[WikiSearchPage](ctx, c, "/api/v1/wiki/search", pairs)
 }

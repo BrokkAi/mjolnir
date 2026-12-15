@@ -1720,6 +1720,7 @@ export interface WikiRow {
   project: string;
   title: string;
   started: string | null;
+  ended?: string | null;
   msgs: number;
   preview: string | null;
   archived: boolean;

@@ -1941,11 +1941,6 @@
       ],
       "other": "%d on"
     },
-    "%d on %s": {
-      "in": [
-        "internal/tui/resume.go"
-      ]
-    },
     "%d queued": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -11172,11 +11167,6 @@
         "internal/chat/chat_config_picker.go"
       ]
     },
-    "No matches here · %s": {
-      "in": [
-        "internal/tui/resume.go"
-      ]
-    },
     "No matching command": {
       "in": [
         "internal/tui/palette.go"
@@ -15698,6 +15688,16 @@
     "Some untracked files could not be read, so their contents cannot be verified before discarding.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Sort: Best match": {
+      "in": [
+        "internal/tui/resume.go"
+      ]
+    },
+    "Sort: Most recent": {
+      "in": [
+        "internal/tui/resume.go"
       ]
     },
     "Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.": {
@@ -23197,6 +23197,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "recent order requires a search tab": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "record operator activity: %w": {
       "in": [
         "internal/cli/dashboard_auto_afk.go"
@@ -25474,6 +25479,11 @@
     "unknown variant `%s`, there are no variants": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "unknown wiki search tab %q": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "unknown workspace": {

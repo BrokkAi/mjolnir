@@ -424,3 +424,42 @@ func TestADaemonAnswerIsUnconfirmedByItsCodeNotItsWords(t *testing.T) {
 		t.Errorf("a reply without a code carries the member: %s", plain)
 	}
 }
+
+func TestWikiRowLegacyWireShape(t *testing.T) {
+	type legacyWikiRow struct {
+		ID           string  `json:"id"`
+		Tool         string  `json:"tool"`
+		Project      string  `json:"project"`
+		Title        string  `json:"title"`
+		Started      *string `json:"started"`
+		Msgs         int64   `json:"msgs"`
+		Preview      *string `json:"preview"`
+		Archived     bool    `json:"archived"`
+		NativeID     *string `json:"native_id"`
+		Snippet      *string `json:"snippet"`
+		HelSessionID *string `json:"hel_session_id"`
+		Target       *string `json:"target"`
+		Profile      *string `json:"profile"`
+		Harness      *string `json:"harness"`
+	}
+	row := WikiRow{ID: "a"}
+	wire, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old legacyWikiRow
+	decoder := json.NewDecoder(strings.NewReader(string(wire)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&old); err != nil {
+		t.Fatal(err)
+	}
+	ended := "2026-01-01"
+	row.Ended = &ended
+	wire, err = json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"ended":"2026-01-01"`) {
+		t.Fatalf("missing ended: %s", wire)
+	}
+}

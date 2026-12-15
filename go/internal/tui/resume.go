@@ -38,6 +38,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -70,6 +71,7 @@ const (
 	// search box. It is declared right after the search box, so Tab reaches
 	// it there whatever its value here.
 	ResumeFocusUserOnly
+	ResumeFocusSort
 )
 
 // ResumeTab is one tab of the resume dialog's strip.
@@ -94,6 +96,19 @@ const (
 const resumeTabCount = 4
 
 func (t ResumeTab) index() int { return int(t) }
+
+func (t ResumeTab) wikiSearchTab() client.WikiSearchTab {
+	switch t {
+	case ResumeTabHel:
+		return client.WikiSearchTabSuspended
+	case ResumeTabImport:
+		return client.WikiSearchTabImport
+	case ResumeTabArchive:
+		return client.WikiSearchTabArchived
+	default:
+		return ""
+	}
+}
 
 func resumeTabFromIndex(index int) ResumeTab {
 	switch index {
@@ -303,10 +318,6 @@ type ResumeRow struct {
 	// wikiMatch is the history index session a search matched to this live row,
 	// so the preview can show the same transcript the hit came from.
 	wikiMatch *string
-	// wikiRank is where the matching hit sat in the index's answer. A query
-	// lists only rows that have one, in this order, so the index's ranking is
-	// what the dialog shows.
-	wikiRank *int
 	// wikiProfile is the harness profile the index says an archived session
 	// ran under, when it carries one. Restore opens the wizard on it.
 	wikiProfile *string
@@ -360,8 +371,11 @@ type ResumeDialog struct {
 	// userOnly restricts every search this dialog runs to messages whose
 	// role is user. It lives and dies with the dialog.
 	userOnly bool
-	form     chat.Dialog[ResumeFocus]
-	openedAt time.Time
+	// mostRecent orders search results by activity instead of match rank.
+	// It lives and dies with the dialog, defaulting to best match.
+	mostRecent bool
+	form       chat.Dialog[ResumeFocus]
+	openedAt   time.Time
 	// rowsQuery is the inputs the displayed rows answer. Row actions act
 	// only when it matches the dialog's current inputs, so Enter right
 	// after typing cannot open a match of the previous query. nil until a
@@ -511,7 +525,7 @@ func wikiSearchStateStatus(state WikiSearchState) (client.WikiStatus, bool) {
 }
 
 // LiveSearchState is the live conversation search for the dialog's query.
-// The sets hold matching session ids (Rust's BTreeSet<String>).
+// Each matching session id maps to its zero-based position in the ranked answer.
 //
 //sumtype:decl
 type LiveSearchState interface {
@@ -519,8 +533,8 @@ type LiveSearchState interface {
 }
 
 type LiveSearchStatePending struct{}
-type LiveSearchStateAnswered struct{ Value map[string]struct{} }
-type LiveSearchStateRefreshing struct{ Value map[string]struct{} }
+type LiveSearchStateAnswered struct{ Value map[string]int }
+type LiveSearchStateRefreshing struct{ Value map[string]int }
 type LiveSearchStateFailed struct{ Value string }
 
 func (LiveSearchStatePending) isLiveSearchState()    {}
@@ -528,18 +542,22 @@ func (LiveSearchStateAnswered) isLiveSearchState()   {}
 func (LiveSearchStateRefreshing) isLiveSearchState() {}
 func (LiveSearchStateFailed) isLiveSearchState()     {}
 
-// liveSearchStateMatches is Rust's `LiveSearchState::matches`.
-func liveSearchStateMatches(state LiveSearchState, sessionID string) bool {
+func liveSearchStateRank(state LiveSearchState, sessionID string) (int, bool) {
 	switch state := state.(type) {
 	case LiveSearchStateAnswered:
-		_, ok := state.Value[sessionID]
-		return ok
+		rank, ok := state.Value[sessionID]
+		return rank, ok
 	case LiveSearchStateRefreshing:
-		_, ok := state.Value[sessionID]
-		return ok
+		rank, ok := state.Value[sessionID]
+		return rank, ok
 	default:
-		return false
+		return 0, false
 	}
+}
+
+func liveSearchStateMatches(state LiveSearchState, sessionID string) bool {
+	_, ok := liveSearchStateRank(state, sessionID)
+	return ok
 }
 
 // resumeDialog is the open resume dialog, including one held under the
@@ -608,6 +626,7 @@ func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 	)
 	form.DeclareWithEnabled(ResumeFocusSearch, chat.ControlKindTextField{}, d.searchEnabled())
 	form.DeclareWithEnabled(ResumeFocusUserOnly, chat.ControlKindCheckbox{}, d.searchEnabled())
+	form.DeclareWithEnabled(ResumeFocusSort, chat.ControlKindButton{}, d.sortEnabled())
 	form.DeclareWithEnabled(
 		ResumeFocusSessions,
 		chat.ControlKindChoiceList{Len: len(rows), Selected: d.rowIndex},
@@ -657,6 +676,17 @@ func (d *ResumeDialog) searchEnabled() bool {
 	}
 	status, ok := wikiSearchStateStatus(d.wikiSearch)
 	return !ok || status.State != client.WikiIndexStateVersionMismatch
+}
+
+func (d *ResumeDialog) sortEnabled() bool {
+	return d.searchEnabled() && !d.search.IsEmpty()
+}
+
+func (d *ResumeDialog) sortLabel() string {
+	if d.mostRecent {
+		return l10n.T("Sort: Most recent")
+	}
+	return l10n.T("Sort: Best match")
 }
 
 // searchPlaceholder is what stands in the search box while it cannot be
@@ -993,45 +1023,13 @@ func lastActiveCells() int {
 	return widest
 }
 
-// harnessOfHit is the harness an indexed row ran, from the SessionWiki tool
-// name or, for a Mjolnir row, from the harness kind the index carries.
-//
-// A Mjolnir row's tool name is `mjolnir`, which names no harness of its own;
-// the kind comes from the `mj-harness:` tag the sync writes instead.
-func harnessOfHit(hit *client.WikiRow) (core.HarnessKind, bool) {
-	if kind, ok := harnessOfTool(hit.Tool); ok {
-		return kind, true
-	}
-	if hit.Harness == nil {
-		return "", false
-	}
-	kind, err := core.ParseHarnessKind(*hit.Harness)
-	if err != nil {
-		return "", false
-	}
-	return kind, true
-}
-
-// harnessOfTool is the Mjolnir harness a SessionWiki tool name stands for,
-// when one does. Tools Mjolnir cannot run have no harness and are never
-// deduplicated against an import row.
-func harnessOfTool(tool string) (core.HarnessKind, bool) {
-	switch tool {
-	case "claude-code":
-		return core.HarnessKindClaude, true
-	case "codex":
-		return core.HarnessKindCodex, true
-	}
-	return "", false
-}
-
 // mergedResumeRows merges Hel's non-live records with the scanned native
-// sessions into one list, newest first. Rows are returned unfiltered; the
-// dialog applies the tab and search on top.
+// sessions. Without a query it returns every row newest first; with a history
+// query it returns only the daemon's page, in the daemon's order.
 //
 // Dedupe rule: a Hel record whose native_session_id matches a scanned native
 // session of the same harness replaces that native row entirely.
-func mergedResumeRows(config *core.Config, state *core.StateState, history HistoryLoad, profiles []ImportProfileOption, wiki []client.WikiRow) []ResumeRow {
+func mergedResumeRows(config *core.Config, state *core.StateState, history HistoryLoad, profiles []ImportProfileOption, wiki []client.WikiRow, tab ResumeTab, searching, indexedTime bool) []ResumeRow {
 	// Until the daemon answers, nothing says which stopped sessions exist or
 	// which native sessions Mjolnir already holds, so the Mjolnir and Import
 	// rows wait for it. Archived search hits do not.
@@ -1067,6 +1065,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 		}
 	}
 	var rows []ResumeRow
+	var ordered []ResumeRow
 	if loaded == nil {
 		profiles = nil
 	}
@@ -1121,9 +1120,8 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 		}
 	}
 	// History index rows either annotate a row already here or become archived
-	// rows of their own. A row is archived only when nothing on this machine
-	// still holds the session: no Mjolnir record, and no native file an
-	// import could adopt.
+	// rows of their own. Outside a search, an archived row is added only when
+	// no Mjolnir record or importable native row already holds the session.
 	// The first row of each Mjolnir session and of each native session, so a
 	// hit finds its row without scanning the list.
 	helIndices := map[string]int{}
@@ -1146,36 +1144,66 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			}
 		}
 	}
-	for rank := range wiki {
-		hit := &wiki[rank]
-		native := -1
-		if hit.NativeID != nil {
-			if harness, ok := harnessOfHit(hit); ok {
-				if index, found := nativeIndices[harness][*hit.NativeID]; found {
-					native = index
+	// joined is the rows a hit already joined: a second index copy of the
+	// same session joins the same row and must not list it again. The
+	// daemon's order puts the better copy first, so the first one wins.
+	joined := map[int]struct{}{}
+	for index := range wiki {
+		hit := &wiki[index]
+		existing := -1
+		// Archived search rows always stand on their own. Joining one to a
+		// native scan row would move it off the tab whose SQL page it answers.
+		if !searching || tab != ResumeTabArchive {
+			native := -1
+			if hit.NativeID != nil {
+				if harness, nativeID, ok := brokksessionwiki.ResolveWikiNative(hit.Tool, "", hit.NativeID, hit.Harness); ok {
+					if index, found := nativeIndices[harness][nativeID]; found {
+						native = index
+					}
 				}
 			}
-		}
-		existing := -1
-		if hit.HelSessionID != nil {
-			if index, found := helIndices[*hit.HelSessionID]; found {
-				existing = index
+			if hit.HelSessionID != nil {
+				if index, found := helIndices[*hit.HelSessionID]; found {
+					existing = index
+				}
+			}
+			if existing < 0 {
+				existing = native
 			}
 		}
-		if existing < 0 {
-			existing = native
-		}
 		if existing >= 0 {
+			if _, seen := joined[existing]; seen {
+				continue
+			}
+			joined[existing] = struct{}{}
 			row := &rows[existing]
-			id, place := hit.ID, rank
+			id := hit.ID
 			row.wikiMatch = &id
-			row.wikiRank = &place
+			if indexedTime {
+				lastActive := hit.Ended
+				if lastActive == nil {
+					lastActive = hit.Started
+				}
+				row.lastActivityMs = 0
+				if lastActive != nil {
+					if at, ok := timestampMs(*lastActive); ok {
+						row.lastActivityMs = at
+					}
+				}
+			}
 			if snippet, ok := snippetText(hit); ok {
 				row.details = fmt.Sprintf("%s · %s", row.details, snippet)
 			}
+			if searching {
+				ordered = append(ordered, *row)
+			}
 			continue
 		}
-		if !hit.Archived {
+		if !hit.Archived || (searching && tab != ResumeTabArchive) {
+			// An Import hit whose native file this machine's client-side scan
+			// did not find has no row to join (import_dashboard.go's scan is
+			// the source of import actions). SQL can return that hit, but the
+			// TUI cannot render an actionable Import row for it.
 			continue
 		}
 		// The index carries the profile for a Mjolnir row. Every other row
@@ -1189,13 +1217,17 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			title = hit.ID
 		}
 		var lastActivityMs int64
-		if hit.Started != nil {
-			if started, ok := timestampMs(*hit.Started); ok {
-				lastActivityMs = started
+		lastActive := hit.Ended
+		if lastActive == nil {
+			lastActive = hit.Started
+		}
+		if lastActive != nil {
+			if ended, ok := timestampMs(*lastActive); ok {
+				lastActivityMs = ended
 			}
 		}
-		id, place := hit.ID, rank
-		rows = append(rows, ResumeRow{
+		id := hit.ID
+		row := ResumeRow{
 			key:            resumeRowKeyArchive(hit.ID),
 			profileID:      profileID,
 			title:          title,
@@ -1204,10 +1236,17 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			lastActivityMs: lastActivityMs,
 			status:         ResumeRowStatusRestorable,
 			wikiMatch:      &id,
-			wikiRank:       &place,
 			wikiProfile:    hit.Profile,
 			wikiTarget:     hit.Target,
-		})
+		}
+		if searching {
+			ordered = append(ordered, row)
+		} else {
+			rows = append(rows, row)
+		}
+	}
+	if searching {
+		return ordered
 	}
 	// Newest first across the whole merged list; the key breaks ties so the
 	// order is stable between incremental scan updates.
@@ -1286,38 +1325,22 @@ func archiveDetails(hit *client.WikiRow) string {
 	return details
 }
 
-// buildResumeRows is the rows the three history tabs show: the merged
-// sources split by ownership, with checkpoint sizes appended, and each tab's
-// hit count.
+// buildResumeRows is the rows one history tab shows: the merged sources split
+// by ownership, with checkpoint sizes appended and the open tab's hit count.
 //
 // The dialog has two search paths, and this is the index's. With an empty
 // query a tab lists everything it owns, newest first. With a query it lists
-// only the rows the index returned, in the order the index ranked them, so
-// what the dialog shows and what the history index found are the same thing. The
-// Live tab uses the same build's session snapshot, so metadata matches and
-// conversation matches are not restricted to the history page.
+// only the rows the index returned, in index rank order for best match or
+// activity order for most recent. The Live tab uses the same build's session
+// snapshot, so metadata matches and conversation matches are not restricted
+// to the history page.
 func buildResumeRows(config *core.Config, state *core.StateState, dialog *resumeRowsQuery, checkpointArchiveSizes map[string]*uint64) ([]ResumeRow, [resumeTabCount]int) {
 	searching := dialog.search != ""
-	merged := mergedResumeRows(config, state, dialog.history, dialog.profiles, dialog.wiki)
-	// Counted before the tab filter: the other tabs' hits are already ranked
-	// here, and throwing them away is what hid where a query matched.
+	merged := mergedResumeRows(config, state, dialog.history, dialog.profiles, dialog.wiki, dialog.tab, searching, searching && dialog.inputs.mostRecent)
 	var hits [resumeTabCount]int
-	if searching {
-		for index := range merged {
-			row := &merged[index]
-			if row.wikiRank == nil {
-				continue
-			}
-			for _, tab := range []ResumeTab{ResumeTabHel, ResumeTabImport, ResumeTabArchive} {
-				if tab.includes(row) {
-					hits[tab.index()]++
-				}
-			}
-		}
-	}
 	var rows []ResumeRow
 	for _, row := range merged {
-		if !dialog.tab.includes(&row) || (searching && row.wikiRank == nil) {
+		if !dialog.tab.includes(&row) {
 			continue
 		}
 		// The checkpoint's size is loaded in the background, so it is
@@ -1337,40 +1360,38 @@ func buildResumeRows(config *core.Config, state *core.StateState, dialog *resume
 		rows = append(rows, row)
 	}
 	if searching {
-		// The index ranked these; the newest-first order the merge applied
-		// is not the answer's order and would hide the best hit below the
-		// rest.
-		slices.SortStableFunc(rows, func(left, right ResumeRow) int {
-			return cmp.Compare(resumeWikiRankKey(&left), resumeWikiRankKey(&right))
-		})
+		hits[dialog.tab.index()] = len(rows)
 	}
 	return rows, hits
 }
 
 // resumeRowsInputs is what a build's answer is checked against: the dialog's
-// open time (a new dialog is a new query), the query, the tab and the state
-// filter. An answer applies whenever it answers these, whatever the feeds
-// did meanwhile.
+// open time (a new dialog is a new query), the query, sort mode, tab and state
+// filter. An answer applies whenever it answers these, whatever the feeds did
+// meanwhile.
 type resumeRowsInputs struct {
-	openedAt  time.Time
-	search    string
-	userOnly  bool
-	tab       ResumeTab
-	liveState *SessionStateFilter
+	openedAt   time.Time
+	search     string
+	userOnly   bool
+	mostRecent bool
+	tab        ResumeTab
+	liveState  *SessionStateFilter
 }
 
 func newResumeRowsInputs(dialog *ResumeDialog) resumeRowsInputs {
 	return resumeRowsInputs{
-		openedAt:  dialog.openedAt,
-		search:    dialog.search.String(),
-		userOnly:  dialog.userOnly,
-		tab:       dialog.tab,
-		liveState: dialog.liveState,
+		openedAt:   dialog.openedAt,
+		search:     dialog.search.String(),
+		userOnly:   dialog.userOnly,
+		mostRecent: dialog.mostRecent,
+		tab:        dialog.tab,
+		liveState:  dialog.liveState,
 	}
 }
 
 func (a resumeRowsInputs) equal(b resumeRowsInputs) bool {
-	return a.openedAt.Equal(b.openedAt) && a.search == b.search && a.userOnly == b.userOnly && a.tab == b.tab &&
+	return a.openedAt.Equal(b.openedAt) && a.search == b.search && a.userOnly == b.userOnly &&
+		a.mostRecent == b.mostRecent && a.tab == b.tab &&
 		(a.liveState == nil) == (b.liveState == nil) &&
 		(a.liveState == nil || *a.liveState == *b.liveState)
 }
@@ -1520,9 +1541,29 @@ func (b *ResumeRowsBuild) liveRows() []ResumeRow {
 			wikiMatch:      wikiMatch,
 		})
 	}
-	// Newest first, with the key breaking ties so the order holds still
-	// between rebuilds.
-	sortResumeRowsNewestFirst(rows)
+	if dialog.search != "" && !dialog.inputs.mostRecent {
+		// Conversation matches keep the index's rank. Metadata-only matches
+		// follow them, newest first.
+		slices.SortStableFunc(rows, func(left, right ResumeRow) int {
+			leftRank, leftConversation := liveSearchStateRank(dialog.liveSearch, left.key.ID)
+			rightRank, rightConversation := liveSearchStateRank(dialog.liveSearch, right.key.ID)
+			if leftConversation != rightConversation {
+				if leftConversation {
+					return -1
+				}
+				return 1
+			}
+			if leftConversation {
+				if order := cmp.Compare(leftRank, rightRank); order != 0 {
+					return order
+				}
+				return left.key.compare(right.key)
+			}
+			return compareResumeRowsNewestFirst(left, right)
+		})
+	} else {
+		sortResumeRowsNewestFirst(rows)
+	}
 	return rows
 }
 
@@ -1531,9 +1572,8 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 	dialog := &b.dialog
 	var historyRows []ResumeRow
 	hits := [resumeTabCount]int{}
-	// An unfiltered Live tab shows none of the history rows, so it does not
-	// merge them.
-	if dialog.tab != ResumeTabLive || dialog.search != "" {
+	// The Live tab has its own search and shows none of the history rows.
+	if dialog.tab != ResumeTabLive || dialog.search == "" {
 		historyRows, hits = buildResumeRows(&b.config, &b.state, dialog, *b.sizes.Get())
 	}
 	var live []ResumeRow
@@ -1811,7 +1851,7 @@ func (d *DashboardState) ShowResumeDialog(discoveryID uint64, profiles []ImportP
 		openedAt:      time.Now(),
 		wikiRequestID: d.wikiSearchGeneration,
 		wikiSearch:    WikiSearchStatePending{},
-		liveSearch:    LiveSearchStateAnswered{Value: map[string]struct{}{}},
+		liveSearch:    LiveSearchStateAnswered{Value: map[string]int{}},
 		previews:      map[string]string{},
 		hits:          map[PreviewKey]client.WikiHitTranscript{},
 		history:       HistoryLoadLoading{},
@@ -2022,9 +2062,11 @@ func (d *DashboardState) ApplyResumeTextSearchResult(requestID uint64, matches [
 		}
 		dialog.liveSearch = LiveSearchStateFailed{Value: err.Error()}
 	} else {
-		found := make(map[string]struct{}, len(matches))
-		for _, hit := range matches {
-			found[hit.SessionID] = struct{}{}
+		found := make(map[string]int, len(matches))
+		for rank, hit := range matches {
+			if _, seen := found[hit.SessionID]; !seen {
+				found[hit.SessionID] = rank
+			}
 		}
 		dialog.liveSearch = LiveSearchStateAnswered{Value: found}
 	}
@@ -2191,58 +2233,78 @@ func (d *DashboardState) stepPreviewHit(step int) bool {
 	return d.focusPreviewHit(next)
 }
 
-// wikiSearchAction asks for a new search after the query changed. The
+// wikiSearchAction asks for a new search after its inputs changed. The
 // debounce and the dropping of stale answers live with the request id, not
 // with a timer here.
 func (d *DashboardState) wikiSearchAction() DashboardAction {
-	requestID, query, userOnly, ok := d.NextWikiSearch()
+	requestID, query, userOnly, mostRecent, ok := d.NextWikiSearch()
 	if !ok {
 		return DashboardActionNone{}
 	}
-	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly}
+	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly, MostRecent: mostRecent, Tab: d.ResumeWikiSearchTab()}
+}
+
+// ResumeWikiSearchTab is the history tab the current search answers. An empty
+// query stays untabbed so the dialog still receives the index status and its
+// unfiltered archive listing; a Live search needs no history answer.
+func (d *DashboardState) ResumeWikiSearchTab() client.WikiSearchTab {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil || strings.TrimSpace(dialog.search.Value()) == "" {
+		return ""
+	}
+	return dialog.tab.wikiSearchTab()
 }
 
 // NextWikiSearch claims the next search request id for the open dialog, with
 // the query it should run. ok is false when no dialog is open.
-func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userOnly bool, ok bool) {
+func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userOnly bool, mostRecent bool, ok bool) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
-		return 0, "", false, false
+		return 0, "", false, false, false
 	}
 	d.wikiSearchGeneration++
 	dialog.wikiRequestID = d.wikiSearchGeneration
-	dialog.wikiSearch = WikiSearchStatePending{}
+	if d.ResumeWikiSearchTab() != "" || strings.TrimSpace(dialog.search.Value()) == "" {
+		dialog.wikiSearch = WikiSearchStatePending{}
+	} else {
+		status, _ := wikiSearchStateStatus(dialog.wikiSearch)
+		dialog.wikiSearch = WikiSearchStateAnswered{Value: status}
+	}
 	if strings.TrimSpace(dialog.search.Value()) == "" {
-		dialog.liveSearch = LiveSearchStateAnswered{Value: map[string]struct{}{}}
+		dialog.liveSearch = LiveSearchStateAnswered{Value: map[string]int{}}
 	} else {
 		dialog.liveSearch = LiveSearchStatePending{}
 	}
 	dialog.wiki = nil
-	requestID, query, userOnly = dialog.wikiRequestID, dialog.search.String(), dialog.userOnly
+	requestID, query, userOnly, mostRecent = dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, dialog.mostRecent
 	d.RebuildResumeRows()
-	return requestID, query, userOnly, true
+	return requestID, query, userOnly, mostRecent, true
 }
 
 // RefreshWikiSearch refreshes the same query without removing the results
 // under the selection.
-func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, userOnly bool, ok bool) {
+func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, userOnly bool, mostRecent bool, ok bool) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
-		return 0, "", false, false
+		return 0, "", false, false, false
 	}
 	d.wikiSearchGeneration++
 	dialog.wikiRequestID = d.wikiSearchGeneration
 	status, _ := wikiSearchStateStatus(dialog.wikiSearch)
-	dialog.wikiSearch = WikiSearchStateRefreshing{Value: status}
+	if d.ResumeWikiSearchTab() != "" || strings.TrimSpace(dialog.search.Value()) == "" {
+		dialog.wikiSearch = WikiSearchStateRefreshing{Value: status}
+	} else {
+		dialog.wikiSearch = WikiSearchStateAnswered{Value: status}
+	}
 	switch live := dialog.liveSearch.(type) {
 	case LiveSearchStateAnswered:
 		dialog.liveSearch = LiveSearchStateRefreshing{Value: maps.Clone(live.Value)}
 	case LiveSearchStateRefreshing:
 		dialog.liveSearch = LiveSearchStateRefreshing{Value: maps.Clone(live.Value)}
 	default:
-		dialog.liveSearch = LiveSearchStateRefreshing{Value: map[string]struct{}{}}
+		dialog.liveSearch = LiveSearchStateRefreshing{Value: map[string]int{}}
 	}
-	return dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, true
+	return dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, dialog.mostRecent, true
 }
 
 // resyncResumeSelection keeps rowIndex pointed at the selected row after the
@@ -2309,6 +2371,12 @@ func (d *DashboardState) switchResumeTab(tab ResumeTab) DashboardAction {
 		dialog.tab = tab
 		dialog.selected = nil
 		dialog.rowIndex = 0
+		if !dialog.search.IsEmpty() {
+			action := d.wikiSearchAction()
+			d.resyncResumeSelection()
+			d.settleResumeFocus()
+			return action
+		}
 		d.RebuildResumeRows()
 		d.resyncResumeSelection()
 		d.settleResumeFocus()
@@ -2690,6 +2758,11 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 				row.unavailableReason != nil && row.key.Kind == ResumeRowKeyKindNative {
 				return DashboardActionCopyNativeSessionId{NativeSessionID: row.key.ID}
 			}
+		case ResumeFocusSort:
+			dialog.mostRecent = !dialog.mostRecent
+			action := d.wikiSearchAction()
+			d.selectResumeRow(0)
+			return action
 		case ResumeFocusUserOnly:
 			// A checkbox reports InteractionToggle, handled above.
 		}
@@ -2915,7 +2988,7 @@ const (
 	// terminal is tall enough.
 	listMinimumRows = 5
 	// resumeFixedRows is the rows every band but the list and the preview
-	// takes: tabs, search, the user-only checkbox directly under it, footer
+	// takes: tabs, search, the search controls directly under it, footer
 	// and the four gaps between them and the preview.
 	resumeFixedRows = 11
 	// resumeDialogHeight is the dialog's requested height: the full list, the
@@ -2924,8 +2997,27 @@ const (
 	resumeDialogHeight = 29
 )
 
+// shareControlsRow splits the search controls row between the checkbox and
+// the sort button. Each keeps its full width when both fit; otherwise the
+// shorter keeps its width up to half the row and the other takes the rest,
+// so neither loses more than half the row and neither label disappears.
+func shareControlsRow(row, first, second int) (int, int) {
+	if first+second <= row {
+		return first, second
+	}
+	half := row / 2
+	switch {
+	case first <= second:
+		first = min(first, half)
+		return first, row - first
+	default:
+		second = min(second, row-half)
+		return row - second, second
+	}
+}
+
 // resumeBands is the dialog body split into its bands: tabs, search, the
-// user-only checkbox, list, preview, footer. The preview band is present only when the dialog has
+// search controls, list, preview, footer. The preview band is present only when the dialog has
 // something to show in it, so the list keeps the whole height when it does
 // not.
 func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
@@ -2933,7 +3025,7 @@ func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 	constraints := []chat.Constraint{
 		chat.ConstraintLength(1), chat.ConstraintLength(1), // tabs, gap
 		chat.ConstraintLength(1), chat.ConstraintLength(0), // search, directly above
-		chat.ConstraintLength(1), chat.ConstraintLength(1), // user-only checkbox, gap
+		chat.ConstraintLength(1), chat.ConstraintLength(1), // search controls, gap
 		chat.ConstraintMin(listPanelFloor), chat.ConstraintLength(1), // list, gap
 	}
 	if preview {
@@ -2995,7 +3087,17 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	} else {
 		chat.TextFieldRender(frame, fieldArea, &dialog.search, &form.Form, ResumeFocusSearch)
 	}
-	chat.CheckboxRender(frame, rows[2], l10n.T("User messages only"), dialog.userOnly, dialog.searchEnabled(), &form.Form, ResumeFocusUserOnly)
+	sortLabel := dialog.sortLabel()
+	userOnlyLabel := l10n.T("User messages only")
+	userOnlyWidth, sortWidth := shareControlsRow(
+		rows[2].Dx(),
+		chat.RawLine(chat.CheckboxMarker(dialog.userOnly)+" "+userOnlyLabel).Width()+2,
+		chat.RawLine("  "+sortLabel+"  ").Width(),
+	)
+	userOnlyArea := uv.Rect(rows[2].Min.X, rows[2].Min.Y, userOnlyWidth, rows[2].Dy())
+	chat.CheckboxRender(frame, userOnlyArea, userOnlyLabel, dialog.userOnly, dialog.searchEnabled(), &form.Form, ResumeFocusUserOnly)
+	sortArea := uv.Rect(rows[2].Min.X+userOnlyWidth, rows[2].Min.Y, sortWidth, rows[2].Dy())
+	chat.ButtonRender(frame, sortArea, sortLabel, dialog.sortEnabled(), &form.Form, ResumeFocusSort)
 	listRows := dashboard.resumeRows()
 	sessionsFocused := form.IsFocused(ResumeFocusSessions)
 	block := chat.Panel(sessionsFocused || searchFocused).WithTitle(resumeListTitle(
@@ -3040,7 +3142,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		case dialog.tab == ResumeTabArchive && searchEmpty:
 			message = l10n.T("No archived sessions")
 		default:
-			message = emptySearchMessage(dashboard, dialog)
+			message = emptySearchMessage(dialog)
 		}
 		frame.RenderWidget(chat.RawLine(message), listArea)
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
@@ -3257,9 +3359,9 @@ func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 		if tab.tab == ResumeTabLive && dialog.liveState != nil {
 			label += " · " + dialog.liveState.label()
 		}
-		// History counts belong to the limited index page; Live includes
-		// metadata and conversation matches from the current session feed.
-		if searching {
+		// Only the open history tab was searched; hidden history tabs have no
+		// count to show. Live always has its own independent count.
+		if searching && (tab.tab == ResumeTabLive || tab.tab == dialog.tab) {
 			if dialog.countsCurrent() {
 				label += fmt.Sprintf(" · %d", dashboard.resumeHitCount(tab.tab))
 			} else {
@@ -3431,30 +3533,11 @@ func matchCount(rows int) string {
 	return l10n.Count(rows, "%d match", "%d matches", rows)
 }
 
-// emptySearchMessage is what an empty list says while a query is running:
-// where the query's hits are, when they are on another tab. The dialog never
-// switches tabs by itself, so the message has to say where to look.
-func emptySearchMessage(dashboard *DashboardState, dialog *ResumeDialog) string {
-	var elsewhere []string
-	for _, tab := range []struct {
-		tab  ResumeTab
-		name string
-	}{
-		{ResumeTabHel, l10n.Tc("resume dialog tab", "Suspended")},
-		{ResumeTabImport, l10n.Tc("resume dialog tab", "Import")},
-		{ResumeTabArchive, l10n.Tc("resume dialog tab", "Archived")},
-	} {
-		if hits := dashboard.resumeHitCount(tab.tab); tab.tab != dialog.tab && hits > 0 {
-			elsewhere = append(elsewhere, l10n.F("%d on %s", hits, tab.name))
-		}
+func emptySearchMessage(dialog *ResumeDialog) string {
+	if dialog.tab == ResumeTabLive {
+		return l10n.T("No matching live sessions")
 	}
-	if len(elsewhere) == 0 {
-		if dialog.tab == ResumeTabLive {
-			return l10n.T("No matching live sessions")
-		}
-		return l10n.T("No matching sessions")
-	}
-	return l10n.F("No matches here · %s", strings.Join(elsewhere, ", "))
+	return l10n.T("No matching sessions")
 }
 
 // hitRoleLabel is the label and colour a matching message carries, in the
@@ -3715,24 +3798,17 @@ func resumeKeyModifiers(modifiers tea.KeyMod) tea.KeyMod {
 	return modifiers &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
 }
 
+func compareResumeRowsNewestFirst(left, right ResumeRow) int {
+	if order := cmp.Compare(right.lastActivityMs, left.lastActivityMs); order != 0 {
+		return order
+	}
+	return left.key.compare(right.key)
+}
+
 // sortResumeRowsNewestFirst orders rows newest first, with the key breaking
 // ties so the order holds still between rebuilds.
 func sortResumeRowsNewestFirst(rows []ResumeRow) {
-	slices.SortStableFunc(rows, func(left, right ResumeRow) int {
-		if order := cmp.Compare(right.lastActivityMs, left.lastActivityMs); order != 0 {
-			return order
-		}
-		return left.key.compare(right.key)
-	})
-}
-
-// resumeWikiRankKey is a row's place in the index's answer, with unranked
-// rows last (Rust's `wiki_rank.unwrap_or(usize::MAX)`).
-func resumeWikiRankKey(row *ResumeRow) int {
-	if row.wikiRank == nil {
-		return math.MaxInt
-	}
-	return *row.wikiRank
+	slices.SortStableFunc(rows, compareResumeRowsNewestFirst)
 }
 
 // resumeHitCount is how many rows the current query matched on tab (Rust's
@@ -3809,6 +3885,5 @@ func resumeJoinComponents(parts []string) string {
 // resumePathStartsWith is Rust's `Path::starts_with`: whether base is a
 // component prefix of path.
 func resumePathStartsWith(path, base string) bool {
-	left, right := resumePathComponents(path), resumePathComponents(base)
-	return len(right) <= len(left) && slices.Equal(left[:len(right)], right)
+	return core.PathStartsWith(path, base)
 }

@@ -408,6 +408,12 @@ func NativeSourceImportIssue(harness core.HarnessKind, path string) *string {
 	return nil
 }
 
+// SupportsNativeSessionImport reports whether the native importer can scan
+// this harness's sessions.
+func SupportsNativeSessionImport(harness core.HarnessKind) bool {
+	return harness != core.HarnessKindMcode
+}
+
 // ScanNativeSessions scans a harness home newest first, reporting after
 // every candidate.
 func ScanNativeSessions(
@@ -416,6 +422,9 @@ func ScanNativeSessions(
 	cache *NativeScanCache,
 	report func(SessionScanProgress[NativeSessionListing]),
 ) error {
+	if !SupportsNativeSessionImport(harness) {
+		return nil
+	}
 	forward := func(scanned, total int, session *NativeSessionListing) {
 		report(SessionScanProgress[NativeSessionListing]{Scanned: scanned, Total: total, Session: session})
 	}

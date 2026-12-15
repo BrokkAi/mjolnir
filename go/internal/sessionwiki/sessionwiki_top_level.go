@@ -51,6 +51,11 @@ type topLevelSnapshot struct {
 	// to its Mjolnir id. A Mjolnir row's indexed path is synthetic, so its
 	// native UUID resolves here and nowhere else.
 	nativeToSession map[string]string
+	// adoptedNative is keyed like the resume dialog's native ownership set.
+	adoptedNative map[store.NativeConversationKey]struct{}
+	// localCheckoutRoots is the daemon's managed local checkouts. A native
+	// session in one belongs to that checkout's Mjolnir session.
+	localCheckoutRoots []string
 }
 
 // childPointer is where a sub-agent's work can be found when its transcript
@@ -167,6 +172,7 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		activeSessionIDs:   activeSessionIDs,
 		childPointers:      childPointers,
 		nativeToSession:    nativeToSession,
+		localCheckoutRoots: core.LocalCheckoutRoots(state, state.Sessions),
 	}
 }
 
@@ -342,35 +348,47 @@ const storeKeySeparator = '\x1f'
 // signal, while Mjolnir native-id ownership and the shared native summary
 // classifier cover rows a standalone sync may have mislabeled as `main`.
 func isChild(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, error) {
+	child, _, err := childDecision(row, snapshot, cache)
+	return child, err
+}
+
+// childDecision reports whether its answer is cacheable as well as the
+// decision; an absent live source must be tried again under the same token.
+func childDecision(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, bool, error) {
 	if snapshot.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
-		return true, nil
+		return true, false, nil
 	}
 	kind, ok := harnessForTool(row.Tool)
 	if !ok || (kind != core.HarnessKindCodex && kind != core.HarnessKindClaude) {
-		return false, nil
+		return false, row.Archived, nil
 	}
 	if kind == core.HarnessKindClaude && slices.Contains(core.PathComponents(row.Path), "subagents") {
-		return true, nil
+		return true, row.Archived, nil
+	}
+	// Retained rows are classified by their index metadata, even if the
+	// original path now names a different file or no file at all.
+	if row.Archived {
+		return false, true, nil
 	}
 	// Store keys and retained transcripts need not name a file. Their
 	// indexed kind and ownership above remain the classification signals.
 	// A store key joins its database path and entry with U+001F, which
 	// Windows rejects as a path, so it is never probed as a file.
 	if _, named := brokksessionwiki.NativeIDOf(row.Path); !named || strings.ContainsRune(row.Path, storeKeySeparator) {
-		return false, nil
+		return false, false, nil
 	}
 	exists, err := pathTryExists(row.Path)
 	if err != nil {
-		return false, fmt.Errorf("check indexed source %s: %w", row.Path, err)
+		return false, false, fmt.Errorf("check indexed source %s: %w", row.Path, err)
 	}
 	if !exists {
-		return false, nil
+		return false, false, nil
 	}
 	child, err := nativeIsChild(kind, row.Path, cache)
 	if err != nil {
-		return false, fmt.Errorf("classify indexed %s session %s: %w", row.Tool, row.SessionID, err)
+		return false, false, fmt.Errorf("classify indexed %s session %s: %w", row.Tool, row.SessionID, err)
 	}
-	return child, nil
+	return child, true, nil
 }
 
 // pathTryExists is Path::try_exists: false only for a path that is not
