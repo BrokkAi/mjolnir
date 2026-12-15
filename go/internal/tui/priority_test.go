@@ -2518,6 +2518,22 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	if !strings.Contains(first, "6 decisions · 2 updates") {
 		t.Fatalf("mixed unseen events: %q", first)
 	}
+	decisionsArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(PriorityTabDecisions)})
+	if !ok {
+		t.Fatal("no sidebar Decisions count control")
+	}
+	activityArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(PriorityTabActivity)})
+	if !ok {
+		t.Fatal("no sidebar Activity count control")
+	}
+	previewArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarPreview, Index: int(PriorityTabDecisions)})
+	if !ok {
+		t.Fatal("no sidebar Decisions preview control")
+	}
+	if decisionsArea.Min.Y != activityArea.Min.Y || previewArea.Min.Y <= decisionsArea.Min.Y {
+		t.Fatalf("expected Decisions count (%v) on Activity row (%v) above preview (%v)", decisionsArea, activityArea, previewArea)
+	}
+	// Clicking either the Decisions count or the preview below it opens Decisions.
 	click(PriorityTabDecisions)
 	dashboard.ShowSession()
 	drawn(dashboard, 140, 40)
@@ -2525,6 +2541,19 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	first, _ = sidebarPriorityRows(t, dashboard, 140)
 	if strings.Contains(first, "update") {
 		t.Fatalf("visited Activity: %q", first)
+	}
+	// With Activity selected and both rows visible, clicking the Decisions count
+	// on row 1 (not just the preview on row 2) switches to Decisions.
+	click(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	drawn(dashboard, 140, 40)
+	previewArea, ok = dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarPreview, Index: int(PriorityTabDecisions)})
+	if !ok {
+		t.Fatal("no sidebar Decisions preview control while viewing Activity")
+	}
+	paneControlsClick(dashboard, previewArea.Min)
+	if !dashboard.ViewingPriority() || dashboard.PriorityTab() != PriorityTabDecisions {
+		t.Fatalf("preview click: view %v tab %v", dashboard.ViewingPriority(), dashboard.PriorityTab())
 	}
 	dashboard.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
 	if rows := dashboard.prioritySidebarHeight(); rows != 1 {

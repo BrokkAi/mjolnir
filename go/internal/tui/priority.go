@@ -222,6 +222,7 @@ const (
 	// priorityControlWaiting shows Priority from a conversation.
 	priorityControlWaiting
 	priorityControlSidebarTab
+	priorityControlSidebarPreview
 )
 
 func (SurfaceControlPriority) isSurfaceControl() {}
@@ -955,9 +956,9 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 	case priorityControlWaiting:
 		d.ShowPriority()
 		d.SetPriorityTab(PriorityTabActivity)
-	case priorityControlSidebarTab:
-		// A count opens its tab. Like every surface control, its click has
-		// already ended any session-row click pairing (handleSurfaceMouse).
+	case priorityControlSidebarTab, priorityControlSidebarPreview:
+		// A count or decision preview opens its tab. Like every surface control,
+		// its click has already ended any session-row click pairing (handleSurfaceMouse).
 		d.showPriorityFromBand()
 		d.SetPriorityTab(PriorityTab(control.Index))
 	}

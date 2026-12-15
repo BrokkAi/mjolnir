@@ -1852,7 +1852,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			text := decisionAge(dashboard.now().UnixMilli(), recencyMs) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
 			previewArea := uv.Rect(min(area.Min.X+2, area.Max.X), textY+1, max(area.Dx()-2, 0), 1)
 			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, previewArea.Dx(), TruncatePlain))).WithStyle(bandStyle), previewArea)
-			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(PriorityTabDecisions)}, chat.ControlKindButton{}, previewArea, true)
+			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarPreview, Index: int(PriorityTabDecisions)}, chat.ControlKindButton{}, previewArea, true)
 		}
 	}
 	return &area
