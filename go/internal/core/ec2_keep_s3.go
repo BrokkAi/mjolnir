@@ -6,6 +6,7 @@ import (
 	"net"
 	"path"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -77,6 +78,9 @@ func ParseEc2KeepBucket(raw string) (off bool, bucket string, prefix string, err
 		return false, "", "", errors.New("invalid keep_bucket S3 bucket name")
 	}
 	prefix = strings.Trim(prefix, "/")
+	if !utf8.ValidString(prefix) || strings.IndexFunc(prefix, unicode.IsControl) >= 0 || strings.ContainsAny(prefix, "\ufffe\uffff") {
+		return false, "", "", errors.New("keep_bucket prefix contains unsupported control or non-XML characters")
+	}
 	if strings.ContainsAny(prefix, "*?%") {
 		return false, "", "", errors.New("keep_bucket prefix contains a wildcard or percent escape")
 	}

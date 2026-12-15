@@ -220,7 +220,58 @@ func RestoreKeepS3ViaWorker(locator *core.TargetsTargetLocator, sessionID string
 		return errors.New("keep restore worker failed")
 	}
 	if output.Status != 0 {
+		if reason := classifyKeepS3RestoreFailure(string(output.Stderr)); reason != "" {
+			return fmt.Errorf("keep restore worker failed with status %d: %s", output.Status, reason)
+		}
 		return fmt.Errorf("keep restore worker failed with status %d", output.Status)
 	}
 	return nil
+}
+
+func classifyKeepS3RestoreFailure(stderr string) string {
+	switch {
+	case core.ReportsNoSpace(stderr) || strings.Contains(stderr, "destination disk is full while restoring keep files"):
+		return "destination disk is full while restoring keep files"
+	case strings.Contains(stderr, "destination filesystem cannot represent colliding keep path"):
+		return "destination filesystem cannot represent colliding keep paths (for example, case-insensitive targets cannot store names differing only in case); resume onto a case-sensitive target"
+	case strings.Contains(stderr, "keep restore hash mismatch"):
+		return "keep file verification failed (SHA-256 hash mismatch)"
+	case strings.Contains(stderr, "keep restore size mismatch"):
+		return "keep file verification failed (size mismatch)"
+	case strings.Contains(stderr, "keep restore download failed"):
+		return "S3 download failed"
+	case strings.Contains(stderr, "keep restore file verification or write failed"):
+		return "keep file verification or write failed"
+	case strings.Contains(stderr, "unsafe keep directory") || strings.Contains(stderr, "refusing symlink in keep path") || strings.Contains(stderr, "keep path or ancestor is not a directory"):
+		return "refused symlink or unsafe keep directory on destination"
+	case strings.Contains(stderr, "colliding keep paths"):
+		return "keep manifest contains colliding paths"
+	case strings.Contains(stderr, "duplicate keep path") || strings.Contains(stderr, "invalid keep path") || strings.Contains(stderr, "invalid keep restore path"):
+		return "keep manifest contains an invalid path"
+	case strings.Contains(stderr, "invalid keep hash") || strings.Contains(stderr, "keep file too large"):
+		return "keep manifest metadata is invalid"
+	case strings.Contains(stderr, "invalid keep restore spec") || strings.Contains(stderr, "invalid keep restore destination") || strings.Contains(stderr, "invalid keep restore stage") || strings.Contains(stderr, "invalid keep restore URL") || strings.Contains(stderr, "invalid keep restore request"):
+		return "invalid keep restore specification"
+	}
+	if code, ok := keepS3RestoreHTTPStatus(stderr); ok {
+		return fmt.Sprintf("S3 download returned HTTP %s", code)
+	}
+	if strings.Contains(core.ASCIILowercase(stderr), "permission denied") {
+		return "permission denied on destination keep directory"
+	}
+	return ""
+}
+
+func keepS3RestoreHTTPStatus(stderr string) (string, bool) {
+	const marker = "keep restore download returned status "
+	for {
+		_, rest, ok := strings.Cut(stderr, marker)
+		if !ok {
+			return "", false
+		}
+		if len(rest) >= 3 && rest[0] >= '1' && rest[0] <= '5' && rest[1] >= '0' && rest[1] <= '9' && rest[2] >= '0' && rest[2] <= '9' && (len(rest) == 3 || rest[3] < '0' || rest[3] > '9') {
+			return rest[:3], true
+		}
+		stderr = rest
+	}
 }

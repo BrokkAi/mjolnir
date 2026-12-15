@@ -16,6 +16,9 @@ func TestEc2KeepS3Parse(t *testing.T) {
 		{raw: "s3://my.bucket", bucket: "my.bucket"}, {raw: "bucket", bad: true},
 		{raw: "s3://bad..bucket", bad: true}, {raw: "s3://192.168.1.1", bad: true},
 		{raw: "s3://bucket/a/../b", bad: true}, {raw: "s3://bucket/a%20b", bad: true}, {raw: "s3://bucket/*", bad: true},
+		{raw: "s3://bucket/a\x01b", bad: true}, {raw: "s3://bucket/a\x7fb", bad: true}, {raw: "s3://bucket/a\nb", bad: true},
+		{raw: "s3://bucket/a\ufffeb", bad: true}, {raw: "s3://bucket/a\uffffb", bad: true}, {raw: "s3://bucket/a\xffb", bad: true},
+		{raw: "s3://bucket/données/日本語/", bucket: "bucket", prefix: "données/日本語"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.raw, func(t *testing.T) {

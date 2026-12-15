@@ -112,6 +112,9 @@ func (c *Controller) resolveSessionKeepS3Policy(sessionID string) (core.Ec2KeepS
 	if err != nil {
 		return core.Ec2KeepS3Policy{}, true, err
 	}
+	if owns, known := c.State.OwnsEnvironment(sessionID); (known && !owns) || core.IsBorrowed(&locator) {
+		return core.Ec2KeepS3Policy{}, false, nil
+	}
 	ec2Ref, found, err := ec2KeepS3Hooks.lookupEc2Host(&locator)
 	if err != nil {
 		return core.Ec2KeepS3Policy{}, true, err

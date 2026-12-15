@@ -3,6 +3,7 @@ package checkpoint
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -179,5 +180,12 @@ func TestRestoreKeepS3Staging(t *testing.T) {
 	}
 	if err := RestoreKeepS3(t.Context(), &spec, nil); err == nil {
 		t.Fatal("accepted symlink stage")
+	}
+	if err := classifyKeepS3RestoreIOError(errors.New("write /work/a: no space left on device")); err == nil || err.Error() != keepS3RestoreNoSpaceMessage {
+		t.Fatalf("unexpected no-space classification: %v", err)
+	}
+	other := errors.New("other error")
+	if err := classifyKeepS3RestoreIOError(other); !errors.Is(err, other) {
+		t.Fatalf("expected passthrough error, got %v", err)
 	}
 }

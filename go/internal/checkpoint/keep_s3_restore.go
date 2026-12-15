@@ -32,6 +32,15 @@ type KeepS3RestoreSpec struct {
 	Files              []KeepS3RestoreFile `json:"files"`
 }
 
+const keepS3RestoreNoSpaceMessage = "destination disk is full while restoring keep files"
+
+func classifyKeepS3RestoreIOError(err error) error {
+	if err != nil && core.ReportsNoSpace(err.Error()) {
+		return errors.New(keepS3RestoreNoSpaceMessage)
+	}
+	return err
+}
+
 // RestoreKeepS3 verifies all objects before replacing the destination.
 func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *http.Client) error {
 	if spec == nil || spec.DestinationKeepDir == "" || !filepath.IsAbs(spec.DestinationKeepDir) {
@@ -80,7 +89,7 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 	}
 	parent := filepath.Dir(dest)
 	if err := os.MkdirAll(parent, 0700); err != nil {
-		return err
+		return classifyKeepS3RestoreIOError(err)
 	}
 	if err := ensureNoSymlinkedKeepAncestors(dest); err != nil {
 		return err
@@ -100,7 +109,7 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 		}
 	}
 	if err != nil {
-		return err
+		return classifyKeepS3RestoreIOError(err)
 	}
 	if spec.StageMode != "stage" {
 		defer func() { _ = os.RemoveAll(stage) }()
@@ -124,7 +133,7 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 	}
 	swap, err := swapStagedKeepDir(stage, dest)
 	if err != nil {
-		return err
+		return classifyKeepS3RestoreIOError(err)
 	}
 	defer swap.rollback()
 	swap.commit()
@@ -138,7 +147,7 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 		dir = filepath.Join(dir, component)
 		err := os.Mkdir(dir, 0700)
 		if err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("create keep directory: %w", err)
+			return classifyKeepS3RestoreIOError(fmt.Errorf("create keep directory: %w", err))
 		}
 		info, err := os.Lstat(dir)
 		if err != nil {
@@ -172,7 +181,7 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("destination filesystem cannot represent colliding keep path %q (for example, case-insensitive targets cannot store names differing only in case); resume onto a case-sensitive target: %w", file.Path, err)
 		}
-		return fmt.Errorf("create staged keep file: %w", err)
+		return classifyKeepS3RestoreIOError(fmt.Errorf("create staged keep file: %w", err))
 	}
 	hash := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, int64(file.Size)+1))
@@ -196,7 +205,10 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 		if copyErr.Error() == "keep restore size mismatch" || copyErr.Error() == "keep restore hash mismatch" {
 			return copyErr
 		}
+		if core.ReportsNoSpace(copyErr.Error()) {
+			return errors.New(keepS3RestoreNoSpaceMessage)
+		}
 		return errors.New("keep restore file verification or write failed")
 	}
-	return closeErr
+	return classifyKeepS3RestoreIOError(closeErr)
 }

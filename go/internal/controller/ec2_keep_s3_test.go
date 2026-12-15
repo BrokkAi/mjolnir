@@ -2834,3 +2834,63 @@ func TestEc2KeepS3RetiredPurgePreemptedAndActiveProtected(t *testing.T) {
 		t.Fatal("active blob deleted")
 	}
 }
+
+func TestEc2KeepS3SkipsBorrowedChildrenAndAllowsStandaloneChild(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	parentID := f.session.ID
+	f.controller.State.Sessions.Insert(parentID, f.session)
+	f.controller.State.EnvironmentOwners.Insert(parentID, parentID)
+
+	borrowedLocator := f.session
+	borrowedLocator.ID = "borrowed-locator-child"
+	borrowedLocator.Target = core.TargetLocatorSshPodman{
+		Host:             "example",
+		ContainerID:      "container",
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+		BorrowedFrom:     &parentID,
+	}
+	if err := store.SaveSession(&borrowedLocator); err != nil {
+		t.Fatal(err)
+	}
+
+	borrowedState := f.session
+	borrowedState.ID = "borrowed-state-child"
+	if err := store.SaveSession(&borrowedState); err != nil {
+		t.Fatal(err)
+	}
+	f.controller.State.Sessions.Insert(borrowedState.ID, borrowedState)
+	f.controller.State.EnvironmentOwners.Insert(borrowedState.ID, parentID)
+
+	standalone := f.session
+	standalone.ID = "standalone-child"
+	if err := store.SaveSession(&standalone); err != nil {
+		t.Fatal(err)
+	}
+	f.controller.State.Sessions.Insert(standalone.ID, standalone)
+	f.controller.State.EnvironmentOwners.Insert(standalone.ID, standalone.ID)
+
+	f.relay.data["artifact"] = []byte("evidence")
+	for _, id := range []string{borrowedLocator.ID, borrowedState.ID} {
+		if err := f.controller.syncSessionKeepToS3(t.Context(), id, f.relay); err != nil {
+			t.Fatalf("%s sync failed: %v", id, err)
+		}
+		saved, err := store.LoadSessionKeepS3(id)
+		if err != nil || saved != nil {
+			t.Fatalf("%s unexpectedly saved keep record: %+v %v", id, saved, err)
+		}
+	}
+	if f.relay.scanCalls != 0 || f.credentialExports != 0 || f.fake.callCount() != 0 {
+		t.Fatalf("borrowed children touched relay or AWS: scan=%d creds=%d s3=%d", f.relay.scanCalls, f.credentialExports, f.fake.callCount())
+	}
+
+	if err := f.controller.syncSessionKeepToS3(t.Context(), standalone.ID, f.relay); err != nil {
+		t.Fatalf("standalone sync failed: %v", err)
+	}
+	saved, err := store.LoadSessionKeepS3(standalone.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].Path != "artifact" {
+		t.Fatalf("standalone keep record missing: %+v %v", saved, err)
+	}
+}

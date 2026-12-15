@@ -133,11 +133,16 @@ type keepRestoreExecutor struct {
 	core.ProcessExecutor
 	command core.CommandSpec
 	status  int
+	stderr  []byte
 }
 
 func (e *keepRestoreExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	e.command = *command
-	return core.CommandOutput{Status: e.status, Stderr: []byte("secret=presigned")}, nil
+	stderr := e.stderr
+	if stderr == nil {
+		stderr = []byte("secret=presigned")
+	}
+	return core.CommandOutput{Status: e.status, Stderr: stderr}, nil
 }
 func TestRestoreKeepS3ViaWorker(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
@@ -160,8 +165,71 @@ func TestRestoreKeepS3ViaWorker(t *testing.T) {
 		t.Fatalf("args %v", args)
 	}
 	fake.status = 1
-	if err := RestoreKeepS3ViaWorker(locator, id, payload, fake); err == nil || strings.Contains(err.Error(), "presigned") {
-		t.Fatalf("error %v", err)
+	for _, tc := range []struct {
+		name      string
+		stderr    string
+		want      string
+		forbidSub string
+	}{
+		{
+			name:   "unknown error redacts stderr",
+			stderr: "secret=presigned",
+			want:   "keep restore worker failed with status 1",
+		},
+		{
+			name:   "no space left on device",
+			stderr: "Error: write /work/a: no space left on device (secret=presigned)",
+			want:   "keep restore worker failed with status 1: destination disk is full while restoring keep files",
+		},
+		{
+			name:      "case-insensitive collision",
+			stderr:    `Error: destination filesystem cannot represent colliding keep path "SecretFile" (secret=presigned)`,
+			want:      "case-sensitive target",
+			forbidSub: "SecretFile",
+		},
+		{
+			name:   "http 404 status",
+			stderr: "Error: keep restore download returned status 404 (secret=presigned)",
+			want:   "keep restore worker failed with status 1: S3 download returned HTTP 404",
+		},
+		{
+			name:   "invalid http status ignored",
+			stderr: "Error: keep restore download returned status 9999 (secret=presigned)",
+			want:   "keep restore worker failed with status 1",
+		},
+		{
+			name:   "hash mismatch",
+			stderr: "Error: keep restore hash mismatch (secret=presigned)",
+			want:   "keep restore worker failed with status 1: keep file verification failed (SHA-256 hash mismatch)",
+		},
+		{
+			name:   "size mismatch",
+			stderr: "Error: keep restore size mismatch (secret=presigned)",
+			want:   "keep restore worker failed with status 1: keep file verification failed (size mismatch)",
+		},
+		{
+			name:   "symlink refused",
+			stderr: "Error: refusing symlink in keep path or ancestor: /tmp/secret=presigned",
+			want:   "keep restore worker failed with status 1: refused symlink or unsafe keep directory on destination",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake.stderr = []byte(tc.stderr)
+			err := RestoreKeepS3ViaWorker(locator, id, payload, fake)
+			if err == nil || strings.Contains(err.Error(), "presigned") {
+				t.Fatalf("error %v", err)
+			}
+			if tc.forbidSub != "" && strings.Contains(err.Error(), tc.forbidSub) {
+				t.Fatalf("error leaked %q: %v", tc.forbidSub, err)
+			}
+			if tc.name == "case-insensitive collision" {
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got %q, want substring %q", err.Error(), tc.want)
+				}
+			} else if err.Error() != tc.want {
+				t.Fatalf("got %q, want %q", err.Error(), tc.want)
+			}
+		})
 	}
 	if runtime.GOOS == "windows" {
 		t.Skip("shell worker fixture")
