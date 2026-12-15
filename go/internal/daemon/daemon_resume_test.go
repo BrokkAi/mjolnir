@@ -906,7 +906,7 @@ func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T)
 	if stored.Sessions.ContainsKey(parentID) || stored.Sessions.ContainsKey(childID) {
 		t.Fatalf("an archived session kept its record: %v", slices.Collect(stored.Sessions.Keys()))
 	}
-	rows, err := sessionwiki.QueryRows("quokka", 10, map[string]struct{}{}, true, false)
+	rows, err := sessionwiki.QueryRows("quokka", 10, func(string) bool { return false }, true, false)
 	resumeMust(t, err)
 	var ids []string
 	for _, row := range rows {
@@ -1742,7 +1742,7 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 	session.BundleID = "sized"
 	session.TargetTemplateID = "podman"
 	resumeSaveSession(t, &session)
-	state := testRuntimeStateLoadingTheStore(t)
+	state := testRuntimeStateFollowingStore(t)
 
 	if limits := state.containerHostLimits("podman"); limits != nil {
 		t.Fatalf("published limits = %+v, want none before the feed is set", limits)

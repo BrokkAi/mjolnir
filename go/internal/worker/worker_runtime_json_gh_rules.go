@@ -1,8 +1,7 @@
 // Port of mj-worker/src/worker_runtime/json_gh_rules.rs.
 
-// Session-owned native permissions for OpenCode: the GitHub CLI approval it
-// reads last among its configuration documents, the tools Mjolnir turns
-// off, and the Mjolnir guardian's permission hook.
+// Session-owned native permissions for OpenCode: the tools Mjolnir turns
+// off and the Mjolnir guardian's permission hook.
 //
 // Rust edits the JSONC documents through jsonc_parser's CST, keeping their
 // comments and layout; this port uses hujson's syntax tree for the same.
@@ -28,8 +27,6 @@ import (
 )
 
 const opencodeContent = "OPENCODE_CONFIG_CONTENT"
-
-var ghCommands = [2]string{"gh", "gh *"}
 
 // openCodeDenials is what OpenCode must not offer the model, whatever the
 // approval mode.
@@ -235,13 +232,9 @@ const guardianReviewerPlugin = "opencode-guardian-reviewer"
 //
 // OpenCode 2.2.7's default agent allows every tool (`{"action": "*",
 // "resource": "*", "effect": "allow"}` in `packages/schema/src/agent.ts`),
-// so under configured approvals nothing would ever ask and the guardian
-// (`HarnessKind::guardian`) would review nothing. Rules cannot fix that
-// without overriding denies: OpenCode takes the last matching rule, and a
-// document Mjolnir supplies last would overrule Plan mode's edit deny, its
-// read-only agents and the person's own deny rules. The plugin's
-// `permission.evaluate` hook runs after every rule instead, and only turns
-// an allowed action that can reach outside the workspace into an ask.
+// so the plugin replaces that first rule without changing later configured
+// rules. At permission.evaluate an explicit allow and the built-in allow
+// would otherwise be indistinguishable.
 // `roots` is the session's working directory followed by its attached
 // directories.
 func configureOpencodeGuardian(root string, roots []string, environment map[string]string) error {
@@ -367,16 +360,10 @@ func opencodeReviewerEnvironment(environment map[string]string) (map[string]stri
 // opencodeRules are the rules this launch appends after every rule a
 // document already supplies, so they win: OpenCode takes the last rule that
 // matches, and a project document or a profile's own
-// `OPENCODE_CONFIG_CONTENT` follows the staged file. Both the `gh` approval
-// and the denials are one suffix, so one idempotence check covers them.
+// `OPENCODE_CONFIG_CONTENT` follows the staged file.
 func opencodeRules(policy core.ExecutionPolicy, denials openCodeDenials) []jsonGhRulesRule {
 	var rules []jsonGhRulesRule
 	if policy == core.ExecutionPolicyConfiguredApprovals {
-		// OpenCode 2.2.7 names its shell tool's action `shell`; only its
-		// legacy `permission` object still maps the old `bash` key onto it.
-		for _, command := range ghCommands {
-			rules = append(rules, jsonGhRulesRule{"shell", command, "allow"})
-		}
 		for _, tool := range permissionlessTools {
 			rules = append(rules, jsonGhRulesRule{tool, "*", "deny"})
 		}
@@ -429,8 +416,8 @@ func appendRules(rules *hujson.Array, wanted []jsonGhRulesRule) {
 	}
 }
 
-// configureOpencodeRules adds this launch's `gh` approval, and the tools
-// Mjolnir turns off, to `OPENCODE_CONFIG_CONTENT`.
+// configureOpencodeRules adds the tools Mjolnir turns off to
+// `OPENCODE_CONFIG_CONTENT`.
 //
 // OpenCode merges its configuration documents in order and takes the last
 // matching permission rule. The staged `opencode.json` is read first, and a

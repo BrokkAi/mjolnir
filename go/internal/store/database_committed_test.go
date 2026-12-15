@@ -1001,7 +1001,7 @@ func TestOrphanedStartupGroupsAndHandbacksExcluded(t *testing.T) {
 	}
 }
 
-func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
+func TestStoppedAndParkedRuntimeStateExcludedAndReloaded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	saveWithState := func(id string, state core.SessionState) {
 		t.Helper()
@@ -1016,7 +1016,13 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 	saveWithState("stopped", core.SessionStateStopped)
 	owner := committedTestWriter(t, path)
 	before := committedSnapshot(t, owner.writer)
-	if err := committedExecute(owner.writer, "seed reports", func(connection *Connection) error {
+	if err := committedExecute(owner.writer, "seed runtime records", func(connection *Connection) error {
+		if _, err := connection.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+             VALUES ('running','g-running','running:prompt','{}','pending'),
+                    ('parked','g-parked','parked:prompt','{}','pending'),
+                    ('stopped','g-stopped','stopped:prompt','{}','pending')`); err != nil {
+			return err
+		}
 		_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms)
              VALUES ('running','c1','live',1),
                     ('parked','c2','parked',2),
@@ -1032,7 +1038,13 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 	if !after.Turns.ContainsKey("running") {
 		t.Fatal("running session turn must be retained")
 	}
+	if !after.StartupGroups.ContainsKey("running") {
+		t.Fatal("running session startup group must be retained")
+	}
 	for _, id := range []string{"parked", "stopped"} {
+		if after.StartupGroups.ContainsKey(id) {
+			t.Fatalf("%s session startup group must not be retained", id)
+		}
 		if after.SubagentReports.ContainsKey(id) {
 			t.Fatalf("%s session report must not be retained", id)
 		}
@@ -1040,7 +1052,23 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 			t.Fatalf("%s session turn must not be retained", id)
 		}
 		if after.WaitRevisions.GetShared(id) == nil || (before.WaitRevisions.GetShared(id) != nil && *after.WaitRevisions.GetShared(id) <= *before.WaitRevisions.GetShared(id)) {
-			t.Fatalf("%s handback write must still advance wait revision", id)
+			t.Fatalf("%s runtime writes must still advance wait revision", id)
+		}
+	}
+	if err := committedExecute(owner.writer, "settle uncached startup groups", func(connection *Connection) error {
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error='settled'
+             WHERE session_id IN ('parked','stopped')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterUncachedStartupChanges := committedSnapshot(t, owner.writer)
+	for _, id := range []string{"parked", "stopped"} {
+		if afterUncachedStartupChanges.StartupGroups.ContainsKey(id) {
+			t.Fatalf("%s startup change must not populate the cache", id)
+		}
+		if *afterUncachedStartupChanges.WaitRevisions.Index(id) <= *after.WaitRevisions.Index(id) {
+			t.Fatalf("%s uncached startup change must advance wait revision", id)
 		}
 	}
 	setState := func(id string, state core.SessionState) {
@@ -1054,8 +1082,8 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 	}
 	setState("running", core.SessionStateParked)
 	afterPark := committedSnapshot(t, owner.writer)
-	if afterPark.SubagentReports.ContainsKey("running") || afterPark.Turns.ContainsKey("running") {
-		t.Fatal("parking a running session must evict its cached report and turn")
+	if afterPark.StartupGroups.ContainsKey("running") || afterPark.SubagentReports.ContainsKey("running") || afterPark.Turns.ContainsKey("running") {
+		t.Fatal("parking a running session must evict its cached startup group, report and turn")
 	}
 	setState("parked", core.SessionStateRunning)
 	afterResume := committedSnapshot(t, owner.writer)
@@ -1066,16 +1094,24 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 	if !afterResume.Turns.ContainsKey("parked") {
 		t.Fatal("resuming a parked session must reload its turn")
 	}
+	reloadedStartup := afterResume.StartupGroups.GetShared("parked")
+	if reloadedStartup == nil || reloadedStartup.Failure == nil || *reloadedStartup.Failure == nil || **reloadedStartup.Failure != "settled" {
+		t.Fatalf("resuming a parked session must reload its startup group, got %+v", reloadedStartup)
+	}
 	if err := owner.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	owner = committedTestWriter(t, path)
 	bootstrapped := committedSnapshot(t, owner.writer)
-	if !bootstrapped.SubagentReports.ContainsKey("parked") || !bootstrapped.Turns.ContainsKey("parked") {
-		t.Fatal("bootstrapped running session report/turn missing")
+	if !bootstrapped.StartupGroups.ContainsKey("parked") || !bootstrapped.SubagentReports.ContainsKey("parked") || !bootstrapped.Turns.ContainsKey("parked") {
+		t.Fatal("bootstrapped running session startup group/report/turn missing")
 	}
-	if bootstrapped.SubagentReports.ContainsKey("running") || bootstrapped.SubagentReports.ContainsKey("stopped") ||
+	if !reflect.DeepEqual(bootstrapped.StartupGroups, afterResume.StartupGroups) {
+		t.Fatal("bootstrapped startup groups differ from the pre-restart retained records")
+	}
+	if bootstrapped.StartupGroups.ContainsKey("running") || bootstrapped.StartupGroups.ContainsKey("stopped") ||
+		bootstrapped.SubagentReports.ContainsKey("running") || bootstrapped.SubagentReports.ContainsKey("stopped") ||
 		bootstrapped.Turns.ContainsKey("running") || bootstrapped.Turns.ContainsKey("stopped") {
-		t.Fatal("bootstrapped parked/stopped session reports/turns must not be retained")
+		t.Fatal("bootstrapped parked/stopped session runtime records must not be retained")
 	}
 }

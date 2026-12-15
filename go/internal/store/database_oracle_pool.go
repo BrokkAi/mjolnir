@@ -247,10 +247,50 @@ func BindOraclePoolMember(dispatchKey, childID string) error {
 	return err
 }
 
+// A member can finish before its child is bound or be deleted before the
+// round finishes. Keep the cancelled turn and its wake decision with the answer.
+type poolInterrupt struct {
+	ChildID   string `json:"cancelled_child,omitempty"`
+	TurnID    string `json:"cancelled_turn,omitempty"`
+	Completed uint64 `json:"cancelled_ordinal,omitempty"`
+	Quiet     bool   `json:"quiet,omitempty"`
+}
+
+// A later Interrupt All can join a cancellation until the combined report
+// enters the outbox. Match the exact turn since a child can serve many rounds.
+func quietOpenPoolMember(tx Queryer, childID, turnID string) (bool, error) {
+	var key string
+	var completed uint64
+	err := tx.QueryRow(`SELECT m.dispatch_key, json_extract(m.outcome_json,'$.cancelled_ordinal')
+		FROM subagent_sessions s JOIN oracle_pool_rounds r ON r.owner_session_id=s.parent_session_id
+		JOIN oracle_pool_members m ON m.owner_session_id=r.owner_session_id AND m.request_id=r.request_id
+		WHERE s.child_session_id=?1 AND r.delivered_event_key IS NULL
+		  AND json_extract(m.outcome_json,'$.cancelled_child')=?1
+		  AND json_extract(m.outcome_json,'$.cancelled_turn')=?2`, childID, turnID).Scan(&key, &completed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	quiet, err := acceptedDescendantInterrupt(tx, childID, turnID, completed)
+	if err == nil && quiet {
+		_, err = tx.Exec(`UPDATE oracle_pool_members SET outcome_json=json_set(outcome_json,'$.quiet',json('true'))
+			WHERE dispatch_key=?1`, key)
+	}
+	return true, err
+}
+
 // settleOraclePoolMemberWith stores the first outcome and delivers the combined
 // event atomically with the final settlement.
-func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolOutcome) (string, bool, error) {
-	encoded, err := json.Marshal(outcome)
+func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolOutcome, interrupt poolInterrupt) (string, bool, error) {
+	// Keep this with the member's first outcome so the last member and a
+	// restarted daemon make the same delivery decision.
+	type storedOutcome struct {
+		core.OraclePoolOutcome
+		poolInterrupt
+	}
+	encoded, err := json.Marshal(storedOutcome{OraclePoolOutcome: outcome, poolInterrupt: interrupt})
 	if err != nil {
 		return "", false, err
 	}
@@ -273,27 +313,29 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 		return owner, false, nil
 	}
 	var outcomes []core.OraclePoolOutcome
+	wake := false
 	for _, member := range round.Members {
 		if member.OutcomeJSON == nil {
 			return owner, false, nil
 		}
-		var item core.OraclePoolOutcome
+		var item storedOutcome
 		if err := json.Unmarshal([]byte(*member.OutcomeJSON), &item); err != nil {
 			return "", false, err
 		}
 		item.Choice = member.Choice
-		outcomes = append(outcomes, item)
+		outcomes = append(outcomes, item.OraclePoolOutcome)
+		wake = wake || !item.Quiet
 	}
 	if len(round.Members) == 0 {
 		return "", false, errors.New("oracle pool round has no members")
 	}
 	eventKey := "oracle-pool-" + round.Members[0].DispatchKey
-	event := core.MailboxEvent{Key: eventKey, Source: "mjolnir", Wake: true, CreatedAtMs: uint64(max(core.EpochMillis(), 0)), Body: core.MailboxEventBodyPlainText{Text: core.DescribeOraclePoolAnswers(outcomes)}}
+	event := core.MailboxEvent{Key: eventKey, Source: "mjolnir", Wake: wake, CreatedAtMs: uint64(max(core.EpochMillis(), 0)), Body: core.MailboxEventBodyPlainText{Text: core.DescribeOraclePoolAnswers(outcomes)}}
 	data, err := databaseMarshalJSON(event)
 	if err != nil {
 		return "", false, err
 	}
-	result, err := EnqueueMailboxEventWith(tx, eventKey, owner, string(data), true, false)
+	result, err := EnqueueMailboxEventWith(tx, eventKey, owner, string(data), wake, false)
 	if err != nil {
 		return "", false, err
 	}
@@ -319,7 +361,7 @@ func SettleOraclePoolMember(key string, outcome core.OraclePoolOutcome) error {
 			return settlement{}, err
 		}
 		defer tx.Rollback()
-		owner, inserted, err := settleOraclePoolMemberWith(tx, key, outcome)
+		owner, inserted, err := settleOraclePoolMemberWith(tx, key, outcome, poolInterrupt{})
 		if err != nil {
 			return settlement{}, err
 		}
@@ -469,7 +511,7 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 		outcome.ReportDir = reportDir
 		outcome.Failure = ""
 	}
-	_, inserted, err := settleOraclePoolMemberWith(tx, key, outcome)
+	_, inserted, err := settleOraclePoolMemberWith(tx, key, outcome, poolInterrupt{})
 	return inserted, err
 }
 

@@ -561,28 +561,20 @@ type GhApprovalLaunchFile struct{ Value string }
 // including a home Mjolnir does not own.
 type GhApprovalSessionOptions struct{}
 
-// GhApprovalSessionConfigDocument is a configuration document the launch
-// supplies in this environment variable, for a harness whose last-read
-// document must carry the rule. OpenCode takes the last matching permission
-// rule across its documents, so a rule in the staged file alone is shadowed
-// by a project or profile document that follows it.
-type GhApprovalSessionConfigDocument struct{ Value string }
-
 // GhApprovalAdapterEnvironment: the adapter that serves the harness reads
 // this variable from its environment; the harness itself has no settings key
 // for a command.
 type GhApprovalAdapterEnvironment struct{ Value string }
 
-// GhApprovalAcpRequest: the harness asks for approval over ACP and reads no
-// configuration of its own; the worker answers the request.
+// GhApprovalAcpRequest means the worker approves a single literal gh
+// invocation when the harness asks over ACP.
 type GhApprovalAcpRequest struct{}
 
-func (GhApprovalStagedFile) isGhApproval()            {}
-func (GhApprovalLaunchFile) isGhApproval()            {}
-func (GhApprovalSessionOptions) isGhApproval()        {}
-func (GhApprovalSessionConfigDocument) isGhApproval() {}
-func (GhApprovalAdapterEnvironment) isGhApproval()    {}
-func (GhApprovalAcpRequest) isGhApproval()            {}
+func (GhApprovalStagedFile) isGhApproval()         {}
+func (GhApprovalLaunchFile) isGhApproval()         {}
+func (GhApprovalSessionOptions) isGhApproval()     {}
+func (GhApprovalAdapterEnvironment) isGhApproval() {}
+func (GhApprovalAcpRequest) isGhApproval()         {}
 
 // StagedSetting is a setting the controller writes into a staged harness
 // profile because the harness reads it from disk and no launch-time channel
@@ -1125,11 +1117,6 @@ func (k HarnessKind) GhApproval() GhApproval {
 		return GhApprovalSessionOptions{}
 	case HarnessKindKimi, HarnessKindGrok:
 		return GhApprovalStagedFile{Value: "config.toml"}
-	case HarnessKindOpenCode:
-		// OpenCode merges its configuration documents and takes the last
-		// matching permission rule, so the rule is asserted in the document
-		// Mjolnir supplies last.
-		return GhApprovalSessionConfigDocument{Value: "OPENCODE_CONFIG_CONTENT"}
 	case HarnessKindMuse:
 		// Muse keeps command prefixes in its adapter, not its settings.
 		return GhApprovalAdapterEnvironment{Value: "MUSE_ACP_ALLOW_COMMAND_PREFIXES"}
@@ -1140,9 +1127,8 @@ func (k HarnessKind) GhApproval() GhApproval {
 		// agy's Auto mode answers commands from its project's grant file,
 		// which the launch stages for the servers it registers.
 		return GhApprovalLaunchFile{Value: "config/projects/default-cli-project.json"}
-	case HarnessKindDsh, HarnessKindMcode:
-		// dsh-acp has no configuration of its own; its permission mode is
-		// all-or-nothing, so the worker answers its `gh` requests.
+	case HarnessKindDsh, HarnessKindMcode, HarnessKindOpenCode:
+		// The worker answers `gh` permission requests over ACP.
 		return GhApprovalAcpRequest{}
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))

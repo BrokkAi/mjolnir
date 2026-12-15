@@ -67,7 +67,7 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	recovery := manager.control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(manager.control, recovery)
-	state := newRuntimeState(manager.control,
+	state, _ := newRuntimeState(manager.control,
 		controller.Controller{Config: runtimeTestConfig(), State: core.NewStateState()},
 		recovery, upgrades.Observer(), nil)
 	insertTestSession(state, record)

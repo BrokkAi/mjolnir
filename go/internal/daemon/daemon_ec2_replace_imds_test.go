@@ -70,7 +70,7 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
+	r := testRuntimeStateFollowingStore(t)
 	calls := make(chan string, 10)
 	responses := make(chan int, 10)
 	flush := make(chan string, 20)
@@ -277,6 +277,7 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := testRuntimeState(t)
+	followActiveTestStore(t, r)
 	calls := make(chan string, 3)
 	responses := make(chan int)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
@@ -383,6 +384,7 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 				t.Fatal(err)
 			}
 			r := testRuntimeState(t)
+			followActiveTestStore(t, r)
 			calls := make(chan string, 2)
 			responses := make(chan int, 2)
 			wakes := make(chan bool, 10)
@@ -466,7 +468,9 @@ func newImdsRound2Fixture(t *testing.T) imdsRound2Fixture {
 	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
 	session.TargetRuntime = &rt
-	return imdsRound2Fixture{root: root, oldOp: oldOp, newOp: newOp, session: session, runtime: testRuntimeState(t), calls: make(chan string, 10), responses: make(chan int, 10)}
+	runtime := testRuntimeState(t)
+	followActiveTestStore(t, runtime)
+	return imdsRound2Fixture{root: root, oldOp: oldOp, newOp: newOp, session: session, runtime: runtime, calls: make(chan string, 10), responses: make(chan int, 10)}
 }
 func (f imdsRound2Fixture) config() ec2ReplacementServiceConfig {
 	return ec2ReplacementServiceConfig{imdsRetryDelay: 10 * time.Millisecond, imdsFlushInterval: 20 * time.Millisecond, imdsFallbackWakeDelay: time.Hour, imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
@@ -788,7 +792,7 @@ func TestEc2ImdsReenableTargetRearmsWatcherWithoutReconnect(t *testing.T) {
 	if err := store.SaveSession(&f.session); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
+	r := testRuntimeStateFollowingStore(t)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), f.config())
 	defer s.stop()
 	s.ensureImdsWatcher("spot", f.newOp)
@@ -846,7 +850,7 @@ func TestEc2ImdsWatcherWithoutAutoReplaceFlushesWithoutReplacementWake(t *testin
 	if err := record.Save(f.root); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
+	r := testRuntimeStateFollowingStore(t)
 	flushes := make(chan string, 20)
 	wakes := make(chan bool, 20)
 	cfg := f.config()
@@ -914,7 +918,7 @@ func TestEc2ImdsStartupWithoutAutoReplaceNoticeAndDisconnect(t *testing.T) {
 	notices := make(chan string, 10)
 	cfg := f.config()
 	cfg.notify = func(msg string) { notices <- msg }
-	s := newEc2ReplacementServiceWithConfig(testRuntimeStateLoadingTheStore(t), t.Context(), cfg)
+	s := newEc2ReplacementServiceWithConfig(testRuntimeStateFollowingStore(t), t.Context(), cfg)
 	defer s.stop()
 	if err := s.runStartupRecovery(t.Context()); err != nil {
 		t.Fatal(err)
@@ -980,7 +984,7 @@ func TestEc2ImdsNitroSpotFlushWithoutReplacement(t *testing.T) {
 			if err := store.SaveSession(&f.session); err != nil {
 				t.Fatal(err)
 			}
-			r := testRuntimeStateLoadingTheStore(t)
+			r := testRuntimeStateFollowingStore(t)
 			flush := make(chan string, 100)
 			wakes := make(chan bool, 10)
 			serviceCfg := f.config()
@@ -1066,7 +1070,7 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 			if err := store.SaveSession(&f.session); err != nil {
 				t.Fatal(err)
 			}
-			r := testRuntimeStateLoadingTheStore(t)
+			r := testRuntimeStateFollowingStore(t)
 			flush := make(chan string, 100)
 			wakes := make(chan bool, 10)
 			serviceCfg := f.config()
