@@ -1,0 +1,33 @@
+/* Token foregrounds leave the add/delete row backgrounds intact. */
+.diff-syntax {
+  --syntax-keyword: #c69cff;
+  --syntax-string: #9fce8a;
+  --syntax-number: #f3b17d;
+  --syntax-comment: #9da9bc;
+  --syntax-name: #88b9ff;
+  --syntax-type: #71cfcb;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .diff-syntax {
+    --syntax-keyword: #7935a8;
+    --syntax-string: #316b2d;
+    --syntax-number: #a44816;
+    --syntax-comment: #586478;
+    --syntax-name: #164da5;
+    --syntax-type: #076b6c;
+  }
+}
+:root[data-theme='light'] .diff-syntax {
+  --syntax-keyword: #7935a8;
+  --syntax-string: #316b2d;
+  --syntax-number: #a44816;
+  --syntax-comment: #586478;
+  --syntax-name: #164da5;
+  --syntax-type: #076b6c;
+}
+.diff-syntax .hljs-keyword, .diff-syntax .hljs-selector-tag, .diff-syntax .hljs-literal { color: var(--syntax-keyword); }
+.diff-syntax .hljs-string, .diff-syntax .hljs-regexp, .diff-syntax .hljs-attr { color: var(--syntax-string); }
+.diff-syntax .hljs-number, .diff-syntax .hljs-symbol, .diff-syntax .hljs-bullet { color: var(--syntax-number); }
+.diff-syntax .hljs-comment, .diff-syntax .hljs-quote { color: var(--syntax-comment); font-style: italic; }
+.diff-syntax .hljs-title, .diff-syntax .hljs-function, .diff-syntax .hljs-section { color: var(--syntax-name); }
+.diff-syntax .hljs-type, .diff-syntax .hljs-built_in, .diff-syntax .hljs-class { color: var(--syntax-type); }

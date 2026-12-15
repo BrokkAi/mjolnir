@@ -7,7 +7,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
-import { bridge, connectionName, isMac, MOD } from './bridge';
+import { bridge, connectionName, MOD } from './bridge';
 import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
 import { openPriority, useDesktop } from './store';
@@ -106,7 +106,7 @@ export function TitleBar() {
   const ThemeIcon = THEME_ICON[theme];
   return (
     // macOS draws its window buttons over the left edge of a hidden title bar.
-    <div className={`drag-region flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface pr-2 ${isMac && bridge ? 'pl-20' : 'pl-2'}`}>
+    <div className="drag-region titlebar-insets flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface">
       <IconButton title={tf('Toggle sidebar (%s)', shortcutKeys('toggle-sidebar'))} active={sidebarOpen} onClick={() => set({ sidebarOpen: !sidebarOpen })}><PanelLeft size={15} /></IconButton>
       <span className="px-1 font-semibold tracking-wide">Mjolnir</span> {/* l10n-ignore: the product name */}
       <button
