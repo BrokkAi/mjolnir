@@ -662,6 +662,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			false,
 			nil,
 			false,
+			false,
 			SuspendSettlementSuspend,
 			false,
 			latchExclusivityQuota,

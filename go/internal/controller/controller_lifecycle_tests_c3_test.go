@@ -292,6 +292,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 		}{
 			{"managed", core.RelayManagedWorktreeSyncProtocol - 1},
 			{"attached", core.RelaySkipCheckoutHoldersProtocol - 1},
+			{"recovery", core.RelaySkipCheckoutHoldersProtocol - 1},
 		} {
 			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
 				Env(child, tc.kind).
@@ -316,7 +317,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 		session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
 		session.TargetTemplateID = "local"
 		session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
-		if os.Getenv(child) == "attached" {
+		if os.Getenv(child) != "managed" {
 			// This worker already supports quiescence, but predates the holder policy.
 			session.ProjectDirectory = &clone
 			session.ManagedWorktree = nil
@@ -334,26 +335,40 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	_, err = controller.SuspendSessionManagedControlled(
-		ctx,
-		&admission,
-		core.LatchRelaySession,
-		olderWorkerBusyLeaseSkipHarnessPrepExecutor{},
-		&channels.Control,
-		&core.SuspendConsent{},
-		nil,
-		SuspendSettlementSuspend,
-	)
-	err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
-	if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
-		t.Fatalf("expected clear busy-worker refusal, got: %s", lifecycleCLossyChain(err))
-	}
-	refusal, ok := core.RefusalOf(err)
-	if !ok {
-		t.Fatal("checkpoint refusal must reach clients")
-	}
-	if !strings.Contains(refusal.Message(), "--without-checkpoint") {
-		t.Fatalf("refusal = %q", refusal.Message())
+	if os.Getenv(child) == "recovery" {
+		// Handoff during upgrade preparation loses the original idle
+		// reservation. The worker has since started a turn.
+		executor := olderWorkerBusyLeaseSkipHarnessPrepExecutor{}
+		requireNoError(t, controller.RecordOriginDeltaSuspendAcceptance(core.LatchRelaySession, executor))
+		controller.State.Sessions.IndexMut(core.LatchRelaySession).State = core.SessionStateClosing
+		PersistControllerFixture(&controller)
+		_, err = controller.RecoverInterruptedCloseManaged(ctx, &admission, core.LatchRelaySession,
+			executor, &channels.Control, &core.SuspendConsent{}, func(context.Context) error { return nil }, SuspendSettlementSuspend)
+		if !CheckpointWasDeferred(err) {
+			t.Fatalf("recovery without interrupt consent must defer: %v", err)
+		}
+	} else {
+		_, err = controller.SuspendSessionManagedControlled(
+			ctx,
+			&admission,
+			core.LatchRelaySession,
+			olderWorkerBusyLeaseSkipHarnessPrepExecutor{},
+			&channels.Control,
+			&core.SuspendConsent{Interrupt: true},
+			nil,
+			SuspendSettlementSuspend,
+		)
+		err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
+		if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
+			t.Fatalf("expected clear busy-worker refusal, got: %s", lifecycleCLossyChain(err))
+		}
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatal("checkpoint refusal must reach clients")
+		}
+		if !strings.Contains(refusal.Message(), "--without-checkpoint") {
+			t.Fatalf("refusal = %q", refusal.Message())
+		}
 	}
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
@@ -634,11 +649,7 @@ func TestSuspendUpgradeRenewsTheIdleReservation(t *testing.T) {
 	if got := held.ConnectionMut().ProtocolVersion(); got != core.RelaySkipCheckoutHoldersProtocol-1 {
 		t.Fatalf("protocol = %d", got)
 	}
-	idleOnly, err := releaseForSuspendUpgrade(ctx, takeReservationLease(&reservation))
-	requireNoError(t, err)
-	if !idleOnly {
-		t.Fatal("upgrade lost the idle requirement")
-	}
+	requireNoError(t, releaseForSuspendUpgrade(ctx, takeReservationLease(&reservation)))
 	lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, &admission, handle, core.HarnessKindCodex, core.WorkerReplacementOther)
 	requireNoError(t, err)
 	if !acquired {

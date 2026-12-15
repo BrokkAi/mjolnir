@@ -319,31 +319,34 @@ func TestRequestChecksScopeBeforeReusingAReceipt(t *testing.T) {
 	}
 }
 
-// spawnMarkedChild starts a shell that carries the session marker and waits
-// on its input, once it has said it is ready.
+// Darwin can hide the environment of /bin/sh from KERN_PROCARGS2.
+// Use the test binary's fake harness so the marker is observable.
 func spawnMarkedChild(t *testing.T, sessionID string) *exec.Cmd {
 	t.Helper()
-	child := exec.Command("sh", "-c", "printf x; read x")
-	child.Env = append(os.Environ(), "MJ_SESSION_ID="+sessionID)
-	stdin, err := child.StdinPipe()
+	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, err := child.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ready := filepath.Join(t.TempDir(), "harness.pid")
+	child := exec.Command(executable)
+	child.Env = append(os.Environ(), fakeHarnessPidFile+"="+ready, "MJ_SESSION_ID="+sessionID)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = stdin.Close()
 		_ = child.Process.Kill()
 		_ = child.Wait()
 	})
-	ready := make([]byte, 1)
-	if _, err := stdout.Read(ready); err != nil || ready[0] != 'x' {
-		t.Fatalf("the marked child is not ready: %v", err)
+	testSupportWaitFor("the marked harness to start", func() struct{} {
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				return struct{}{}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	if !markedProcess(uint32(child.Process.Pid), sessionID) {
+		t.Fatal("test child must carry its session marker")
 	}
 	return child
 }
@@ -363,14 +366,10 @@ func TestMismatchedCaptureRefusalKeepsUnrelatedMarkedProcessAlive(t *testing.T) 
 		t.Fatal(err)
 	}
 	child := spawnMarkedChild(t, unrelated)
-	marked := markedProcess(uint32(child.Process.Pid), unrelated)
 	wrong := accepted
 	wrong.ChildSessions = []string{unrelated}
 	result := terminateSessionProcesses(root, "test-parent", &wrong, false)
 	alive := processAlive(child)
-	if !marked {
-		t.Fatal("test child must carry its session marker")
-	}
 	if result == nil {
 		t.Fatal("a mismatched capture was not refused")
 	}
@@ -407,7 +406,6 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := spawnMarkedChild(t, unrelated)
-	marked := markedProcess(uint32(child.Process.Pid), unrelated)
 	request := core.SuspendRequest{
 		Operation:     "operation",
 		Worker:        core.WorkerIdentity{Pid: uint32(os.Getpid()), Start: 1},
@@ -427,7 +425,7 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		t.Fatal("the receipt carries no error")
 	}
 	message := *receipt.Error
-	if !marked || !alive {
+	if !alive {
 		t.Fatal("scope refusal must preserve the marked child")
 	}
 	if !strings.Contains(message, "flush failed") || !strings.Contains(message, "suspend scope does not match acceptance") {
