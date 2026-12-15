@@ -3540,7 +3540,7 @@ func (r *SessionRecord) IsYoloTarget(config *Config) bool {
 
 // EffectiveOracle returns the session override or global choices unless delegation is disabled.
 func (r *SessionRecord) EffectiveOracle(subagents *SubagentConfig) []SubagentChoice {
-	if r.Subagents != nil && r.Subagents.Mode == SubagentPolicyNone {
+	if !r.Subagents.AllowsOracle() {
 		return nil
 	}
 	if choice := r.OracleChoice; choice != nil && strings.TrimSpace(choice.Model) != "" {

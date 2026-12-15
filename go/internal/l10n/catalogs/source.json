@@ -17153,6 +17153,11 @@
         "internal/daemon/daemon_create.go"
       ]
     },
+    "The oracle is disabled when sub-agent mode is none. Select Mjolnir or native sub-agents, or omit the oracle override.": {
+      "in": [
+        "internal/core/subagent.go"
+      ]
+    },
     "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
       "in": [
         "internal/core/subagent.go"

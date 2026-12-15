@@ -900,6 +900,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}
 		delegationNotice = &notice
 	}
+	if err := policy.ValidateOracleOverride(request.OracleChoice); err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
 	if request.ResourceAllocation != nil {
 		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {
 			return client.RegisteredSession{}, nil, nil, err

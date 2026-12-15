@@ -1597,8 +1597,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		selection.Consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
 	}
 	preparation, err := func() (core.MovePreparation, error) {
-		// Preserve worker choices when only the oracle or orchestrators change.
-		if (args.orchestrators || oracleChoice != nil) && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
+		// With no policy or model flags, the opt-in only changes the
+		// orchestrator choice in the session's existing policy.
+		if args.orchestrators && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
 			api, err := daemon.HTTP(ctx)
 			if err != nil {
 				return core.MovePreparation{}, err
@@ -1612,7 +1613,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 					Mode:            core.SubagentPolicyMjolnir,
 					Straightforward: record.Subagents.Straightforward,
 					Subtle:          record.Subagents.Subtle,
-					Orchestrators:   args.orchestrators || record.Subagents.Orchestrators,
+					Orchestrators:   true,
 				}
 			}
 		}

@@ -602,9 +602,9 @@ its matching model flag; `adaptive` and combining an override with `native` or
 four per-type flags. `none` disables all delegation tools, including
 `ask_oracle`, even when an oracle model is configured.
 
-`--subagent-oracle M` overrides the oracle model for this session. It implies
-Mjolnir delegation when `--subagents` is omitted and conflicts with
-`--subagents none`. The optional `--subagent-oracle-effort E` requires
+`--subagent-oracle M` overrides the oracle model separately from the worker
+roles. Both `native` and `mjolnir` allow the oracle. An explicit oracle model
+conflicts with `none`. The optional `--subagent-oracle-effort E` requires
 the model and rejects `adaptive`.
 
 | Field | TOML type | Required | Default | Validation and behavior |

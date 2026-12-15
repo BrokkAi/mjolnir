@@ -207,6 +207,14 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
+		if c.effective.Mode == core.SubagentPolicyNone {
+			launch := request(c.profile, c.supplied, true)
+			launch.OracleChoice = &core.SubagentChoice{Model: "available-model"}
+			_, _, _, err := state.startCreateSessionInner(t.Context(), launch, NewLifecycleControl(), nil, createDefaultsInteractive, false, nil)
+			if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "omit the oracle override") {
+				t.Fatalf("%s explicit oracle with none: %v", c.profile, err)
+			}
+		}
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)

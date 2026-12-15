@@ -198,6 +198,19 @@ func (p *SubagentPolicy) IsNative() bool {
 
 func (p *SubagentPolicy) UsesMjolnir() bool { return p.Mode == SubagentPolicyMjolnir }
 
+// AllowsOracle reports whether the session policy permits an oracle.
+func (p *SubagentPolicy) AllowsOracle() bool {
+	return p == nil || p.Mode != SubagentPolicyNone
+}
+
+// ValidateOracleOverride rejects an explicit oracle choice when it cannot be used.
+func (p *SubagentPolicy) ValidateOracleOverride(choice *SubagentChoice) error {
+	if !p.AllowsOracle() && choice != nil {
+		return RefusalPreconditionf("The oracle is disabled when sub-agent mode is none. Select Mjolnir or native sub-agents, or omit the oracle override.")
+	}
+	return nil
+}
+
 func (p *SubagentPolicy) OrchestratorsEnabled() bool {
 	return p.Mode == SubagentPolicyMjolnir && p.Orchestrators
 }

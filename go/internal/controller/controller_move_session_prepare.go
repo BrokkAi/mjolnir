@@ -204,6 +204,15 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		selection.OracleChoice = nil
 	}
 	policy := moveSubagentPolicy(source, &selection)
+	// A sealed retry retains an already accepted override, including one
+	// accepted before none disabled the oracle.
+	sealedRetry := previous != nil && (previous.HoldsRetryState() || previous.OffersRetry()) &&
+		core.MoveSelectionEqual(&previous.Selection, &selection)
+	if !sealedRetry {
+		if err := policy.ValidateOracleOverride(selection.OracleChoice); err != nil {
+			return none, err
+		}
+	}
 	// An unchanged delegation policy on the same target mode has already
 	// been admitted. Changing credentials for the same harness does not
 	// change its eligible models, but a YOLO destination reads a different
