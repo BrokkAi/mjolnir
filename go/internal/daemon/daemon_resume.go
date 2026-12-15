@@ -650,6 +650,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if err != nil {
 				return nil, err
 			}
+			if replacement == nil {
+				if _, found := loaded.Config.Targets[request.TargetTemplateID]; !found {
+					return nil, fmt.Errorf("unknown target %s", core.RustDebugString(request.TargetTemplateID))
+				}
+			}
 			// The held EC2 admission belongs to the config checked before preparation.
 			// Do not provision a different identity if the configuration changed.
 			if state.ec2IdentityForTargetInConfig(&checked.Config, effectiveTarget) != state.ec2IdentityForTargetInConfig(&loaded.Config, effectiveTarget) {
