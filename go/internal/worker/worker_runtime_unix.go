@@ -3204,10 +3204,8 @@ func applyProfileConfiguration(
 			if err := excludeDefaultClaudeInstructions(root, sessionID, home, userHome); err != nil {
 				return claudeProfile{}, err
 			}
-			if managedSubagent {
-				if err := configureClaudeSubagentSettings(root, sessionID, home); err != nil {
-					return claudeProfile{}, err
-				}
+			if err := configureClaudeSettings(root, sessionID, home, managedSubagent); err != nil {
+				return claudeProfile{}, err
 			}
 			if runtime.GOOS != "windows" {
 				if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
