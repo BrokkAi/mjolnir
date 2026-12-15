@@ -29,7 +29,7 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 ## Surprises & Discoveries
 
-- Review round 9 revision check: a controlled Codex adapter replaced the source between sync's inventory/parse and its native-ID read. Sync stored the replacement ID against the earlier size token (139 bytes rather than the replacement's 151), so the sync-owned revision binding in the 2026-12-15 Decision Log is not guaranteed when the source changes during the pass. Evidence: worker report `mj2152-r9-revision-evidence.log`; no production index was touched. The current decision explicitly removed before/after token checks, so the remedy needs the parent's decision.
+- Review round 9 revision check: a controlled Codex replacement between parsing and the native-ID read can briefly put the replacement ID and older messages under the earlier size token. The next sync sees the changed token and reparses; the new regression fixture checks that the token, messages and ID all converge to the replacement. No production index was touched. See the Decision Log for the chosen behavior.
 
 - A same-version index can be read before the indexer opens it for repair. Row readers select NULL for each missing column until the writer adds it; this preserves read-only search during that window. The old-schema fixture exercises this before opening the writer.
 - The host's `/usr/bin/gofmt` is Go 1.26 and cannot parse the repository's Go 1.27 generic methods. Run `"$(go env GOROOT)/bin/gofmt"` from `go/` so formatting uses the module's Go 1.27 toolchain.
@@ -44,6 +44,9 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 - The parent reports the shared-index incident has been cleaned up: both test fixture rows were forgotten using `brokksessionwiki.Forget`, and the named test instance was removed. No daemon or instance was started for the revised work.
 
 ## Decision Log
+
+- Decision (2026-12-15): Keep native-ID reads within the indexer's existing sync and add no source-token rechecks. Sync records the ID with the parsed row and inventory token; if the source changes during the pass, its parse and ID reads can observe different versions. A subsequent sync detects the changed token and rewrites the token, messages and ID together. This is the same correction the indexer already uses for source changes during parsing. A controlled Codex fixture pins that recovery.
+  Date/Author: 2026-12-15, user decision relayed by the parent session.
 
 - 2026-12-15: Use a single harness-qualified, case-sensitive native identity key; canonicalize Muse Native to Muse. Exact native-ID search accepts any non-empty ID, while existing native prefix searches retain their search-only case folding.
 

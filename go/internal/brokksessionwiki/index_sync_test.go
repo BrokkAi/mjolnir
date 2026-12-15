@@ -290,6 +290,70 @@ func (a *nativeIDFailureAdapter) NativeIDDefinitive(key string) (string, bool, b
 	return NativeIDDefinitive(a.Adapter, key)
 }
 
+type nativeIDReplacingAdapter struct {
+	Adapter
+	replace func()
+}
+
+func (a *nativeIDReplacingAdapter) NativeIDDefinitive(key string) (string, bool, bool) {
+	if a.replace != nil {
+		replace := a.replace
+		a.replace = nil
+		replace()
+	}
+	return NativeIDDefinitive(a.Adapter, key)
+}
+
+func TestSyncRepairsSourceReplacedDuringNativeIDRead(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions/2026/01/01/rollout-2026-01-01T10-00-00-11111111-1111-4111-8111-111111111111.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"type":"session_meta","payload":{"id":"old-id","cwd":"/repo"}}` + "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"old message"}}` + "\n"
+	replacement := `{"type":"session_meta","payload":{"id":"replacement-id","cwd":"/repo"}}` + "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"replacement message"}}` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldMtime, oldSize, err := FileChangeToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &nativeIDReplacingAdapter{Adapter: CodexInHome(home), replace: func() {
+		if err := os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	conn := memoryIndex(t)
+	read := func() (int64, int64, string, string) {
+		t.Helper()
+		var mtime, size int64
+		var id, message string
+		err := conn.QueryRow(`SELECT f.mtime, f.size, f.native_id, m.text FROM files f JOIN messages m ON m.session_id=f.session_id WHERE f.path=?`, path).Scan(&mtime, &size, &id, &message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mtime, size, id, message
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	mtime, size, id, message := read()
+	if mtime != oldMtime || size != oldSize || id != "replacement-id" || message != "old message" {
+		t.Fatalf("first sync: token=(%d,%d) id=%q message=%q", mtime, size, id, message)
+	}
+	newMtime, newSize, err := FileChangeToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newSize == oldSize {
+		t.Fatal("replacement must change the indexed token")
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	mtime, size, id, message = read()
+	if mtime != newMtime || size != newSize || id != "replacement-id" || message != "replacement message" {
+		t.Fatalf("second sync: token=(%d,%d), want (%d,%d); id=%q message=%q", mtime, size, newMtime, newSize, id, message)
+	}
+}
+
 func TestStaleMarkersKeepNativeIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
