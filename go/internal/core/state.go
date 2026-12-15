@@ -3543,7 +3543,11 @@ func (r *SessionRecord) IsYoloTarget(config *Config) bool {
 
 // EffectiveOracle returns the session override or global choices for Mjolnir delegation.
 func (r *SessionRecord) EffectiveOracle(subagents *SubagentConfig) []SubagentChoice {
-	if !r.Subagents.UsesMjolnir() {
+	if r.Subagents == nil {
+		return nil
+	}
+	policy := r.Subagents.ForLaunch(r.HarnessKind, nil)
+	if !policy.UsesMjolnir() {
 		return nil
 	}
 	if choice := r.OracleChoice; choice != nil && strings.TrimSpace(choice.Model) != "" {

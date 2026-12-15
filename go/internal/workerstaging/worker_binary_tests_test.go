@@ -187,6 +187,12 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 	if !OracleLaunchEnabled(&session, true, &choices) {
 		t.Fatal("the session's own choice did not enable the oracle")
 	}
+	session.HarnessKind = core.HarnessKindKimi
+	choices.Oracle = []core.SubagentChoice{choice}
+	if OracleLaunchEnabled(&session, true, &choices) {
+		t.Fatal("Kimi launched an oracle with a legacy Mjolnir policy")
+	}
+	session.HarnessKind = core.HarnessKindCodex
 	for _, policy := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, {Mode: core.SubagentPolicyNone}} {
 		session.Subagents = policy
 		choices.Oracle = nil

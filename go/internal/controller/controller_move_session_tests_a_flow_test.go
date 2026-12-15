@@ -269,6 +269,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	config.Profiles = map[string]core.HarnessProfile{}
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindOpenCode, destinationHome)
+	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, destinationHome)
 	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
 
 	session := store.CheckpointTestSession("sess-no-utility")
@@ -375,6 +376,45 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil {
 		t.Fatal("same-policy Move accepted an unavailable oracle")
 	}
+	kimi := "kimi"
+	unsupported := selection
+	unsupported.ProfileID = &kimi
+	unsupported.Subagents = savedPolicy
+	unsupported.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
+		t.Fatalf("unsupported explicit delegation: %v", err)
+	}
+	// An unmodified Move can retain a historical incompatible policy.
+	unsupported.Subagents = nil
+	unsupported.OracleChoice = nil
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil)
+	requireNoError(t, err)
+	current := controller.State.Sessions.GetMut(selection.SessionID)
+	current.HarnessKind = core.HarnessKindKimi
+	current.LastProfile = kimi
+	current.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+	for _, explicit := range []string{"policy", "oracle"} {
+		requested := unsupported
+		if explicit == "policy" {
+			requested.Subagents = savedPolicy
+		} else {
+			requested.OracleChoice = current.OracleChoice
+		}
+		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
+			t.Fatalf("unsupported unchanged %s: %v", explicit, err)
+		}
+	}
+	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyNone} {
+		requested := unsupported
+		requested.Subagents = &core.SubagentPolicy{Mode: mode}
+		requested.OracleChoice = current.OracleChoice
+		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil); err != nil {
+			t.Fatalf("dormant oracle with %s: %v", mode, err)
+		}
+	}
+	current.HarnessKind = core.HarnessKindClaude
+	current.LastProfile = "source"
+	current.OracleChoice = nil
 	controller.State.Sessions.GetMut(selection.SessionID).Subagents = nil
 	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	choice := core.SubagentChoice{Model: "advisor"}
@@ -602,7 +642,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	failed.Selection.TargetTemplateID = &session.TargetTemplateID
 	// A retry keeps the accepted empty worker choices, not the source's pins.
 	failed.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "source-model"}
+	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
 	failed.Phase = core.MovePhaseFailed
 	failed.Queue = core.ResumeQueueDispositionStart
 	failed.QueueAdmissionStarted = true
@@ -641,6 +681,22 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	}}
 	admission := store.SessionAdmission(session.ID)
 
+	// A retained source accepts its sealed oracle even when that model is no
+	// longer offered, but a changed delegation policy needs fresh validation.
+	retained := failed
+	retained.QueueAdmissionStarted = false
+	retained.RecoverySession = &session
+	requireNoError(t, store.SaveMoveOperation(&retained))
+	retainedSelection := retained.Selection
+	retainedSelection.InheritWorkerChoices = true
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, retainedSelection, executor, nil)
+	requireNoError(t, err)
+	changed := retained.Selection
+	changed.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, changed, executor, nil); err == nil {
+		t.Fatal("changed retry delegation accepted an unavailable oracle")
+	}
+
 	// 1) Empty captured queue: explicit conflicting choice is still refused;
 	//    omitted queue inherits the locked Start choice.
 	requireNoError(t, store.SaveMoveOperation(&failed))
@@ -651,7 +707,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	if preparation.Selection.InheritWorkerChoices {
 		t.Fatal("retry kept the preparation-only inheritance intent")
 	}
-	if preparation.Selection.OracleChoice == nil || preparation.Selection.OracleChoice.Model != "source-model" {
+	if preparation.Selection.OracleChoice == nil || preparation.Selection.OracleChoice.Model != "unavailable-model" {
 		t.Fatalf("retry lost oracle choice: %+v", preparation.Selection.OracleChoice)
 	}
 	if preparation.Selection.Subagents.Straightforward != nil {

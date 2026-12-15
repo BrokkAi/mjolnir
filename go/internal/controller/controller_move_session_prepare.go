@@ -222,9 +222,24 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		selection.OracleChoice = nil
 	}
 	policy := moveSubagentPolicy(source, &selection)
-	oracleChoice := source.OracleChoice
-	if selection.OracleChoice != nil {
-		oracleChoice = selection.OracleChoice
+	// A retry can still own the queue after releasing the source. Keep its
+	// accepted oracle even if the model has since left the catalog.
+	sealed := previous != nil && (previous.HoldsRetryState() || previous.OffersRetry()) &&
+		core.MoveSelectionEqual(&previous.Selection, &selection)
+	admissionPolicy := policy.ForLaunch(profile.Kind, subagentRecord)
+	var oracleChoice *core.SubagentChoice
+	checkOverrides := false
+	if !sealed {
+		oracleChoice = source.OracleChoice
+		if selection.OracleChoice != nil {
+			oracleChoice = selection.OracleChoice
+		}
+		// An explicit request must work as given, even on harnesses that
+		// would silently launch a stored Mjolnir policy as native.
+		if selection.Subagents != nil || selection.OracleChoice != nil {
+			checkOverrides = !preparePolicyEqual(policy, admissionPolicy) || !prepareChoiceEqual(oracleChoice, source.OracleChoice)
+			admissionPolicy = policy
+		}
 	}
 	// An unchanged delegation policy on the same target mode has already
 	// been admitted. Changing credentials for the same harness does not
@@ -234,13 +249,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if !nonOrchestrator &&
 		(profile.Kind != source.HarnessKind ||
 			!preparePolicyEqual(policy, prepareUnwrapOrDefaultPolicy(source.Subagents)) ||
-			!prepareChoiceEqual(oracleChoice, source.OracleChoice) ||
+			checkOverrides ||
 			yoloTarget != sourceYolo ||
-			(previous != nil &&
-				previous.HoldsSourceEnvironment() &&
-				!prepareOptionalPolicyEqual(previous.Selection.Subagents, selection.Subagents))) {
-		launchPolicy := policy.ForLaunch(profile.Kind, subagentRecord)
-		if err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &c.Config, profileID, &launchPolicy, oracleChoice); err != nil {
+			(previous != nil && previous.HoldsSourceEnvironment() && !sealed)) {
+		if err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &c.Config, profileID, &admissionPolicy, oracleChoice); err != nil {
 			return none, err
 		}
 	}

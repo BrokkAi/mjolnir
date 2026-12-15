@@ -163,11 +163,18 @@ func TestAskOracleRefusesAChildAndASessionWithoutAnOracle(t *testing.T) {
 
 func TestDisabledSubagentsRefuseNewOracleQuestions(t *testing.T) {
 	for _, tc := range []struct {
+		name     string
 		mode     core.SubagentOracleMode
 		policy   core.SubagentPolicyMode
+		harness  core.HarnessKind
 		explicit bool
-	}{{core.OracleModeBalance, core.SubagentPolicyNone, false}, {core.OracleModePool, core.SubagentPolicyNative, true}} {
-		t.Run(string(tc.mode), func(t *testing.T) {
+	}{
+		{"none", core.OracleModeBalance, core.SubagentPolicyNone, core.HarnessKindCodex, false},
+		{"native", core.OracleModePool, core.SubagentPolicyNative, core.HarnessKindCodex, true},
+		{"legacy_kimi_balance", core.OracleModeBalance, core.SubagentPolicyMjolnir, core.HarnessKindKimi, true},
+		{"legacy_kimi_pool", core.OracleModePool, core.SubagentPolicyMjolnir, core.HarnessKindKimi, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			if !isolatedTestStore(t, apiTestsModule) {
 				return
 			}
@@ -186,6 +193,7 @@ func TestDisabledSubagentsRefuseNewOracleQuestions(t *testing.T) {
 				primary.OracleChoice = nil
 			}
 			primary.Subagents = &core.SubagentPolicy{Mode: tc.policy}
+			primary.HarnessKind = tc.harness
 			exports.records[parent.ID] = primary
 			exports.mu.Unlock()
 			backend := oracleTestBackend(t, exports)
@@ -200,6 +208,7 @@ func TestDisabledSubagentsRefuseNewOracleQuestions(t *testing.T) {
 			}
 			exports.mu.Lock()
 			primary.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+			primary.HarnessKind = core.HarnessKindCodex
 			exports.records[parent.ID] = primary
 			exports.mu.Unlock()
 			if result := call("accepted"); result.IsError {
@@ -207,6 +216,7 @@ func TestDisabledSubagentsRefuseNewOracleQuestions(t *testing.T) {
 			}
 			exports.mu.Lock()
 			primary.Subagents = &core.SubagentPolicy{Mode: tc.policy}
+			primary.HarnessKind = tc.harness
 			exports.records[parent.ID] = primary
 			exports.mu.Unlock()
 			before, err := store.PendingMailboxEvents(10)
