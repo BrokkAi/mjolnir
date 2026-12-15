@@ -877,7 +877,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.TargetTemplateID)
+	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
 	validationTiming.End()
 	var delegationNotice *string
 	if validation != nil {
@@ -1095,6 +1095,9 @@ prepareDestination:
 		if notice != nil {
 			notices = append(notices, *notice)
 		}
+	}
+	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
+		notices = append(notices, l10n.T("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 	}
 	var warning *string
 	if joined := strings.Join(notices, "\n"); joined != "" {

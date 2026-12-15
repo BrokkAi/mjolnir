@@ -10,7 +10,7 @@ Options:
       --no-splash
           Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --subagents <SUBAGENTS>
-          Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move
+          Destination delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move
       --orchestrators
           Enable orchestrators (requires Mjolnir delegation)
       --subagent-straightforward <SUBAGENT_STRAIGHTFORWARD>
@@ -26,7 +26,7 @@ Options:
       --subagent-subtle-harness <SUBAGENT_SUBTLE_HARNESS>
           Harness for the subtle sub-agent
       --subagent-oracle <SUBAGENT_ORACLE>
-          Override the oracle model for this session
+          Override the configured model for the Mjolnir oracle
       --subagent-oracle-effort <SUBAGENT_ORACLE_EFFORT>
           Oracle effort; requires --subagent-oracle
       --subagent-oracle-harness <SUBAGENT_ORACLE_HARNESS>

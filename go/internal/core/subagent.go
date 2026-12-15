@@ -196,7 +196,7 @@ func (p *SubagentPolicy) IsNative() bool {
 	return p.Mode == SubagentPolicyNative || p.Mode == ""
 }
 
-func (p *SubagentPolicy) UsesMjolnir() bool { return p.Mode == SubagentPolicyMjolnir }
+func (p *SubagentPolicy) UsesMjolnir() bool { return p != nil && p.Mode == SubagentPolicyMjolnir }
 
 func (p *SubagentPolicy) OrchestratorsEnabled() bool {
 	return p.Mode == SubagentPolicyMjolnir && p.Orchestrators

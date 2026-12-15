@@ -264,6 +264,7 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 func TestOracleChoiceSurvivesLegacyDisabledSessionAndRename(t *testing.T) {
 	path := dtDatabase(t, "oracle-choice.sqlite3")
 	record := session("advisor-parent", "project")
+	record.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: dtPtr("high")}
 	dtOK(t, saveNewSessionTo(path, &record, nil, true, false))
 	connection := dtOpen(t, path)

@@ -47,6 +47,24 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
+	if selection.InheritWorkerChoices {
+		selection.InheritWorkerChoices = false
+		if !selection.Subagents.UsesMjolnir() || selection.Subagents.Straightforward != nil || selection.Subagents.Subtle != nil {
+			return none, core.RefusalPreconditionf("To keep worker choices, select Mjolnir delegation and omit worker model overrides.")
+		}
+		base := source.Subagents
+		if previous != nil && !core.MoveNeedsFreshCapture(previous, source) &&
+			(previous.HoldsRetryState() || previous.OffersRetry()) && previous.Selection.Subagents != nil {
+			base = previous.Selection.Subagents
+		}
+		if base.UsesMjolnir() {
+			policy := *prepareClonePolicy(base)
+			policy.Straightforward = prepareCloneChoice(base.Straightforward)
+			policy.Subtle = prepareCloneChoice(base.Subtle)
+			policy.Orchestrators = policy.Orchestrators || selection.Subagents.Orchestrators
+			selection.Subagents = &policy
+		}
+	}
 	// The sealed selection owns retry defaults. Reconstructing them from
 	// the source can change the destination or lose an explicit policy.
 	if previous != nil && previous.HoldsRetryState() {
@@ -204,6 +222,25 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		selection.OracleChoice = nil
 	}
 	policy := moveSubagentPolicy(source, &selection)
+	// A retry can still own the queue after releasing the source. Keep its
+	// accepted oracle even if the model has since left the catalog.
+	sealed := previous != nil && (previous.HoldsRetryState() || previous.OffersRetry()) &&
+		core.MoveSelectionEqual(&previous.Selection, &selection)
+	admissionPolicy := policy.ForLaunch(profile.Kind, subagentRecord)
+	var oracleChoice *core.SubagentChoice
+	checkOverrides := false
+	if !sealed {
+		oracleChoice = source.OracleChoice
+		if selection.OracleChoice != nil {
+			oracleChoice = selection.OracleChoice
+		}
+		// An explicit request must work as given, even on harnesses that
+		// would silently launch a stored Mjolnir policy as native.
+		if selection.Subagents != nil || selection.OracleChoice != nil {
+			checkOverrides = selection.OracleChoice != nil || !preparePolicyEqual(policy, admissionPolicy)
+			admissionPolicy = policy
+		}
+	}
 	// An unchanged delegation policy on the same target mode has already
 	// been admitted. Changing credentials for the same harness does not
 	// change its eligible models, but a YOLO destination reads a different
@@ -212,12 +249,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if !nonOrchestrator &&
 		(profile.Kind != source.HarnessKind ||
 			!preparePolicyEqual(policy, prepareUnwrapOrDefaultPolicy(source.Subagents)) ||
+			checkOverrides ||
 			yoloTarget != sourceYolo ||
-			(previous != nil &&
-				previous.HoldsSourceEnvironment() &&
-				!prepareOptionalPolicyEqual(previous.Selection.Subagents, selection.Subagents))) {
-		launchPolicy := policy.ForLaunch(profile.Kind, subagentRecord)
-		if err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &c.Config, profileID, &launchPolicy, targetID); err != nil {
+			(previous != nil && previous.HoldsSourceEnvironment() && !sealed)) {
+		if err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &c.Config, profileID, &admissionPolicy, oracleChoice); err != nil {
 			return none, err
 		}
 	}
