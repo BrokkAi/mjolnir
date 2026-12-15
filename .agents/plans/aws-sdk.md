@@ -31,9 +31,11 @@ On 2026-12-15 Codex kept the SDK profile boundary. The AWS CLI can reuse a priva
 
 On 2026-12-15 Codex retained the AWS CLI default of 60 seconds of read inactivity using the SDK HTTP transport. EC2 ingress calls use the Move or migration context. Cancelling a Move must still allow rollback of its temporary rules. The daemon owns startup reconciliation until shutdown.
 
+On 2026-12-15 the owner selected a focused fix for the third review. Set a default STS region before loading credentials in the isolated helper so nested roles get a signing region. Leave EC2 region selection unchanged. At batch start, ask the SDK to renew cached credentials with less than two minutes left before applying the existing 30-second signing margin. Disable automatic retries for CreateMultipartUpload so an uncertain result preserves the existing cleanup request.
+
 ## Outcomes & Retrospective
 
-The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker. The initial SDK build measured 97,268,704 and 39,923,975 bytes respectively. An isolated smoke test with an empty PATH, fixture credentials and a local AWS endpoint verified EC2 listing, credential resolution and STS identity with the built executable. The controller race suite, lint, sumcheck and Linux, macOS and Windows vet passed. No live cloud resources were used.
+The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker. The initial SDK build measured 97,268,704 and 39,923,975 bytes respectively. An isolated smoke test with an empty PATH, fixture credentials and a local AWS endpoint verified EC2 listing, credential resolution and STS identity with the built executable. The controller race suite, lint, sumcheck and Linux, macOS and Windows vet passed. A local HTTP fixture accepted the EC2 request and withheld its response headers. With one attempt the built CLI failed in 60.2 seconds. No live cloud resources were used.
 
 ## Context and Orientation
 

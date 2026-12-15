@@ -29,11 +29,16 @@ const awsHelperMFAExit = 21
 
 // LoadAWSConfig loads the host credential chain, optionally selecting a profile and region.
 func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Config, error) {
+	return loadAWSConfig(ctx, profile, region)
+}
+
+func loadAWSConfig(ctx context.Context, profile *string, region string, extra ...func(*config.LoadOptions) error) (aws.Config, error) {
 	// Match the AWS CLI --cli-read-timeout default. Bound gaps in socket
 	// reads even during startup recovery, without limiting a whole transfer.
 	options := []func(*config.LoadOptions) error{
 		config.WithHTTPClient(awshttp.NewBuildableClient().WithReadTimeout(time.Minute)),
 	}
+	options = append(options, extra...)
 	if profile != nil {
 		options = append(options, config.WithSharedConfigProfile(*profile))
 	}
@@ -66,17 +71,13 @@ func RunAWSHelper(input io.Reader, output, stderr io.Writer) int {
 		return 1
 	}
 	ctx := context.Background()
-	cfg, err := LoadAWSConfig(ctx, request.Profile, "")
+	cfg, err := loadAWSConfig(ctx, request.Profile, "", config.WithDefaultRegion("us-east-1"))
 	if errors.Is(err, ErrAWSProfileMFA) {
 		return awsHelperMFAExit
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "could not load AWS configuration")
 		return 1
-	}
-	if cfg.Region == "" {
-		// STS uses the global endpoint by default when no region is configured.
-		cfg.Region = "us-east-1"
 	}
 	if request.Identity {
 		_, err = sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})

@@ -112,6 +112,14 @@ func (c *s3Client) presign(ctx context.Context, duration time.Duration, operatio
 		if err != nil {
 			return "", safeS3Error(err)
 		}
+		// Refresh near-expiry cached credentials once before pinning the batch.
+		if cache, ok := c.config.Credentials.(*aws.CredentialsCache); ok && creds.CanExpire && time.Until(creds.Expires) < 2*time.Minute {
+			cache.Invalidate()
+			creds, err = cache.Retrieve(ctx)
+			if err != nil {
+				return "", safeS3Error(err)
+			}
+		}
 		pinned := *c
 		pinned.sdk = nil
 		pinned.config.Credentials = aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return creds, nil })
@@ -248,7 +256,8 @@ func (c *s3Client) PutBucketTagging(ctx context.Context, bucket string, tags map
 	return safeS3Error(err)
 }
 func (c *s3Client) CreateMultipartUpload(ctx context.Context, bucket, key string) (string, error) {
-	out, err := c.client().CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String(key), ExpectedBucketOwner: c.owner()})
+	// A lost response may already have created an upload; retrying creates another.
+	out, err := c.client().CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String(key), ExpectedBucketOwner: c.owner()}, func(o *s3.Options) { o.RetryMaxAttempts = 1 })
 	if err != nil {
 		return "", safeS3Error(err)
 	}

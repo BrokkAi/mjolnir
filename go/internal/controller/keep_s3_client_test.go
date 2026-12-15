@@ -204,3 +204,79 @@ func TestKeepS3SDKRetainsTransportAndRejectsRedirects(t *testing.T) {
 		t.Fatalf("expected 307 from trusted endpoint, got %v", err)
 	}
 }
+
+func TestKeepS3SDKPresignRefreshesExpiringCachedCredentials(t *testing.T) {
+	calls := 0
+	cache := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		calls++
+		expires := time.Now().Add(time.Hour)
+		if calls == 1 {
+			expires = time.Now().Add(90 * time.Second)
+		}
+		return aws.Credentials{AccessKeyID: "access", SecretAccessKey: "secret", SessionToken: fmt.Sprint(calls), CanExpire: true, Expires: expires}, nil
+	}))
+	if _, err := cache.Retrieve(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c := testS3Client("https://example.test")
+	c.config.Credentials = cache
+	for range 2 {
+		raw, err := c.PresignPutObject(t.Context(), "bucket", "key", 10*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Query().Get("X-Amz-Security-Token") != "2" || u.Query().Get("X-Amz-Expires") != "600" {
+			t.Fatalf("wrong batch credentials or expiry: %v", u.Query())
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("got %d provider calls, want one refresh", calls)
+	}
+	// A healthy cached credential is retained in the next batch.
+	next := testS3Client("https://example.test")
+	next.config.Credentials = cache
+	if _, err := next.PresignGetObject(t.Context(), "bucket", "key", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("refreshed healthy credentials: %d provider calls", calls)
+	}
+}
+
+func TestKeepS3SDKPresignRenewalFailsSafely(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{{"provider_error", true}, {"short_lifetime", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cache := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				calls++
+				if calls > 1 && tc.fail {
+					return aws.Credentials{}, fmt.Errorf("secret-provider-error")
+				}
+				expires := time.Now().Add(90 * time.Second)
+				if calls > 1 {
+					expires = time.Now().Add(20 * time.Second)
+				}
+				return aws.Credentials{AccessKeyID: "access", SecretAccessKey: "secret", CanExpire: true, Expires: expires}, nil
+			}))
+			if _, err := cache.Retrieve(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			c := testS3Client("https://example.test")
+			c.config.Credentials = cache
+			_, err := c.PresignGetObject(t.Context(), "bucket", "key", time.Minute)
+			if err == nil || strings.Contains(fmt.Sprintf("%+v", err), "secret") {
+				t.Fatalf("expected redacted error, got %v", err)
+			}
+			if calls != 2 {
+				t.Fatalf("got %d provider calls, want exactly one renewal", calls)
+			}
+		})
+	}
+}

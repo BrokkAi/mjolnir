@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,5 +181,82 @@ func TestAWSProfileMFAReportsActionableGuidance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAWSHelperRoleSourceRegion(t *testing.T) {
+	for _, tc := range []struct {
+		name, configuredRegion, wantRegion string
+	}{
+		{"regionless", "", "us-east-1"},
+		{"profile region", "eu-west-2", "eu-west-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath := filepath.Join(dir, "config")
+			credentialsPath := filepath.Join(dir, "credentials")
+			profileText := "[profile selected]\nrole_arn = arn:aws:iam::123456789012:role/source\nsource_profile = source\n"
+			if tc.configuredRegion != "" {
+				profileText += "region = " + tc.configuredRegion + "\n"
+			}
+			if err := os.WriteFile(configPath, []byte(profileText), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(credentialsPath, []byte("[source]\naws_access_key_id = sourcekey\naws_secret_access_key = sourcesecret\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				auth := r.Header.Get("Authorization")
+				if !strings.Contains(auth, "Credential=sourcekey/") || !strings.Contains(auth, "/"+tc.wantRegion+"/sts/aws4_request") {
+					t.Errorf("wrong signing scope: %s", auth)
+				}
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+				}
+				if r.Form.Get("Action") != "AssumeRole" || r.Form.Get("RoleArn") != "arn:aws:iam::123456789012:role/source" {
+					t.Errorf("unexpected STS request: %v", r.Form)
+				}
+				w.Header().Set("Content-Type", "text/xml")
+				_, _ = io.WriteString(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>rolekey</AccessKeyId><SecretAccessKey>rolesecret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
+			}))
+			defer server.Close()
+			source := core.AwsCredentialSource{Environment: map[string]string{
+				"AWS_PROFILE": "selected", "AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath,
+				"AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL_STS": server.URL,
+			}}
+			credentials, err := Export(&source, isolatedAws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := credentials.Encode()
+			if err != nil || !bytes.Contains(encoded, []byte("rolekey")) {
+				t.Fatalf("unexpected credentials: %v", err)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("STS calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestLoadAWSConfigLeavesRegionUnset(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config")
+	credentialsPath := filepath.Join(dir, "credentials")
+	if err := os.WriteFile(configPath, []byte("[profile selected]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentialsPath, []byte("[selected]\naws_access_key_id = key\naws_secret_access_key = secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath, "AWS_REGION": "", "AWS_DEFAULT_REGION": ""} {
+		t.Setenv(key, value)
+	}
+	profile := "selected"
+	cfg, err := LoadAWSConfig(context.Background(), &profile, "")
+	if err != nil || cfg.Region != "" {
+		t.Fatalf("region = %q, error = %v", cfg.Region, err)
 	}
 }

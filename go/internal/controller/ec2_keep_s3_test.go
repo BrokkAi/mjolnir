@@ -85,6 +85,7 @@ type fakeKeepS3Server struct {
 	download500      map[string]bool
 	corruptDownload  map[string]bool
 	nextUpload       int
+	loseCreateReply  bool
 	region           string
 }
 
@@ -270,6 +271,11 @@ func (f *fakeKeepS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.nextUpload++
 		id := fmt.Sprintf("upload-%d", f.nextUpload)
 		bucket.uploads[id] = &fakeKeepS3Upload{key: key, parts: map[int][]byte{}}
+		if f.loseCreateReply {
+			f.loseCreateReply = false
+			fakeKeepS3Error(w, http.StatusServiceUnavailable, "SlowDown")
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprintf(w, "<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>", id)
 	case r.Method == http.MethodPut && query.Has("uploadId"):
@@ -2459,6 +2465,54 @@ func TestEc2KeepS3BucketSetupDeniedDoesNotClaimExisting(t *testing.T) {
 	}
 	if bucket.encryption != "custom KMS" || bucket.tagging != "admin" || f.fake.setupWrites != 0 {
 		t.Fatal("admin settings overwritten")
+	}
+}
+
+func TestEc2KeepS3LostMultipartCreateReplyPrunesOrphan(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	live := []byte("live")
+	f.relay.data["live"] = live
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+
+	large := bytes.Repeat([]byte("multipart"), 10000)
+	f.relay.data["large"] = large
+	f.fake.loseCreateReply = true
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected lost create reply to fail sync")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || !saved.Manifest.PrunePending {
+		t.Fatalf("cleanup not persisted: %+v %v", saved, err)
+	}
+	bucket := f.fake.snapshotBucket(f.bucket)
+	if f.fake.nextUpload != 1 || len(bucket.uploads) != 1 {
+		t.Fatalf("create requests=%d orphan uploads=%v", f.fake.nextUpload, bucket.uploads)
+	}
+	for _, upload := range bucket.uploads {
+		if upload.key != testKeepS3Key(f.session.ID+"/", large) {
+			t.Fatalf("unexpected orphan key %q", upload.key)
+		}
+	}
+
+	delete(f.relay.data, "large")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	bucket = f.fake.snapshotBucket(f.bucket)
+	if len(bucket.uploads) != 0 || !bytes.Equal(bucket.objects[testKeepS3Key(f.session.ID+"/", live)], live) {
+		t.Fatalf("uploads=%v live object=%q", bucket.uploads, bucket.objects[testKeepS3Key(f.session.ID+"/", live)])
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Manifest.PrunePending {
+		t.Fatalf("cleanup not cleared: %+v %v", saved, err)
+	}
+	if f.fake.nextUpload != 1 {
+		t.Fatalf("create requests=%d", f.fake.nextUpload)
 	}
 }
 
