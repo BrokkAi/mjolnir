@@ -622,7 +622,12 @@ as [`mj history`](/cli-reference/).
   session set; the time bounds are inclusive and accept RFC3339 or UTC dates.
 - `read_session` reads a selected session with Python-style signed
   `slice_begin` and exclusive `slice_end` indices. Negative indices count from
-  the end. Set `aggregate=true` to get a compact summary of the selected
+  the end after any role filter. Use `slice_begin=-1` for the last message.
+  To page backward, replace the previous paging arguments with the returned
+  `earlier` fields, keeping the same role and budgets. The fixed bounds and
+  `tail=true` select the page immediately before this one even if new messages
+  arrive. If a message was split, save `earlier` while following `next` to
+  finish it. Set `aggregate=true` to get a compact summary of the selected
   messages, action counts, bounded failure/slow-action examples, and usage
   totals instead of transcript text.
 - `query_actions` lists or summarizes tool calls. The archive keeps compact

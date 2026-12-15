@@ -176,14 +176,19 @@ func TestHistoryHumanRenderingSanitizesEverySurface(t *testing.T) {
 func TestHistoryReadContinuationFlags(t *testing.T) {
 	role := "assistant"
 	budget, perMessage := uint64(100), uint64(25)
+	value := func(n int64) *int64 { return &n }
 	command := historyCommandRead{role: &role, maxChars: &budget, maxMessageChars: &perMessage}
 	for _, test := range []struct {
 		name     string
 		response historyReadResponse
 		want     string
+		begin    int64
+		end      int64
+		offset   uint64
+		wantTail bool
 	}{
-		{"slice continuation", historyReadResponse{Next: map[string]int64{"slice_begin": 3, "slice_end": 8, "offset": 12}}, "--begin 3 --end 8 --offset 12 --role assistant --max-chars 100 --max-message-chars 25"},
-		{"earlier slice", historyReadResponse{Earlier: map[string]int64{"slice_begin": 0, "slice_end": -3}}, "--begin 0 --end -3 --role assistant --max-chars 100 --max-message-chars 25"},
+		{"next page keeps offset without tail", historyReadResponse{Next: &historyReadCursor{SliceBegin: value(3), SliceEnd: value(8), Offset: value(12)}}, "--begin 3 --end 8 --offset 12 --role assistant --max-chars 100 --max-message-chars 25", 3, 8, 12, false},
+		{"earlier slice tails within its absolute bounds", historyReadResponse{Earlier: &historyReadCursor{SliceBegin: value(2), SliceEnd: value(4), Tail: true}}, "--begin 2 --end 4 --tail --role assistant --max-chars 100 --max-message-chars 25", 2, 4, 0, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lines := historyCursorLines(&test.response, command)
@@ -196,8 +201,15 @@ func TestHistoryReadContinuationFlags(t *testing.T) {
 				t.Fatal(err)
 			}
 			read := parsed.command.(commandHistory).args.command.(historyCommandRead)
-			if read.role == nil || *read.role != role || read.maxChars == nil || *read.maxChars != budget || read.maxMessageChars == nil || *read.maxMessageChars != perMessage {
+			if read.role == nil || *read.role != role || read.maxChars == nil || *read.maxChars != budget || read.maxMessageChars == nil || *read.maxMessageChars != perMessage || read.tail != test.wantTail {
 				t.Fatalf("continuation arguments %#v", read)
+			}
+			query := read.request()
+			if query.Tail != test.wantTail {
+				t.Fatalf("continuation request tail=%t, want %t", query.Tail, test.wantTail)
+			}
+			if query.SliceBegin == nil || *query.SliceBegin != test.begin || query.SliceEnd == nil || *query.SliceEnd != test.end || query.Offset != test.offset {
+				t.Fatalf("continuation request bounds [%v:%v] offset=%d", query.SliceBegin, query.SliceEnd, query.Offset)
 			}
 		})
 	}
@@ -220,5 +232,20 @@ func TestHistoryReadDefaultsToSlice(t *testing.T) {
 	query = (historyCommandRead{sessionID: "s", end: &end}).request()
 	if query.SliceBegin != nil || query.SliceEnd == nil || *query.SliceEnd != -1 {
 		t.Fatalf("end-only query %#v", query)
+	}
+}
+
+func TestHistoryReadTailUsesExplicitDefaultSlice(t *testing.T) {
+	parsed, err := parseCommandLine([]string{"history", "read", "session", "--tail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := parsed.command.(commandHistory).args.command.(historyCommandRead)
+	query := read.request()
+	if !read.tail || !query.Tail || query.SliceBegin == nil || *query.SliceBegin != 0 || query.SliceEnd != nil {
+		t.Fatalf("tail query %#v (command %#v)", query, read)
+	}
+	if _, err := parseCommandLine([]string{"history", "summary", "session", "--tail"}); err == nil {
+		t.Fatal("accepted --tail for history summary")
 	}
 }

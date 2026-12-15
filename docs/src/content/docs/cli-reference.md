@@ -384,7 +384,7 @@ mj history search [<query>] [--project <path>] [--session <id>...] [--role <role
                   [--limit <count>] [--context <count>] [--max-chars <count>]
                   [--cursor <cursor>] [--json]
 mj history read <session-id> [--begin <index>] [--end <index>] [--role <role>]
-                 [--offset <chars>] [--max-chars <count>]
+                 [--tail | --offset <chars>] [--max-chars <count>]
                  [--max-message-chars <count>] [--aggregate] [--json]
 mj history summary <session-id> [--begin <index>] [--end <index>]
                     [--role <role>] [--json]
@@ -548,8 +548,11 @@ mj new --workspace eval --bundle product --target builder \
   the final message). `--role` filters the message sequence before slicing.
   `--offset`, `--max-chars`, and `--max-message-chars` bound the text returned.
   A page can end sooner if the encoded response reaches its byte limit.
-  Append the flags shown after `Next` or `Earlier` to `mj history read <session-id>`
-  to continue.
+  Use `--tail` to show the last page of the selected range in chronological
+  order. To continue, run `mj history read <session-id>` with the flags shown
+  after `Next` or `Earlier` in place of the original flags. `Earlier` uses
+  fixed bounds so new messages won't move the page. If both appear, finish
+  the split message with `Next` and save `Earlier` for the preceding page.
   `--aggregate` summarizes the selected messages instead. `mj history summary`
   returns that structural summary directly, with optional slice and role
   filters.

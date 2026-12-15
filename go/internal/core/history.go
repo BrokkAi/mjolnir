@@ -531,8 +531,8 @@ func DefaultHistoryReadSlice(query HistoryQuery) HistoryQuery {
 func (q HistoryQueryReadSession) Validate() error {
 	slice := q.SliceBegin != nil || q.SliceEnd != nil
 	customLimit := q.limitExplicit && q.Limit != PageDefault()
-	if slice && (q.Start != 0 || q.Tail || q.Before != nil || customLimit) {
-		return errors.New("slice cannot be combined with start, tail, before or limit")
+	if slice && (q.Start != 0 || q.Before != nil || customLimit) {
+		return errors.New("slice cannot be combined with start, before or limit")
 	}
 	if q.Aggregate && (q.Start != 0 || q.Offset != 0 || q.Tail || q.Before != nil || q.MaxMessageChars != nil || customLimit) {
 		return errors.New("aggregate cannot be combined with paging options")

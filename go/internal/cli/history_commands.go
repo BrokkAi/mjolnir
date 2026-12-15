@@ -26,12 +26,12 @@ type historyCommandSearch struct {
 }
 
 type historyCommandRead struct {
-	sessionID                string
-	begin, end               *int64
-	role                     *string
-	offset, maxChars         *uint64
-	maxMessageChars          *uint64
-	aggregate, summary, json bool
+	sessionID                      string
+	begin, end                     *int64
+	role                           *string
+	offset, maxChars               *uint64
+	maxMessageChars                *uint64
+	tail, aggregate, summary, json bool
 }
 
 type historyCommandActions struct {
@@ -94,6 +94,7 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 			readClap.option("offset", "Character offset within the first returned message", storeU64(&read.offset, 0))
 			readClap.option("max_chars", "Total text budget for returned messages", storeU64(&read.maxChars, 1))
 			readClap.option("max_message_chars", "Per-message character budget", storeU64(&read.maxMessageChars, 0))
+			readClap.flag(&read.tail, "tail", "Read the last page of the selected range")
 			readClap.flag(&read.aggregate, "aggregate", "Summarize the selected messages instead of printing them")
 		}
 		readClap.flag(&read.json, "json", jsonHelp)
@@ -268,7 +269,7 @@ func (c historyCommandSearch) request() core.HistoryQuerySearchHistory {
 }
 
 func (c historyCommandRead) request() core.HistoryQueryReadSession {
-	query := core.HistoryQueryReadSession{SessionID: c.sessionID, Role: c.role, SliceBegin: c.begin, SliceEnd: c.end, Aggregate: c.aggregate || c.summary, Limit: core.PageDefault(), MaxChars: core.TextDefault(), MaxMessageChars: c.maxMessageChars}
+	query := core.HistoryQueryReadSession{SessionID: c.sessionID, Role: c.role, SliceBegin: c.begin, SliceEnd: c.end, Tail: c.tail, Aggregate: c.aggregate || c.summary, Limit: core.PageDefault(), MaxChars: core.TextDefault(), MaxMessageChars: c.maxMessageChars}
 	if query.SliceBegin == nil && query.SliceEnd == nil {
 		begin := int64(0)
 		query.SliceBegin = &begin
@@ -428,8 +429,15 @@ type historyReadResponse struct {
 	Observations     []historyObservation  `json:"observations"`
 	SessionUsage     *historySessionUsage  `json:"session_usage"`
 	Messages         []historyMessage      `json:"messages"`
-	Next             map[string]int64      `json:"next"`
-	Earlier          map[string]int64      `json:"earlier"`
+	Next             *historyReadCursor    `json:"next"`
+	Earlier          *historyReadCursor    `json:"earlier"`
+}
+
+type historyReadCursor struct {
+	SliceBegin *int64 `json:"slice_begin,omitempty"`
+	SliceEnd   *int64 `json:"slice_end,omitempty"`
+	Offset     *int64 `json:"offset,omitempty"`
+	Tail       bool   `json:"tail,omitempty"`
 }
 
 type historyActionRecord struct {
@@ -560,25 +568,31 @@ func historyReadLines(response *historyReadResponse, command historyCommandRead)
 
 func historyCursorLines(response *historyReadResponse, command historyCommandRead) []string {
 	var lines []string
-	if len(response.Next) > 0 {
-		lines = append(lines, l10n.F("Next: %s", historyCursorText(response.Next, command)))
+	if text := historyCursorText(response.Next, command); text != "" {
+		lines = append(lines, l10n.F("Next: %s", text))
 	}
-	if len(response.Earlier) > 0 {
-		lines = append(lines, l10n.F("Earlier: %s", historyCursorText(response.Earlier, command)))
+	if text := historyCursorText(response.Earlier, command); text != "" {
+		lines = append(lines, l10n.F("Earlier: %s", text))
 	}
 	return lines
 }
 
-func historyCursorText(cursor map[string]int64, command historyCommandRead) string {
+func historyCursorText(cursor *historyReadCursor, command historyCommandRead) string {
+	if cursor == nil {
+		return ""
+	}
 	parts := []string{}
-	if begin, ok := cursor["slice_begin"]; ok {
-		parts = append(parts, fmt.Sprintf("--begin %d", begin))
+	if cursor.SliceBegin != nil {
+		parts = append(parts, fmt.Sprintf("--begin %d", *cursor.SliceBegin))
 	}
-	if end, ok := cursor["slice_end"]; ok {
-		parts = append(parts, fmt.Sprintf("--end %d", end))
+	if cursor.SliceEnd != nil {
+		parts = append(parts, fmt.Sprintf("--end %d", *cursor.SliceEnd))
 	}
-	if offset, ok := cursor["offset"]; ok && offset != 0 {
-		parts = append(parts, fmt.Sprintf("--offset %d", offset))
+	if cursor.Offset != nil && *cursor.Offset != 0 {
+		parts = append(parts, fmt.Sprintf("--offset %d", *cursor.Offset))
+	}
+	if cursor.Tail {
+		parts = append(parts, "--tail")
 	}
 	if command.role != nil {
 		parts = append(parts, "--role "+historyCell(*command.role))

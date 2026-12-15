@@ -3012,6 +3012,7 @@
     "Read recorded token usage and coverage": "Leer el uso de tokens registrado y su cobertura",
     "Read the JSON response from this file instead": "Leer la respuesta JSON de este archivo en su lugar",
     "Read the first prompt from this file instead": "Leer el primer prompt de este archivo en su lugar",
+    "Read the last page of the selected range": "Leer la última página del rango seleccionado",
     "Read the message from this file instead": "Leer el mensaje de este archivo en su lugar",
     "Read the prompt from this file instead": "Leer el prompt de este archivo en su lugar",
     "Read them by hand on %s: `cat /proc/key-users /proc/sys/kernel/keys/maxkeys /proc/sys/fs/inotify/max_user_instances` and `grep -ri maxstartups /etc/ssh/sshd_config /etc/ssh/sshd_config.d`.": "Léelos a mano en %s: `cat /proc/key-users /proc/sys/kernel/keys/maxkeys /proc/sys/fs/inotify/max_user_instances` y `grep -ri maxstartups /etc/ssh/sshd_config /etc/ssh/sshd_config.d`.",

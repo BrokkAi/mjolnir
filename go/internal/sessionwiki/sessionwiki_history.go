@@ -1091,7 +1091,7 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 	if hi < lo {
 		hi = lo
 	}
-	right := (query.SliceBegin != nil && *query.SliceBegin < 0 && query.SliceEnd == nil) || (query.SliceEnd != nil && *query.SliceEnd < 0)
+	right := query.Tail || (query.SliceBegin != nil && *query.SliceBegin < 0 && query.SliceEnd == nil) || (query.SliceEnd != nil && *query.SliceEnd < 0)
 	if right && hi-lo > 1 && query.Offset != 0 {
 		return nil, errors.New("offset cannot be combined with a multi-message tail slice")
 	}
@@ -1168,9 +1168,8 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 		}
 		slices.Reverse(page)
 		if first > lo && hi > lo {
-			// A negative end keeps continuation right-packed within the
-			// role-filtered slice, immediately before this page.
-			earlier = cursor(lo, first-len(matching))
+			// Absolute filtered bounds stay fixed if messages are appended.
+			earlier = append(cursor(lo, first), jsonvalue.Member{Key: "tail", Value: true})
 		}
 	} else {
 		for i := lo; i < hi; i++ {

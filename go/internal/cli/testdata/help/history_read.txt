@@ -22,6 +22,8 @@ Options:
           Total text budget for returned messages
       --max-message-chars <MAX_MESSAGE_CHARS>
           Per-message character budget
+      --tail
+          Read the last page of the selected range
       --aggregate
           Summarize the selected messages instead of printing them
       --json

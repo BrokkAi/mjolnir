@@ -110,12 +110,12 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 		t.Fatalf("%q", names)
 	}
 	read := mcpField(mcpField(reply, "result", "tools").([]any)[1], "inputSchema", "properties").(map[string]any)
-	for _, key := range []string{"slice_begin", "slice_end", "aggregate", "role", "offset", "max_chars", "max_message_chars"} {
+	for _, key := range []string{"slice_begin", "slice_end", "tail", "aggregate", "role", "offset", "max_chars", "max_message_chars"} {
 		if _, ok := read[key]; !ok {
 			t.Fatalf("read_session must expose %s", key)
 		}
 	}
-	for _, key := range []string{"start", "tail", "before", "limit"} {
+	for _, key := range []string{"start", "before", "limit"} {
 		if _, ok := read[key]; ok {
 			t.Fatalf("read_session advertises legacy %s", key)
 		}
@@ -293,6 +293,13 @@ func TestV3HistoryToolsForwardArguments(t *testing.T) {
 	read := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "slice_begin", Value: -1}, {Key: "aggregate", Value: true}}, "read_session").(core.HistoryQueryReadSession)
 	if read.SliceBegin == nil || *read.SliceBegin != -1 || !read.Aggregate {
 		t.Fatalf("%+v", read)
+	}
+	earlier := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "slice_begin", Value: 2}, {Key: "slice_end", Value: 8}, {Key: "tail", Value: true}, {Key: "role", Value: "assistant"}, {Key: "max_chars", Value: 100}, {Key: "max_message_chars", Value: 50}}, "read_session").(core.HistoryQueryReadSession)
+	if !earlier.Tail || earlier.SliceBegin == nil || *earlier.SliceBegin != 2 || earlier.SliceEnd == nil || *earlier.SliceEnd != 8 || earlier.Role == nil || *earlier.Role != "assistant" || earlier.MaxChars != 100 || earlier.MaxMessageChars == nil || *earlier.MaxMessageChars != 50 {
+		t.Fatalf("earlier: %+v", earlier)
+	}
+	if protocol, _ := core.HistoryQueryProtocolRequirement(earlier); protocol != core.RelayHistoryV3Protocol {
+		t.Fatalf("earlier protocol %d", protocol)
 	}
 	action := forwardedQuery(t, jsonvalue.Object{{Key: "action_id", Value: "id"}, {Key: "include_input", Value: true}, {Key: "include_output", Value: true}, {Key: "output_limit", Value: 100}}, "query_actions").(core.HistoryQueryQueryActions)
 	if action.ActionID == nil || *action.ActionID != "id" || !action.IncludeInput || !action.IncludeOutput || action.OutputLimit == nil || *action.OutputLimit != 100 {

@@ -13442,6 +13442,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Read the last page of the selected range": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
     "Read the message from this file instead": {
       "in": [
         "internal/cli/api_commands.go"

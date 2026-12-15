@@ -316,11 +316,12 @@ func historyToolDefinitions() []any {
 		searchHistory,
 		tool(
 			"read_session",
-			"Read a session using Python-style signed slice_begin and slice_end over role-filtered messages. Use slice_begin=-1 for the last message; aggregate=true returns a compact structural summary, action counts, capped failure and slow samples, and full-slice usage instead of message text. Indexed snapshots can lag live sessions. Cite session IDs and message indices.",
+			"Read a session using Python-style signed slice_begin and slice_end over role-filtered messages. Use slice_begin=-1 for the last message. To follow next or earlier, replace prior paging arguments with the returned fields and preserve role and text budgets. If both appear, save earlier while following next to finish a split message. Set aggregate=true for a compact structural summary, action counts, capped failure and slow samples, and full-slice usage. Indexed snapshots can lag live sessions. Cite session IDs and message indices.",
 			jsonvalue.Object{
 				{Key: "session_id", Value: id},
 				{Key: "slice_begin", Value: jsonvalue.Object{{Key: "type", Value: []any{"integer", "null"}}, {Key: "description", Value: "Inclusive Python-style signed slice start."}}},
 				{Key: "slice_end", Value: jsonvalue.Object{{Key: "type", Value: []any{"integer", "null"}}, {Key: "description", Value: "Exclusive Python-style signed slice end."}}},
+				{Key: "tail", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}, {Key: "description", Value: "Read the last page of the selected slice. The earlier continuation sets this to true."}}},
 				{Key: "aggregate", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
 				{Key: "offset", Value: index},
 				{Key: "role", Value: jsonvalue.Object{

@@ -42,14 +42,35 @@ func TestHistorySliceTailOverflow(t *testing.T) {
 		Messages []struct {
 			Text string `json:"text"`
 		} `json:"messages"`
-		Next    map[string]int `json:"next"`
-		Earlier map[string]int `json:"earlier"`
+		Next    *core.HistoryQueryReadSession `json:"next"`
+		Earlier *core.HistoryQueryReadSession `json:"earlier"`
 	}
 	if err = json.Unmarshal(encoded, &value); err != nil {
 		t.Fatal(err)
 	}
-	if len(value.Messages) != 1 || value.Messages[0].Text != "😀a" || value.Next["offset"] != 2 || value.Next["slice_begin"] != 1 || value.Earlier["slice_end"] != -1 {
+	if len(value.Messages) != 1 || value.Messages[0].Text != "😀a" || value.Next == nil || value.Next.Offset != 2 || value.Next.SliceBegin == nil || *value.Next.SliceBegin != 1 || value.Next.Tail || value.Earlier == nil || value.Earlier.SliceEnd == nil || *value.Earlier.SliceEnd != 1 || !value.Earlier.Tail {
 		t.Fatalf("unexpected response %s", encoded)
+	}
+	nextQuery := *value.Next
+	nextQuery.MaxChars = 10
+	nextPage, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &nextQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nextValue struct {
+		Messages []struct {
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+	nextEncoded, err := jsonvalue.Marshal(nextPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(nextEncoded, &nextValue); err != nil {
+		t.Fatal(err)
+	}
+	if len(nextValue.Messages) != 1 || nextValue.Messages[0].Text != "bcd" {
+		t.Fatalf("unexpected split continuation %s", nextEncoded)
 	}
 	_, err = historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &core.HistoryQueryReadSession{SliceBegin: &begin, MaxChars: 2, Offset: 1})
 	if err == nil {
@@ -96,6 +117,7 @@ func TestHistorySliceByteBudgetContinuation(t *testing.T) {
 				type bounds struct {
 					Begin int64 `json:"slice_begin"`
 					End   int64 `json:"slice_end"`
+					Tail  bool  `json:"tail"`
 				}
 				var response struct {
 					Data struct {
@@ -129,6 +151,7 @@ func TestHistorySliceByteBudgetContinuation(t *testing.T) {
 					break
 				}
 				query.SliceBegin, query.SliceEnd = &cursor.Begin, &cursor.End
+				query.Tail = cursor.Tail
 			}
 			if pages < 3 {
 				t.Fatal("fixture did not exercise byte pagination")
@@ -151,9 +174,9 @@ func TestHistorySliceEarlierCursorCharacterBudget(t *testing.T) {
 		}
 		messages[i] = indexedMessage{i: i, role: role, text: "a"}
 	}
-	begin := int64(-20)
+	begin := int64(-17)
 	role := "dialogue"
-	query := core.HistoryQueryReadSession{SliceBegin: &begin, Role: &role, MaxChars: 3}
+	query := core.HistoryQueryReadSession{SliceBegin: &begin, Role: &role, MaxChars: 1}
 	wantLast, pages := 38, 0
 	for {
 		result, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &query)
@@ -161,11 +184,8 @@ func TestHistorySliceEarlierCursorCharacterBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		var response struct {
-			Messages []struct{ I int } `json:"messages"`
-			Earlier  *struct {
-				Begin int64 `json:"slice_begin"`
-				End   int64 `json:"slice_end"`
-			} `json:"earlier"`
+			Messages []struct{ I int }             `json:"messages"`
+			Earlier  *core.HistoryQueryReadSession `json:"earlier"`
 		}
 		encoded, err := jsonvalue.Marshal(result)
 		if err != nil {
@@ -187,12 +207,14 @@ func TestHistorySliceEarlierCursorCharacterBudget(t *testing.T) {
 		if response.Earlier == nil {
 			break
 		}
-		if response.Earlier.End >= 0 {
-			t.Fatalf("earlier end must be negative: %+v", response.Earlier)
+		cursor := response.Earlier
+		if cursor.SliceBegin == nil || *cursor.SliceBegin != 3 || cursor.SliceEnd == nil || *cursor.SliceEnd < 0 || !cursor.Tail {
+			t.Fatalf("unexpected earlier cursor: %+v", cursor)
 		}
-		query.SliceBegin, query.SliceEnd = &response.Earlier.Begin, &response.Earlier.End
+		messages = append(messages, indexedMessage{i: len(messages), role: "user", text: "a"})
+		query.SliceBegin, query.SliceEnd, query.Tail = cursor.SliceBegin, cursor.SliceEnd, cursor.Tail
 	}
-	if pages < 3 || wantLast != -2 {
+	if pages != 17 || wantLast != 4 {
 		t.Fatalf("pages %d, next expected index %d", pages, wantLast)
 	}
 }
