@@ -637,3 +637,30 @@ func TestKeepS3MultipartHTTP403RemainsErrorWhenFileChanges(t *testing.T) {
 		t.Fatalf("expected HTTP 403 error, got %v", err)
 	}
 }
+
+func TestKeepS3ScanVanishedEntryPreservesSiblings(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{"gone.tmp", "good.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "vanished-dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := keepS3OpenHook
+	defer func() { keepS3OpenHook = old }()
+	keepS3OpenHook = func(name string) error {
+		if name == "gone.tmp" || name == "vanished-dir" {
+			return fs.ErrNotExist
+		}
+		return nil
+	}
+	files, _, _, err := keepS3Scan(t.Context(), dir, nil)
+	if err != nil {
+		t.Fatalf("scan failed on vanished entry: %v", err)
+	}
+	if len(files) != 2 || files[0].Path != "gone.tmp" || !files[0].Unstable || files[1].Path != "good.txt" || files[1].Unstable || files[1].SHA256 == "" {
+		t.Fatalf("unexpected scan results: %+v", files)
+	}
+}

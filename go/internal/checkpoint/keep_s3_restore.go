@@ -169,6 +169,9 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 	}
 	out, err := os.OpenFile(filepath.Join(dir, components[len(components)-1]), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("destination filesystem cannot represent colliding keep path %q (for example, case-insensitive targets cannot store names differing only in case); resume onto a case-sensitive target: %w", file.Path, err)
+		}
 		return fmt.Errorf("create staged keep file: %w", err)
 	}
 	hash := sha256.New()

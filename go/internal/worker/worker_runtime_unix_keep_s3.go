@@ -213,6 +213,14 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				pendingSkipped++
 				continue
 			}
+			if errors.Is(err, fs.ErrNotExist) {
+				if !entry.IsDir() {
+					if err := emit(core.KeepS3ScannedFile{Path: name, Unstable: true}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if errors.Is(err, fs.ErrPermission) {
 				if err := unreadable(name, entry.IsDir()); err != nil {
 					return err
@@ -225,6 +233,14 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			info, err := f.Stat()
 			if err != nil {
 				_ = f.Close()
+				if errors.Is(err, fs.ErrNotExist) {
+					if !entry.IsDir() {
+						if err := emit(core.KeepS3ScannedFile{Path: name, Unstable: true}); err != nil {
+							return err
+						}
+					}
+					continue
+				}
 				if errors.Is(err, fs.ErrPermission) {
 					if err := unreadable(name, entry.IsDir()); err != nil {
 						return err
@@ -238,6 +254,9 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				if err := walk(name); err != nil {
 					if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
 						pendingSkipped++
+						continue
+					}
+					if errors.Is(err, fs.ErrNotExist) {
 						continue
 					}
 					if errors.Is(err, fs.ErrPermission) {
@@ -276,6 +295,12 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				n, err := io.Copy(h, &keepS3ContextReader{ctx: ctx, r: io.LimitReader(f, info.Size()+1)})
 				if err != nil {
 					_ = f.Close()
+					if errors.Is(err, fs.ErrNotExist) {
+						if err := emit(core.KeepS3ScannedFile{Path: name, Unstable: true}); err != nil {
+							return err
+						}
+						continue
+					}
 					if errors.Is(err, fs.ErrPermission) {
 						if err := unreadable(name, false); err != nil {
 							return err
