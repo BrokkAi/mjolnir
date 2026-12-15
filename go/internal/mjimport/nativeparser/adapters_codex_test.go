@@ -15,8 +15,7 @@ import (
 
 // codexObj is a JSON object literal. Rust's `json!` builds a serde_json Map
 // that is sorted by key (the crate does not enable preserve_order), so
-// codexJSON writes members in sorted order too: the text of a record, and so
-// the byte budget a windowed read spends on it, is the same.
+// codexJSON writes members in sorted order too.
 type codexObj = map[string]any
 
 // codexValue converts the maps of a literal to jsonvalue objects.
@@ -94,15 +93,18 @@ func codexWriteRollout(t testing.TB, file string, rows []codexObj) {
 	}
 }
 
-// codexParseWindowed parses file with the window (and the middle budget)
-// Rust's tests set through TEST_WINDOW and TEST_MIDDLE_BYTES, then clears
-// them, as the tests do straight after the parse.
-func codexParseWindowed(t testing.TB, file string, window *[3]uint64, middle *uint64) *Session {
+func codexParseFile(t testing.TB, file string, compressed bool) *Session {
 	t.Helper()
-	windowLimitsOverride.Store(window)
-	middleBytesOverride.Store(middle)
-	defer windowLimitsOverride.Store(nil)
-	defer middleBytesOverride.Store(nil)
+	if compressed {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file += ".zst"
+		if err := os.WriteFile(file, zstdFrame(t, string(data)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	session, err := CodexDefault().Parse(file)
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +114,7 @@ func codexParseWindowed(t testing.TB, file string, window *[3]uint64, middle *ui
 
 func codexParse(t testing.TB, file string) *Session {
 	t.Helper()
-	return codexParseWindowed(t, file, nil, nil)
+	return codexParseFile(t, file, false)
 }
 
 type codexRoleText struct {
@@ -131,7 +133,9 @@ func codexRoleTexts(session *Session) []codexRoleText {
 func codexTexts(session *Session) []string {
 	out := []string{}
 	for _, message := range session.Messages {
-		out = append(out, message.Text)
+		if message.Role != RoleTool {
+			out = append(out, message.Text)
+		}
 	}
 	return out
 }
@@ -233,10 +237,10 @@ func TestDeclinedAndFailedFileChangesCancelTheRawPatchMirror(t *testing.T) {
 		settle("success", "completed", "success.rs"),
 	}
 	codexWriteRollout(t, file, records)
-	for _, window := range []*[3]uint64{nil, {140, 30, 30}} {
-		session := codexParseWindowed(t, file, window, nil)
+	for _, compressed := range []bool{false, true} {
+		session := codexParseFile(t, file, compressed)
 		if want := []string{"success.rs"}; !reflect.DeepEqual(session.OperationalEditedPaths, want) {
-			t.Fatalf("window %v: got %v want %v", window, session.OperationalEditedPaths, want)
+			t.Fatalf("compressed %v: got %v want %v", compressed, session.OperationalEditedPaths, want)
 		}
 	}
 }
@@ -274,20 +278,20 @@ func TestDialogueReconcilesAttachmentLabelsAndLegacyChunkConcatenation(t *testin
 			records = append(records, chunks[i])
 		}
 		codexWriteRollout(t, file, records)
-		for _, window := range []*[3]uint64{nil, {150, 30, 30}} {
-			session := codexParseWindowed(t, file, window, nil)
+		for _, compressed := range []bool{false, true} {
+			session := codexParseFile(t, file, compressed)
 			firstChunks := "Explain this\ncode"
 			if order[0] == 1 {
 				firstChunks = "Explain thiscode"
 			}
 			if got, want := codexTexts(session), []string{"Describe this", firstChunks}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("order %v window %v: got %q want %q", order, window, got, want)
+				t.Fatalf("order %v compressed %v: got %q want %q", order, compressed, got, want)
 			}
 		}
 	}
 }
 
-func TestWindowedDialogueBudgetExcludesMediaAndMirrors(t *testing.T) {
+func TestCompressedDialogueExcludesMediaAndMirrors(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "rollout-test.jsonl")
 	first := strings.Repeat("A", 95)
 	response := codexDialogueFixture(0, RoleUser, first, "one")
@@ -306,9 +310,8 @@ func TestWindowedDialogueBudgetExcludesMediaAndMirrors(t *testing.T) {
 		{"type": "response_item", "payload": codexObj{"type": "function_call_output", "output": strings.Repeat("tail", 100)}},
 	}
 	codexWriteRollout(t, file, records)
-	middle := uint64(150)
-	session := codexParseWindowed(t, file, &[3]uint64{240, 60, 60}, &middle)
-	if !strings.HasPrefix(session.Title, "[large]") {
+	session := codexParseFile(t, file, true)
+	if session.Incomplete {
 		t.Fatalf("title %q", session.Title)
 	}
 	if got, want := codexTexts(session), []string{first, "middle reply", "later middle prompt"}; !reflect.DeepEqual(got, want) {
@@ -352,7 +355,7 @@ func TestAnyFileChangeDisablesLegacyOperationalPatchFallback(t *testing.T) {
 	}
 }
 
-func TestWindowedPaginatedRolloutSeparatesLargePayloadsFromMetadataAndDialogue(t *testing.T) {
+func TestCompressedPaginatedRolloutSeparatesLargePayloadsFromMetadataAndDialogue(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "rollout-test.jsonl")
 	records := []codexObj{
 		{"type": "session_meta", "payload": codexObj{"cwd": " "}},
@@ -375,9 +378,8 @@ func TestWindowedPaginatedRolloutSeparatesLargePayloadsFromMetadataAndDialogue(t
 	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	middle := uint64(400)
-	session := codexParseWindowed(t, file, &[3]uint64{400, 70, 70}, &middle)
-	if !strings.HasPrefix(session.Title, "[large]") {
+	session := codexParseFile(t, file, true)
+	if session.Incomplete {
 		t.Fatalf("title %q", session.Title)
 	}
 	if !session.CompactedPrefix {
@@ -576,8 +578,8 @@ func TestAPatchCodexDidNotApplyEditedNothing(t *testing.T) {
 	}
 }
 
-// The same when the patches sit in the middle of a windowed rollout.
-func TestAWindowedRolloutDropsThePatchesCodexDidNotApply(t *testing.T) {
+// The same when the patches sit in the middle of a compressed rollout.
+func TestACompressedRolloutDropsThePatchesCodexDidNotApply(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "rollout-2026-10-01T00-00-00-abc.jsonl")
 	filler := func(i int) string {
 		return codexJSON(t, codexObj{"type": "response_item", "payload": codexObj{"type": "function_call_output", "call_id": fmt.Sprintf("x%d", i), "output": strings.Repeat("x", 200)}}) + "\n"
@@ -593,15 +595,15 @@ func TestAWindowedRolloutDropsThePatchesCodexDidNotApply(t *testing.T) {
 	if err := os.WriteFile(file, []byte(body.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	session := codexParseWindowed(t, file, &[3]uint64{2_000, 600, 600}, nil)
-	if !strings.HasPrefix(session.Title, "[large]") {
+	session := codexParseFile(t, file, true)
+	if session.Incomplete {
 		t.Fatalf("%s", session.Title)
 	}
 }
 
-// The same for a Codex rollout: its patches in the middle of a windowed file
+// The same for a Codex rollout: its patches in the middle of a compressed file
 // are still the files it edited.
-func TestAWindowedRolloutKeepsEveryFileItPatched(t *testing.T) {
+func TestACompressedRolloutKeepsEveryFileItPatched(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "rollout-2026-10-01T00-00-00-abc.jsonl")
 	body := "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n"
 	for i := 0; i < 30; i++ {
@@ -611,8 +613,8 @@ func TestAWindowedRolloutKeepsEveryFileItPatched(t *testing.T) {
 	if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	session := codexParseWindowed(t, file, &[3]uint64{2_000, 600, 600}, nil)
-	if !strings.HasPrefix(session.Title, "[large]") {
+	session := codexParseFile(t, file, true)
+	if session.Incomplete {
 		t.Fatalf("%s", session.Title)
 	}
 }
@@ -657,7 +659,7 @@ func TestOnlyConversationRecordsAreKeptFromTheMiddle(t *testing.T) {
 }
 
 // The same for a Codex rollout's conversation.
-func TestAWindowedRolloutKeepsTheConversationInBetween(t *testing.T) {
+func TestACompressedRolloutKeepsTheConversationInBetween(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "rollout-2026-10-01T00-00-00-abc.jsonl")
 	body := "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n"
 	for i := 0; i < 30; i++ {
@@ -669,15 +671,17 @@ func TestAWindowedRolloutKeepsTheConversationInBetween(t *testing.T) {
 	if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	session := codexParseWindowed(t, file, &[3]uint64{2_000, 600, 600}, nil)
-	if !strings.HasPrefix(session.Title, "[large]") {
+	session := codexParseFile(t, file, true)
+	if session.Incomplete {
 		t.Fatalf("%s", session.Title)
 	}
 	text := func(role Role) []string {
 		out := []string{}
 		for _, message := range session.Messages {
 			if message.Role == role {
-				out = append(out, message.Text)
+				if message.Role != RoleTool {
+					out = append(out, message.Text)
+				}
 			}
 		}
 		return out

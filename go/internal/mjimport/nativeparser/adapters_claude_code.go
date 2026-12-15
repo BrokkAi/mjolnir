@@ -3,6 +3,7 @@
 package nativeparser
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -103,6 +104,10 @@ func (a *ClaudeCode) Discover() Discovered {
 // Parse reads one transcript, with the subagent transcripts beside it
 // contributing edit evidence.
 func (a *ClaudeCode) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+
+func (a *ClaudeCode) readTranscript(path string, input *transcriptInput) (*Session, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -110,31 +115,17 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("Claude transcript is not a regular file")
 	}
-	// A session over the byte cap is WINDOWED (head+tail) rather than
-	// dropped, so the biggest sessions - the ones most worth referencing -
-	// stay searchable and partially readable. Past the cap, the conversation
-	// is still read from the middle; only its tool output is windowed.
-	lines, windowed, err := SessionLinesKeeping(path, func(line string) bool {
-		return (strings.Contains(line, `"type":"user"`) && !strings.Contains(line, `"tool_result"`)) ||
-			(strings.Contains(line, `"type":"assistant"`) && strings.Contains(line, `"type":"text"`))
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	native := &claudeEvidence{}
 	var messages []Message
 	var summary, aiTitle *string
 	var started, ended *time.Time
 
-	for _, line := range lines {
+	for line := range input.stream(path) {
 		v, ok := native.readRecord(line)
 		if !ok {
 			continue
 		}
-		if !windowed {
-			native.observe(v)
-		}
+		native.observe(v)
 		if claudeCompactMarker(v) {
 			continue
 		}
@@ -222,12 +213,6 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 		}
 	}
 
-	if windowed {
-		native, err = claudeScanNative(path)
-		if err != nil {
-			return nil, err
-		}
-	}
 	rawPaths := native.takePaths()
 	if name, ok := fileNameOf(path); ok {
 		stem, _, _ := splitFileName(name)
@@ -267,14 +252,9 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 	default:
 		baseTitle = titleFromMessages(messages)
 	}
-	// Flag a windowed session so search/list/window make the partial read
-	// obvious.
 	title := baseTitle
-	if windowed {
-		title = "[large] " + baseTitle
-	}
 	return &Session{
-		Incomplete:             windowed || native.incomplete,
+		Incomplete:             native.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

@@ -5,13 +5,15 @@
 package nativeparser
 
 import (
+	"encoding/json"
 	"fmt"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -155,12 +157,12 @@ func FoldToolParts(session *Session) {
 
 func summaryForCall(call ToolCall, result *ToolResult) ToolSummary {
 	if result == nil {
-		return ToolSummary{Name: call.Name, Args: call.Args}
+		return ToolSummary{input: call.input, Name: call.Name, Args: call.Args}
 	}
 	lines := lineCount(result.Text)
 	output := result.Text
 	isError := result.IsError
-	return ToolSummary{Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines}
+	return ToolSummary{input: call.input, Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines}
 }
 
 func summaryForOrphan(result ToolResult) ToolSummary {
@@ -503,4 +505,61 @@ func longestBacktickRun(text string) int {
 		}
 	}
 	return longest
+}
+
+type historyInput struct {
+	title        string
+	protected    bool
+	presentation core.ToolCallPresentation
+}
+
+func prepareInput(label string, value any, args []byte) *historyInput {
+	call := acp.ToolCall{Title: label, RawInput: args}
+	name, protected := transcript.HistoryToolName(&call)
+	p := core.DefaultToolCallPresentation()
+	p.Summary, p.DetailTrimmed = name, true
+	if strings.HasPrefix(name, "spawn_") {
+		p.RetainedParams = core.HistorySpawnParams(args)
+	} else if !protected {
+		p.CommandPreview = transcript.ToolCommandPreview(&call)
+	}
+	title := name
+	if protected {
+		if tool, ok := core.ProtectedMjolnirMCPInput(value); ok {
+			title = tool.Server + "." + name
+		} else if tool, _, ok := core.ParseMjolnirMCPToolTitle(label); ok {
+			title = tool.Server + "." + name
+		}
+	}
+	return &historyInput{title, protected, p}
+}
+
+// CompactNativeTool is shared by polling and adoption. Native calls are
+// historical, so they cannot become pending work on the resumed worker.
+// A nil OutputIsError records that no result was observed.
+func (summary *ToolSummary) CompactNativeTool(index int) (core.TranscriptBodyTool, error) {
+	input := summary.input
+	if input == nil {
+		args, err := jsonvalue.Marshal(summary.Args)
+		if err != nil {
+			return core.TranscriptBodyTool{}, err
+		}
+		input = prepareInput(summary.Name, summary.Args, args)
+	}
+	p := input.presentation
+	p.OutputIsError = summary.IsError
+	status := "completed"
+	if summary.IsError != nil && *summary.IsError {
+		status = "failed"
+		if !input.protected && summary.Output != nil {
+			if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
+				p.ErrorSnippet = &snippet
+			}
+		}
+	}
+	raw, err := json.Marshal(map[string]string{"toolCallId": fmt.Sprintf("import-%d", index), "title": input.title, "status": status})
+	if err != nil {
+		return core.TranscriptBodyTool{}, err
+	}
+	return core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(raw), Presentation: &p}, nil
 }

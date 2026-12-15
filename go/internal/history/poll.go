@@ -164,9 +164,9 @@ func pollNative(ctx context.Context) error {
 
 type indexedSource struct{ id, token string }
 type pollSnapshot struct {
-	known            map[string]map[string]indexedSource
-	owned, claimed   map[string]bool
-	missing, ignored []string
+	known                map[string]map[string]indexedSource
+	owned, claimed       map[string]bool
+	inventoried, ignored []string
 }
 
 func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
@@ -209,12 +209,13 @@ func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
 	// Only now can we tell a disappearance from a move to a different
 	// reader. Even an incomplete read at the new path keeps the old row live.
 	var absent []string
-	for _, id := range p.missing {
+	for _, id := range p.inventoried {
 		if !p.claimed[id] {
 			absent = append(absent, id)
 		}
 	}
-	return errors.Join(errors.Join(failures...), store.ReconcileNativeSources(ctx, absent, p.ignored))
+	failures = append(failures, store.ReconcileNativeSources(ctx, absent, p.ignored))
+	return errors.Join(failures...)
 }
 
 func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) error {
@@ -260,7 +261,6 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		// Choose the first source for a native ID before parsing. A cached or
 		// partially written rollout still takes precedence over SQLite.
 		old := previous[e.path]
-		delete(previous, e.path)
 		if old.token == e.token && !p.owned[old.id] {
 			p.claimed[old.id] = true
 			continue
@@ -291,11 +291,7 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 				continue
 			}
 		}
-		parse := nativeparser.ParseSession
-		if e.db {
-			parse = nativeparser.ParseSessionKey
-		}
-		session, err := parse(a, e.path)
+		session, err := nativeparser.ParseHistory(ctx, a, e.path, e.db)
 		if err != nil || session == nil {
 			continue
 		}
@@ -310,7 +306,7 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		for i, m := range session.Messages {
 			row := store.HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1), Text: m.Text, Role: string(m.Role), Created: millis(m.Ts)}
 			if ev, ok := m.Tool.(*nativeparser.ToolEventSummary); ok {
-				tool, err := mjimport.CompactNativeTool(i, &ev.Summary)
+				tool, err := ev.Summary.CompactNativeTool(i)
 				if err != nil {
 					return err
 				}
@@ -330,7 +326,7 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		if incomplete {
 			p.claimed[old.id] = true
 		} else {
-			p.missing = append(p.missing, old.id)
+			p.inventoried = append(p.inventoried, old.id)
 		}
 	}
 	return nil

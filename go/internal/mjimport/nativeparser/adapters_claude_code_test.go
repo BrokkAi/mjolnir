@@ -54,11 +54,7 @@ func TestInHomeDiscoversThatInstallsSessionsAndScopesReconciliation(t *testing.T
 	}
 }
 
-// A windowed session kept only its first and last turns' text, so search could
-// not find what was asked in between: one 352 MB session had 1,733 prompts and
-// 8 of them were indexed. Its conversation text is kept from the whole file;
-// bulky tool output in the middle is still dropped.
-func TestAWindowedSessionKeepsTheConversationInBetween(t *testing.T) {
+func TestAStreamedSessionKeepsTheConversationInBetween(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "11111111-2222-3333-4444-555555555555.jsonl")
 	var body strings.Builder
 	for i := 0; i < 30; i++ {
@@ -67,13 +63,13 @@ func TestAWindowedSessionKeepsTheConversationInBetween(t *testing.T) {
 		fmt.Fprintf(&body, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer number %d\"}]}}\n", i)
 	}
 	cdaWriteFile(t, file, body.String())
-	cdaWindow(t, 2_000, 600, 600)
+
 	session, err := ClaudeCodeDefault().Parse(file)
-	cdaWindowReset()
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(session.Title, "[large]") {
+	if session.Incomplete {
 		t.Fatalf("title = %q", session.Title)
 	}
 	text := func(role Role) []string {
@@ -102,8 +98,8 @@ func TestAWindowedSessionKeepsTheConversationInBetween(t *testing.T) {
 			results++
 		}
 	}
-	if results >= 30 {
-		t.Fatalf("tool output in the middle stays windowed: %d", results)
+	if results != 30 {
+		t.Fatalf("missing tool results: %d", results)
 	}
 }
 

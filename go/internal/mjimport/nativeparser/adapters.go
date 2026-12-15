@@ -3,8 +3,10 @@
 package nativeparser
 
 import (
+	"context"
 	"errors"
 	"io/fs"
+	"iter"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -136,59 +138,65 @@ func (AdapterDefaults) ModifiedAt(string) (time.Time, bool) { return time.Time{}
 func (AdapterDefaults) PathKeyDepth() (int, bool)           { return 0, false }
 func (AdapterDefaults) ReconcileScope() (string, bool)      { return "", false }
 
-// ParseSession parses a session through an adapter and normalizes any
-// structured tool parts. Callers that consume adapter output should use this
-// rather than Parse directly so indexing and live readers share identical
-// tool summaries.
+type fileReader interface {
+	readTranscript(string, *transcriptInput) (*Session, error)
+}
+
+func parseFile(ctx context.Context, reader fileReader, path string) (*Session, error) {
+	input := &transcriptInput{ctx: ctx}
+	session, err := reader.readTranscript(path, input)
+	if input.err != nil {
+		return nil, input.err
+	}
+	return session, err
+}
+
+// ParseHistory folds a complete snapshot. The reader belongs to this
+// call, so a failed or cancelled pass cannot publish a prefix.
+func ParseHistory(ctx context.Context, adapter Adapter, key string, shared bool) (*Session, error) {
+	var session *Session
+	var err error
+	if reader, ok := adapter.(fileReader); ok {
+		session, err = parseFile(ctx, reader, key)
+	} else if shared {
+		session, err = adapter.ParseKey(key)
+	} else {
+		session, err = adapter.Parse(key)
+	}
+	if err != nil || session == nil {
+		return nil, err
+	}
+	FoldToolParts(session)
+	return session, nil
+}
+
+type transcriptInput struct {
+	ctx context.Context
+	err error
+}
+
+func (in *transcriptInput) stream(path string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if in.err != nil {
+			return
+		}
+		for line, err := range sessionRecords(path) {
+			if err != nil {
+				in.err = err
+				return
+			}
+			if in.err = in.ctx.Err(); in.err != nil || !yield(line) {
+				return
+			}
+		}
+	}
+}
+
 func ParseSession(adapter Adapter, path string) (*Session, error) {
-	session, err := adapter.Parse(path)
-	if err != nil {
-		return nil, err
-	}
-	FoldToolParts(session)
-	return session, nil
+	return ParseHistory(context.Background(), adapter, path, false)
 }
-
-// ParseSessionKey parses one key from a shared-store adapter and applies the
-// same normalization as the ordinary file-backed path.
 func ParseSessionKey(adapter Adapter, key string) (*Session, error) {
-	session, err := adapter.ParseKey(key)
-	if err != nil {
-		return nil, err
-	}
-	FoldToolParts(session)
-	return session, nil
-}
-
-// ResumableAdapter is a shared-store Adapter that can parse a session from
-// where its last committed index left off.
-type ResumableAdapter interface {
-	Adapter
-	// ParseKeyResuming parses key. committed is the cursor stored with the
-	// key's committed index rows, or nil. It returns the session (with
-	// KeptMessages set when it resumed) and the cursor to store with the
-	// rows written for it, or nil for none. The cursor is opaque to the
-	// indexer and is stored in the same transaction as the rows it
-	// describes, so a cursor the adapter is handed always matches the rows.
-	ParseKeyResuming(key string, committed []byte) (*Session, []byte, error)
-}
-
-// ParseSessionKeyResuming is ParseSessionKey for an adapter that can resume.
-// An adapter that cannot parses in full and stores no cursor.
-func ParseSessionKeyResuming(adapter Adapter, key string, committed []byte) (*Session, []byte, error) {
-	resumable, ok := adapter.(ResumableAdapter)
-	if !ok {
-		session, err := ParseSessionKey(adapter, key)
-		return session, nil, err
-	}
-	session, cursor, err := resumable.ParseKeyResuming(key, committed)
-	if err != nil {
-		return nil, nil, err
-	}
-	// Only the messages after the kept rows are folded. A resumable adapter
-	// must keep the kept part free of unpaired tool call and result parts.
-	FoldToolParts(session)
-	return session, cursor, nil
+	return ParseHistory(context.Background(), adapter, key, true)
 }
 
 // rootScope is the ReconcileScope for an adapter pinned to root: every key
@@ -351,7 +359,7 @@ func boundedRedactedOutput(text string) string {
 	for end > 0 && end < len(redacted) && !utf8.RuneStart(redacted[end]) {
 		end--
 	}
-	return redacted[:end]
+	return strings.Clone(redacted[:end])
 }
 
 // parseTS is chrono's `DateTime::parse_from_rfc3339` converted to UTC.

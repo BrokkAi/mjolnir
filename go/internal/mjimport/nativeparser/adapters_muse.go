@@ -13,6 +13,7 @@
 package nativeparser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -270,6 +271,10 @@ func (a *Muse) ModifiedAt(key string) (time.Time, bool) {
 }
 
 func (a *Muse) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+
+func (a *Muse) readTranscript(path string, input *transcriptInput) (*Session, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -277,45 +282,18 @@ func (a *Muse) Parse(path string) (*Session, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("Muse session is not a regular file")
 	}
-	lines, windowed, err := SessionLines(path)
+	// Retained permission frames may precede the first ordinary record.
+	var stream *string
+	id, ok, err := firstStream(path)
 	if err != nil {
 		return nil, err
 	}
-	// A retained permission frame may precede the first ordinary record.
-	// Determine the outer stream first to exclude unrelated child streams.
-	var stream *string
-	if windowed {
-		id, ok, err := firstStream(path)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			stream = &id
-		}
-	} else {
-		for _, line := range lines {
-			if value, ok := jsParse(line); ok {
-				if id, ok := museStreamID(value); ok {
-					stream = &id
-					break
-				}
-			}
-		}
+	if ok {
+		stream = &id
 	}
-	projection := newMuseProjection(false)
-	for _, line := range lines {
+	projection := newMuseProjection()
+	for line := range input.stream(path) {
 		projection.line(line, stream)
-	}
-	if windowed {
-		// Read the whole log one line at a time for provenance. This pass
-		// keeps only edited paths and tool deduplication ids: conversation
-		// and structured tool messages remain confined to the window.
-		provenance := newMuseProjection(true)
-		if err := ForEachLine(path, func(line string) { provenance.line(line, stream) }); err != nil {
-			return nil, err
-		}
-		projection.cwd = provenance.cwd
-		projection.rawPaths = provenance.rawPaths
 	}
 	title := ""
 	if projection.title != nil {
@@ -328,7 +306,7 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		project = *projection.cwd
 	}
 	return &Session{
-		Incomplete:             windowed || projection.incomplete,
+		Incomplete:             projection.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   "muse",
 		Path:                   path,
@@ -512,28 +490,28 @@ func museFrameChildren(children any, depth int, budget *museFrameBudget, emit fu
 
 type museProjection struct {
 	recordScan
-	provenanceOnly bool
-	cwd            *string
-	title          *string
-	started        *time.Time
-	ended          *time.Time
-	messages       []Message
-	rawPaths       []string
-	records        map[string]bool
-	intents        map[string]bool
-	assistants     map[string]bool
-	calls          map[string]bool
-	results        map[string]bool
+
+	cwd        *string
+	title      *string
+	started    *time.Time
+	ended      *time.Time
+	messages   []Message
+	rawPaths   []string
+	records    map[string]bool
+	intents    map[string]bool
+	assistants map[string]bool
+	calls      map[string]bool
+	results    map[string]bool
 }
 
-func newMuseProjection(provenanceOnly bool) *museProjection {
+func newMuseProjection() *museProjection {
 	return &museProjection{
-		provenanceOnly: provenanceOnly,
-		records:        map[string]bool{},
-		intents:        map[string]bool{},
-		assistants:     map[string]bool{},
-		calls:          map[string]bool{},
-		results:        map[string]bool{},
+
+		records:    map[string]bool{},
+		intents:    map[string]bool{},
+		assistants: map[string]bool{},
+		calls:      map[string]bool{},
+		results:    map[string]bool{},
 	}
 }
 
@@ -575,9 +553,7 @@ func (p *museProjection) record(value any, retained bool) {
 	metadata := payloadType == "runtime.session.metadata" && !retained
 	committed := runtime && jsStrOr(jsIndex(payload, "kind")) == "run" && kind == "assistant_tool_calls_committed"
 	alternate := kind != "assistant_tool_calls_committed" && strings.Contains(kind, "tool_call")
-	if p.provenanceOnly && !(metadata || committed || alternate) {
-		return
-	}
+
 	if !museFirstID(p.records, museGetOpt(value, "id")) {
 		return
 	}
@@ -696,9 +672,7 @@ func (p *museProjection) call(call any, ts *time.Time) {
 		}
 	}
 	args = museRedactJSONStrings(args)
-	if p.provenanceOnly {
-		return
-	}
+
 	var callID *string
 	if id != nil {
 		if text, ok := jsStr(*id); ok {

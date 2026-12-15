@@ -130,14 +130,3 @@ func cdaCountRole(session *Session, role Role) int {
 	}
 	return count
 }
-
-// cdaWindow sets the byte window adapters read over-cap sessions with, for the
-// rest of the test (Rust's `TEST_WINDOW`).
-func cdaWindow(t testing.TB, limit, head, tail uint64) {
-	t.Helper()
-	windowLimitsOverride.Store(&[3]uint64{limit, head, tail})
-	t.Cleanup(func() { windowLimitsOverride.Store(nil) })
-}
-
-// cdaWindowReset lifts the byte window (`TEST_WINDOW.set(None)`).
-func cdaWindowReset() { windowLimitsOverride.Store(nil) }

@@ -5,8 +5,8 @@
 package nativeparser
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -141,6 +141,10 @@ func (a *GrokBuild) Store() *Store {
 func (a *GrokBuild) ParseKey(key string) (*Session, error) { return a.Parse(key) }
 
 func (a *GrokBuild) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+
+func (a *GrokBuild) readTranscript(path string, input *transcriptInput) (*Session, error) {
 	path = grokAbsolute(path)
 	// A bad summary must not hide a recoverable history or encoded cwd.
 	var summary any
@@ -173,17 +177,6 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	if info, err := os.Stat(kgJoin(path, "chat_history.jsonl")); err == nil && info.Mode().IsRegular() {
 		history = kgJoin(path, "chat_history.jsonl")
 	}
-	lines, windowed, err := SessionLinesKeeping(history, func(line string) bool {
-		record, ok := jsParse(line)
-		if !ok {
-			return false
-		}
-		kind, _ := jsStr(jsIndex(record, "type"))
-		return kind == "user" || kind == "assistant" || kind == "reasoning"
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read Grok Build history %s: %w", history, err)
-	}
 	started, hasStarted := kgTimestamp(jsPath(summary, "info", "created_at"))
 	if !hasStarted {
 		started, hasStarted = kgTimestamp(jsIndex(summary, "created_at"))
@@ -195,14 +188,12 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	var messages []Message
 	var evidence grokHistoryEvidence
 	var scan recordScan
-	for _, line := range lines {
+	for line := range input.stream(history) {
 		record, ok := scan.readRecord(line)
 		if !ok {
 			continue
 		}
-		if !windowed {
-			evidence.observe(record)
-		}
+		evidence.observe(record)
 		var ts *time.Time
 		for _, key := range [...]string{"timestamp", "time", "created_at"} {
 			if t, ok := kgTimestamp(jsIndex(record, key)); ok {
@@ -300,21 +291,9 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 		t := info.ModTime().UTC()
 		modified = &t
 	}
-	if windowed {
-		if err := ForEachLine(history, func(line string) {
-			if record, ok := scan.readRecord(line); ok {
-				evidence.observe(record)
-			}
-		}); err != nil {
-			return nil, err
-		}
-	}
 	touched := evidence.applied()
-	if windowed {
-		title = "[windowed] " + title
-	}
 	session := &Session{
-		Incomplete:             windowed || scan.incomplete,
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

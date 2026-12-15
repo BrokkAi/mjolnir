@@ -3,8 +3,10 @@
 package nativeparser
 
 import (
+	"context"
 	"crypto/sha256"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -398,22 +400,13 @@ func (a *Codex) Discover() Discovered {
 }
 
 func (a *Codex) Parse(path string) (*Session, error) {
-	// Over the byte cap: window (head+tail) instead of dropping the session.
-	// Past the cap, the conversation is still read from the middle; only
-	// its tool calls and output are windowed.
-	lines, windowed, err := NumberedSessionLines(path)
-	if err != nil {
-		return nil, err
-	}
+	return parseFile(context.Background(), a, path)
+}
 
+func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, error) {
 	var messages []Message
 	evidence := &codexEvidence{patches: newCodexPatches()}
-	var streamed []codexStreamedMessage
-	if windowed {
-		if streamed, err = evidence.scan(path, lines); err != nil {
-			return nil, err
-		}
-	}
+	lines := input.stream(path)
 	mirrors := newCodexMirrors()
 	// An MCP call's failure is stated only in its `mcp_tool_call_end` event;
 	// the `function_call_output` carries the text alone.
@@ -432,14 +425,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	// the same call - by id, or by identical arguments under another id.
 	functionCallIDs, functionCallArgs, mcpServerByCallID := codexFunctionCalls(lines)
 
-	for _, numbered := range lines {
-		ordinal, line := numbered.Ordinal, numbered.Text
-		for len(streamed) > 0 && streamed[0].position <= ordinal {
-			message := streamed[0].message
-			streamed = streamed[1:]
-			observeTimestamp(message.Ts)
-			messages = append(messages, message)
-		}
+	for line := range lines {
 		v, ok := evidence.readRecord(line)
 		if !ok {
 			continue
@@ -453,16 +439,10 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		}
 		observeTimestamp(ts)
 
-		if !windowed {
-			evidence.observe(v)
-			kind := jsStrOr(jsIndex(v, "type"))
-			tags := codexTags{kind: kind}
-			if text, ok := jsStr(jsPath(v, "payload", "type")); ok {
-				tags.payload = &text
-			}
-			if text, ok := jsStr(jsPath(v, "payload", "item", "type")); ok {
-				tags.item = &text
-			}
+		evidence.observe(v)
+		route, valid := decodeCodexRouting(v)
+		if valid {
+			tags := route.tags()
 			if codexDialogueRoute(tags) {
 				if row, ok := decodeCodexStreamedDialogue(v); ok {
 					if dialogue, turn, ok := row.project(tags); ok {
@@ -474,24 +454,16 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				}
 				continue
 			}
-			if codexEqStr(jsIndex(v, "type"), "event_msg") &&
-				codexEqStr(jsPath(v, "payload", "type"), "item_completed") &&
-				codexEqStr(jsPath(v, "payload", "item", "type"), "FileChange") {
-				item := jsPath(v, "payload", "item")
-				evidence.fileChange(line, codexStrPtr(jsIndex(item, "id")), codexStrPtr(jsIndex(item, "status")))
+			if tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("FileChange") {
+				item := route.payload.item
+				evidence.fileChange(line, item.id, item.status)
 			}
-			var payloadKind, turnID *string
-			if text, ok := jsStr(jsPath(v, "payload", "type")); ok {
-				payloadKind = &text
-			}
-			if text, ok := jsStr(jsPath(v, "payload", "turn_id")); ok {
-				turnID = &text
-			}
-			if turn, ok := codexTurnBoundary(kind, payloadKind, turnID); ok {
-				mirrors.begin(turn)
+			if route.payload != nil {
+				if turn, ok := codexTurnBoundary(tags.kind, tags.payload, route.payload.turnID); ok {
+					mirrors.begin(turn)
+				}
 			}
 		}
-
 		switch jsStrOr(jsIndex(v, "type")) {
 		case "response_item":
 			payload := jsIndex(v, "payload")
@@ -588,11 +560,8 @@ func (a *Codex) Parse(path string) (*Session, error) {
 			}
 			paired := id != nil && functionCallIDs[*id]
 			if !paired {
-				for _, candidate := range functionCallArgs {
-					if jsonvalue.Equal(candidate, args) {
-						paired = true
-						break
-					}
+				if digest, ok := codexArgsDigest(args); ok {
+					paired = functionCallArgs[digest]
 				}
 			}
 			if !paired {
@@ -618,11 +587,6 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		}
 	}
 
-	for _, streamedMessage := range streamed {
-		observeTimestamp(streamedMessage.message.Ts)
-		messages = append(messages, streamedMessage.message)
-	}
-
 	for i := range messages {
 		part, ok := messages[i].Tool.(*ToolEventPart)
 		if !ok {
@@ -634,14 +598,10 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		}
 	}
 	title := titleFromMessages(messages)
-	if windowed {
-		title = "[large] " + title
-	}
-
 	operationalEditedPaths := evidence.operationalPaths()
 
 	return &Session{
-		Incomplete:             windowed || evidence.incomplete,
+		Incomplete:             evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,
@@ -1045,11 +1005,6 @@ func (row *codexStreamedDialogue) project(tags codexTags) (*codexDialogue, *stri
 	return dialogue, turn, true
 }
 
-type codexStreamedMessage struct {
-	position int
-	message  Message
-}
-
 // codexEvidence is what the rollout says about its session: the working
 // directory, sub-agent and paginated flags, compaction, and the files edited.
 type codexEvidence struct {
@@ -1062,99 +1017,6 @@ type codexEvidence struct {
 	patches         *codexPatches
 	completedPaths  []string
 	hasFileChange   bool
-}
-
-// scan reads compact dialogue and evidence from the whole file. Only emitted
-// text from the middle counts against the dialogue budget.
-func (e *codexEvidence) scan(path string, rawWindow []NumberedLine) ([]codexStreamedMessage, error) {
-	var dialogue []codexStreamedMessage
-	mirrors := newCodexMirrors()
-	remaining := middleKeptBytes()
-	ordinal := 0
-	err := ForEachLine(path, func(line string) {
-		position := ordinal
-		ordinal++
-		value, ok := e.readRecord(line)
-		if !ok {
-			return
-		}
-		route, ok := decodeCodexRouting(value)
-		if !ok {
-			return
-		}
-		tags := route.tags()
-		var turnID *string
-		if route.payload != nil {
-			turnID = route.payload.turnID
-		}
-		if turn, ok := codexTurnBoundary(tags.kind, tags.payload, turnID); ok {
-			mirrors.begin(turn)
-		}
-		if !codexDialogueRoute(tags) {
-			e.scanEvidence(route, tags, value, line)
-			return
-		}
-		row, ok := decodeCodexStreamedDialogue(value)
-		if !ok {
-			return
-		}
-		message, turn, ok := row.project(tags)
-		if !ok {
-			return
-		}
-		e.sawPrompt = e.sawPrompt || message.role == RoleUser
-		if !mirrors.firstOccurrence(turn, message) {
-			return
-		}
-		_, inWindow := slices.BinarySearchFunc(rawWindow, position, func(line NumberedLine, position int) int {
-			return line.Ordinal - position
-		})
-		if !inWindow {
-			bytes := uint64(len(message.text))
-			if bytes > remaining {
-				return
-			}
-			remaining -= bytes
-		}
-		var ts *time.Time
-		if row.timestamp != nil {
-			if parsed, ok := parseTS(*row.timestamp); ok {
-				ts = &parsed
-			}
-		}
-		dialogue = append(dialogue, codexStreamedMessage{position: position, message: message.intoMessage(ts)})
-	})
-	if err != nil {
-		return nil, err
-	}
-	return dialogue, nil
-}
-
-func (e *codexEvidence) scanEvidence(route *codexRouting, tags codexTags, record any, line string) {
-	switch {
-	case tags.kind == "compacted",
-		tags.kind == "response_item" && tags.payloadIs("compaction"),
-		tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("ContextCompaction"):
-		e.compactedPrefix = e.compactedPrefix || !e.sawPrompt
-		return
-	case tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("FileChange"):
-		if route.payload != nil && route.payload.item != nil {
-			e.fileChange(line, route.payload.item.id, route.payload.item.status)
-		}
-		return
-	case tags.kind == "response_item" && tags.payloadIs("function_call_output", "custom_tool_call_output"):
-		if route.payload == nil || route.payload.callID == nil {
-			return
-		}
-		if _, single := e.patches.single[*route.payload.callID]; !single {
-			return
-		}
-	case tags.kind == "session_meta",
-		tags.kind == "response_item" && tags.payloadIs("function_call", "custom_tool_call"):
-	default:
-		return
-	}
-	e.observe(record)
 }
 
 func (e *codexEvidence) observe(record any) {
@@ -1391,17 +1253,24 @@ func codexCallID(payload any) *string {
 	return nil
 }
 
-// codexFunctionCalls is the ids and parsed arguments of every `function_call`
+// Matching mirrored MCP events only needs equality, not another copy
+// of every file edit in the rollout. Hash the parsed JSON representation.
+func codexArgsDigest(args any) ([32]byte, bool) {
+	raw, err := jsonvalue.Marshal(args)
+	return sha256.Sum256(raw), err == nil
+}
+
+// codexFunctionCalls is the IDs and argument hashes of every `function_call`
 // in a rollout, and the invocation server of every `mcp_tool_call_end`
 // event by call id. The server map lets a namespace-less `function_call`
 // qualify its name from its duplicate end event wherever that event
 // falls in the rollout.
-func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any, map[string]string) {
+func codexFunctionCalls(lines iter.Seq[string]) (map[string]bool, map[[32]byte]bool, map[string]string) {
 	ids := map[string]bool{}
-	var args []any
+	args := map[[32]byte]bool{}
 	servers := map[string]string{}
-	for _, line := range lines {
-		v, ok := jsParse(line.Text)
+	for line := range lines {
+		v, ok := jsParse(line)
 		if !ok {
 			continue
 		}
@@ -1427,7 +1296,9 @@ func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any, map[strin
 		}
 		if raw, ok := jsStr(jsIndex(payload, "arguments")); ok {
 			if parsed, ok := jsParse(raw); ok {
-				args = append(args, parsed)
+				if digest, ok := codexArgsDigest(parsed); ok {
+					args[digest] = true
+				}
 			}
 		}
 	}

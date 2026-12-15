@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -34,43 +34,6 @@ var errPartialRows = errors.New("native transcript exceeds row limit")
 // Session transcripts are text; a file past this is malformed or hostile, so
 // it is skipped rather than allowed to exhaust memory.
 const MaxSessionFileBytes uint64 = 256 * 1024 * 1024
-
-// Bytes read from the head/tail of an over-cap session for its window.
-const (
-	windowHeadBytes uint64 = 256 * 1024
-	windowTailBytes uint64 = 512 * 1024
-)
-
-// middleKeptBytesLimit is the most text a windowed read keeps from the middle
-// of a file. Conversation is a small share of a large session - its bulk is
-// tool output - so this is a ceiling against a hostile file, not a budget a
-// real one reaches.
-const middleKeptBytesLimit uint64 = 64 * 1024 * 1024
-
-// windowLimitsOverride lets an adapter test window a small file: (cap, head,
-// tail) bytes. Rust has it as a `#[cfg(test)]` thread-local (`TEST_WINDOW`);
-// production Go code cannot be configured for tests at compile time, so it is
-// a package variable that only tests set. A test that sets it must not run in
-// parallel.
-var windowLimitsOverride atomic.Pointer[[3]uint64]
-
-// middleBytesOverride is Rust's `#[cfg(test)]` `TEST_MIDDLE_BYTES`, set like
-// windowLimitsOverride.
-var middleBytesOverride atomic.Pointer[uint64]
-
-func windowLimits() (limit, head, tail uint64) {
-	if limits := windowLimitsOverride.Load(); limits != nil {
-		return limits[0], limits[1], limits[2]
-	}
-	return MaxSessionFileBytes, windowHeadBytes, windowTailBytes
-}
-
-func middleKeptBytes() uint64 {
-	if bytes := middleBytesOverride.Load(); bytes != nil {
-		return *bytes
-	}
-	return middleKeptBytesLimit
-}
 
 // NFC is s in Unicode Normalization Form C.
 //
@@ -103,222 +66,6 @@ func Truncate(s string, limit int) string {
 	}
 	runes := []rune(trimmed)
 	return string(runes[:max(limit-1, 0)]) + "\u2026"
-}
-
-// SessionLines is the JSONL lines to parse for a session, and whether it was
-// WINDOWED. Under the cap: every line. Over the cap: only the first 256 KB
-// and last 512 KB of lines (the partial line at each cut boundary is
-// dropped), so a huge session is still indexed - searchable, and its start
-// and recent turns readable via `session_window`/`show` - instead of being
-// dropped entirely. Byte-bounded, so even a 256 MB+ file is read cheaply (no
-// full scan).
-func SessionLines(path string) ([]string, bool, error) {
-	limit, head, tail := windowLimits()
-	return sessionLinesWindowed(path, limit, head, tail)
-}
-
-// SessionLinesKeeping is SessionLines, keeping from the middle of a windowed
-// file the lines keep accepts - an adapter's conversation, without its tool
-// output - so a session over the cap is searchable for what was said between
-// its first and last turns. The whole file is read, a line at a time.
-func SessionLinesKeeping(path string, keep func(string) bool) ([]string, bool, error) {
-	limit, head, tail := windowLimits()
-	return linesKeeping(path, limit, head, tail, middleKeptBytes(), keep)
-}
-
-// NumberedLine is one line with its ordinal in the source.
-type NumberedLine struct {
-	Ordinal int
-	Text    string
-}
-
-// NumberedSessionLines is a raw head/tail window with source positions for
-// merging streamed projections.
-func NumberedSessionLines(path string) ([]NumberedLine, bool, error) {
-	limit, head, tail := windowLimits()
-	return numberedLinesKeeping(path, limit, head, tail, 0, func(string) bool { return false })
-}
-
-func linesKeeping(path string, limit, headBytes, tailBytes, middleBytes uint64, keep func(string) bool) ([]string, bool, error) {
-	lines, windowed, err := numberedLinesKeeping(path, limit, headBytes, tailBytes, middleBytes, keep)
-	if err != nil {
-		return nil, false, err
-	}
-	out := make([]string, len(lines))
-	for i, line := range lines {
-		out[i] = line.Text
-	}
-	return out, windowed, nil
-}
-
-func numberedLinesKeeping(path string, limit, headBytes, tailBytes, middleBytes uint64, keep func(string) bool) ([]NumberedLine, bool, error) {
-	var all []NumberedLine
-	var total uint64
-	// A plain file's size is known before reading, so one over the cap is
-	// windowed from its first line instead of being buffered up to the cap; a
-	// compressed one is measured as it decodes.
-	windowed := false
-	if !isZstd(path) {
-		if info, err := os.Stat(path); err == nil && uint64(info.Size()) > limit {
-			windowed = true
-		}
-	}
-	var head, middle, tail []NumberedLine
-	var middleUsed, tailUsed, headUsed uint64
-	// Once over the cap: a line goes to the head while it fits, then through
-	// the tail, and a line leaving the tail survives only if it is kept.
-	place := func(line NumberedLine) {
-		n := uint64(len(line.Text)) + 1
-		if headUsed+n <= headBytes && len(middle) == 0 && len(tail) == 0 {
-			headUsed += n
-			head = append(head, line)
-			return
-		}
-		tailUsed += n
-		tail = append(tail, line)
-		for tailUsed > tailBytes {
-			if len(tail) == 0 {
-				break
-			}
-			old := tail[0]
-			tail = tail[1:]
-			m := uint64(len(old.Text)) + 1
-			tailUsed -= m
-			if middleUsed+m <= middleBytes && keep(old.Text) {
-				middleUsed += m
-				middle = append(middle, old)
-			}
-		}
-	}
-	ordinal := 0
-	err := ForEachLine(path, func(raw string) {
-		line := NumberedLine{Ordinal: ordinal, Text: strings.TrimRight(raw, "\n\r")}
-		ordinal++
-		total += uint64(len(raw))
-		if !windowed {
-			all = append(all, line)
-			if total > limit {
-				windowed = true
-				pending := all
-				all = nil
-				for _, line := range pending {
-					place(line)
-				}
-			}
-		} else {
-			place(line)
-		}
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if !windowed {
-		return all, false, nil
-	}
-	head = append(head, middle...)
-	head = append(head, tail...)
-	return head, true, nil
-}
-
-func sessionLinesWindowed(path string, limit, headBytes, tailBytes uint64) ([]string, bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer f.Close() //nolint:errcheck // read-only handle
-	if isZstd(path) {
-		decoder, err := zstd.NewReader(f)
-		if err != nil {
-			return nil, false, fmt.Errorf("decompress %s: %w", path, err)
-		}
-		defer decoder.Close()
-		lines, windowed, err := decodedLinesWindowed(decoder, limit, headBytes, tailBytes)
-		if err != nil {
-			return nil, false, fmt.Errorf("decompress %s: %w", path, err)
-		}
-		return lines, windowed, nil
-	}
-	var length uint64
-	if info, err := f.Stat(); err == nil {
-		length = uint64(info.Size())
-	}
-	if length <= limit {
-		var lines []string
-		reader := bufio.NewReader(f)
-		for {
-			line, err := reader.ReadBytes('\n')
-			if len(line) > 0 {
-				// BufRead::lines: a line that is not UTF-8 is an error, not a
-				// skipped line.
-				if !utf8.Valid(line) {
-					return nil, false, fmt.Errorf("read %s: stream did not contain valid UTF-8", path)
-				}
-				text := strings.TrimSuffix(string(line), "\n")
-				if len(text) != len(line) {
-					text = strings.TrimSuffix(text, "\r")
-				}
-				lines = append(lines, text)
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, false, fmt.Errorf("read %s: %w", path, err)
-			}
-		}
-		return lines, false, nil
-	}
-	headBuf := make([]byte, min(headBytes, length))
-	if _, err := io.ReadFull(f, headBuf); err != nil {
-		return nil, false, err
-	}
-	tailBuf := make([]byte, min(tailBytes, length))
-	if _, err := f.Seek(-int64(len(tailBuf)), io.SeekEnd); err != nil {
-		return nil, false, err
-	}
-	if _, err := io.ReadFull(f, tailBuf); err != nil {
-		return nil, false, err
-	}
-	return windowLines(headBuf, tailBuf), true, nil
-}
-
-// decodedLinesWindowed is the same window over a stream that can only be read
-// front to back: the whole stream while it stays within limit, then its first
-// headBytes and a rolling last tailBytes.
-func decodedLinesWindowed(stream io.Reader, limit, headBytes, tailBytes uint64) ([]string, bool, error) {
-	var all, tailHead, rolling []byte
-	windowed := false
-	chunk := make([]byte, 64*1024)
-	for {
-		n, err := stream.Read(chunk)
-		if n > 0 {
-			if windowed {
-				rolling = append(rolling, chunk[:n]...)
-				if excess := len(rolling) - int(tailBytes); excess > 0 {
-					rolling = append(rolling[:0], rolling[excess:]...)
-				}
-			} else {
-				all = append(all, chunk[:n]...)
-				if uint64(len(all)) > limit {
-					tailHead = slices.Clone(all[:min(int(headBytes), len(all))])
-					keep := max(len(all)-int(tailBytes), 0)
-					rolling = slices.Clone(all[keep:])
-					all = nil
-					windowed = true
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	if windowed {
-		return windowLines(tailHead, rolling), true, nil
-	}
-	return strLines(lossyString(all)), false, nil
 }
 
 // strLines is Rust's str::lines: split on `\n`, drop a `\r` before it, and no
@@ -395,43 +142,43 @@ func invalidPrefixLen(b []byte) int {
 	return n
 }
 
-// windowLines is the lines of a head and a tail cut at byte boundaries,
-// dropping the partial line at each cut.
-func windowLines(head, tail []byte) []string {
-	var lines []string
-	// Head: drop the last line (cut mid-line at the byte boundary).
-	headLines := strLines(lossyString(head))
-	if len(headLines) > 1 {
-		headLines = headLines[:len(headLines)-1]
-	}
-	lines = append(lines, headLines...)
-	// Tail: drop the first line (cut mid-line at the seek boundary).
-	tailLines := strLines(lossyString(tail))
-	if len(tailLines) > 1 {
-		tailLines = tailLines[1:]
-	}
-	return append(lines, tailLines...)
-}
-
 // ForEachLine calls f with every line of a session file, plain or zstd, one
 // at a time, newline included - for reading a file past the byte cap end to
 // end without holding it in memory.
 func ForEachLine(path string, f func(string)) error {
-	reader, err := LineReader(path)
-	if err != nil {
-		return err
-	}
-	defer reader.Close() //nolint:errcheck // read-only handle
-	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			f(lossyString(line))
-		}
-		if err == io.EOF {
-			return nil
-		}
+	for line, err := range sessionRecords(path) {
 		if err != nil {
 			return err
+		}
+		f(line)
+	}
+	return nil
+}
+
+func sessionRecords(path string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		reader, err := LineReader(path)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		defer reader.Close() //nolint:errcheck // read-only handle
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil && err != io.EOF {
+				yield("", err)
+				return
+			}
+			if !utf8.ValidString(line) {
+				yield("", fmt.Errorf("%s: invalid UTF-8 in transcript", path))
+				return
+			}
+			if len(line) > 0 && !yield(line, nil) {
+				return
+			}
+			if err == io.EOF {
+				return
+			}
 		}
 	}
 }

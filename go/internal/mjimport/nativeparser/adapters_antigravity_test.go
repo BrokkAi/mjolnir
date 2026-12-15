@@ -217,7 +217,7 @@ func TestOnlyCompletedEditsAreEvidenceAndArgumentsAreRedacted(t *testing.T) {
 	}
 }
 
-func TestWindowedTranscriptsKeepMiddleEditProvenance(t *testing.T) {
+func TestFoldedTranscriptsKeepMiddleEditProvenance(t *testing.T) {
 	h := t.TempDir()
 	text := agyEditLog(t, "DONE")
 	text += cdaJSON(t, cdaObject{"step_index": 3, "type": "GENERIC", "content": strings.Repeat("x", 8000)}) + "\n"
@@ -227,14 +227,14 @@ func TestWindowedTranscriptsKeepMiddleEditProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cdaWindow(t, 400, 100, 120)
-	window, err := a.Parse(p)
-	cdaWindowReset()
+
+	folded, err := ParseSession(a, p)
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(whole.OperationalEditedPaths, window.OperationalEditedPaths) {
-		t.Fatalf("whole %q, window %q", whole.OperationalEditedPaths, window.OperationalEditedPaths)
+	if !slices.Equal(whole.OperationalEditedPaths, folded.OperationalEditedPaths) {
+		t.Fatalf("whole %q, folded %q", whole.OperationalEditedPaths, folded.OperationalEditedPaths)
 	}
 }
 

@@ -244,22 +244,36 @@ func (r reader) scope(f *filter, project, single *string, multi *[]string) error
 }
 
 // Continuations belong to the query (including its ordering and scope).
-func pageStart(cursor *string, query any) (int, func(int) string, error) {
+func boundCursor(cursor *string, query any) (string, func(string) string, error) {
 	data, err := json.Marshal(query)
+	if err != nil {
+		return "", nil, err
+	}
+	prefix := fmt.Sprintf("%x.", sha256.Sum256(data))
+	encode := func(value string) string { return prefix + value }
+	if cursor == nil {
+		return "", encode, nil
+	}
+	raw, ok := strings.CutPrefix(*cursor, prefix)
+	if !ok || raw == "" {
+		return "", nil, errors.New("invalid history cursor for this query")
+	}
+	return raw, encode, nil
+}
+
+func pageStart(cursor *string, query any) (int, func(int) string, error) {
+	raw, encode, err := boundCursor(cursor, query)
 	if err != nil {
 		return 0, nil, err
 	}
-	prefix := fmt.Sprintf("%x.", sha256.Sum256(data))
-	encode := func(index int) string { return prefix + strconv.Itoa(index) }
-	if cursor == nil {
-		return 0, encode, nil
+	n := 0
+	if raw != "" {
+		n, err = strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return 0, nil, errors.New("invalid history cursor for this query")
+		}
 	}
-	raw, ok := strings.CutPrefix(*cursor, prefix)
-	n, err := strconv.Atoi(raw)
-	if !ok || err != nil || n < 0 {
-		return 0, nil, errors.New("invalid history cursor for this query")
-	}
-	return n, encode, nil
+	return n, func(index int) string { return encode(strconv.Itoa(index)) }, nil
 }
 
 // Read live labels from their owner. The retained copy is authoritative
@@ -584,13 +598,12 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 		messages = append(messages, message)
 		remaining -= len(size) + 1
 		budget -= take
-		if !truncated {
+		// A per-message preview is complete at its own cap. Only the
+		// total page budget can force a continuation inside the excerpt.
+		if !truncated || skim && (take == wanted || legacy) {
 			continue
 		}
 		if legacy {
-			if skim {
-				continue
-			}
 			next := object{"start": citation, "offset": end}
 			if tail {
 				next["limit"] = 1

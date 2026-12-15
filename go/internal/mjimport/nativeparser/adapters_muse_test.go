@@ -108,13 +108,6 @@ func museTexts(session *Session, role Role) []string {
 
 func musePtr(s string) *string { return &s }
 
-// museWindow runs f with the over-cap window limits Rust's TEST_WINDOW sets.
-func museWindow(limits *[3]uint64, f func()) {
-	windowLimitsOverride.Store(limits)
-	defer windowLimitsOverride.Store(nil)
-	f()
-}
-
 // museSessionJSON is `serde_json::to_string(&session)`: the fields the
 // crate's Serialize writes (raw_cwd, operational_edited_paths and
 // compacted_prefix are skipped).
@@ -766,7 +759,7 @@ func TestRetainedFrameDepthAndDecodeBudgetsAreBounded(t *testing.T) {
 	}
 }
 
-func TestLargeSessionsUseBoundedUtilWindows(t *testing.T) {
+func TestMuseIgnoresLargePadding(t *testing.T) {
 	directory := t.TempDir()
 	records := []any{museIntent(1, "start", "first prompt")}
 	for sequence := uint64(2); sequence < 20; sequence++ {
@@ -774,9 +767,7 @@ func TestLargeSessionsUseBoundedUtilWindows(t *testing.T) {
 	}
 	records = append(records, museIntent(20, "end", "latest prompt"))
 	path := museWrite(t, directory, "session-1/session.jsonl", records)
-	var parsed *Session
-	var err error
-	museWindow(&[3]uint64{1024, 1024, 1024}, func() { parsed, err = MuseDefault().Parse(path) })
+	parsed, err := MuseDefault().Parse(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +776,7 @@ func TestLargeSessionsUseBoundedUtilWindows(t *testing.T) {
 	}
 }
 
-func TestWindowedSessionsKeepLastNativeWorkspaceAndBothWriteFamilies(t *testing.T) {
+func TestStreamedSessionsKeepLastNativeWorkspaceAndBothWriteFamilies(t *testing.T) {
 	directory := t.TempDir()
 	workspace := func(sequence uint64, cwd string) map[string]any {
 		return museRecord(sequence, "runtime.session.metadata", map[string]any{"record": map[string]any{"workspace_root": cwd}})
@@ -811,10 +802,8 @@ func TestWindowedSessionsKeepLastNativeWorkspaceAndBothWriteFamilies(t *testing.
 	}
 	path := museWrite(t, directory, "session-1/session.jsonl", records)
 	adapter := MuseInSessionsRoot(directory)
-	for _, window := range []*[3]uint64{nil, {400, 400, 400}} {
-		var session *Session
-		var err error
-		museWindow(window, func() { session, err = adapter.Parse(path) })
+	for _, parse := range []func(string) (*Session, error){adapter.Parse, func(p string) (*Session, error) { return ParseSession(adapter, p) }} {
+		session, err := parse(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -831,7 +820,7 @@ func TestWindowedSessionsKeepLastNativeWorkspaceAndBothWriteFamilies(t *testing.
 	}
 }
 
-func TestWindowedSessionsKeepOmittedEditProvenanceWithoutGrowingMessages(t *testing.T) {
+func TestStreamKeepsMiddleCallsAndExcludesForeignStreams(t *testing.T) {
 	directory := t.TempDir()
 	tool := func(sequence uint64, id, path string) map[string]any {
 		return museRun(sequence, map[string]any{
@@ -846,10 +835,10 @@ func TestWindowedSessionsKeepOmittedEditProvenanceWithoutGrowingMessages(t *test
 		museIntent(1, "first", "first prompt"),
 		museFrame(t, []any{tool(2, "retained-call", "head.rs")}),
 		museRun(3, map[string]any{"kind": "padding", "text": strings.Repeat("x", 5000)}),
-		museIntent(4, "middle", "omitted middle conversation"),
-		museFrame(t, []any{tool(5, "omitted-call", "middle.rs"), foreign}),
+		museIntent(4, "middle", "middle conversation"),
+		museFrame(t, []any{tool(5, "middle-call", "middle.rs"), foreign}),
 		museRun(7, map[string]any{"kind": "tool_result_batch_committed", "results": []any{map[string]any{
-			"tool_call_id": "omitted-call", "text": strings.Repeat("omitted output", 100),
+			"tool_call_id": "middle-call", "text": strings.Repeat("middle output", 100),
 		}}}),
 		museRun(8, map[string]any{"kind": "padding", "text": strings.Repeat("x", 5000)}),
 		museRun(9, map[string]any{"kind": "assistant_message_committed", "message_id": "latest", "text": "latest answer"}),
@@ -857,43 +846,14 @@ func TestWindowedSessionsKeepOmittedEditProvenanceWithoutGrowingMessages(t *test
 	}
 	path := museWrite(t, directory, "session-1/session.jsonl", records)
 	adapter := MuseDefault()
-	full, err := adapter.Parse(path)
+	parsed, err := adapter.Parse(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var windowLines []string
-	var windowed bool
-	var windowErr error
-	var parsed *Session
-	var parseErr error
-	museWindow(&[3]uint64{2048, 2048, 2048}, func() {
-		windowLines, windowed, windowErr = SessionLines(path)
-		parsed, parseErr = adapter.Parse(path)
-	})
-	if windowErr != nil {
-		t.Fatal(windowErr)
+	if parsed.Incomplete || !slices.Equal(parsed.OperationalEditedPaths, []string{"head.rs", "middle.rs"}) {
+		t.Fatalf("edits: %v", parsed.OperationalEditedPaths)
 	}
-	if !windowed {
-		t.Fatal("the session was not windowed")
-	}
-	for _, line := range windowLines {
-		if strings.Contains(line, "middle.rs") {
-			t.Fatal("the window kept the omitted middle")
-		}
-	}
-	if parseErr != nil {
-		t.Fatal(parseErr)
-	}
-	if len(parsed.Messages) != 4 {
-		t.Fatalf("got %d messages", len(parsed.Messages))
-	}
-	if !parsed.Incomplete || full.Incomplete {
-		t.Fatal("only the complete session can replace history")
-	}
-	if len(parsed.Messages) >= len(full.Messages) {
-		t.Fatalf("%d windowed messages, %d full", len(parsed.Messages), len(full.Messages))
-	}
-	if got := museTexts(parsed, RoleUser); !slices.Equal(got, []string{"first prompt", "latest prompt"}) {
+	if got := museTexts(parsed, RoleUser); !slices.Equal(got, []string{"first prompt", "middle conversation", "latest prompt"}) {
 		t.Fatalf("got %v", got)
 	}
 	if got := museTexts(parsed, RoleAssistant); !slices.Equal(got, []string{"latest answer"}) {
@@ -907,10 +867,7 @@ func TestWindowedSessionsKeepOmittedEditProvenanceWithoutGrowingMessages(t *test
 			}
 		}
 	}
-	if len(calls) != 1 {
-		t.Fatalf("the head's retained call is not duplicated by the provenance pass: got %d calls", len(calls))
-	}
-	if calls[0].ID == nil || *calls[0].ID != "retained-call" {
-		t.Fatalf("got %v", calls[0].ID)
+	if len(calls) != 2 || calls[0].ID == nil || *calls[0].ID != "retained-call" || calls[1].ID == nil || *calls[1].ID != "middle-call" {
+		t.Fatalf("calls: %v", calls)
 	}
 }

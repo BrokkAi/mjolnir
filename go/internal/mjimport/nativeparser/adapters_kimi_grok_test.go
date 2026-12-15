@@ -109,13 +109,6 @@ func kgCanonical(t testing.TB, path string) string {
 	return canonical
 }
 
-// kgWindow limits session windowing for one parse, as Rust's `TEST_WINDOW`
-// does, and returns the function that lifts it.
-func kgWindow(limit, head, tail uint64) func() {
-	windowLimitsOverride.Store(&[3]uint64{limit, head, tail})
-	return func() { windowLimitsOverride.Store(nil) }
-}
-
 // kgSessionJSON is `serde_json::to_string(&session)`: the serialized form of
 // a session, for the tests that assert a secret never reaches it.
 func kgSessionJSON(t testing.TB, session *Session) string {

@@ -72,7 +72,10 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
-- 2026-12-15. Reconcile missing native identities once after all readers finish. A thread that moved to an incomplete archive keeps its last complete live row. Head/tail windows and SQLite row-limit overflow cannot replace a full transcript. Added a move regression covering partial input, successful recovery, SQLite fallback and reclassification as a child.
+- 2026-12-15. The user selected full streaming reads. File-backed JSONL sessions now use the same record iterator for import and polling, including concatenated zstd frames. Each pass retains conversation text and compact tool data. Spawn inputs retain their complete redacted parameters. The old head and tail previews and extra passes for edit provenance were removed. An isolated daemon indexed a 268,874,704-byte rollout and found the middle message and spawn brief.
+- 2026-12-15. Reconcile native IDs from a complete inventory after other sources have had a chance to claim them. This covers reuse of the same path for a new thread. Continue action queries after the last timestamp and action key so inserts do not duplicate earlier results. A capped per-message preview lets later messages share a page.
+
+- 2026-12-15. Reconcile missing native identities once after all readers finish. A thread that moved to an incomplete archive keeps its last complete live row. SQLite row-limit overflow cannot replace a full transcript. Added a move regression covering partial input, successful recovery, SQLite fallback and reclassification as a child.
 - 2026-12-15. Legacy reads convert their original message boundary into a role-filtered position and return absolute `start` or `before` continuations. V3 reads use the same page packing loop with signed filtered slices. Tested forward, backward, between-message and within-message continuations with Unicode text.
 
 - 2026-12-15. Each native ID has one reader per poll. Active Codex rollouts take precedence across profiles, followed by archived rollouts, then SQLite. Claiming the header ID before parsing protects cached and incomplete rollouts without a second directory walk. Reclassification hides the ID across source changes.

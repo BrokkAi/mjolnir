@@ -341,23 +341,30 @@ func TestGrokLargeHistoryKeepsMiddleConversationAndBoundsToolOutput(t *testing.T
 	home := t.TempDir()
 	path := grokFixture(t, home, "%2Frepo", "uuid", grokMap{}, []any{
 		grokMap{"type": "user", "content": "head"},
-		grokMap{"type": "tool_result", "content": strings.Repeat("x", 5000)},
+		grokMap{"type": "tool_result", "content": strings.Repeat("x", 128*1024)},
 		grokMap{"type": "user", "content": "middle"},
 		grokMap{"type": "assistant", "content": "answer"},
-		grokMap{"type": "tool_result", "content": strings.Repeat("y", 5000)},
+		grokMap{"type": "tool_result", "content": strings.Repeat("y", 128*1024)},
 		grokMap{"type": "user", "content": "tail"},
 	})
-	lift := kgWindow(100, 100, 100)
+
 	session, err := GrokBuildInHome(home).Parse(path)
-	lift()
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(session.Title, "[windowed]") {
+	if session.Incomplete {
 		t.Fatalf("title %q", session.Title)
 	}
 	var texts []string
 	for _, message := range session.Messages {
+		if message.Role == RoleTool {
+			result := message.Tool.(*ToolEventPart).Part.(ToolPartResult).Result
+			if len(result.Text) != maxToolOutputBytes {
+				t.Fatalf("output length: %d", len(result.Text))
+			}
+			continue
+		}
 		texts = append(texts, message.Text)
 	}
 	if want := []string{"head", "middle", "answer", "tail"}; !slices.Equal(texts, want) {
@@ -365,7 +372,7 @@ func TestGrokLargeHistoryKeepsMiddleConversationAndBoundsToolOutput(t *testing.T
 	}
 }
 
-func TestGrokWindowedResultsStillProveEditsInTheMiddleRan(t *testing.T) {
+func TestGrokStreamedResultsStillProveEditsInTheMiddleRan(t *testing.T) {
 	home := t.TempDir()
 	path := grokFixture(t, home, "%2Frepo", "uuid", grokMap{}, []any{
 		grokMap{"type": "user", "content": "head"},
@@ -373,8 +380,7 @@ func TestGrokWindowedResultsStillProveEditsInTheMiddleRan(t *testing.T) {
 		grokMap{"type": "tool_result", "tool_call_id": "one", "content": strings.Repeat("x", 10000)},
 		grokMap{"type": "user", "content": "tail"},
 	})
-	lift := kgWindow(100, 100, 200)
-	defer lift()
+
 	parsed, err := GrokBuildInHome(home).Parse(path)
 	if err != nil {
 		t.Fatal(err)

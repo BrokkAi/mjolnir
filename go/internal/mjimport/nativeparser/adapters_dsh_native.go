@@ -7,11 +7,13 @@ package nativeparser
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"slices"
 	"strconv"
@@ -402,7 +404,7 @@ func dshValidateHeader(header any, version uint64, dir string) (string, error) {
 	return id, nil
 }
 
-func dshParseNative(key string) (*Session, error) {
+func (input *transcriptInput) dshParseNative(key string) (*Session, error) {
 	dir, err := dshCheckedDirectory(key)
 	if err != nil {
 		return nil, err
@@ -425,24 +427,23 @@ func dshParseNative(key string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines, windowed, err := SessionLines(selected.path)
-	if err != nil {
-		return nil, err
-	}
-	var rows []string
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			rows = append(rows, line)
+	next, stop := iter.Pull(input.stream(selected.path))
+	defer stop()
+	var header any
+	for {
+		line, ok := next()
+		if !ok {
+			return nil, errors.New("native session has no header")
 		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		header, ok = jsParse(line)
+		if !ok {
+			return nil, errors.New("invalid native session header")
+		}
+		break
 	}
-	if len(rows) == 0 {
-		return nil, errors.New("native session has no header")
-	}
-	header, ok := jsParse(rows[0])
-	if !ok {
-		return nil, errors.New("invalid native session header")
-	}
-	rows = rows[1:]
 	if _, err := dshValidateHeader(header, selected.version, dir); err != nil {
 		return nil, err
 	}
@@ -460,13 +461,16 @@ func dshParseNative(key string) (*Session, error) {
 	subagent := jsIndex(header, "origin") == "subagent" || depth > 0
 	var messages []Message
 	var title, humanTitle *string
-	seenSequences := map[uint64]string{}
+	seenSequences := map[uint64][sha256.Size]byte{}
 	calls := map[string]bool{}
 	results := map[string]bool{}
 	failed := map[string]bool{}
 	var edits []dshEdit
 
-	for _, line := range rows {
+	for line, more := next(); more; line, more = next() {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
 		// Refuse a damaged selected generation instead of replacing the old
 		// index with an empty or stale historical transcript.
 		row, ok := jsParse(line)
@@ -478,13 +482,14 @@ func dshParseNative(key string) (*Session, error) {
 			return nil, errors.New("native session event has no type")
 		}
 		if seq, ok := jsU64(jsIndex(row, "seq")); ok {
+			digest := sha256.Sum256([]byte(strings.TrimRight(line, "\r\n")))
 			if previous, seen := seenSequences[seq]; seen {
-				if previous != line {
+				if previous != digest {
 					return nil, errors.New("conflicting native event sequence")
 				}
 				continue
 			}
-			seenSequences[seq] = line
+			seenSequences[seq] = digest
 		}
 		ts := dshTimestamp(jsIndex(row, "time"))
 		if ts != nil && (ended == nil || ts.After(*ended)) {
@@ -550,18 +555,9 @@ func dshParseNative(key string) (*Session, error) {
 	}
 
 	var editedPaths []string
-	if windowed {
-		// The bounded conversation window omits most tool calls and results.
-		// Recover provenance one row at a time, retaining only edit evidence.
-		editedPaths, err = dshCompleteEdits(selected.path)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		for _, edit := range edits {
-			if !failed[edit.id] {
-				editedPaths = append(editedPaths, edit.path)
-			}
+	for _, edit := range edits {
+		if !failed[edit.id] {
+			editedPaths = append(editedPaths, edit.path)
 		}
 	}
 	after, err := dshSelectGeneration(dir)
@@ -591,15 +587,12 @@ func dshParseNative(key string) (*Session, error) {
 	default:
 		finalTitle = titleFromMessages(messages)
 	}
-	if windowed {
-		finalTitle = "[large] " + finalTitle
-	}
 	var rawCwd *string
 	if cwd, ok := jsStr(jsIndex(header, "cwd")); ok {
 		rawCwd = &cwd
 	}
 	return &Session{
-		Incomplete:             windowed,
+
 		ID:                     ShortID(key),
 		Tool:                   "dsh",
 		Path:                   dir,
@@ -618,79 +611,6 @@ func dshParseNative(key string) (*Session, error) {
 type dshEdit struct {
 	id   string
 	path string
-}
-
-func dshCompleteEdits(path string) ([]string, error) {
-	var edits []dshEdit
-	calls := map[string]bool{}
-	failed := map[string]bool{}
-	var failure error
-	err := ForEachLine(path, func(raw string) {
-		if failure != nil || strings.TrimSpace(raw) == "" {
-			return
-		}
-		row, ok := jsParse(raw)
-		if !ok {
-			failure = errors.New("invalid native session provenance event")
-			return
-		}
-		data := jsIndex(row, "data")
-		kind, hasKind := jsStr(jsIndex(row, "type"))
-		switch {
-		case !hasKind:
-			failure = errors.New("native session provenance event has no type")
-		case kind == "tool/call" || kind == "tool/code-dispatch-start" || kind == "tool/code-dispatch":
-			idField := "subCallId"
-			if kind == "tool/call" {
-				idField = "callId"
-			}
-			id, idOK := jsStr(jsIndex(data, idField))
-			name, nameOK := jsStr(jsIndex(data, "name"))
-			if !idOK || !nameOK {
-				return
-			}
-			if (name == "write" || name == "edit" || name == "str_replace_editor") && !calls[id] {
-				args := dshArguments(data)
-				if edit, ok := dshEditEvent(name, args); ok {
-					calls[id] = true
-					edits = append(edits, dshEdit{id: id, path: edit})
-				}
-			}
-			if kind == "tool/code-dispatch" && jsIndex(data, "isError") == true && calls[id] {
-				failed[id] = true
-			}
-		case kind == "tool/result":
-			blocks, _ := jsArray(jsPath(data, "message", "content"))
-			for _, block := range blocks {
-				if jsIndex(block, "type") != "tool-result" {
-					continue
-				}
-				errValue, hasError := jsGet(data, "error")
-				if jsIndex(block, "isError") == true || (hasError && errValue != nil) {
-					id, ok := jsStr(jsIndex(block, "toolCallId"))
-					if !ok {
-						id, ok = jsStr(jsPath(data, "message", "source", "callId"))
-					}
-					if ok && calls[id] {
-						failed[id] = true
-					}
-				}
-			}
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	if failure != nil {
-		return nil, failure
-	}
-	var paths []string
-	for _, edit := range edits {
-		if !failed[edit.id] {
-			paths = append(paths, edit.path)
-		}
-	}
-	return paths, nil
 }
 
 // dshTimestamp is a non-negative millisecond count as a time.

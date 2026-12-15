@@ -12,13 +12,11 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // importAdapter is the shared parser that reads a harness's native
@@ -126,47 +124,6 @@ func readProjection(harness core.HarnessKind, key string, source string) (Claude
 	return projectSession(session, source)
 }
 
-// CompactNativeTool is shared by polling and adoption. Native calls are
-// historical, so they cannot become pending work on the resumed worker.
-// A nil OutputIsError records that no result was observed.
-func CompactNativeTool(index int, summary *nativeparser.ToolSummary) (core.TranscriptBodyTool, error) {
-	args, err := jsonvalue.Marshal(summary.Args)
-	if err != nil {
-		return core.TranscriptBodyTool{}, err
-	}
-	call := acp.ToolCall{Title: summary.Name, RawInput: args}
-	name, protected := transcript.HistoryToolName(&call)
-	p := core.DefaultToolCallPresentation()
-	p.Summary, p.DetailTrimmed, p.OutputIsError = name, true, summary.IsError
-	if strings.HasPrefix(name, "spawn_") {
-		p.RetainedParams = core.HistorySpawnParams(args)
-	} else if !protected {
-		p.CommandPreview = transcript.ToolCommandPreview(&call)
-	}
-	status := "completed"
-	if summary.IsError != nil && *summary.IsError {
-		status = "failed"
-		if !protected && summary.Output != nil {
-			if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
-				p.ErrorSnippet = &snippet
-			}
-		}
-	}
-	title := name
-	if protected {
-		if tool, ok := core.ProtectedMjolnirMCPInput(summary.Args); ok {
-			title = tool.Server + "." + name
-		} else if tool, _, ok := core.ParseMjolnirMCPToolTitle(summary.Name); ok {
-			title = tool.Server + "." + name
-		}
-	}
-	raw, err := json.Marshal(map[string]string{"toolCallId": fmt.Sprintf("import-%d", index), "title": title, "status": status})
-	if err != nil {
-		return core.TranscriptBodyTool{}, err
-	}
-	return core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(raw), Presentation: &p}, nil
-}
-
 // projectSession projects a parsed native session into the canonical
 // transcript. source supplies a clock for older streams with no timed
 // dialogue.
@@ -201,7 +158,7 @@ func projectSession(session *nativeparser.Session, source string) (ClaudeTranscr
 			if !ok || ev.Summary.Name == "tool" {
 				continue
 			}
-			tool, err := CompactNativeTool(i, &ev.Summary)
+			tool, err := ev.Summary.CompactNativeTool(i)
 			if err != nil {
 				return ClaudeTranscript{}, err
 			}

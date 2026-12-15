@@ -112,6 +112,12 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	if len(skim["messages"].([]any)) != 2 || skim["next"] != nil || skim["messages"].([]any)[1].(object)["next_offset"] != float64(1) {
 		t.Fatalf("old skim %v", skim)
 	}
+	for _, tail := range []bool{false, true} {
+		skim := read(fmt.Sprintf(`,"slice_begin":0,"slice_end":6,"max_message_chars":2,"tail":%t`, tail))
+		if ms := skim["messages"].([]any); len(ms) != 6 || ms[2].(object)["text"] != "🙂🙂" || ms[2].(object)["next_offset"] != float64(2) || skim["next"] != nil || skim["earlier"] != nil {
+			t.Fatalf("skim %v", skim)
+		}
+	}
 	summary := read(`,"aggregate":true,"slice_begin":3,"slice_end":4`)
 	if summary["failed_actions"] != float64(1) || summary["session_total_usage"] != nil || summary["messages"] != nil {
 		t.Fatalf("summary %v", summary)
@@ -170,6 +176,28 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	if detail["input"].(object)["instructions"] != "deep needle" {
 		t.Fatalf("detail %v", detail)
 	}
+	add := func(key string, i, at int) {
+		exec(`INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,started_at_ms)
+ SELECT ?,session_id,id,'shell','completed',? FROM history_messages WHERE session_id='first-session' AND item_key=?`, key, at, fmt.Sprint(i))
+	}
+	add("b", 4, 5)
+	add("c", 5, 5)
+	pageActions := func(key string, cursor any) any {
+		args := `{"limit":1}`
+		if cursor != nil {
+			args = fmt.Sprintf(`{"limit":1,"cursor":%q}`, cursor)
+		}
+		page := queryHistory(t, "query_actions", args)
+		if page["actions"].([]any)[0].(object)["action_id"] != key {
+			t.Fatalf("expected %s, got %v", key, page)
+		}
+		return page["next_cursor"]
+	}
+	cursor := pageActions("c", nil)
+	add("new", 6, 10)
+	cursor = pageActions("b", cursor)
+	exec("DELETE FROM history_actions WHERE action_key IN ('c','b','new')")
+	pageActions("opaque", cursor)
 }
 
 func TestHistoryLegacyArchiveImport(t *testing.T) {
@@ -342,11 +370,30 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	run()
+	// Reuse the filename for a different thread without a fallback.
+	if _, err := other.Exec("DELETE FROM thread_items WHERE thread_id='synthetic-text-results'"); err != nil {
+		t.Fatal(err)
+	}
+	replaced := strings.Replace(string(raw), "synthetic-text-results", "new-native-id", 1)
+	if err := os.WriteFile(path, []byte(replaced), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	run()
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE source_key=? AND archived_at_ms IS NULL", path).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("reused path live rows %d: %v", count, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='new-native-id' AND archived_at_ms IS NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("new header count %d: %v", count, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='synthetic-text-results' AND archived_at_ms IS NOT NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("old thread still live: %d %v", count, err)
+	}
 	if _, err := db.Exec("INSERT INTO history_native_ownership SELECT harness,native_id,'child' FROM history_sessions"); err != nil {
 		t.Fatal(err)
 	}
 	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_actions").Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRow("SELECT count(*) FROM history_actions JOIN history_sessions USING(session_id) WHERE archived_at_ms IS NULL").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("owned child action count %d: %v", count, err)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -64,28 +66,38 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	}
 	cursor := q.Cursor
 	q.Cursor = nil
-	start, encode, err := pageStart(cursor, q)
+	position, encode, err := boundCursor(cursor, q)
 	if err != nil {
 		return nil, err
+	}
+	if position != "" {
+		stamp, key, ok := strings.Cut(position, ".")
+		at, err := strconv.ParseInt(stamp, 10, 64)
+		if !ok || key == "" || err != nil {
+			return nil, errors.New("invalid action cursor")
+		}
+		from += " AND (a.started_at_ms,a.action_key)<(?,?)"
+		f.args = append(f.args, at, key)
 	}
 	result := object{}
 	actions := []object{}
 	rows, err := r.db.Query(`SELECT action_key,session_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,a.started_at_ms,
  command_preview,error_snippet,CASE WHEN ? THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
-		" ORDER BY a.started_at_ms DESC,action_key DESC LIMIT ? OFFSET ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1, start)...)
+		" ORDER BY a.started_at_ms DESC,action_key DESC LIMIT ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	var key string
+	var at int64
 	for rows.Next() {
 		if q.ActionID == nil && len(actions) >= int(q.Limit) {
-			result["next_cursor"] = encode(start + len(actions))
+			result["next_cursor"] = encode(strconv.FormatInt(at, 10) + "." + key)
 			break
 		}
-		var key, id, stable, name, status, signal, preview, snippet string
+		var id, stable, name, status, signal, preview, snippet string
 		var exit, duration *int64
 		var bad, warm bool
-		var at int64
 		var params *string
 		if err := rows.Scan(&key, &id, &stable, &name, &status, &bad, &exit, &signal, &duration, &at, &preview, &snippet, &params, &warm); err != nil {
 			return nil, err

@@ -601,13 +601,13 @@ func TestKimiWindowsLargeWireAndRedactsCredentialsSplitBetweenChunks(t *testing.
 		kimiEvent(kimiMap{"type": "tool.result", "result": kimiMap{"output": strings.Repeat("x", 5000)}}),
 		kimiPrompt("tail"),
 	})
-	lift := kgWindow(100, 100, 300)
+
 	session, err := KimiCodeInHome(home).Parse(path)
-	lift()
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(session.Title, "[windowed]") {
+	if session.Incomplete {
 		t.Fatalf("title %q", session.Title)
 	}
 	if !slices.ContainsFunc(session.Messages, func(m Message) bool { return m.Text == "middle user" }) {
@@ -618,7 +618,7 @@ func TestKimiWindowsLargeWireAndRedactsCredentialsSplitBetweenChunks(t *testing.
 	}
 }
 
-func TestKimiWindowedAndSubagentEditsKeepCompleteProvenanceInSeparateCallNamespaces(t *testing.T) {
+func TestKimiStreamedAndSubagentEditsKeepCompleteProvenanceInSeparateCallNamespaces(t *testing.T) {
 	home := t.TempDir()
 	call := kimiEvent(kimiMap{"type": "tool.call", "toolCallId": "same-id", "name": "Edit", "args": kimiMap{"path": "main.rs"}})
 	result := kimiEvent(kimiMap{"type": "tool.result", "toolCallId": "same-id", "result": kimiMap{"output": strings.Repeat("x", 10000)}})
@@ -630,9 +630,9 @@ func TestKimiWindowedAndSubagentEditsKeepCompleteProvenanceInSeparateCallNamespa
 		kgJSON(t, kimiEvent(kimiMap{"type": "tool.result", "toolCallId": "same-id", "result": kimiMap{"output": "ok"}})),
 		kgJSON(t, kimiEvent(kimiMap{"type": "content.part", "part": kimiMap{"type": "text", "text": "subagent text"}})),
 	}, "\n"))
-	lift := kgWindow(100, 100, 200)
+
 	session, err := KimiCodeInHome(home).Parse(path)
-	lift()
+
 	if err != nil {
 		t.Fatal(err)
 	}

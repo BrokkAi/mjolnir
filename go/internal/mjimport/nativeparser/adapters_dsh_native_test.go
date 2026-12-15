@@ -70,7 +70,7 @@ func dshResult(seq int, id, text string, isError bool) cdaObject {
 
 func dshParsed(t *testing.T, dir string) *Session {
 	t.Helper()
-	session, err := dshParseNative(dir)
+	session, err := DshDefault().Parse(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestNewestFutureCorruptAndAmbiguousGenerationsNeverFallBack(t *testing.T) {
 	dshWriteRows(t, filepath.Join(dir, "session.v1.jsonl"), cdaClone(header), dshUser(0, "stale"))
 	header["version"] = 3
 	dshWriteRows(t, filepath.Join(dir, "session.v3.jsonl"), cdaClone(header), dshUser(0, "future"))
-	if _, err := dshParseNative(dir); err == nil || !strings.Contains(err.Error(), "unsupported") {
+	if _, err := DshDefault().Parse(dir); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("err = %v", err)
 	}
 	if got := len(dshSources(filepath.Join(tmp, "sessions")).Keys); got != 1 {
@@ -332,18 +332,18 @@ func TestNewestFutureCorruptAndAmbiguousGenerationsNeverFallBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	cdaWriteFile(t, filepath.Join(dir, "session.v2.jsonl"), "corrupt\n")
-	if _, err := dshParseNative(dir); err == nil {
+	if _, err := DshDefault().Parse(dir); err == nil {
 		t.Fatal("a corrupt newest generation parsed")
 	}
 	header["version"] = 1 // Filename/header disagreement also refuses.
 	dshWriteRows(t, filepath.Join(dir, "session.v2.jsonl"), cdaClone(header))
-	if _, err := dshParseNative(dir); err == nil {
+	if _, err := DshDefault().Parse(dir); err == nil {
 		t.Fatal("a header that disagrees with its file name parsed")
 	}
 	header["version"] = 2
 	dshWriteRows(t, filepath.Join(dir, "session.v2.jsonl"), header, dshUser(0, "latest"))
 	cdaWriteFile(t, filepath.Join(dir, "session.v2.jsonl.zstd"), "alternate")
-	if _, err := dshParseNative(dir); err == nil {
+	if _, err := DshDefault().Parse(dir); err == nil {
 		t.Fatal("an ambiguous newest generation parsed")
 	}
 	store := dshSources(filepath.Join(tmp, "sessions"))
@@ -381,7 +381,7 @@ func TestCompressedNativeHeaderAndAppendFramesAreAllRead(t *testing.T) {
 		if err := os.WriteFile(path, torn, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dshParseNative(dir); err == nil {
+		if _, err := DshDefault().Parse(dir); err == nil {
 			t.Fatal("a torn frame parsed")
 		}
 		if err := os.Remove(path); err != nil {
@@ -469,7 +469,7 @@ func TestForkLineageIsNotItselfSubagentMetadataAndEncodedIdsAreSupported(t *test
 	}
 	header["id"] = "wrong-directory"
 	dshWriteRows(t, filepath.Join(dir, "session.v2.jsonl"), header)
-	if _, err := dshParseNative(dir); err == nil {
+	if _, err := DshDefault().Parse(dir); err == nil {
 		t.Fatal("a header id that does not match its directory parsed")
 	}
 }
@@ -502,24 +502,24 @@ func TestListingIsMetadataOnlyAndAbsentOrUnreadableRootsAreDistinguished(t *test
 	}
 }
 
-func TestWindowedReadsKeepMetadataHeadAndRecentTail(t *testing.T) {
-	_, dir, header := dshFixture(t, "windowed")
+func TestStreamKeepsAllPrompts(t *testing.T) {
+	_, dir, header := dshFixture(t, "stream")
 	rows := []cdaObject{header, dshUser(0, "first prompt")}
 	for n := 1; n < 100; n++ {
 		rows = append(rows, dshUser(n, fmt.Sprintf("middle %s %d", strings.Repeat("x", 50), n)))
 	}
 	rows = append(rows, dshUser(100, "last prompt"))
 	dshWriteRows(t, filepath.Join(dir, "session.v2.jsonl"), rows...)
-	cdaWindow(t, 500, 700, 700)
-	session, err := dshParseNative(dir)
-	cdaWindowReset()
+
+	session, err := DshDefault().Parse(dir)
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !session.Incomplete {
-		t.Fatal("a partial conversation cannot replace history")
+	if session.Incomplete {
+		t.Fatal("expected a complete conversation")
 	}
-	if !strings.HasPrefix(session.Title, "[large] first prompt") {
+	if !strings.HasPrefix(session.Title, "first prompt") {
 		t.Fatalf("title = %q", session.Title)
 	}
 	if session.Messages[0].Text != "first prompt" {
@@ -528,12 +528,12 @@ func TestWindowedReadsKeepMetadataHeadAndRecentTail(t *testing.T) {
 	if session.Messages[len(session.Messages)-1].Text != "last prompt" {
 		t.Fatalf("last message = %q", session.Messages[len(session.Messages)-1].Text)
 	}
-	if len(session.Messages) >= 10 {
+	if len(session.Messages) != 101 {
 		t.Fatalf("messages = %d", len(session.Messages))
 	}
 }
 
-func TestWindowedReadsStreamCompleteMiddleEditProvenanceAndFailures(t *testing.T) {
+func TestStreamKeepsMiddleEditProvenanceAndFailures(t *testing.T) {
 	_, dir, header := dshFixture(t, "window-provenance")
 	secret := "sk-" + strings.Repeat("A", 100)
 	rows := []cdaObject{
@@ -575,33 +575,37 @@ func TestWindowedReadsStreamCompleteMiddleEditProvenanceAndFailures(t *testing.T
 		} else {
 			dshWriteRows(t, path, rows...)
 		}
-		cdaWindow(t, 500, 1200, 700)
-		session, err := dshParseNative(dir)
-		cdaWindowReset()
+
+		session, err := DshDefault().Parse(dir)
+
 		if err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(cdaSessionJSON(t, session), secret) {
 			t.Fatal("the secret survived")
 		}
-		if !session.Incomplete {
-			t.Fatal("a partial conversation cannot replace history")
+		if session.Incomplete {
+			t.Fatal("expected a complete conversation")
 		}
-		if !strings.HasPrefix(session.Title, "[large] first prompt") {
+		if !strings.HasPrefix(session.Title, "first prompt") {
 			t.Fatalf("title = %q", session.Title)
 		}
 		if session.Messages[len(session.Messages)-1].Text != "last prompt" {
 			t.Fatalf("last message = %q", session.Messages[len(session.Messages)-1].Text)
 		}
-		if len(session.Messages) >= 10 {
-			t.Fatalf("messages = %d", len(session.Messages))
-		}
+		found := false
 		for _, message := range session.Messages {
 			if part, ok := message.Tool.(*ToolEventPart); ok {
 				if call, ok := part.Part.(ToolPartCall); ok && call.Call.ID != nil && *call.Call.ID == "middle-ok" {
-					t.Fatal("the middle call was kept")
+					found = true
 				}
 			}
+		}
+		if !found {
+			t.Fatal("missing middle call")
+		}
+		if !slices.Equal(session.OperationalEditedPaths, []string{"/work/middle.rs", "/work/nested.rs", "/work/pending.rs"}) {
+			t.Fatalf("edits: %v", session.OperationalEditedPaths)
 		}
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
@@ -624,7 +628,7 @@ func TestSymlinkedProjectsSessionsAndGenerationsNeverEscapeTheStore(t *testing.T
 	if len(dshSources(root).Keys) != 0 {
 		t.Fatal("a symlinked generation is listed")
 	}
-	if _, err := dshParseNative(dir); err == nil {
+	if _, err := DshDefault().Parse(dir); err == nil {
 		t.Fatal("a symlinked generation parsed")
 	}
 	if err := os.Remove(filepath.Join(dir, "session.v2.jsonl")); err != nil {
@@ -642,7 +646,7 @@ func TestSymlinkedProjectsSessionsAndGenerationsNeverEscapeTheStore(t *testing.T
 	if len(dshSources(root).Keys) != 0 {
 		t.Fatal("symlinked directories are listed")
 	}
-	if _, err := dshParseNative(filepath.Join(filepath.Dir(dir), "escaped-session")); err == nil {
+	if _, err := DshDefault().Parse(filepath.Join(filepath.Dir(dir), "escaped-session")); err == nil {
 		t.Fatal("a symlinked session parsed")
 	}
 	rootLink := filepath.Join(tmp, "root-link")

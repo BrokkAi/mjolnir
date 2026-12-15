@@ -9,6 +9,7 @@
 package nativeparser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -147,8 +148,12 @@ func (a *Dsh) Store() *Store {
 
 // Parse reads a native session directory or a bridge record.
 func (a *Dsh) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+
+func (a *Dsh) readTranscript(path string, input *transcriptInput) (*Session, error) {
 	if cdaIsDir(path) {
-		return dshParseNative(path)
+		return input.dshParseNative(path)
 	}
 	return dshParseACP(path)
 }

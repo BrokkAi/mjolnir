@@ -5,6 +5,7 @@
 package nativeparser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -323,6 +324,10 @@ func (a *KimiCode) Store() *Store {
 func (a *KimiCode) ParseKey(key string) (*Session, error) { return a.Parse(key) }
 
 func (a *KimiCode) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+
+func (a *KimiCode) readTranscript(path string, input *transcriptInput) (*Session, error) {
 	path = kimiAbsolute(path)
 	state, err := kimiReadJSONOptional(kgJoin(path, "state.json"))
 	if err != nil {
@@ -362,32 +367,16 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("Kimi wire is not a regular file")
 	}
-	lines, windowed, err := SessionLinesKeeping(wire, func(line string) bool {
-		record, ok := jsParse(line)
-		if !ok {
-			return false
-		}
-		if kind, _ := jsStr(jsIndex(record, "type")); kind == "turn.prompt" || kind == "turn.steer" {
-			return true
-		}
-		part, _ := jsStr(jsPath(record, "event", "part", "type"))
-		return part == "text"
-	})
-	if err != nil {
-		return nil, err
-	}
 	var evidence kimiWireEvidence
 	var messages []Message
 	started, hasStarted := kgTimestamp(jsIndex(state, "createdAt"))
 	ended, hasEnded := kgTimestamp(jsIndex(state, "updatedAt"))
-	for _, line := range lines {
+	for line := range input.stream(wire) {
 		record, ok := evidence.readRecord(line)
 		if !ok {
 			continue
 		}
-		if !windowed {
-			evidence.observe(record)
-		}
+		evidence.observe(record)
 		var ts *time.Time
 		for _, key := range [...]string{"timestamp", "time", "created_at"} {
 			if t, ok := kgTimestamp(jsIndex(record, key)); ok {
@@ -469,12 +458,6 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 	} else {
 		title = titleFromMessages(messages)
 	}
-	if windowed {
-		evidence, err = kimiWireEvidenceOf(wire)
-		if err != nil {
-			return nil, err
-		}
-	}
 	compactedPrefix := evidence.compactedPrefix
 	touched := evidence.applied()
 	subWires, err := nestedJSONL(kgJoin(path, "agents"))
@@ -492,11 +475,8 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 		}
 		touched = append(touched, sub.applied()...)
 	}
-	if windowed {
-		title = "[windowed] " + title
-	}
 	return &Session{
-		Incomplete:             windowed || evidence.incomplete,
+		Incomplete:             evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

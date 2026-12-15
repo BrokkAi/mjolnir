@@ -5,6 +5,7 @@
 package nativeparser
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -414,28 +415,26 @@ func (a *Antigravity) ModifiedAt(key string) (time.Time, bool) {
 }
 
 // ParseKey reads the preferred transcript of one conversation directory.
-func (a *Antigravity) ParseKey(key string) (*Session, error) {
-	path, err := antigravityPreferred(key)
-	if err != nil {
-		return nil, err
-	}
-	session, err := antigravityParseTranscript(path, key)
-	if err != nil {
-		return nil, err
-	}
-	return a.withSummary(session, key), nil
-}
-
-// Parse reads a conversation directory or one of its log files.
+func (a *Antigravity) ParseKey(key string) (*Session, error) { return a.Parse(key) }
 func (a *Antigravity) Parse(path string) (*Session, error) {
+	return parseFile(context.Background(), a, path)
+}
+func (a *Antigravity) readTranscript(path string, input *transcriptInput) (*Session, error) {
+	dir := path
 	if cdaIsDir(path) {
-		return a.ParseKey(path)
+		var err error
+		path, err = antigravityPreferred(dir)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var ok bool
+		dir, ok = antigravityConversationDir(path)
+		if !ok {
+			return nil, errors.New("invalid Antigravity log path")
+		}
 	}
-	dir, ok := antigravityConversationDir(path)
-	if !ok {
-		return nil, errors.New("invalid Antigravity log path")
-	}
-	session, err := antigravityParseTranscript(path, dir)
+	session, err := antigravityParseTranscript(path, dir, input)
 	if err != nil {
 		return nil, err
 	}
@@ -874,46 +873,19 @@ type antigravityPending struct {
 	edit *string
 }
 
-func antigravityParseTranscript(path, key string) (*Session, error) {
-	lines, windowed, err := SessionLinesKeeping(path, func(line string) bool {
-		v, ok := jsParse(line)
-		if !ok {
-			return false
-		}
-		kind := antigravityKind(v)
-		return kind == "USER_INPUT" || kind == "PLANNER_RESPONSE"
-	})
-	if err != nil {
-		return nil, err
-	}
+func antigravityParseTranscript(path, key string, input *transcriptInput) (*Session, error) {
 	var scan recordScan
-	var retained []any
-	for _, line := range lines {
-		if v, ok := scan.readRecord(line); ok {
-			retained = append(retained, v)
-		}
-	}
-	wanted := map[uint64]bool{}
-	for _, v := range retained {
-		if antigravityKind(v) == "GENERIC" {
-			if step, ok := antigravityRecordID(v); ok {
-				wanted[step] = true
-			}
-		}
-	}
-	links := map[uint64]string{}
+	var messages []Message
 	var pending []antigravityPending
 	var started, ended *time.Time
 	var rawCwd, toolCwd *string
 	var rawPaths []string
-	// Stream the complete source for provenance, including middle tool steps
-	// outside a conversation window. Pending input is reduced to bounded
-	// edits.
-	err = ForEachLine(path, func(line string) {
+	for line := range input.stream(path) {
 		v, ok := scan.readRecord(line)
 		if !ok {
-			return
+			continue
 		}
+		var callID *string
 		ts := antigravityStamp(v)
 		if ts != nil {
 			if started == nil || ts.Before(*started) {
@@ -965,18 +937,11 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 				if status == "DONE" && !isError && call.edit != nil {
 					rawPaths = append(rawPaths, *call.edit)
 				}
-				if step, ok := antigravityRecordID(v); ok && wanted[step] {
-					links[step] = call.id
+				if _, ok := antigravityRecordID(v); ok {
+					callID = &call.id
 				}
 			}
 		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	var messages []Message
-	for _, v := range retained {
-		ts := antigravityStamp(v)
 		content, _ := jsStr(jsIndex(v, "content"))
 		switch kind := antigravityKind(v); kind {
 		case "USER_INPUT", "PLANNER_RESPONSE":
@@ -1006,17 +971,6 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 				}))
 			}
 		case "GENERIC":
-			var callID *string
-			if step, ok := antigravityRecordID(v); ok {
-				if id, ok := links[step]; ok {
-					callID = &id
-				}
-			}
-			// A window may have dropped the corresponding call. Do not pair
-			// its output with an unrelated retained tool invocation.
-			if windowed && callID == nil {
-				continue
-			}
 			status, _ := jsStr(jsIndex(v, "status"))
 			flagged, _ := jsBool(jsIndex(v, "is_error"))
 			messages = append(messages, NewToolResultMessage(ts, ToolResult{
@@ -1034,7 +988,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 		project = *toolCwd
 	}
 	return &Session{
-		Incomplete:             windowed || scan.incomplete,
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(key),
 		Tool:                   "antigravity",
 		Path:                   key,

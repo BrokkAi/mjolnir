@@ -9,6 +9,8 @@ package nativeparser
 import (
 	"errors"
 	"time"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
 // Role is who wrote a message. Serialized in lowercase.
@@ -86,8 +88,9 @@ func (ToolPartResult) isToolPart() {}
 
 // ToolCall is SessionWiki's model of a tool call (not ACP's).
 type ToolCall struct {
-	ID   *string
-	Name string
+	input *historyInput
+	ID    *string
+	Name  string
 	// Args is a JSON value in acp-go's jsonvalue representation.
 	Args any
 }
@@ -101,7 +104,8 @@ type ToolResult struct {
 // ToolSummary is paired tool data retained in memory after its compact line
 // is rendered.
 type ToolSummary struct {
-	Name string
+	input *historyInput
+	Name  string
 	// Args is a JSON value in acp-go's jsonvalue representation.
 	Args   any
 	Output *string
@@ -145,18 +149,18 @@ type Session struct {
 	// Subagent is true for subagent transcripts spawned inside a parent
 	// session.
 	Subagent bool
-	// KeptMessages is the number of leading stored message rows of this
-	// session that the parse vouches for: Messages then holds only the
-	// messages after them. Zero means Messages is the whole session. Only a
-	// ResumableAdapter sets it, and the indexer trusts it because the cursor
-	// it handed that adapter was committed with those rows.
-	KeptMessages int
-	Messages     []Message
+	Messages []Message
 }
 
 // NewToolCallMessage is Message::tool_call: a tool message carrying a call
 // before pairing.
 func NewToolCallMessage(ts *time.Time, call ToolCall) Message {
+	// Keep at most one preview-sized value per ordinary input until pairing.
+	// Reduce large patches immediately, before reading the next record.
+	if args, err := jsonvalue.Marshal(call.Args); err == nil && len(args) > maxToolOutputBytes {
+		call.input = prepareInput(call.Name, call.Args, args)
+		call.Args = nil
+	}
 	return Message{Role: RoleTool, Ts: ts, Tool: &ToolEventPart{Part: ToolPartCall{Call: call}}}
 }
 
