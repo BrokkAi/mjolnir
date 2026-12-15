@@ -456,18 +456,22 @@ func schedulingEligible(env *environment, id string, view *client.ManagedSession
 // Who may act on a session now. One call reads the quota recovery setting, the
 // lifecycle entry and the Move owner together under one owner lock, so a
 // caller that needs two answers derives both from the same instant. Reading
-// them separately lets a failed Move release the session in between.
+// them separately lets a failed Move release the session in between. A
+// recovering child is claimable with either setting because its worker decided
+// to defer at launch; prepare reads the current setting to choose its plan.
 type claim int
 
 const (
-	// Quota recovery is on and nothing else owns the session.
+	// Nothing else owns the session. A recovering child is claimed whether or
+	// not recovery is on so the daemon answers its stop; a top-level session
+	// needs the setting on.
 	claimAllowed claim = iota
 	// A Move owns the session. A timed quota recovery outlasts one: a
 	// completed Move changes the profile, which clears the recovery, and a
 	// failed one leaves the quota stop real, so the retry stands.
 	claimMove
-	// Quota recovery is off, the session is gone, or another lifecycle
-	// operation owns it.
+	// The session is gone, another lifecycle operation owns it, it is a
+	// non-recovering child, or it is a top-level session with recovery off.
 	claimBlocked
 )
 
@@ -482,9 +486,8 @@ func continuationClaim(state *RuntimeState, session string) claim {
 		}
 		current := owner.controller()
 		child, isChild := current.State.Subagents.Get(session)
-		if lifecycle == nil && current.Config.QuotaRecoveryEnabled() &&
-			current.State.Sessions.ContainsKey(session) &&
-			(!isChild || child.Kind.RecoversQuota()) {
+		if lifecycle == nil && current.State.Sessions.ContainsKey(session) &&
+			(isChild && child.Kind.RecoversQuota() || !isChild && current.Config.QuotaRecoveryEnabled()) {
 			return claimAllowed
 		}
 		return claimBlocked

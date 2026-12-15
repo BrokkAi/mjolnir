@@ -324,13 +324,14 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		return nil, errors.New("missing quota completion")
 	}
 	type sessionFacts struct {
-		profileID         string
-		profile           core.HarnessProfile
-		child             bool
-		childKind         *core.SubagentKind
-		ownedChild        bool
-		handedBack        bool
-		checkStoredReport bool
+		profileID            string
+		profile              core.HarnessProfile
+		child                bool
+		childKind            *core.SubagentKind
+		ownedChild           bool
+		handedBack           bool
+		checkStoredReport    bool
+		quotaRecoveryEnabled bool
 	}
 	facts, err := func() (sessionFacts, error) {
 		owner := state.owner()
@@ -366,13 +367,14 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			return handback.Answers(turn.Key)
 		})
 		return sessionFacts{
-			profileID:         session.LastProfile,
-			profile:           profile,
-			child:             child,
-			childKind:         childKind,
-			ownedChild:        known && owns && child,
-			handedBack:        handedBack,
-			checkStoredReport: checkStoredReport && !handedBack,
+			profileID:            session.LastProfile,
+			profile:              profile,
+			child:                child,
+			childKind:            childKind,
+			ownedChild:           known && owns && child,
+			handedBack:           handedBack,
+			checkStoredReport:    checkStoredReport && !handedBack,
+			quotaRecoveryEnabled: current.Config.QuotaRecoveryEnabled(),
 		}, nil
 	}()
 	if err != nil {
@@ -380,6 +382,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	}
 	profileID, profile, child, ownedChild, handedBack := facts.profileID, facts.profile, facts.child, facts.ownedChild, facts.handedBack
 	childKind := facts.childKind
+	recoveryOff := child && !facts.quotaRecoveryEnabled
 	{
 		type provenance struct {
 			turnProfile    string
@@ -508,7 +511,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	})
 	nowMs := core.EpochMillis()
 	reset := accounts.RetryDeadline(windows, stated, nowMs/1000, consumed)
-	if reset == nil && !handedBack && wait != nil {
+	if reset == nil && !handedBack && wait != nil && !recoveryOff {
 		return planPending{value: *wait}, nil
 	}
 	// These are retained poller observations, not a provider query made for
@@ -542,6 +545,13 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		} else {
 			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
 		}
+	}
+	if recoveryOff {
+		fallback.ResetAtMs = nil
+		fallback.RetryAtMs = nil
+		appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+		return planWait{value: fallback}, nil
 	}
 	var statedAt *int64
 	if stated != nil {
