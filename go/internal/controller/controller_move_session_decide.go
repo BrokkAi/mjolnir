@@ -158,6 +158,16 @@ func moveKeepsProfileAndPolicy(source *core.SessionRecord, selection *core.MoveS
 			(source.OracleChoice != nil && prepareChoiceEqual(selection.OracleChoice, source.OracleChoice)))
 }
 
+// QuotaMovePurpose selects the MovePurpose for an automatic in-place quota
+// Move: managed children tolerate harness-owned background work, which failing
+// and parking would stop anyway, while top-level sessions stay strict.
+func QuotaMovePurpose(isSubagent bool) core.MovePurpose {
+	if isSubagent {
+		return core.MovePurposeChildQuotaRetry
+	}
+	return core.MovePurposeQuotaRetry
+}
+
 func quotaMoveContinuationCommand(operation *core.MoveOperation) (string, core.RelayCommand, error) {
 	if operation.QuotaContinuation == nil {
 		return "", nil, errors.New("quota Move has no saved continuation action")

@@ -1813,6 +1813,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	return err
 }
 
+func initializeChildQuotaRecovery(relay *DurableRelay, config *core.WorkerLaunchConfig) {
+	relay.recoversChildQuota = config.SubagentKind != nil && config.SubagentKind.RecoversQuota() &&
+		!relay.jevDisabled
+}
+
 func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
@@ -1956,8 +1961,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	if disabled, _ := core.LookupEnvironment(config.Environment, core.DisabledEnvironment); disabled == "1" {
 		durableRelay.jevDisabled = true
 	}
-	durableRelay.recoversChildQuota = config.SubagentKind != nil && *config.SubagentKind == core.SubagentKindWorker &&
-		!durableRelay.jevDisabled
+	initializeChildQuotaRecovery(durableRelay, &config)
 	if err := durableRelay.setManagedSubagent(config.IsManagedSubagent()); err != nil {
 		return err
 	}

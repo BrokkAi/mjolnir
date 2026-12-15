@@ -1393,6 +1393,9 @@ func (s *RelayOperationalState) SafeToMove(harness HarnessKind, purpose MovePurp
 	if purpose == MovePurposeManual {
 		return s.SafeToReplace(harness)
 	}
+	if s.HarnessPreparationFailed() || (s.Steering != nil && s.Steering.HoldsQueue()) {
+		return false
+	}
 	facts := s.Facts()
 	return SafeToMove(&facts, harness, purpose)
 }

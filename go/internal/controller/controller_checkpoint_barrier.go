@@ -162,12 +162,12 @@ func barrierBusyPolicyOf(exclusivity latchExclusivity) barrierBusyPolicy {
 // cancelling the barrier changes the caller's lease.
 func beginCloseBarrier(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, sessionID string, harness core.HarnessKind, exclusivity latchExclusivity, timeout time.Duration, operationID *string) (core.ManagedSessionSnapshot, string, error) {
 	var quotaRecovery *core.QuotaRecovery
-	if purpose, ok := exclusivity.closePurpose(); ok {
+	if exclusivity == latchExclusivityQuota {
 		snapshot, err := controllerRelayLeaseConnectionMut(relay).Sync(ctx)
 		if err != nil {
 			return core.ManagedSessionSnapshot{}, "", err
 		}
-		if !snapshot.Operational.Get().SafeToMove(harness, purpose) {
+		if !snapshot.Operational.Get().SafeToReplace(harness) {
 			controllerRelayLeaseEndLatch(relay)
 			deferred := CheckpointDeferredHarnessBusy()
 			return core.ManagedSessionSnapshot{}, "", &deferred
@@ -203,10 +203,10 @@ func beginCloseBarrier(ctx context.Context, admission *core.SessionAdmission, re
 	if err != nil {
 		return core.ManagedSessionSnapshot{}, "", err
 	}
-	if purpose, ok := exclusivity.closePurpose(); ok {
+	if exclusivity == latchExclusivityQuota {
 		operational := snapshot.Operational.IntoInner()
 		operational.CheckpointBarrier = nil
-		if !operational.SafeToMove(harness, purpose) {
+		if !operational.SafeToReplace(harness) {
 			deferred := CheckpointDeferredHarnessBusy()
 			return core.ManagedSessionSnapshot{}, "", &deferred
 		}
@@ -251,7 +251,7 @@ func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.Standal
 		if busy == barrierBusyPolicyDeferQuotaMove {
 			operational := snapshot.Operational.IntoInner()
 			operational.CheckpointBarrier = nil
-			if !operational.SafeToMove(harness, core.MovePurposeQuotaRetry) {
+			if !operational.SafeToReplace(harness) {
 				deferred := CheckpointDeferredHarnessBusy()
 				return core.ManagedSessionSnapshot{}, &deferred
 			}
@@ -336,7 +336,7 @@ func checkpointBarrierWaitEnded(snapshot *core.ManagedSessionSnapshot, commandID
 	if busy == barrierBusyPolicyDeferQuotaMove {
 		operational := *published
 		operational.CheckpointBarrier = nil
-		if !operational.SafeToMove(harness, core.MovePurposeQuotaRetry) {
+		if !operational.SafeToReplace(harness) {
 			deferred := CheckpointDeferredHarnessBusy()
 			return &deferred
 		}

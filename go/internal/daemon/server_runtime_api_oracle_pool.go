@@ -160,7 +160,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 	}
 	selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), profile, []core.SubagentChoice{member.Choice})
 	if err != nil {
-		return earlier, errors.New(apiFailureText(err))
+		return false, errors.New(apiFailureText(err))
 	}
 	reservation := selection.Reservation
 	defer reservation.Release()
@@ -171,7 +171,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 		RequestKey: member.DispatchKey, Category: "oracle",
 	})
 	if err != nil {
-		return earlier, err
+		return false, err
 	}
 	reservation.Commit(relation.ChildSessionID)
 	_, err = oraclePoolStore(ctx, "bind new oracle pool member", func() (struct{}, error) {

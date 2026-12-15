@@ -812,6 +812,9 @@ type IdleContext struct {
 	// cannot start until it releases, so a caller that already holds the
 	// barrier may tolerate them.
 	QueuedPromptsTolerated bool
+	// ToleratesHarnessBackground: an in-place managed-child Move may replace
+	// harness-owned background work, which failing and parking would stop too.
+	ToleratesHarnessBackground bool
 	// BarrierIsOurs: the checkpoint barrier in the facts is the caller's own.
 	BarrierIsOurs bool
 	// PreparationFailed is a terminal startup failure: this process never runs
@@ -846,6 +849,13 @@ func (c IdleContext) ToleratingQueuedPrompts() IdleContext {
 	return c
 }
 
+// ToleratingHarnessBackground is the context for an in-place managed-child
+// Move, whose alternative is failing and stopping the same harness-owned work.
+func (c IdleContext) ToleratingHarnessBackground() IdleContext {
+	c.ToleratesHarnessBackground = true
+	return c
+}
+
 // WithWorkerAdmissions is the context with what the worker itself knows beyond
 // the facts: live monitors and admitted reviewer work.
 func (c IdleContext) WithWorkerAdmissions(monitors, reviewers int) IdleContext {
@@ -875,6 +885,13 @@ func (v IdleVerdict) IsIdle() bool { return len(v.Reasons) == 0 }
 // reads a clock, so every decision made at one instant agrees.
 func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdict {
 	adjusted := *facts
+	if context.ToleratesHarnessBackground {
+		adjusted.BackgroundCommands = 0
+		adjusted.ActiveAgentTerminals = 0
+		adjusted.AntigravityTaskStartedAtMs = nil
+		adjusted.TaskSettledAtMs = nil
+		adjusted.BackgroundWorkKnown = nil
+	}
 	if context.QueuedPromptsTolerated && adjusted.QueuedCommands != 0 {
 		adjusted.QueuedCommands = 0
 	}
@@ -932,7 +949,7 @@ func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdic
 			reasons = append(reasons, "work is in flight")
 		}
 	}
-	if blocker, ok := replacementProviderBlocker(facts, context.Harness, context.Replacement); ok {
+	if blocker, ok := replacementProviderBlocker(facts, context); ok {
 		reasons = append(reasons, blocker)
 	}
 	return IdleVerdict{Reasons: reasons}
@@ -971,16 +988,16 @@ func LegacyAntigravityWorker(harness HarnessKind, backgroundWorkKnown *bool) boo
 	return harness == HarnessKindAntigravity && backgroundWorkKnown == nil
 }
 
-func replacementProviderBlocker(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) (string, bool) {
+func replacementProviderBlocker(facts *ActivityFacts, context *IdleContext) (string, bool) {
 	known := facts.BackgroundWorkKnown
 	switch {
-	case harness == HarnessKindCodex && !facts.GoalSynchronized:
+	case context.Harness == HarnessKindCodex && !facts.GoalSynchronized:
 		return "the Codex adapter has not reported goal and execution state since the worker or adapter last restarted", true
-	case harness == HarnessKindKimi && (known == nil || !*known):
+	case context.Harness == HarnessKindKimi && !context.ToleratesHarnessBackground && (known == nil || !*known):
 		return "Kimi background-agent state is not synchronized", true
-	case replacement == WorkerReplacementAutomaticUpgrade && LegacyAntigravityWorker(harness, known):
+	case context.Replacement == WorkerReplacementAutomaticUpgrade && LegacyAntigravityWorker(context.Harness, known):
 		return "this legacy Antigravity worker has no native task tracking and cannot upgrade automatically", true
-	case harness == HarnessKindAntigravity && known != nil && !*known:
+	case context.Harness == HarnessKindAntigravity && !context.ToleratesHarnessBackground && known != nil && !*known:
 		return "Antigravity background-task state is not synchronized", true
 	}
 	return "", false
@@ -993,12 +1010,26 @@ type MovePurpose int
 const (
 	MovePurposeManual MovePurpose = iota
 	MovePurposeQuotaRetry
+	MovePurposeChildQuotaRetry
 )
 
 // SafeToMove is the shared interruption decision for Move preparation and
 // source-lease validation.
-func SafeToMove(facts *ActivityFacts, harness HarnessKind, _ MovePurpose) bool {
-	return SafeToReplace(facts, harness)
+func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
+	switch purpose {
+	case MovePurposeManual:
+		return SafeToReplace(facts, harness)
+	case MovePurposeQuotaRetry:
+		return facts.Execution != RelayExecutionStateClosed && SafeToReplace(facts, harness)
+	case MovePurposeChildQuotaRetry:
+		if facts.Execution == RelayExecutionStateClosed || facts.CheckpointOnly {
+			return false
+		}
+		context := NewIdleContext(harness, WorkerReplacementOther).ToleratingHarnessBackground()
+		return IdleFor(facts, &context, EpochMillis()).IsIdle()
+	default:
+		return false
+	}
 }
 
 // ReplacementBlockers says what keeps SafeToReplace false, one name per
