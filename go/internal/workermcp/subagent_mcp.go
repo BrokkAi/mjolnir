@@ -1068,7 +1068,7 @@ func spawnTool(subtleSubagents bool) jsonvalue.Object {
 	}
 	return tool(
 		"spawn_worker",
-		lead+" Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Only children holding processes count against the live children limit; finished children are parked.",
+		lead+" Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Only children holding processes count against the live children limit; finished children are parked.",
 		subagentObject(
 			"type", "object",
 			"properties", properties,
