@@ -103,8 +103,11 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 ## Outcomes & Retrospective
 
-(To be written at completion.)
+2026-12-15, shipped to master (5b7434d). The index stores each native session's ID (`files.native_id`) and the change token it was read under (`native_id_token`); the indexer's own sync fills and retries it from the adapters' error-aware native-ID reads, keeps a known ID until a definitive read replaces it, and never stores a filename guess after a failed read. One identity key (`core.NativeIdentityKey`: literal ID, Muse Native folded into Muse) governs ownership, child pruning, adoption, Import membership, copy grouping and joins. The dashboard's Import list owns Import membership for tabbed searches (sent in a POST body, deduplicated, no size cap); older dashboards' GET keeps the released admission rules. ID lookup uses one ordered rule (exact SessionWiki ID, literal native ID, SessionWiki prefix, then case-insensitive UUID/`ses_` prefix), applied after visibility filtering. DSH, Muse and legacy OpenCode sessions are now searchable and joinable on the Import tab.
 
+Not done: Milestone 5's end-to-end dashboard check never ran in a properly isolated instance (the first attempt wrote to the shared SessionWiki index; cleaned up, see Surprises). Tracked limitation: a session swapped for another conversation between the parse and the ID read and then deleted can be archived under the wrong ID (#2158, parsers should return the ID from the bytes they read). Superseded searches stopping promptly landed separately (#2154).
+
+Lessons: the separate post-sync backfill pass and every daemon-side copy of a dialog decision (Import eligibility, Live admission) drew review findings round after round; each was resolved by giving the fact one owner (the sync for the ID, the dashboard's list for membership, one key for identity). A named `--instance` does not isolate the SessionWiki index or harness homes.
 
 ## Context and Orientation
 
