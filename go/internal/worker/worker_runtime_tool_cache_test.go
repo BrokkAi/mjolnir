@@ -558,11 +558,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		env := newEnv(root, checkout)
 		env["MJ_NX_HOME_DIR"] = filepath.Join(root, "other-home/.nx")
 		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		t.Cleanup(func() {
-			slog.SetDefault(previous)
-		})
+		t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
 		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if !strings.Contains(logs.String(), "nested Nx cache mount does not match HOME") {
 			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
@@ -711,11 +707,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		toolCacheMust(t, os.WriteFile(configPath, []byte("cache_dir = [invalid\n"), 0o600))
 
 		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		t.Cleanup(func() {
-			slog.SetDefault(previous)
-		})
+		t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
 		config.Cwd = filepath.Join(root, "checkout")
@@ -748,11 +740,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 
 		// Default <cache>/targets symlinked outside the cache must not earn a grant.
 		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		t.Cleanup(func() {
-			slog.SetDefault(previous)
-		})
+		t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
 		if got := acpSessionDirectories(&config, map[string]string{"MBX_CACHE_DIR": cacheDir}); !slices.Equal(got, []string{canonicalCache}) {
 			t.Fatalf("escaping default target = %q, want %q", got, []string{canonicalCache})
 		}
@@ -909,15 +897,14 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 
 		for _, targetRoot := range []string{cwdLink, extraLink, toolCacheLink, extViaCwd} {
 			var logs bytes.Buffer
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			restoreLog := testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil)))
 			env := map[string]string{
 				"MJ_TOOL_CACHE_DIR": toolCache,
 				"MBX_CACHE_DIR":     cacheDir,
 				"MBX_TARGET_ROOT":   targetRoot,
 			}
 			got := acpSessionDirectories(&config, env)
-			slog.SetDefault(previous)
+			restoreLog()
 			if !slices.Equal(got, want) {
 				t.Fatalf("targetRoot %s: got %q, want %q", targetRoot, got, want)
 			}
@@ -928,11 +915,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 
 		// A real subdirectory inside cwd is already covered and skipped quietly.
 		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		t.Cleanup(func() {
-			slog.SetDefault(previous)
-		})
+		t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
 		env := map[string]string{
 			"MJ_TOOL_CACHE_DIR": toolCache,
 			"MBX_CACHE_DIR":     cacheDir,
@@ -1006,10 +989,9 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			_ = os.Remove(configPath)
 			toolCacheMust(t, os.Symlink(tc.target, configPath))
 			var logs bytes.Buffer
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			restoreLog := testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil)))
 			got := acpSessionDirectories(&config, env)
-			slog.SetDefault(previous)
+			restoreLog()
 			if len(got) != 0 {
 				t.Fatalf("%s: got %q, want empty", tc.name, got)
 			}

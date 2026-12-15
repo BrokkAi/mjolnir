@@ -461,7 +461,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	profileID := request.ProfileID
 	targetTemplateID := request.TargetTemplateID
 	workspaceID := request.WorkspaceID
-	rebindWorkspaceID := workspaceID
 	operationSessionID := sessionID
 	var encodedKey []byte
 	if fromParent || fromAutoSuspended {
@@ -483,7 +482,8 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// Check local refusals under admission, then take the running no-op.
 			// Provisioning prepares its helper, rechecks the prepared destination
-			// after cleanup, reassigns the workspace, and refreshes state only.
+			// after cleanup, and rebinds the workspace with its first durable
+			// resume write.
 			// The acceptance sender ends with the work, accepted or not.
 			defer accepted.Close()
 			defer hold.release()
@@ -679,17 +679,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return daemonLifecycleResultDone{idleSkipped: true}, nil
 				}
 			}
+			var rebindWorkspaceID *string
 			if replacement == nil {
-				if _, err := blocking(ctx, func() (struct{}, error) {
-					return struct{}{}, store.ReassignResumableSessionWorkspace(sessionID, rebindWorkspaceID)
-				}); err != nil {
-					return nil, err
-				}
-			}
-			// Refresh session state after reassignment without changing the checked config.
-			loaded.State, err = blocking(ctx, store.LoadState)
-			if err != nil {
-				return nil, err
+				rebind := workspaceID
+				rebindWorkspaceID = &rebind
 			}
 			// The replacement request retains the session's workspace, so no rebind is needed.
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
@@ -703,6 +696,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					AdditionalMounts:      request.AdditionalMounts,
 					ResourceAllocation:    request.ResourceAllocation,
 					DiscardQueue:          request.DiscardQueue,
+					RebindWorkspaceID:     rebindWorkspaceID,
 				},
 				request.RepositoryPreflight,
 				loss,

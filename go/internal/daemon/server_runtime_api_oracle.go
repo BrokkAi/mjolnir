@@ -237,7 +237,9 @@ func (a *ApiBackend) oracleQuotaExhausted(ctx context.Context, parent, oracle st
 	if !found {
 		return nil, nil
 	}
-	details, err := apiBlocking(ctx, "load oracle selection", func() ([]store.SubagentListingDetails, error) { return store.ListSubagentDetails(parent) })
+	details, err := apiBlocking(ctx, "load oracle selection", func() ([]store.SubagentListingDetails, error) {
+		return store.ListSubagentDetailsAmong(parent, []string{oracle})
+	})
 	if err != nil {
 		return nil, err
 	}

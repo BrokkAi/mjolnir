@@ -239,6 +239,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, fmt.Errorf("unknown session %s", sessionID)
 	}
 	previous := *previousShared
+	if options.RebindWorkspaceID != nil {
+		if err := store.ValidateResumableSessionWorkspaceAssignment(sessionID, *options.RebindWorkspaceID); err != nil {
+			return none, err
+		}
+	}
 	sourceRecord := previous
 	if moveOperation != nil && moveOperation.Checkpoint != nil {
 		checkpointCopy := *moveOperation.Checkpoint
@@ -351,19 +356,19 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
 				worker = retainedWorkerLive{}
 			}
-			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor)
+			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID)
 		case resumeEnvironmentParentDataMissing:
 			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
-			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor)
+			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID)
 		case resumeEnvironmentRetainedContainerMissing:
 			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
-			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor); err != nil {
+			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID); err != nil {
 				return none, err
 			}
 			restored, err := store.LoadMaterializedSession(sessionID)
@@ -379,7 +384,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			onAccepted()
-			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection)
+			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID)
 		case resumeEnvironmentUnknown:
 			return none, fmt.Errorf(
 				"Could not establish the existing environment for session %s: %s. Everything was kept. Retry Resume when the target is reachable.",
@@ -782,9 +787,19 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	var requests store.SessionResumeOptions
 	if moveOperation == nil {
-		requests = store.SessionResumeOptions{AdditionalMounts: additionalMounts, ResourceAllocation: resourceAllocation, DiscardQueue: discardQueue}
+		requests = store.SessionResumeOptions{
+			AdditionalMounts:   additionalMounts,
+			ResourceAllocation: resourceAllocation,
+			DiscardQueue:       discardQueue,
+			RebindWorkspaceID:  options.RebindWorkspaceID,
+		}
 	} else {
-		requests = store.SessionResumeOptions{AdditionalMounts: nil, ResourceAllocation: nil, DiscardQueue: discardQueue}
+		requests = store.SessionResumeOptions{
+			AdditionalMounts:   nil,
+			ResourceAllocation: nil,
+			DiscardQueue:       discardQueue,
+			RebindWorkspaceID:  options.RebindWorkspaceID,
+		}
 	}
 	// A session with no size of its own, such as an imported one, takes the
 	// size a Move would give it; a container target refuses a launch without
@@ -1129,6 +1144,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// inherited or a default.
 	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), &requests); err != nil {
 		return none, err
+	}
+	if requests.RebindWorkspaceID != nil {
+		record := c.State.Sessions.GetMut(sessionID)
+		if record == nil {
+			return none, errors.New("resumed session disappeared")
+		}
+		record.WorkspaceID = *requests.RebindWorkspaceID
 	}
 	onAccepted()
 
@@ -1866,7 +1888,12 @@ func worktreeCleanupNotice(worktreeRoot string, errorArg error) l10n.Message {
 
 func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previous *core.SessionRecord, currentOwnsManagedCheckout bool, originalError string, cleanupError *string) error {
 	if cleanupError == nil {
+		// A resume that was accepted already moved the session to the
+		// destination workspace; rolling back target resources must not
+		// undo that confirmed move.
+		workspaceID := current.WorkspaceID
 		*current = *previous
+		current.WorkspaceID = workspaceID
 		if (previous.State == core.SessionStateClosing || previous.State == core.SessionStateParked) && previous.Target != nil {
 			// Cross-target Move retained the source environment across
 			// destination provisioning: preserve the source state and target
