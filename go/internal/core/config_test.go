@@ -1059,6 +1059,9 @@ func TestEveryHarnessIsPointedAtItsStagedHome(t *testing.T) {
 		if kind == HarnessKindKimi && environment["KIMI_CODE_SESSION_LOCK"] != "0" {
 			t.Fatal("Kimi session lock")
 		}
+		if kind == HarnessKindAntigravity && environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "1" {
+			t.Fatal("Antigravity file token storage")
+		}
 	}
 }
 
@@ -1078,6 +1081,12 @@ func TestOnlyClaudeOnMacosKeepsItsOwnHomeForProfileCommands(t *testing.T) {
 	HarnessKindClaude.ConfigureProfileHomeEnvironment(home, HarnessHostOther, linux)
 	if linux["CLAUDE_CONFIG_DIR"] != home {
 		t.Fatalf("%v", linux)
+	}
+
+	agy := map[string]string{}
+	HarnessKindAntigravity.ConfigureProfileHomeEnvironment("/home/me/.gemini", HarnessHostMacOs, agy)
+	if agy["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "1" {
+		t.Fatalf("antigravity login forces file token storage: %v", agy)
 	}
 
 	for _, kind := range HarnessKindAll {
