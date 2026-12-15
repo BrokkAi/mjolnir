@@ -2568,3 +2568,14 @@ it('keeps an open elicitation mounted and preserves focus and secret input when 
   expect(inputAfterSkip).toBe(inputBefore);
   expect(inputAfterSkip.value).toBe('top-secret-42');
 });
+
+it('shows Live instead of Idle in Decisions headers when idle is unconfirmed', () => {
+  const base = liveRow('unconfirmed', { attention: 'needs_input', is_idle: false });
+  const row = { ...base, verdict: { ...base.verdict, working: false, idle: false, subtree_idle: false } };
+  hydrate([row], [decision('d-unconfirmed', 'unconfirmed', NOW)]);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [] });
+  const { container } = render(<NotificationsView />);
+  const section = container.querySelector<HTMLElement>('section[data-decision-session-group="unconfirmed"]')!;
+  expect(within(section).queryByText('Idle')).not.toBeInTheDocument();
+  expect(within(section).getAllByText('Live')).toHaveLength(2);
+});

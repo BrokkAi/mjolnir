@@ -829,16 +829,14 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		ownDashboard := own[id].dashboard
 		subtree := core.DashboardIdleIdle
 		switch {
-		case ownDashboard.State == core.DashboardIdleUnknown:
-			subtree = core.DashboardIdleUnknown
 		case ownDashboard.State == core.DashboardIdleBusy || descendantBusy || verdict.ReviewWorking || own[id].held:
 			subtree = core.DashboardIdleBusy
-		case descendantUnknown:
+		case ownDashboard.State == core.DashboardIdleUnknown || descendantUnknown:
 			subtree = core.DashboardIdleUnknown
 		}
 		verdict.DescendantsIdleBlocked = descendantBusy || descendantUnknown || own[id].held
 		verdict.SubtreeIdle = subtree == core.DashboardIdleIdle
-		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
+		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
 		verdict.Working = verdict.Working || verdict.WorkingDescendants > 0
 		verdict.InterruptCount = len(interruptTargets(id, runtimeArg, kids, ownOf))
 		verdict.InterruptAll = verdict.InterruptCount != 0

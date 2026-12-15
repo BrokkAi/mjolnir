@@ -265,6 +265,7 @@ type DashboardIdleSnapshot struct {
 	SubtreeState        core.DashboardIdleState
 	SubtreeAgentBusy    bool
 	OwnAgentBusy        bool
+	Held                bool
 	Blockers            []string
 	TurnImminentUntilMs *int64
 }

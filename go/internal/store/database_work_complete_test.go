@@ -41,7 +41,8 @@ func TestWorkCompleteForwardMigration(t *testing.T) {
 		CreatedAt:        "2026-12-15T00:00:00Z",
 		UpdatedAt:        "2026-12-15T00:00:00Z",
 	}
-	schemaTestMust(t, SaveSessionTo(path, &fresh))
+	_, err := saveNewSessionWithPreferencesTo(path, &fresh, nil, NewSessionPreferences{})
+	schemaTestMust(t, err)
 	var state, episode string
 	var ordinal int64
 	schemaTestMust(t, conn.QueryRow(`SELECT state,episode_id,completed_ordinal FROM session_work_complete WHERE session_id='brand-new-session'`).Scan(&state, &episode, &ordinal))

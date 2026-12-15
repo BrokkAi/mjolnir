@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -97,6 +96,25 @@ func sessionCompletedOrdinal(p *wiretypes.RuntimeProjection, sessionID string) u
 	return 0
 }
 
+func commandExplainsResumption(commandID string) bool {
+	if core.CarriesMailboxWake(commandID) {
+		return true
+	}
+	producer, ok := core.GeneratedPromptOf(core.CarriedCommand(commandID))
+	if !ok {
+		return true
+	}
+	switch producer {
+	case core.GeneratedPromptSubagentSpawn,
+		core.GeneratedPromptSubagentInput,
+		core.GeneratedPromptSessionMessageTurn,
+		core.GeneratedPromptReviewForward:
+		return true
+	default:
+		return false
+	}
+}
+
 func resumptionExplainedBySession(p *wiretypes.RuntimeProjection, sessionID string, baselineOrdinal uint64, allowSuperseded bool) bool {
 	view := p.Sessions.GetShared(sessionID)
 	if view == nil || view.Operational == nil {
@@ -112,9 +130,11 @@ func resumptionExplainedBySession(p *wiretypes.RuntimeProjection, sessionID stri
 	if allowSuperseded && live.Assessment != nil && live.Assessment.CompletedOrdinal >= baselineOrdinal && live.Assessment.Reason == "user_or_lifecycle_action" {
 		return true
 	}
-	if live.ActivePrompt != nil {
-		command := live.ActivePrompt.CommandID
-		if strings.HasPrefix(command, "mailbox-wake-") || !(strings.HasPrefix(command, "continue-") || strings.HasPrefix(command, "quota-") || strings.HasPrefix(command, "retry-")) {
+	if live.ActivePrompt != nil && commandExplainsResumption(live.ActivePrompt.CommandID) {
+		return true
+	}
+	for _, queued := range live.QueuedPrompts {
+		if commandExplainsResumption(queued.CommandID) {
 			return true
 		}
 	}
@@ -124,7 +144,7 @@ func resumptionExplainedBySession(p *wiretypes.RuntimeProjection, sessionID stri
 func subtreeBusyMembers(p *wiretypes.RuntimeProjection, kids children, rootID string, rootDash *wiretypes.DashboardIdleSnapshot) []string {
 	var busy []string
 	rootVerdict := p.Verdicts.GetShared(rootID)
-	if (rootDash != nil && rootDash.OwnAgentBusy) || (rootVerdict != nil && rootVerdict.ReviewWorking) {
+	if (rootDash != nil && (rootDash.OwnAgentBusy || rootDash.Held)) || (rootVerdict != nil && rootVerdict.ReviewWorking) {
 		busy = append(busy, rootID)
 	}
 	seen := map[string]struct{}{rootID: {}}
@@ -143,7 +163,7 @@ func subtreeBusyMembers(p *wiretypes.RuntimeProjection, kids children, rootID st
 		if record == nil || record.State.IsActive() {
 			descDash := p.DashboardIdle.GetShared(descendant)
 			descVerdict := p.Verdicts.GetShared(descendant)
-			if (descDash != nil && descDash.OwnAgentBusy) || (descVerdict != nil && descVerdict.ReviewWorking) {
+			if (descDash != nil && (descDash.OwnAgentBusy || descDash.Held)) || (descVerdict != nil && descVerdict.ReviewWorking) {
 				busy = append(busy, descendant)
 			} else if native := p.NativeAgents.GetShared(descendant); native != nil && native.Agent.State == core.NativeAgentStateRunning {
 				busy = append(busy, descendant)
@@ -173,7 +193,10 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 	var kids children
 	for id := range rows {
 		record := p.Records.GetShared(id)
-		if record == nil || p.Subagents.ContainsKey(id) || record.Archived {
+		// Ignore rows absent from an older projection snapshot so a freshly
+		// registered session's seeded baseline is never deleted; real session
+		// deletes cascade via the foreign key on session_work_complete.
+		if record != nil && (p.Subagents.ContainsKey(id) || record.Archived) {
 			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
 		}
 	}
@@ -276,12 +299,8 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			attention := p.Metadata.SessionAttention.GetShared(id)
 			disqualified := record.NotificationsIgnored || (attention != nil && (*attention == core.SessionAttentionNeedsInput || *attention == core.SessionAttentionFailed || *attention == core.SessionAttentionUnreachable))
 			newCompletion := ordinal > row.CompletedOrdinal
-			if newCompletion && outcome != nil {
-				switch outcome.Outcome.(type) {
-				case core.TurnOutcomeKindCompleted:
-				case core.TurnOutcomeKindRejected, core.TurnOutcomeKindInterrupted:
-					disqualified = true
-				}
+			if newCompletion && outcome != nil && outcome.Result().Kind != core.TurnResultKindCompleted {
+				disqualified = true
 			}
 			if newCompletion && live != nil && live.Assessment != nil && live.Assessment.CompletedOrdinal == ordinal && live.Assessment.Reason == "explicit_handoff_or_cancellation" {
 				disqualified = true

@@ -1300,4 +1300,19 @@ func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) 
 	if !v.Idle || !v.SubtreeIdle || v.DescendantsIdleBlocked {
 		t.Fatalf("settled child parent verdict = %+v, want Idle=true SubtreeIdle=true DescendantsIdleBlocked=false", v)
 	}
+
+	// While the parent is temporarily disconnected (OwnState == Unknown), an
+	// observable busy child still marks SubtreeState == Busy so completion
+	// tracking arms for the child's work instead of skipping it.
+	before = capture
+	capture.Sessions.GetMut("parent").Connected = false
+	verdSetBusy(t, &capture, "child", true)
+	projectActivity(&capture, &before, nil, nil)
+	dash := capture.DashboardIdle.GetShared("parent")
+	if dash == nil || dash.OwnState != core.DashboardIdleUnknown || dash.SubtreeState != core.DashboardIdleBusy || !dash.SubtreeAgentBusy {
+		t.Fatalf("disconnected parent with busy child dashboard idle = %+v, want Own=Unknown Subtree=Busy SubtreeAgentBusy=true", dash)
+	}
+	if v = verdictOf(t, &capture, "parent"); v.Idle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
+		t.Fatalf("disconnected parent with busy child verdict = %+v, want Idle=false SubtreeIdle=false DescendantsIdleBlocked=true", v)
+	}
 }

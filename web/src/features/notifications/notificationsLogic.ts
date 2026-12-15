@@ -385,6 +385,14 @@ export function decisionSessionGroups(
   );
 }
 
+/** Live status label for Decisions session headers and card metadata. */
+export function decisionSessionStatusLabel(row: SessionRow, suspended: boolean | undefined, suspendedLabel: string): string {
+  if (suspended) return suspendedLabel;
+  if (row.verdict?.working) return t('● working');
+  if (row.verdict?.subtree_idle ?? row.verdict?.idle ?? row.is_idle) return t('Idle');
+  return tc('session state', 'Live');
+}
+
 /**
  * The entries in the order the Decisions tab shows them, for Previous and
  * Next and for the tab badge count.

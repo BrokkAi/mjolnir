@@ -5,7 +5,7 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { relativeTime } from './notificationsLogic';
+import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 
 export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip }: {
   card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void;
@@ -51,7 +51,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       </ActionCardBadge>}
       {workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span>
       <span>{relativeTime(card.created_at_ms, now)}</span>
-      <span>{card.suspended ? t('Suspended — resume to answer') : row.verdict?.working ? t('● working') : t('Idle')}</span>
+      <span>{decisionSessionStatusLabel(row, card.suspended, t('Suspended — resume to answer'))}</span>
       {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>{t('Resume')}</button>}
     </div>
     <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>

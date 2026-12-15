@@ -257,7 +257,8 @@
       "Live": {
         "in": [
           "web/src/features/conversation/ConversationHeader.tsx",
-          "web/src/features/dashboard/SessionCard.tsx"
+          "web/src/features/dashboard/SessionCard.tsx",
+          "web/src/features/notifications/notificationsLogic.ts"
         ]
       }
     },
@@ -3246,9 +3247,7 @@
       "in": [
         "desktop/src/app/model.ts",
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/DecisionCardItem.tsx",
-        "web/src/features/notifications/InlineElicitationCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "If environment cleanup fails, the session is still removed and a warning reports any resources that may remain. This cannot be undone.": {
@@ -7663,9 +7662,7 @@
     },
     "● working": {
       "in": [
-        "web/src/features/notifications/DecisionCardItem.tsx",
-        "web/src/features/notifications/InlineElicitationCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     }
   }

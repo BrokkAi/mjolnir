@@ -1254,12 +1254,6 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 	if err != nil {
 		return err
 	}
-	var existingSession int
-	err = tx.QueryRow("SELECT 1 FROM sessions WHERE session_id = ?1", session.ID).Scan(&existingSession)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	existed := err == nil
 	if _, err := tx.Exec(`INSERT INTO sessions(
              session_id, title, harness_kind, last_profile, target_template_id, state,
              native_session_id, acp_session_title, session_title_override, updated_at,
@@ -1353,22 +1347,6 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 	if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id) VALUES (?1)
          ON CONFLICT(session_id) DO NOTHING`, session.ID); err != nil {
 		return err
-	}
-	// Seed a baseline row only for genuinely brand-new top-level sessions so a
-	// fast coalesced first turn advances past ordinal 0, while upgraded,
-	// imported, or recovered sessions start untracked and baseline on first
-	// idle observation without flooding Decisions.
-	if !existed && parent == nil && !session.Archived &&
-		session.State == core.SessionStateProvisioning &&
-		session.Checkpoint == nil &&
-		session.NativeSessionID == nil &&
-		session.ViewedThroughEventOrdinal == 0 {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO session_work_complete(
-                 session_id, state, episode_id, completed_ordinal, completed_at_ms, idle_since_ms, armed_at_ms, updated_at_ms
-             ) VALUES (?1, 'dismissed', '', 0, 0, 0, 0, ?2)`,
-			session.ID, core.EpochMillis()); err != nil {
-			return err
-		}
 	}
 	if err := replaceTargetsWithParent(tx, session, parent); err != nil {
 		return err

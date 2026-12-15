@@ -1462,7 +1462,7 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 		}
 		result.Blockers = append(result.Blockers, reason)
 	}
-	if facts.ActiveUserShells > 0 && !pending {
+	if (verdict.IsIdle() && activity.IsIdle() && pending) || facts.ActiveUserShells > 0 {
 		noShell := facts
 		noShell.ActiveUserShells = 0
 		withoutShell := *s

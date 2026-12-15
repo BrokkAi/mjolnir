@@ -113,7 +113,7 @@ func TestWorkCompleteInterruptedAndCoalesced(t *testing.T) {
 	if len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed || mutations[0].Row.EpisodeID != "" || mutations[0].Row.CompletedOrdinal != 9 {
 		t.Fatalf("interrupted: %+v", mutations)
 	}
-	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{}}
+	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
 	p.Transcripts.Insert("s", tail)
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, EpisodeID: "old", CompletedOrdinal: 8}
 	mutations, _ = workCompleteTransitions(&p, rows, 21)
@@ -222,10 +222,19 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
 	tail := wiretypes.SessionTail{}
 	setOrdinal := func(n uint64) {
-		tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: n, CompletedAtMs: 100, Outcome: core.TurnOutcomeKindCompleted{}}
+		tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: n, CompletedAtMs: 100, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
 		p.Transcripts.Insert("s", tail)
 	}
 	rows := map[string]store.WorkCompleteRow{}
+	// A stale projection lacking a newly registered session must NOT delete
+	// its seeded baseline row.
+	stale := wiretypes.RuntimeProjection{}
+	seededRows := map[string]store.WorkCompleteRow{
+		"s": {SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 0},
+	}
+	if staleMut, _ := workCompleteTransitions(&stale, seededRows, 99); len(staleMut) != 0 {
+		t.Fatalf("stale projection deleted seeded baseline: %+v", staleMut)
+	}
 	setOrdinal(10)
 	// First idle observation of an untracked historical session (e.g. upgrade
 	// or import) always baselines at its current ordinal instead of opening.
@@ -240,6 +249,16 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
 		t.Fatalf("coalesced first turn: %+v", m)
 	}
+	// Completed outcome with cancelled/refusal stop reason must still disqualify.
+	cancelledTail := wiretypes.SessionTail{}
+	cancelledTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 11, CompletedAtMs: 101, Outcome: core.TurnOutcomeKindCompleted{StopReason: "cancelled"}}
+	p.Transcripts.Insert("s", cancelledTail)
+	rows["s"] = m[0].Row
+	m, _ = workCompleteTransitions(&p, rows, 101)
+	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 11 {
+		t.Fatalf("cancelled stop reason opened work complete: %+v", m)
+	}
+	setOrdinal(10)
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 10}
 	m, _ = workCompleteTransitions(&p, rows, 102)
 	if len(m) != 0 {
@@ -409,7 +428,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 			SubtreeAgentBusy: true,
 		})
 		var childTail wiretypes.SessionTail
-		childTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 5, CompletedAtMs: 50, Outcome: core.TurnOutcomeKindCompleted{}}
+		childTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 5, CompletedAtMs: 50, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
 		p.Transcripts.Insert("child", childTail)
 		rows := map[string]store.WorkCompleteRow{
 			"parent": {SessionID: "parent", State: store.WorkCompleteStateOpen, EpisodeID: "ep-1", CompletedOrdinal: 10, IdleSinceMs: 100},
@@ -441,7 +460,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 	p, rows = setup()
 	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{
 		PersonInputThrough: 5,
-		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "continue-auto-1"},
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: core.GeneratedPromptAutoContinue.CommandID("1")},
 	}))
 	_, diag := workCompleteTransitions(&p, rows, 202)
 	if len(diag) != 1 {
@@ -466,7 +485,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 	}))
 	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{
 		PersonInputThrough: 5,
-		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "continue-auto-2"},
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: core.GeneratedPromptAutoContinue.CommandID("2")},
 	}))
 	_, diag = workCompleteTransitions(&p, rows, 203)
 	if len(diag) != 1 {
@@ -475,5 +494,29 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 	resumed, _ = diag[0].fields["resumed_session_ids"].([]string)
 	if len(resumed) != 1 || resumed[0] != "child" {
 		t.Fatalf("mixed resumption resumed_session_ids = %v, want [child]", diag[0].fields["resumed_session_ids"])
+	}
+
+	// A held descendant whose own worker reports idle is attributed directly
+	// to the child (not hidden behind parent provenance).
+	p, rows = setup()
+	p.Sessions.Insert("parent", operationalView("parent", core.RelayOperationalState{
+		PersonInputThrough: 11,
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "user-prompt-parent"},
+	}))
+	p.DashboardIdle.Insert("child", wiretypes.DashboardIdleSnapshot{
+		OwnState:         core.DashboardIdleIdle,
+		SubtreeState:     core.DashboardIdleBusy,
+		OwnAgentBusy:     false,
+		SubtreeAgentBusy: true,
+		Held:             true,
+	})
+	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{PersonInputThrough: 5}))
+	_, diag = workCompleteTransitions(&p, rows, 204)
+	if len(diag) != 1 {
+		t.Fatalf("held descendant did not log false idle: %+v", diag)
+	}
+	resumed, _ = diag[0].fields["resumed_session_ids"].([]string)
+	if len(resumed) != 1 || resumed[0] != "child" {
+		t.Fatalf("held descendant resumed_session_ids = %v, want [child]", diag[0].fields["resumed_session_ids"])
 	}
 }

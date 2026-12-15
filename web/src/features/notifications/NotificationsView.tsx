@@ -21,6 +21,7 @@ import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPres
 import { t, tf, tn } from '../../l10n';
 import {
   decisionSessionGroups,
+  decisionSessionStatusLabel,
   notificationsIgnored,
   flattenDecisionGroups,
   hasLiveElicitation,
@@ -434,7 +435,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                         {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
                       </span>
                       <span className="text-xs text-muted">
-                        {suspended ? t('Suspended') : row.verdict?.working ? t('● working') : t('Idle')}
+                        {decisionSessionStatusLabel(row, suspended, t('Suspended'))}
                       </span>
                       {suspended && row.workspace_id ? (
                         <button

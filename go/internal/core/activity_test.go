@@ -938,7 +938,7 @@ func TestDashboardIdlePendingAndUnknown(t *testing.T) {
 	state.Execution = RelayExecutionStateIdle
 	state.BackgroundWorkKnown = agentBool(true)
 	state.Assessment = &TurnAssessment{Status: StatusPending}
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy {
+	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
 		t.Fatalf("pending: %+v", got)
 	}
 	state.Assessment.Status = StatusFailed
