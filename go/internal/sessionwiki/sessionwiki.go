@@ -2935,11 +2935,18 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 		kind  client.SessionTextMatchKind
 	}
 	best := map[string]bestMatch{}
-	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind, bm25(msgs)
-         FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
-         JOIN files f ON f.session_id = m.session_id
-         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?3 = 0 OR m.role = 'user')
-           AND m.session_id IN (SELECT value FROM json_each(?4))`)
+	// SQLite reduces the matching messages to one best score and match kind
+	// per indexed file, so only those rows reach Go. bm25() cannot run inside
+	// an aggregate or a flattened subquery, hence the materialized CTE.
+	statement, err := conn.Prepare(`WITH scored AS MATERIALIZED (
+             SELECT f.session_id AS session_id, f.path AS path, f.kind AS kind,
+                    m.role = 'user' AS user_role, bm25(msgs) AS score
+             FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
+             JOIN files f ON f.session_id = m.session_id
+             WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?3 = 0 OR m.role = 'user')
+               AND m.session_id IN (SELECT value FROM json_each(?4)))
+         SELECT session_id, path, kind, max(user_role), min(score)
+         FROM scored GROUP BY session_id, path, kind`)
 	if err != nil {
 		return nil, err
 	}
@@ -2950,16 +2957,17 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	}
 	defer result.Close()
 	for result.Next() {
-		var sessionID, path, role, indexedKind string
+		var sessionID, path, indexedKind string
+		var userRole bool
 		var score float64
-		if err := result.Scan(&sessionID, &path, &role, &indexedKind, &score); err != nil {
+		if err := result.Scan(&sessionID, &path, &indexedKind, &userRole, &score); err != nil {
 			return nil, fmt.Errorf("search the indexed messages: %w", err)
 		}
 		if ownership.ownsIndexedChild(sessionID, path, mjolnirTool, indexedKind) {
 			continue
 		}
 		kind := client.SessionTextMatchKindAgent
-		if role == "user" {
+		if userRole {
 			kind = client.SessionTextMatchKindUser
 		}
 		existing, seen := best[sessionID]
