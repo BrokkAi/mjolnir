@@ -6504,7 +6504,7 @@
     },
     "This notification cannot be dismissed.": {
       "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "This question is no longer waiting.": {

@@ -89,6 +89,38 @@ describe('Composer', () => {
     await waitFor(() => expect(next).toHaveBeenCalledOnce());
   });
 
+  it('returns focus to the message when Send & Next explicitly stays here', async () => {
+    installRoutes();
+    const next = vi.fn(() => false);
+    render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    const button = screen.getByRole('button', { name: 'Send & Next' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(next).toHaveBeenCalledOnce());
+    expect(message).toHaveFocus();
+  });
+
+  it('does not move focus after the person has moved, even if Send & Next would stay', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn(() => false);
+    render(<><Composer session={session()} onSendAndNext={next} /><button>Elsewhere</button></>);
+    const message = screen.getByLabelText('Message');
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    const button = screen.getByRole('button', { name: 'Send & Next' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(finish).toBeDefined());
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    elsewhere.focus();
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(message).toHaveValue(''));
+    expect(elsewhere).toHaveFocus();
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('keeps the current composer when send fails or the person edits or moves', async () => {
     let finish!: (response: Response) => void;
     installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
@@ -163,6 +195,22 @@ describe('Composer', () => {
     const repeatButton = createEvent.keyDown(button, { key: 'Enter', repeat: true });
     fireEvent(button, repeatButton);
     expect(repeatButton.defaultPrevented).toBe(true);
+  });
+
+  it('leaves repeated plain Enter as a newline for touch keyboards', () => {
+    installRoutes();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    const next = vi.fn();
+    render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    fireEvent.change(message, { target: { value: 'Draft' } });
+    const newline = createEvent.keyDown(message, { key: 'Enter', repeat: true });
+    fireEvent(message, newline);
+    expect(newline.defaultPrevented).toBe(false);
+    const send = createEvent.keyDown(message, { key: 'Enter', ctrlKey: true, repeat: true });
+    fireEvent(message, send);
+    expect(send.defaultPrevented).toBe(true);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('keeps a newly attached file when Send & Next is in flight', async () => {

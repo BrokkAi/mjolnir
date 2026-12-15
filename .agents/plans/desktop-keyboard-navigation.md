@@ -17,6 +17,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 04:14Z) Checked native disclosure controls and dialogs with an isolated daemon.
 - [x] (2026-12-15 04:20Z) Separated Find at the owner's request and opened [#2157](https://github.com/BrokkAi/mjolnir/issues/2157) for the remaining search work.
 - [x] (2026-12-15 04:24Z) Confirmed the keyboard controls without Find in Electron. Handled held Enter, protected local attachments when cycling and shared the Activity destination logic with Send & Next.
+- [x] (2026-12-15 04:29Z) Verified held-key behavior, attachment protection, Resume and stored history in Electron. Preserved the Priority return route and restored keyboard focus when no item opens.
 
 ## Surprises & Discoveries
 
@@ -33,6 +34,8 @@ On 2026-12-15 the owner chose to ship navigation separately from Cmd/Ctrl+F. The
 Use the same newest-first ordering as Priority for Send & Next. Advance only on acceptance, skipping the sending session. An existing split target should get keyboard focus and retain its draft. Leave ordinary web and desktop Send behavior in place.
 
 One press of Enter can reach more than one composer as a held key repeats. Ignore repetitions that would submit a prompt or accept a command. The shared `priorityDestination` helper routes suspended sessions to Resume and stopped sessions with history to their stored conversations. When a pane has local file attachments, Ctrl+Tab can still focus the other pane. Keep temporarily blocked replacements in the visit order.
+
+Keep accepted notification dismissals in the session store so they outlive the Priority screen while the daemon is publishing its next update. Both Activity and Send & Next read `selectPriorityEntries` from that store. Preserve the Priority route when opening the main conversation so the reader can return to the queue.
 
 ## Outcomes & Retrospective
 

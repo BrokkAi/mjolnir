@@ -4,10 +4,11 @@
 
 import { create } from 'zustand';
 import type { SessionRow } from '@/api/types';
-import { useUiStore } from '@/stores/useUiStore';
+import { type Route, useUiStore } from '@/stores/useUiStore';
 
 export type GroupBy = 'attention' | 'project' | 'target';
 export type PanelMode = 'changes' | 'review' | 'agents' | 'info';
+export type ConversationTarget = string | Extract<Route, { name: 'conversation' }>;
 
 export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }): void {
   const desktop = useDesktop.getState();
@@ -81,7 +82,7 @@ interface DesktopState extends Saved {
   /** The session whose Push branch dialog is open. It outlives the menu that opened it. */
   pushBranchFor: string | null;
 
-  open: (id: string, inSplit?: boolean) => void;
+  open: (target: ConversationTarget, inSplit?: boolean) => void;
   closeSplit: () => void;
   focus: (pane: 'main' | 'split') => void;
   set: (patch: Partial<DesktopState>) => void;
@@ -106,7 +107,8 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   sessionMenu: null,
   pushBranchFor: null,
 
-  open(id, inSplit) {
+  open(target, inSplit) {
+    const id = typeof target === 'string' ? target : target.sessionId;
     const { focused, splitId } = get();
     const route = useUiStore.getState().route;
     const mainId = route.name === 'conversation' ? route.sessionId : null;
@@ -120,7 +122,7 @@ export const useDesktop = create<DesktopState>((set, get) => ({
     }
     if (id === splitId) set({ splitId: null });
     set({ focused: 'main' });
-    useUiStore.getState().navigate({ name: 'conversation', sessionId: id });
+    useUiStore.getState().navigate(typeof target === 'string' ? { name: 'conversation', sessionId: id } : target);
   },
   closeSplit() {
     set({ splitId: null, focused: 'main' });

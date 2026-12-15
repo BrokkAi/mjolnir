@@ -163,8 +163,8 @@ export interface ComposerProps {
   onFollowBottom?: () => void;
   /** Show the microphone button. Only the desktop app offers dictation; the web viewer does not. */
   offerDictation?: boolean;
-  /** Desktop can advance after an accepted send, while this composer still owns focus. */
-  onSendAndNext?: () => void;
+  /** After acceptance, return false to keep typing here. Otherwise the desktop owns focus. */
+  onSendAndNext?: () => boolean | void;
 }
 
 export function Composer({ session, onFollowBottom, offerDictation = false, onSendAndNext }: ComposerProps) {
@@ -474,8 +474,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       setAttachments(current => current.filter(item => !items.includes(item)));
       revokePreviews(items);
       onFollowBottom?.();
-      if (mayAdvance) onSendAndNext?.();
-      else if (!advance) textareaRef.current?.focus();
+      if (!advance || (mayAdvance && onSendAndNext?.() === false)) textareaRef.current?.focus();
     } catch (failure) {
       useTranscriptStore.getState().removePendingPrompt(session.id, commandId);
       setError(describeError(failure));
@@ -547,12 +546,6 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    // A held send shortcut can outlive this composer and reach the next one.
-    if (event.key === 'Enter' && event.repeat && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
     if (event.key === 'Tab' && (event.ctrlKey || event.metaKey)) return;
     if (matches.length > 0) {
       if (event.key === 'ArrowDown') {
@@ -567,6 +560,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       }
       if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey)) {
         event.preventDefault();
+        if (event.key === 'Enter' && event.repeat) { event.stopPropagation(); return; }
         acceptPalette(matches[selectedPaletteIndex]);
         return;
       }
@@ -577,17 +571,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       }
     }
     if (event.key !== 'Enter') return;
-    // Cmd/Ctrl+Enter sends on every device, including phones.
-    if (event.metaKey || event.ctrlKey) {
-      event.preventDefault();
-      void submit(Boolean(event.shiftKey && onSendAndNext));
-      return;
-    }
-    if (event.shiftKey) return; // newline
-    // A touch keyboard's Enter inserts a newline; the Send button submits.
-    if (coarsePointer) return;
+    // Leave newlines native. Cmd/Ctrl+Enter sends even on a touch device.
+    const modified = event.metaKey || event.ctrlKey;
+    if (!modified && (event.shiftKey || coarsePointer)) return;
     event.preventDefault();
-    void submit();
+    // A held shortcut can outlive this composer and reach the next one.
+    if (event.repeat) { event.stopPropagation(); return; }
+    void submit(Boolean(event.shiftKey && onSendAndNext));
   };
 
   const policyKeys = useMemo(() => new Set(session.policy_config_keys ?? []), [session.policy_config_keys]);

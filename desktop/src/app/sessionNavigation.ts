@@ -2,7 +2,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { operatorAwayShown } from '@/features/notifications/operatorPresence';
 import { t } from '@/l10n';
-import { useDesktop } from './store';
+import { type ConversationTarget, useDesktop } from './store';
 import { RecentSessions } from './sessionNavigationState';
 
 const recent = new RecentSessions();
@@ -49,12 +49,15 @@ function focusPane(pane: Pane, id: string): void {
 }
 
 /** Select an already visible pane, or open the session in the focused pane. */
-export function activateSession(id: string): void {
+export function activateSession(target: ConversationTarget): void {
+  const id = typeof target === 'string' ? target : target.sessionId;
   const route = useUiStore.getState().route;
   const desktop = useDesktop.getState();
-  if (route.name === 'conversation' && route.sessionId === id) desktop.focus('main');
-  else if (route.name === 'conversation' && desktop.splitId === id) desktop.focus('split');
-  else desktop.open(id);
+  if (route.name === 'conversation' && route.sessionId === id) {
+    desktop.focus('main');
+    if (typeof target !== 'string' && target.from !== route.from) useUiStore.getState().navigate(target);
+  } else if (route.name === 'conversation' && desktop.splitId === id) desktop.focus('split');
+  else desktop.open(target);
   focusPane(useDesktop.getState().focused, id);
 }
 

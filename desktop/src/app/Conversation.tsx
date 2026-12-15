@@ -8,7 +8,7 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { inboxItems, priorityDestination, priorityEntries, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
+import { priorityDestination, selectPriorityEntries } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -128,9 +128,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     if (!canNavigate() || !mainId || desktop.focused !== pane) return;
     if ((pane === 'main' ? mainId : desktop.splitId) !== sessionId) return;
     const state = useSessionStore.getState();
-    const rows = Object.values(state.sessionsById);
-    const entries = priorityEntries(inboxItems(rows), visibleDecisionCards(state.decisionCards, new Map(rows.map(row => [row.id, row]))));
-    for (const entry of entries) {
+    for (const entry of selectPriorityEntries(state).entries) {
       const id = entry.kind === 'decision' ? entry.card.session_id : entry.item.row.id;
       if (id === sessionId) continue;
       const destination = entry.kind === 'notification'
@@ -138,19 +136,20 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         : { name: 'decision' as const, decisionId: entry.card.decision_id };
       if (destination.name === 'conversation') {
         if (state.missingSessions[id]) continue;
-        activateSession(id);
+        activateSession(destination);
         return;
       }
       // Opening Resume or Decisions replaces both panes.
       if (hasAttachments(pane === 'main' ? 'split' : 'main')) {
         useUiStore.getState().pushToast('info', t('Finish or remove attachments before switching sessions.'));
-        return;
+        return false;
       }
       if (destination.name === 'decision') openPriority({ tab: 'decisions', decisionId: destination.decisionId });
       else useUiStore.getState().navigate(destination);
       return;
     }
     useUiStore.getState().pushToast('info', t('No other sessions need you.'));
+    return false;
   }, [pane, sessionId]);
 
   useRetainedSessionDetail(sessionId);

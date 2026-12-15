@@ -6,7 +6,7 @@
 // request so this button and the desktop app's controls agree.
 
 import { CheckCircle2 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import type { SessionRow } from '../../api/types';
 import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
@@ -19,18 +19,12 @@ import { NotificationItem } from './NotificationItem';
 import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPresence';
 import { t, tf, tn } from '../../l10n';
 import {
-  acceptedMatches,
   decisionSessionGroups,
-  dismissalTarget,
   notificationsIgnored,
-  publishedDismissal,
-  type AcceptedDismissal,
   flattenDecisionGroups,
   hasLiveElicitation,
-  inboxItems,
   openRouteFor,
-  priorityEntries,
-  visibleDecisionCards,
+  selectPriorityEntries,
 } from './notificationsLogic';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -113,25 +107,13 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
+  const acceptedDismissals = useSessionStore(state => state.acceptedDismissals);
+  const dismissNotification = useSessionStore(state => state.dismissNotification);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
 
-  const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
-  // Retire optimistic dismissals once the server stream moves past the dismissed target.
-  useEffect(() => {
-    setAccepted(current => {
-      let changed = false;
-      const next: Record<string, AcceptedDismissal> = {};
-      for (const [id, seen] of Object.entries(current)) {
-        const row = sessionsById[id];
-        if (!row || !acceptedMatches(row, { [id]: seen })) changed = true;
-        else next[id] = seen;
-      }
-      return changed ? next : current;
-    });
-  }, [sessionsById]);
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const activeDecisionId = useUiStore(state => state.activeDecisionId);
@@ -140,13 +122,11 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
   useRememberedScroll(rootRef, tab, navRef);
 
-  const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
-
-  const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
-  const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
-  const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
+  const { rows, rowMap, visibleCards, items, entries } = useMemo(
+    () => selectPriorityEntries({ sessionsById, decisionCards, acceptedDismissals }),
+    [sessionsById, decisionCards, acceptedDismissals],
+  );
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
-  const entries = useMemo(() => priorityEntries(items, visibleCards), [items, visibleCards]);
   const groups = useMemo(
     () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
     [elicitationRows, rowMap, visibleCards],
@@ -279,25 +259,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const { away, pending: afkPending, error: afkError } = useOperatorAway();
   const toggleAway = () => setOperatorAway(!away);
 
-  const onDismiss = useCallback(
-    async (row: SessionRow) => {
-      const target = dismissalTarget(row);
-      if (!target) throw new Error(t('This notification cannot be dismissed.'));
-      await dispatchAction({
-        action: 'dismiss-notification',
-        session_id: row.id,
-        target,
-      });
-      const entry: AcceptedDismissal = {
-        target: JSON.stringify(publishedDismissal(row)),
-        card: Boolean(row.notification_card),
-      };
-      const latest = useSessionStore.getState().sessionsById[row.id];
-      if (!latest || !acceptedMatches(latest, { [row.id]: entry })) return;
-      setAccepted(current => ({ ...current, [row.id]: entry }));
-    },
-    [dispatchAction],
-  );
+  const onDismiss = dismissNotification;
 
   const onMute = useCallback(
     async (row: SessionRow) => {

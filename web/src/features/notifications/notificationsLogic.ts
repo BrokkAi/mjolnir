@@ -206,6 +206,19 @@ export type PriorityEntry =
   | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
   | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
 
+/** The Activity feed shared by the web view and desktop navigation. */
+export function selectPriorityEntries(state: {
+  sessionsById: Record<string, SessionRow>;
+  decisionCards: readonly DecisionCard[];
+  acceptedDismissals: Record<string, AcceptedDismissal>;
+}) {
+  const rows = Object.values(state.sessionsById);
+  const rowMap = new Map(rows.map(row => [row.id, row]));
+  const visibleCards = visibleDecisionCards(state.decisionCards, rowMap);
+  const items = inboxItems(rows, state.acceptedDismissals);
+  return { rows, rowMap, visibleCards, items, entries: priorityEntries(items, visibleCards) };
+}
+
 /**
  * The unified Priority feed, newest first. Ties put Decision Cards before
  * notifications, then order by id, matching the Go TUI.
