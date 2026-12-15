@@ -166,7 +166,7 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       fixture.querySelector('summary')!.style.width = '140px';
       const scroller = fixture.querySelector<HTMLElement>('#find-scroll')!;
       scroller.style.cssText = 'height:64px;overflow:auto';
-      scroller.querySelector<HTMLElement>('p:last-child')!.style.marginTop = '200px';
+      scroller.querySelector<HTMLElement>('p:last-child')!.style.cssText = 'margin-top:200px;overflow:hidden';
       const row = fixture.querySelector<HTMLElement>('#find-hidden-row')!;
       row.style.cssText = 'width:180px;overflow:hidden;white-space:nowrap';
       row.querySelector<HTMLElement>('span')!.style.cssText = 'display:inline-block;width:400px';
@@ -281,9 +281,37 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     });
     const scrolledToHit = await page.locator('#find-scroll').evaluate(element => element.scrollTop);
     assert.ok(scrolledToHit > 0);
+    // Moving away is the reader's choice. Growth of an auto-height clipped
+    // ancestor of the same selected hit must not pull the scrollport back.
+    const scrollBox = await page.locator('#find-scroll').boundingBox();
+    assert.ok(scrollBox);
+    await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + scrollBox.height / 2);
+    await page.mouse.wheel(0, -1000);
+    await page.waitForFunction(() => document.querySelector('#find-scroll')!.scrollTop === 0);
+    await page.locator('#find-scroll p:last-child').evaluate(element => {
+      const growth = document.createElement('span');
+      growth.style.cssText = 'display:block;height:120px';
+      growth.textContent = 'jknword';
+      element.append(growth);
+    });
+    await page.waitForFunction(() => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return range?.startContainer === document.querySelector('#find-scroll p:last-child')?.firstChild &&
+        document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 2';
+    });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    assert.equal(await page.locator('#find-scroll').evaluate(element => element.scrollTop), 0);
+    // Explicitly selecting the hit again reveals it, and Escape leaves that
+    // new scroll position in place too.
+    await page.locator('#find-scroll p:last-child span').evaluate(element => element.remove());
+    await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1');
+    await find.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#find-scroll')!.scrollTop > 0);
+    const selectedAgain = await page.locator('#find-scroll').evaluate(element => element.scrollTop);
     await page.keyboard.press('Escape');
     await find.waitFor({ state: 'detached' });
-    assert.equal(await page.locator('#find-scroll').evaluate(element => element.scrollTop), scrolledToHit);
+    assert.equal(await page.locator('#find-scroll').evaluate(element => element.scrollTop), selectedAgain);
     assert.equal(await page.locator('#find-hidden-row').evaluate(element => element.scrollLeft), clipOffsets[0]);
     assert.equal(await page.locator('#find-hidden-preview').evaluate(element => element.scrollTop), clipOffsets[1]);
     assert.equal(await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft), summaryOffset);

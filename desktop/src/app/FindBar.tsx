@@ -90,6 +90,9 @@ export function FindBar() {
   const [results, setResults] = useState<Results | null>(null);
   const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  // Only typing or stepping authorizes a new scroll. Rescans may replace
+  // all the DOM ranges after the reader has chosen Jump to bottom.
+  const navigation = useRef<AbortController | null>(null);
 
   const close = useCallback((restoreFocus = false) => {
     setOpened(null);
@@ -192,22 +195,29 @@ export function FindBar() {
     if (range && !range.collapsed) revealMatch(range);
   });
   useLayoutEffect(() => {
-    if (!selected) return;
-    // Pause only the containing transcript, before the initial reveal.
-    // Resizing must not pause it again after an explicit Jump to bottom.
-    selected.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
+    const request = navigation.current;
+    if (!selected || !request || request.signal.aborted) return;
+    selected.startContainer.dispatchEvent(new CustomEvent(FIND_SELECTION, { bubbles: true, detail: request }));
     const observer = new ResizeObserver(reveal);
     observer.observe(document.documentElement);
     for (let element = selected.startContainer.parentElement; element; element = element.parentElement) {
-      if (SCROLLABLE.test(getComputedStyle(element).overflow)) observer.observe(element);
+      // Hidden overflow also wraps auto-height message cards. Their growth
+      // is content arriving, not a change to the reader's viewport.
+      if (/auto|scroll/.test(getComputedStyle(element).overflow)) observer.observe(element);
     }
-    return () => observer.disconnect();
+    const stop = () => observer.disconnect();
+    request.signal.addEventListener('abort', stop);
+    return () => {
+      request.signal.removeEventListener('abort', stop);
+      stop();
+    };
   }, [selected]);
 
   if (!opened || away || route !== opened.route) return null;
   const matches = results?.matches;
   const count = results && (results.matches.length ? tf('%d of %d', results.active + 1, results.matches.length) : t('No results'));
   const step = (direction: number) => {
+    navigation.current = new AbortController();
     setResults(current => {
       if (!current?.matches.length) return current;
       const size = current.matches.length;
@@ -223,7 +233,11 @@ export function FindBar() {
     }}>
       <input ref={input} autoFocus type="search" autoComplete="off" spellCheck={false}
         aria-label={t('Find in page')} placeholder={t('Find in page')} value={query}
-        onChange={event => { setResults(null); setQuery(event.target.value); }}
+        onChange={event => {
+          navigation.current = new AbortController();
+          setResults(null);
+          setQuery(event.target.value);
+        }}
         className="w-64 min-w-0 rounded border border-line bg-bg px-2 py-1 text-fg outline-none focus:border-accent" />
       <span role="status" aria-label={count || undefined} className="min-w-24 whitespace-nowrap px-1 text-center text-xs text-muted tabular-nums">{count}</span>
       <button type="button" title={t('Previous match')} aria-label={t('Previous match')} disabled={!matches?.length} onClick={() => step(-1)} className="rounded p-1 hover:bg-raised disabled:opacity-40"><ChevronUp size={16} aria-hidden /></button>

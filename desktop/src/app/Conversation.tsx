@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
 import type { SessionRow, ViewerSession } from '@/api/types';
@@ -172,7 +172,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
-  const scroll = useConversationScroll({
+  const transcriptScroll = useConversationScroll({
     sessionId,
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
@@ -184,11 +184,23 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     canMarkRead: sessionCanMarkRead(session),
   });
 
+  const findNavigation = useRef<AbortController | null>(null);
+  const { follow, pauseFollow, scrollerRef } = transcriptScroll;
+  const resume = useCallback(() => {
+    findNavigation.current?.abort();
+    findNavigation.current = null;
+    follow();
+  }, [follow]);
+  const scroll = { ...transcriptScroll, follow: resume };
   useLayoutEffect(() => {
-    const transcript = scroll.scrollerRef.current;
+    const transcript = scrollerRef.current;
     if (!transcript) return;
-    transcript.addEventListener(FIND_SELECTION, scroll.pauseFollow);
-    return () => transcript.removeEventListener(FIND_SELECTION, scroll.pauseFollow);
+    const pause = (event: Event) => {
+      findNavigation.current = (event as CustomEvent<AbortController>).detail;
+      pauseFollow();
+    };
+    transcript.addEventListener(FIND_SELECTION, pause);
+    return () => transcript.removeEventListener(FIND_SELECTION, pause);
   });
 
   const retry = useCallback(() => {

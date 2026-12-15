@@ -19,6 +19,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:21Z) Keep all scroll positions after closing Find. Recheck the active result after reflow and discard scans interrupted by removal of the current traversal node.
 - [x] (2026-12-15 15:26Z) Preserve the selected text offsets through in-place replacements and observe the active pane for resizing independently of the window.
 - [x] (2026-12-15 15:42Z) Pause the selected transcript through its own scroll controller and restore ellipses when labels naturally return to the start.
+- [x] (2026-12-15 15:48Z) End Find scrolling on explicit resume. Observe scrolling viewports without treating ordinary growth of clipped messages as a resize.
 
 
 ## Surprises & Discoveries
@@ -37,6 +38,8 @@ Keep the page where Find scrolled it, including clipped labels and previews. Res
 Use the browser's live range for text edits that shift a match. Save the endpoints of just the selected result because replacing a text node's value can collapse that range. A resize observer tracks the selected result's scrolling containers and the document viewport. Keeping the same selection retains the observer so each streaming update does not scroll the reader back to the match.
 
 Selecting a transcript hit pauses that transcript's automatic scrolling and read receipts, even if the hit is already visible. The existing reading pause survives Escape and a scroll near the bottom. Jump to bottom or Send resumes following. A label keeps its position after Escape and gets its ellipsis back when its own scroll offset returns to zero.
+
+Typing a query or stepping to a match starts a Find navigation. The containing transcript cancels it when the reader resumes following. A rescan keeps updating highlights and counts, but cannot revive canceled scrolling even when streaming Markdown is replaced with its final rendering.
 
 
 ## Outcomes & Retrospective
