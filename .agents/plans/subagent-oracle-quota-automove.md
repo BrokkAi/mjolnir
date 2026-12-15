@@ -32,8 +32,9 @@ All behaviors are verified deterministically via isolated Go unit and daemon/con
 - [x] (2026-12-14 ~18:50Z) Milestone 3 worker stopped after one fix: `dispatchPoolMember` now returns `lost=false` when `ResolveOracleSelection` or `StartSubagent` fails (copied into the main checkout). It flagged that `discoverProfileCandidates` reports per-profile discovery failures in `Unavailable` with a nil error, so an empty `Offered` list does not prove that no destination exists. Asked the user whether to defer the rest of Milestone 3: pooled oracles are already retired after a failed round (`OraclePoolChildren`), so the remaining gap is single (balance-mode) oracles.
 - [x] (2026-12-14 ~19:20Z) Milestone 1 implemented and tested (oracle quota recovery through `RecoversQuota`, child moves on 5-hour stops, oracle fallback advice, pooled handback correlation through quota retries). A test fixture was fixed to report a current relay protocol.
 - [x] (2026-12-14 ~19:20Z) Milestone 2 implemented and tested at the core decision level (`MovePurposeChildQuotaRetry`, post-hold check clears only `QueuedPrompts`, close barriers on `SafeToReplace`, `CheckpointOnly` rejected for child quota Moves). No daemon-level test with a live background command: the relay fixture cannot keep that state across reopen.
-- [ ] Implement Milestone 3 (ask-time dead-parked oracle skip/guarded-close replacement on positive exhaustion with no usable same-harness Move destination, `context_lost` failure fix, and tests).
-- [ ] Run focused tests, full affected-package tests, cross-platform vet (`GOOS=darwin`, `GOOS=windows`), `golangci-lint`, code review (`request_review`), and push to `origin/master`.
+- [x] (2026-12-14 ~19:45Z) Milestone 3 deferred to #2147, except the `context_lost` fix, which landed with Milestone 1. The user was away; deferring was the recommended, reversible default.
+- [x] (2026-12-14 ~20:40Z) Review rounds 1-3 (findings in the Decision Log). After round 3 the user chose to push now and fix #2148 next. Merged upstream (one conflict in `prepareQuotaMovePlan`, where upstream had replaced the child lookup with a fuller `childRecord`), reviewed clean, and pushed as a3d009608.
+- [ ] Fix #2148 (a sub-agent's deferred quota stop is never settled when quota recovery is turned off while it runs) as its own reviewed change.
 
 ## Surprises & Discoveries
 
@@ -101,11 +102,25 @@ All behaviors are verified deterministically via isolated Go unit and daemon/con
   Rationale: Auto-suspended children resume through `resumeAutoSuspendedChild` rather than `UnparkSubagentWorker` and are tracked separately in `#2097`.
   Date/Author: 2026-12-14 / Parent session.
 
+- Decision: Defer Milestone 3's ask-time replacement of a parked oracle to #2147.
+  Rationale: Pooled oracles already stop reusing a member that failed a round (`store.OraclePoolChildren` marks it retired), so after Milestone 1 the remaining gap is single (balance-mode) oracles whose every same-harness profile is exhausted. Closing it needs a new guarded close or a durable retirement fact for single oracles. The first worker stopped on it, and it found that `discoverProfileCandidates` reports discovery failures in `Unavailable` with a nil error, which makes "no destination" hard to prove. The user was asked and was away, so the recommended, reversible default was taken.
+  Date/Author: 2026-12-14 / Parent session.
+
+- Decision: Correlate a pooled oracle's quota-retry handback only through `session_turn_usage` and drop the `session_moves` lookup.
+  Rationale: Finished Move rows are reaped, so they are not a durable link. Only workers at or after `RelayHeldQuotaRetryProtocol` (102) carry the `RecoversQuota` flag for oracles, and they name each child retry `quota-retry-<completed ordinal>`. Every completed turn keeps its `session_turn_usage` row. A goal-resume continuation still uses the operation id (`setChildQuotaMoveCommand` sets the ordinal id only for prompt continuations), so a pooled oracle resumed that way is not correlated if it is lost before settlement.
+  Date/Author: 2026-12-14 / Parent session (from review round 2).
+
+- Decision: Settle a recovering child's quota stop in the daemon when quota recovery is off (#2148), by having `continuationClaim` claim recovering children regardless of the setting and having `prepare` read the setting once to choose a no-retry fallback.
+  Rationale: The worker decides at launch whether to defer a child's quota stop, and the wait holds a deferred child stop until a recovery or fallback is recorded (`sessionruntime/wait_policy.go:333`). So the daemon must answer every deferred child stop, and the setting only decides the plan. A first version added a `claimRecoveryOff` state carried through the scheduler and a shim that mapped it back to `claimAllowed`. It was replaced because that shim is a second predicate for the same question. Top-level sessions are unchanged; the wait never holds their deferred stops. A child Move already prepared when recovery is turned off now finishes instead of being aborted, because it was accepted while recovery was on.
+  Date/Author: 2026-12-14 / Parent session (after review round 3; user chose push-then-fix).
+
 - Decision: Treat a follow-up prompt that reaches a quota-stopped child as superseding that turn's quota recovery, as the relay already does, and do not redesign the continuation frontier in this change.
   Rationale: An accepted prompt replaces `ContinuationState` (`core/relay_snapshot_commands.go:658-675`, journaled at `worker/relay_commands.go:1541-1550`), so the daemon prepare frontier check (`daemon/daemon_session_move.go:434-438`) refuses the stale Move. The new prompt then runs, hits the same quota, and its own stop starts a fresh Move: the prior-failure check in `prepare` is keyed to `QuotaCompletedCommandID`, so a new completed turn tries again. The cost is one extra fast quota failure, not a stuck session. A prompt accepted during the dispatch hold no longer aborts the Move at the post-hold gate. The quota retry is then refused as superseded (`isSupersededChildQuotaContinuation`), and the queued prompt replays on the new profile. Keeping the quota-stopped turn's continuation authoritative while follow-ups queue separately would change relay journal semantics for withdrawal, handback, replay and FIFO order, which is out of proportion here.
   Date/Author: 2026-12-14 / Parent session.
 
 ## Outcomes & Retrospective
+
+Milestones 1 and 2 landed: oracles move in place to a healthy same-harness profile on a quota stop, managed children move on 5-hour stops too, and a managed child's automatic quota Move no longer waits for harness-owned background work. Milestone 3 was deferred to #2147. No daemon-level test runs a child with a live background command through the Move, because the relay fixture cannot keep that state across reopen; the decision table is tested in `core`.
 
 Not yet implemented. Will be updated after implementation, validation, and review.
 
