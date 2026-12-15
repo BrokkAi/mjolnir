@@ -123,6 +123,11 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 				archivedTitled[sessionID] = strings.Contains(strToLowercase(title), needle) || strings.Contains(strToLowercase(project), needle)
 			}
 		}
+		if ownership.importableNative == nil && tab == client.WikiSearchTabArchived && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) && !isChild() {
+			if key, ok := tabNativeKey(tool, path, nativeID); ok {
+				importable[key] = struct{}{}
+			}
+		}
 		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) {
 			if isChild() {
 				excluded[sessionID] = struct{}{}
@@ -130,6 +135,9 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 			}
 			if tab == client.WikiSearchTabImport {
 				if key, ok := tabNativeKey(tool, path, nativeID); ok {
+					if ownership.importableNative == nil {
+						importable[key] = struct{}{}
+					}
 					importCopies[key] = append(importCopies[key], sessionID)
 				}
 			} else if tab == client.WikiSearchTabArchived {
@@ -240,7 +248,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 func tabImportableNow(key core.NativeIdentity, ownership *topLevelSnapshot) bool {
 	_, listed := ownership.importableNative[key]
 	_, adopted := ownership.adoptedNative[key]
-	return listed && !adopted
+	return (ownership.importableNative == nil || listed) && !adopted
 }
 
 func jsonIDs[V any](set map[string]V) (string, error) {

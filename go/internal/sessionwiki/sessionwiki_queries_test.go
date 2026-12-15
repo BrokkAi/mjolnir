@@ -1150,6 +1150,45 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 			}
 		})
 	}
+	// Legacy GET has no membership; POST with an empty list has no members.
+	legacy := *ownership
+	legacy.importableNative = nil
+	empty := *ownership
+	empty.importableNative = map[core.NativeIdentity]struct{}{}
+	for _, tc := range []struct {
+		snapshot    *topLevelSnapshot
+		tab         client.WikiSearchTab
+		query, want string
+	}{
+		{&legacy, client.WikiSearchTabImport, "restic import", "import-message"},
+		{&legacy, client.WikiSearchTabArchived, "copied", ""},
+		{&empty, client.WikiSearchTabImport, "restic import", ""},
+		{&empty, client.WikiSearchTabArchived, "copied", "archived-import-copy"},
+	} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, tc.query, 10, live, active, false, false, tc.tab, newQueryVisibility(tc.snapshot, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || tc.want == "" && len(rows) != 0 || tc.want != "" && (len(rows) == 0 || rows[0].ID != tc.want) {
+			t.Fatalf("membership fallback %s %q: %+v %v", tc.tab, tc.query, rows, err)
+		}
+	}
+	{
+		upperID := "ABCDEF12-3456-4789-ABCD-0123456789AB"
+		index("upper-fallback", "codex", "/native/"+upperID+".jsonl", "main", "upper fallback", "uppercasefallbacktoken", "2026-01-01T00:00:00Z", false)
+		key := core.NativeIdentityKey(core.HarnessKindCodex, upperID)
+		importable[key] = struct{}{}
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "uppercasefallbacktoken", 10, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != "upper-fallback" {
+			t.Fatalf("upper membership: %+v %v", rows, err)
+		}
+		if rows[0].NativeID == nil || *rows[0].NativeID != upperID {
+			t.Fatalf("upper returned identity: %+v", rows[0].NativeID)
+		}
+		ownership.childNativeIDs[key] = struct{}{}
+		rows, err = queryRowsTabbedFrom(t.Context(), connection, "uppercasefallbacktoken", 10, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("upper child: %+v %v", rows, err)
+		}
+		delete(ownership.childNativeIDs, key)
+	}
 	for _, recent := range []bool{false, true} {
 		for tab, want := range map[client.WikiSearchTab]string{client.WikiSearchTabImport: "import-message", client.WikiSearchTabArchived: "archived-owned-copy"} {
 			rows, err := queryRowsTabbedFrom(t.Context(), connection, "staleadoption", 1, live, active, false, recent, tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))

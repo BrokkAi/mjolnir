@@ -965,6 +965,9 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 			return nil, err
 		}
 		importable = body.Importable
+		if importable == nil {
+			importable = []client.WikiNativeKey{}
+		}
 	}
 	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent, tab, importable)
 	if err != nil {

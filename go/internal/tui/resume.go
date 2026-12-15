@@ -2327,6 +2327,15 @@ func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userO
 	return requestID, query, userOnly, mostRecent, true
 }
 
+// RefreshWikiSearchForImportChange refreshes only tabs using Import membership.
+func (d *DashboardState) RefreshWikiSearchForImportChange(before []client.WikiNativeKey) (uint64, string, bool, bool, bool) {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil || (dialog.tab != ResumeTabImport && dialog.tab != ResumeTabArchive) || slices.Equal(before, d.resumeImportable) {
+		return 0, "", false, false, false
+	}
+	return d.RefreshWikiSearch()
+}
+
 // RefreshWikiSearch refreshes the same query without removing the results
 // under the selection.
 func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, userOnly bool, mostRecent bool, ok bool) {

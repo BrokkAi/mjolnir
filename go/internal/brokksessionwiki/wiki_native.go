@@ -54,7 +54,11 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 		_, id, ok := strings.Cut(path, "\x1f")
 		return kind, id, ok && id != ""
 	default:
-		id, ok := NativeIDOf(path)
+		name, ok := fileNameOf(path)
+		if !ok {
+			return kind, "", false
+		}
+		id, ok := findUUIDLiteral(name)
 		return kind, id, ok
 	}
 }

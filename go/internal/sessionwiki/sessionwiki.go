@@ -2710,8 +2710,8 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 	}
 	if tab != "" {
 		ownership.adoptedNative = adopted
-		ownership.importableNative = map[core.NativeIdentity]struct{}{}
-		if len(importable) != 0 {
+		if len(importable) != 0 && importable[0] != nil {
+			ownership.importableNative = map[core.NativeIdentity]struct{}{}
 			for _, key := range importable[0] {
 				ownership.importableNative[core.NativeIdentityKey(key.Harness, key.NativeID)] = struct{}{}
 			}

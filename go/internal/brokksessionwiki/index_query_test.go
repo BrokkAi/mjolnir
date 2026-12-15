@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -87,6 +88,11 @@ func TestNativeIDUppercaseIsNormalizedToLowercase(t *testing.T) {
 	if !ok || got != "ab000000-0000-4000-8000-0000000000ff" {
 		t.Fatalf("got %q, %v", got, ok)
 	}
+	harness, id, ok := ResolveWikiNative("codex", p, nil, nil)
+	if !ok || harness != core.HarnessKindCodex || id != "AB000000-0000-4000-8000-0000000000FF" {
+		t.Fatalf("literal fallback: %s %q %v", harness, id, ok)
+	}
+
 }
 
 func TestResolveByFullNativeID(t *testing.T) {

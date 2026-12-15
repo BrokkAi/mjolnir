@@ -2080,6 +2080,41 @@ func TestResumeMembershipReusesBuildAcrossSearches(t *testing.T) {
 	}
 }
 
+func TestResumeMembershipRefreshOnlyOnImportAndArchived(t *testing.T) {
+	for _, tc := range []struct {
+		tab  ResumeTab
+		want bool
+	}{{ResumeTabLive, false}, {ResumeTabHel, false}, {ResumeTabImport, true}, {ResumeTabArchive, true}} {
+		t.Run(resumeTabDebug(tc.tab), func(t *testing.T) {
+			dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+			openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1)})})
+			resumeSwitchToTab(t, dashboard, tc.tab)
+			dashboard.SetResumeFilter("needle", nil)
+			_ = resumeTestRows(t, dashboard)
+			before := slices.Clone(dashboard.ResumeImportable())
+			prior, _ := dashboard.ResumeSearchRequestID()
+			dashboard.resumeBuildAuto = false
+			dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1), resumeNative("native-b", "B", 2)}))
+			build := dashboard.TakeResumeRowsBuild()
+			if build == nil {
+				t.Fatal("missing membership build")
+			}
+			dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+			id, _, _, _, refreshed := dashboard.RefreshWikiSearchForImportChange(before)
+			if refreshed != tc.want {
+				t.Fatalf("refreshed=%v want %v", refreshed, tc.want)
+			}
+			current, _ := dashboard.ResumeSearchRequestID()
+			if tc.want && (current != id || current == prior) || !tc.want && current != prior {
+				t.Fatalf("request ID %d -> %d (returned %d)", prior, current, id)
+			}
+			if _, _, _, _, refreshed := dashboard.RefreshWikiSearchForImportChange(dashboard.ResumeImportable()); refreshed {
+				t.Fatal("unchanged membership refreshed")
+			}
+		})
+	}
+}
+
 func TestResumeMembershipDeduplicatesProfileIdentities(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 	codexA := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Codex A", 1)})

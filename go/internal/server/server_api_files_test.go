@@ -397,6 +397,11 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	if !reflect.DeepEqual(backend.recent, []bool{false, true, false, false}) {
 		t.Fatalf("recent flags = %v, want [false true false false]", backend.recent)
 	}
+	for i, membership := range backend.importable {
+		if membership != nil {
+			t.Fatalf("GET %d supplied membership: %+v", i, membership)
+		}
+	}
 	wantTabs := []client.WikiSearchTab{"", client.WikiSearchTabSuspended, client.WikiSearchTabImport, client.WikiSearchTabArchived}
 	if !reflect.DeepEqual(backend.tabs, wantTabs) {
 		t.Fatalf("tabs = %v, want %v", backend.tabs, wantTabs)
@@ -407,6 +412,15 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	app.ServeHTTP(posted, request)
 	if posted.Code != http.StatusOK || len(backend.importable) != 5 || !reflect.DeepEqual(backend.importable[4], []client.WikiNativeKey{{Harness: core.HarnessKindCodex, NativeID: "native-one"}}) {
 		t.Fatalf("posted identities: status %d, values %+v", posted.Code, backend.importable)
+	}
+	for _, body := range []string{`{"importable":[]}`, `{}`} {
+		emptyImport := httptest.NewRequest(http.MethodPost, "/wiki/search?q=needle&tab=import", strings.NewReader(body))
+		emptyImport.Header.Set("Content-Type", "application/json")
+		emptyImportResponse := httptest.NewRecorder()
+		app.ServeHTTP(emptyImportResponse, emptyImport)
+		if emptyImportResponse.Code != http.StatusOK || backend.importable[len(backend.importable)-1] == nil || len(backend.importable[len(backend.importable)-1]) != 0 {
+			t.Fatalf("empty POST %s membership: %+v", body, backend.importable)
+		}
 	}
 	keys := make([]client.WikiNativeKey, 50_000)
 	for i := range keys {

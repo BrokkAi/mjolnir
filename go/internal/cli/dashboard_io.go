@@ -1126,13 +1126,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateResumeRows:
 		before := c.dashboard.ResumeImportable()
 		c.dashboard.ApplyResumeRowsBuild(update.generation, update.answer, update.err)
-		if !slices.Equal(before, c.dashboard.ResumeImportable()) {
-			if requestID, query, userOnly, mostRecent, ok := c.dashboard.RefreshWikiSearch(); ok {
-				previous := c.wikiSearchTask
-				c.wikiSearchTask = &generationTask{generation: requestID, cancel: spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), c.dashboard.ResumeImportable(), 0, c.dashboardIoTx)}
-				if previous != nil {
-					previous.cancel()
-				}
+		if requestID, query, userOnly, mostRecent, ok := c.dashboard.RefreshWikiSearchForImportChange(before); ok {
+			previous := c.wikiSearchTask
+			c.wikiSearchTask = &generationTask{generation: requestID, cancel: spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), c.dashboard.ResumeImportable(), 0, c.dashboardIoTx)}
+			if previous != nil {
+				previous.cancel()
 			}
 		}
 	case dashboardIoUpdateGuardianStats:

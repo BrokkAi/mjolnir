@@ -59,6 +59,8 @@ func (r SessionRow) MarshalJSON() ([]byte, error) {
 	var nativeID any
 	if r.NativeID != nil {
 		nativeID = *r.NativeID
+	} else if _, id, ok := ResolveWikiNative(r.Tool, r.Path, nil, nil); ok {
+		nativeID = id
 	} else if id, ok := NativeIDOf(r.Path); ok {
 		nativeID = id
 	}
@@ -113,12 +115,14 @@ func NativeIDOf(path string) (string, bool) {
 // findUUID is the first canonical UUID (8-4-4-4-12 hex with dashes) appearing
 // in s, lowercased. False when there is no such substring.
 func findUUID(s string) (string, bool) {
-	if len(s) < 36 {
-		return "", false
-	}
-	for start := 0; start <= len(s)-36; start++ {
+	id, ok := findUUIDLiteral(s)
+	return asciiLowercase(id), ok
+}
+
+func findUUIDLiteral(s string) (string, bool) {
+	for start := 0; start+36 <= len(s); start++ {
 		if isUUIDBytes(s[start : start+36]) {
-			return asciiLowercase(s[start : start+36]), true
+			return s[start : start+36], true
 		}
 	}
 	return "", false
