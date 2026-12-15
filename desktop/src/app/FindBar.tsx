@@ -117,8 +117,16 @@ export function FindBar() {
           await new Promise<number>(resolve => requestAnimationFrame(resolve));
           if (cancelled) return;
           dirty = false;
-          const matches = await findRenderedText(query, currentBar, () => cancelled);
+          // Add ranges in the scanner's cancellable slices. Publish the
+          // complete highlight once, without a second pass over the page.
+          const all = new Highlight();
+          const matches: Range[] = [];
+          await findRenderedText(query, currentBar, () => cancelled, range => {
+            matches.push(range);
+            all.add(range);
+          });
           if (cancelled) return;
+          CSS.highlights.set(ALL_MATCHES, all);
           setResults(previous => refresh(matches, previous));
         } while (dirty);
       } catch (error) {
@@ -139,17 +147,9 @@ export function FindBar() {
     return () => {
       cancelled = true;
       observer.disconnect();
+      CSS.highlights.delete(ALL_MATCHES);
     };
   }, [query, close]);
-
-  const matches = results?.matches;
-  useLayoutEffect(() => {
-    if (!matches?.length) return;
-    const all = new Highlight();
-    for (const range of matches) all.add(range);
-    CSS.highlights.set(ALL_MATCHES, all);
-    return () => { CSS.highlights.delete(ALL_MATCHES); };
-  }, [matches]);
 
   useLayoutEffect(() => {
     if (!results?.matches.length) return;
@@ -165,6 +165,7 @@ export function FindBar() {
   }, [results]);
 
   if (!opened || away || route !== opened.route) return null;
+  const matches = results?.matches;
   const count = results && (results.matches.length ? tf('%d of %d', results.active + 1, results.matches.length) : t('No results'));
   const step = (direction: number) => {
     setResults(current => {

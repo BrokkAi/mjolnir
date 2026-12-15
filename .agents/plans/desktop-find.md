@@ -14,6 +14,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:02Z) Integrated the search control, rendered text matching and active result scrolling. Isolated Electron probes confirmed folded whitespace and exact preformatted spacing.
 - [x] (2026-12-15 15:03Z) Validated the whitespace, clipped match and focus cases in Electron, including an expanded Go diff.
 - [x] (2026-12-15 15:06Z) Addressed the review finding about a disappearing selection. Scan long paragraphs by joining text once per block and keep contiguous words in a single mapping when spacing is already correct.
+- [x] (2026-12-15 15:09Z) Moved highlight preparation into the same cancellable search pass. Publish the completed highlight only if the query is still current.
 
 
 ## Surprises & Discoveries
@@ -73,6 +74,6 @@ The earlier implementation was removed by 104606314 and preserved in issue #2157
 ## Interfaces and Dependencies
 
 
-App.tsx invokes openFind. The scanner takes the literal query, the control to skip and a cancellation check. It returns browser ranges for the matching text. No new packages are needed.
+App.tsx invokes openFind. The scanner takes the literal query, the control to skip, a cancellation check and a callback. The callback receives each browser range while the scan is still running. No new packages are needed.
 
 Initial plan recorded on 2026-12-15 for #2157.

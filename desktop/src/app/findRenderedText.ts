@@ -10,8 +10,13 @@ interface TextRun {
 }
 
 /** Find visible text in document order, joining inline spans within a block. */
-export async function findRenderedText(query: string, bar: HTMLElement, cancelled: () => boolean): Promise<Range[]> {
-  if (!query || cancelled()) return [];
+export async function findRenderedText(
+  query: string,
+  bar: HTMLElement,
+  cancelled: () => boolean,
+  onMatch: (range: Range) => void,
+): Promise<void> {
+  if (!query || cancelled()) return;
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
   const styles = new Map<Element, CSSStyleDeclaration>();
   const style = (element: Element) => {
@@ -34,7 +39,6 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
     return block ?? document.body;
   };
   const expression = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
-  const matches: Range[] = [];
   let block: Element | null = null;
   let chunks: string[] = [];
   let length = 0;
@@ -113,7 +117,7 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
           const range = document.createRange();
           range.setStart(startRun.startNode, startOffset);
           range.setEnd(endRun.endNode, endOffset);
-          matches.push(range);
+          onMatch(range);
         }
         if (performance.now() - sliceStart >= 8) await yieldSlice();
         if (cancelled()) return;
@@ -133,7 +137,7 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
       const nextBlock = blockOf(node);
       if (nextBlock) {
         if (nextBlock !== block) { await flush(); block = nextBlock; }
-        if (cancelled()) return [];
+        if (cancelled()) return;
         const parent = node.parentElement;
         if (parent && node.isConnected && blockOf(node) === nextBlock) {
           const data = node.data;
@@ -142,8 +146,7 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
       }
     }
     if (performance.now() - sliceStart >= 8) await yieldSlice();
-    if (cancelled()) return [];
+    if (cancelled()) return;
   }
   await flush();
-  return cancelled() ? [] : matches;
 }
