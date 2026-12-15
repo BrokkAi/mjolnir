@@ -2263,38 +2263,49 @@ func (w *ManagedWorktree) UsesOriginDeltaSuspend() bool {
 // False only when the source project is outside its repository, which
 // validation rejects.
 func (w *ManagedWorktree) CheckoutDirectory() (string, bool) {
-	relative, inside := statePathStripPrefix(w.SourceProjectDirectory, w.SourceRepository)
+	windows := managedCheckoutTargetUsesWindows(w.Target)
+	relative, inside := managedCheckoutStripPrefix(w.SourceProjectDirectory, w.SourceRepository, windows)
 	if !inside {
 		return "", false
 	}
 	separator := "/"
-	if runtime.GOOS == "windows" {
+	if windows {
 		separator = `\`
 	}
 	return Join(w.WorktreeRoot, strings.Join(relative, separator)), true
 }
 
 func (w *ManagedWorktree) validate(sessionID string, storedProjectDirectory *string) error {
+	windows := managedCheckoutTargetUsesWindows(w.Target)
+	local := false
+	if _, ok := w.Target.(ManagedWorktreeTargetLocal); ok {
+		local = true
+	}
 	for _, entry := range []struct{ label, path string }{
 		{"source project directory", w.SourceProjectDirectory},
 		{"source repository", w.SourceRepository},
 		{"worktree root", w.WorktreeRoot},
 	} {
-		if !IsAbsolute(entry.path) || statePathHasParentDir(entry.path) {
+		if local {
+			if !localHostPathIsSafe(entry.path) {
+				return fmt.Errorf("managed worktree %s must be an absolute safe path", entry.label)
+			}
+		} else if !IsAbsolute(entry.path) || HasParentDirForSSH(SshHostOsPosix, entry.path) {
 			return fmt.Errorf("managed worktree %s must be an absolute safe path", entry.label)
 		}
 	}
-	_, inside := statePathStripPrefix(w.SourceProjectDirectory, w.SourceRepository)
-	if !inside {
+	if _, inside := managedCheckoutStripPrefix(w.SourceProjectDirectory, w.SourceRepository, windows); !inside {
 		return errors.New("managed worktree source directory is outside its repository")
 	}
 	directory := "worktrees"
 	if w.Kind == ManagedCheckoutKindClone {
 		directory = "clones"
 	}
-	expectedRoot := append(statePathComponents(w.SourceRepository), ".mj", directory)
-	expectedRoot = append(expectedRoot, statePathComponents(sessionID)...)
-	if !slices.Equal(statePathComponents(w.WorktreeRoot), expectedRoot) {
+	expectedRoot := append(pathComponentsForOS(w.SourceRepository, windows),
+		pathComponent{kind: pathComponentNormal, text: ".mj"},
+		pathComponent{kind: pathComponentNormal, text: directory})
+	expectedRoot = append(expectedRoot, pathComponentsForOS(sessionID, windows)...)
+	if !managedCheckoutComponentsListEqual(pathComponentsForOS(w.WorktreeRoot, windows), expectedRoot, windows) {
 		return errors.New("managed worktree root does not match the session-owned path")
 	}
 	if w.Kind.isWorktree() && w.Branch != "mj/"+sessionID {
@@ -2305,7 +2316,7 @@ func (w *ManagedWorktree) validate(sessionID string, storedProjectDirectory *str
 	}
 	// Records written before the path became derivable also store it.
 	if storedProjectDirectory != nil {
-		if derived, ok := w.CheckoutDirectory(); !ok || !statePathEqual(derived, *storedProjectDirectory) {
+		if derived, ok := w.CheckoutDirectory(); !ok || !managedCheckoutPathEqual(derived, *storedProjectDirectory, windows) {
 			return errors.New("session project directory does not match its managed worktree")
 		}
 	}
@@ -3996,7 +4007,7 @@ func (r *SessionRecord) validate(mapID string) error {
 // it, and holds no `..`. A local bare session's project is on this machine.
 func projectDirectoryIsSafe(directory string, localBare bool, hostOS SshHostOs) bool {
 	if localBare {
-		return localBareProjectPathIsSafe(directory)
+		return localHostPathIsSafe(directory)
 	}
 	var absolute bool
 	if hostOS.IsWindows() {

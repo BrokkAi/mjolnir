@@ -2481,3 +2481,106 @@ func TestSessionRecordRoundTripsItsReviewChoice(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedCheckoutWindowsPathComparison(t *testing.T) {
+	relative, inside := managedCheckoutStripPrefix(`C:\Src\Repo\Pkg\App`, `c:/src/repo`, true)
+	if !inside || !slices.Equal(relative, []string{"Pkg", "App"}) {
+		t.Fatalf("relative = %q, inside = %v", relative, inside)
+	}
+	if !managedCheckoutPathEqual(`C:\Src\Repo\Pkg`, `c:/src/repo/Pkg`, true) {
+		t.Fatal("mixed-case mixed-separator Windows paths should compare equal")
+	}
+	if managedCheckoutPathEqual(`C:\Src\Repo\Pkg`, `c:/src/repo/Other`, true) {
+		t.Fatal("different Windows directory names should not compare equal")
+	}
+	if !ManagedCheckoutPathStartsWith(ManagedWorktreeTargetSsh{Destination: "dev@example.test"}, `/srv/repo/.mj/clones/s1`, `/srv/repo`) {
+		t.Fatal("POSIX managed checkout path should start with its repository")
+	}
+}
+
+func TestAManagedCheckoutOnTheControllersMachineUsesItsOwnPathRules(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	if runtime.GOOS == "windows" {
+		for _, tc := range []struct {
+			source, repository, root, want string
+		}{
+			{
+				source:     `C:\Users\x\repo\packages\app`,
+				repository: `C:\Users\x\repo`,
+				root:       `C:\Users\x\repo\.mj\clones\` + id,
+				want:       `C:\Users\x\repo\.mj\clones\` + id + `\packages\app`,
+			},
+			{
+				source:     `c:/users/x/repo\packages\app`,
+				repository: `C:/Users/x/repo`,
+				root:       `c:\users\x\repo/.mj/clones/` + id,
+				want:       `c:\users\x\repo/.mj/clones/` + id + `\packages\app`,
+			},
+			{
+				source:     `\\server\share\repo\packages\app`,
+				repository: `\\server\share\repo`,
+				root:       `\\server\share\repo\.mj\clones\` + id,
+				want:       `\\server\share\repo\.mj\clones\` + id + `\packages\app`,
+			},
+		} {
+			worktree := ManagedWorktree{
+				Kind:                   ManagedCheckoutKindClone,
+				SourceProjectDirectory: tc.source,
+				SourceRepository:       tc.repository,
+				WorktreeRoot:           tc.root,
+				Branch:                 "main",
+				Target:                 ManagedWorktreeTargetLocal{},
+			}
+			if err := worktree.validate(id, nil); err != nil {
+				t.Errorf("validate(%q, %q, %q): %v", tc.source, tc.repository, tc.root, err)
+			}
+			stored := tc.want
+			if err := worktree.validate(id, &stored); err != nil {
+				t.Errorf("validate with stored project directory: %v", err)
+			}
+			directory, ok := worktree.CheckoutDirectory()
+			if !ok || directory != tc.want {
+				t.Errorf("CheckoutDirectory() = %q, %v; want %q", directory, ok, tc.want)
+			}
+			encoded, err := json.Marshal(worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded ManagedWorktree
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if err := decoded.validate(id, nil); err != nil {
+				t.Errorf("round-tripped record: %v", err)
+			}
+		}
+		bad := ManagedWorktree{
+			Kind:                   ManagedCheckoutKindClone,
+			SourceProjectDirectory: `C:\Users\x\repo\..\elsewhere`,
+			SourceRepository:       `C:\Users\x\repo`,
+			WorktreeRoot:           `C:\Users\x\repo\.mj\clones\` + id,
+			Branch:                 "main",
+			Target:                 ManagedWorktreeTargetLocal{},
+		}
+		if err := bad.validate(id, nil); err == nil {
+			t.Fatal("a local managed checkout with .. validated")
+		}
+		return
+	}
+	worktree := ManagedWorktree{
+		Kind:                   ManagedCheckoutKindClone,
+		SourceProjectDirectory: "/srv/repo/packages/app",
+		SourceRepository:       "/srv/repo",
+		WorktreeRoot:           "/srv/repo/.mj/clones/" + id,
+		Branch:                 "main",
+		Target:                 ManagedWorktreeTargetLocal{},
+	}
+	if err := worktree.validate(id, nil); err != nil {
+		t.Fatal(err)
+	}
+	sshWorktree := worktree
+	sshWorktree.Target = ManagedWorktreeTargetSsh{Destination: "dev@example.test"}
+	if err := sshWorktree.validate(id, nil); err != nil {
+		t.Fatalf("SSH managed checkout: %v", err)
+	}
+}
