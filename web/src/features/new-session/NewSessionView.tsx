@@ -72,12 +72,14 @@ function describe(error: unknown): string {
 }
 
 /**
- * The targets a session can be started on. A runtime Mjolnir supplies by
- * default whose engine this host does not have is left out, as the launch
- * options ask: the user has no such runtime and never asked for it.
+ * The targets a session can be started on. A target whose runtime this
+ * host does not have is left out, whether Mjolnir supplied it by default
+ * or the user configured it: it cannot run a session here, and offering
+ * it in a launch picker only invites a refusal. The Targets page still
+ * lists a configured one as unavailable, with why and the fix.
  */
 function listedTargets(options: LaunchOptions | null): LaunchTarget[] {
-  return (options?.targets ?? []).filter(target => !(target.runtime_missing && target.default_candidate));
+  return (options?.targets ?? []).filter(target => !target.runtime_missing);
 }
 
 /**
