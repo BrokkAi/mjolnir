@@ -394,8 +394,10 @@ func oraclePoolHandbackAnswersWith(tx Queryer, childID, handbackCmd, expectedInp
 		return true, nil
 	}
 	current := core.CarriedCommand(handbackCmd)
-	// Each step follows a stored link to an earlier command; the visited set
-	// ends a cycle, so the walk stops where the stored ancestry stops.
+	// Each step follows a quota retry back to the turn it retries; the
+	// visited set ends a cycle, so the walk stops where the stored turns stop.
+	// Only workers that use ordinal retry ids recover an oracle's quota
+	// (RelayHeldQuotaRetryProtocol), and every completed turn keeps its row.
 	visited := map[string]struct{}{}
 	for {
 		if _, seen := visited[current]; seen {
@@ -406,31 +408,6 @@ func oraclePoolHandbackAnswersWith(tx Queryer, childID, handbackCmd, expectedInp
 		if ordinal, ok := core.GeneratedPromptQuotaRetry.RetryOrdinal(current); ok {
 			err := tx.QueryRow("SELECT command_id FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal=?2", childID, ordinal).Scan(&next)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return false, err
-			}
-		}
-		if next == "" {
-			rows, err := tx.Query("SELECT operation_json FROM session_moves WHERE session_id=?1", childID)
-			if err != nil {
-				return false, err
-			}
-			for rows.Next() {
-				var encoded string
-				if err := rows.Scan(&encoded); err != nil {
-					rows.Close() //nolint:errcheck // already failing
-					return false, err
-				}
-				var operation core.MoveOperation
-				if err := json.Unmarshal([]byte(encoded), &operation); err != nil {
-					rows.Close() //nolint:errcheck // already failing
-					return false, err
-				}
-				if current == operation.QuotaContinuationCommandID() && operation.QuotaCompletedCommandID != nil {
-					next = *operation.QuotaCompletedCommandID
-					break
-				}
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 				return false, err
 			}
 		}

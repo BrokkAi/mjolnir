@@ -173,7 +173,12 @@ func quotaMoveContinuationCommand(operation *core.MoveOperation) (string, core.R
 		return "", nil, errors.New("quota Move has no saved continuation action")
 	}
 	continuation := *operation.QuotaContinuation
-	commandID := operation.QuotaContinuationCommandID()
+	var commandID string
+	if operation.InPlaceContinuationCommandID != nil {
+		commandID = *operation.InPlaceContinuationCommandID
+	} else {
+		commandID = core.GeneratedPromptQuotaRetry.CommandID(operation.OperationID)
+	}
 	var command core.RelayCommand
 	switch continuation {
 	case core.QuotaMoveContinuationResumeGoal:

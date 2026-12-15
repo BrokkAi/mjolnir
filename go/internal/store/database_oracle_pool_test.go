@@ -387,7 +387,7 @@ func TestOraclePoolLossCorrelatesQuotaRetryHandbacks(t *testing.T) {
 	}
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	for _, mode := range []string{"ordinal-chain", "move-chain", "legacy-operation-id", "mailbox-carrier"} {
+	for _, mode := range []string{"ordinal-chain", "mailbox-carrier"} {
 		t.Run(mode, func(t *testing.T) {
 			parent := CheckpointTestSession("pool-parent-" + mode)
 			delegationMust(t, SaveSession(&parent))
@@ -426,23 +426,6 @@ func TestOraclePoolLossCorrelatesQuotaRetryHandbacks(t *testing.T) {
 				recordTurn(firstRetry, 101)
 				recordTurn(secondRetry, 102)
 				handbackCommand = core.RestartContinuationID(thirdRetry)
-			case "move-chain":
-				moveRetry := core.GeneratedPromptQuotaRetry.CommandID(uint64(101))
-				latestRetry := core.GeneratedPromptQuotaRetry.CommandID(uint64(102))
-				recordTurn(expected, 100)
-				recordTurn(moveRetry, 102)
-				operation := moveTestOperation(&child)
-				operation.OperationID = "move-round-two-" + mode
-				operation.QuotaCompletedCommandID = &expected
-				operation.InPlaceContinuationCommandID = &moveRetry
-				delegationMust(t, SaveMoveOperation(&operation))
-				handbackCommand = core.RestartContinuationID(latestRetry)
-			case "legacy-operation-id":
-				operation := moveTestOperation(&child)
-				operation.OperationID = "move-round-two-" + mode
-				operation.QuotaCompletedCommandID = &expected
-				delegationMust(t, SaveMoveOperation(&operation))
-				handbackCommand = operation.QuotaContinuationCommandID()
 			case "mailbox-carrier":
 				carrier := "mailbox-wake-round-two-" + mode
 				retry := core.GeneratedPromptQuotaRetry.CommandID(uint64(100))
