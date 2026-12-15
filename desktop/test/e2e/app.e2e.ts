@@ -85,6 +85,7 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     const find = page.getByRole('searchbox', { name: 'Find in page' });
     const findStatus = page.getByRole('search', { name: 'Find in page' }).getByRole('status');
     await find.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector('[role="search"] input'));
     await page.keyboard.type('s');
     await page.waitForFunction(() => {
       const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
@@ -100,6 +101,36 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       return count !== null && Number(count[2]) > 1;
     });
     const firstMatch = await findStatus.getAttribute('aria-label');
+    const initialCount = Number(firstMatch?.split(' of ')[1]);
+    await page.waitForFunction(() => (CSS.highlights.get('mj-find-active')?.size ?? 0) > 0);
+    const anchor = await page.evaluateHandle(() => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return { node: range.startContainer, offset: range.startOffset };
+    });
+    // Search follows visible page changes without including screen-reader-only
+    // text or moving the selected match when an earlier match appears.
+    await page.evaluate(() => {
+      const fixture = document.createElement('div');
+      fixture.id = 'e2e-find-fixture';
+      fixture.innerHTML = '<span>session</span><span class="sr-only">session</span>';
+      document.body.prepend(fixture);
+    });
+    const waitForMatches = (count: number) => page.waitForFunction(expected => {
+      const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
+      return Number(/ of (\d+)$/.exec(label)?.[1]) === expected;
+    }, count);
+    await waitForMatches(initialCount + 1);
+    await page.waitForFunction(previous => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return range?.startContainer === previous.node && range.startOffset === previous.offset;
+    }, anchor);
+    await page.locator('#e2e-find-fixture span').first().evaluate(element => { element.textContent = 'session session'; });
+    await waitForMatches(initialCount + 2);
+    await page.locator('#e2e-find-fixture span').first().evaluate(element => { element.textContent = 'other'; });
+    await waitForMatches(initialCount);
+    await page.locator('#e2e-find-fixture').evaluate(element => element.remove());
+    await waitForMatches(initialCount);
+    await anchor.dispose();
     await page.keyboard.press('Enter');
     await page.waitForFunction(previous => {
       const current = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label');

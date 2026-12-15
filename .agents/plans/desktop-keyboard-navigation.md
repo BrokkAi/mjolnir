@@ -10,15 +10,18 @@ A person supervising several sessions can find a line in a loaded conversation o
 
 - [x] (2026-12-15 03:52Z) Checked the existing shortcuts, Priority ordering, composer submission and pane ownership. Returned to master at f5f4f1fbc with the owner's approval.
 - [x] (2026-12-15 04:03Z) Integrated recent sessions, shortcut help, split controls and the first Find implementation. Verified split focus, draft retention and resizing in Electron.
-- [ ] Replace native Find and verify typing through successive matches.
+- [x] (2026-12-15 04:08Z) Replaced native Find. Verified that typing shortcut letters after the first match keeps them in the search box. Matched Go phrases spanning syntax colors in an expanded diff.
 - [x] (2026-12-15 04:03Z) Connected Send & Next to accepted sends and Priority. Verified a refused send, delayed acceptance, routing to a decision and routing to another conversation.
-- [ ] Verify the integrated app, review and publish.
+- [x] (2026-12-15 04:08Z) Verified the integrated build with simulated sessions under a virtual Linux display and submitted it for review.
+- [ ] Recheck search during page updates and on initial focus with an isolated daemon. Complete review and publish.
 
 ## Surprises & Discoveries
 
 The shared Composer already sends on Ctrl+Shift+Enter because it checks the control key before Shift. Its completion handler normally focuses the text box. A delayed reply therefore needs to respect later edits and navigation. The transcript renders loaded rows, and older pages and collapsed details need to be opened before the browser can search them.
 
 In Electron 45 the native page search can move focus from the React search box to the document body on a hit. The first live test found eight matches but Enter could not advance. Restoring the input after each result still lost letters during a typing probe. This matters because single letters can also trigger desktop shortcuts.
+
+The first real-daemon test with renderer search timed out on the first letter once. A diagnostic run showed the expected first match and passed. Put focus on the search box before the window paints it, so immediate typing is safe. Review also identified two ways in which a static list of text nodes can mislead the reader. It includes visually clipped labels intended for screen readers, and it stops representing the page as conversation text arrives or is expanded.
 
 ## Decision Log
 
@@ -30,7 +33,7 @@ Use the same newest-first ordering as Priority for Send & Next. Advance only on 
 
 ## Outcomes & Retrospective
 
-The web suite passed all 511 tests. Localization checks, web typecheck, the embedded web build, the Go server compile check and Go lint passed. Desktop verification is in progress.
+All 511 web and 38 desktop tests passed. Localization checks, both typechecks and builds, the Go server compile check and Go lint passed. Electron checks with an isolated simulated service covered held Ctrl+Tab in both directions, moving focus to a pane as it loads, draft retention, dragging the divider and resizing with keys. Send & Next stayed in the current conversation when the queue was empty.
 
 ## Context and Orientation
 
@@ -54,6 +57,8 @@ From the repository root, with Node 24, installed web and desktop dependencies a
     npm --prefix web test
     npm --prefix web run build
     npm --prefix desktop run build
+    cd desktop && MJ_BIN=/absolute/path/to/mj xvfb-run -a node --test test/e2e/app.e2e.ts
+    cd ..
     go/scripts/go-dev test -run '^$' ./internal/server
     (cd go && golangci-lint run ./...)
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useUiStore } from '@/stores/useUiStore';
@@ -30,7 +30,7 @@ async function findRenderedText(query: string, bar: HTMLElement, cancelled: () =
   const blockOf = (node: Text): Element | null => {
     let block: Element | null = null;
     for (let element = node.parentElement; element; element = element.parentElement) {
-      if (element === bar || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element.hasAttribute('hidden')) return null;
+      if (element === bar || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element.hasAttribute('hidden') || element.classList.contains('sr-only')) return null;
       const computed = style(element);
       if (computed.display === 'none' || computed.visibility === 'hidden' || computed.visibility === 'collapse' || computed.contentVisibility === 'hidden') return null;
       if (!block && computed.display !== 'inline' && computed.display !== 'contents') block = element;
@@ -117,8 +117,8 @@ function reveal(range: Range) {
 export function FindBar() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [matches, setMatches] = useState<Range[]>([]);
-  const [active, setActive] = useState(0);
+  const [selection, setSelection] = useState<{ matches: Range[]; active: number; reveal: boolean }>({ matches: [], active: 0, reveal: false });
+  const { matches, active } = selection;
   const [searching, setSearching] = useState(false);
   const route = useUiStore(state => state.route);
   const { away } = useOperatorAway();
@@ -131,8 +131,7 @@ export function FindBar() {
     clearHighlights();
     setOpen(false);
     setQuery('');
-    setMatches([]);
-    setActive(0);
+    setSelection({ matches: [], active: 0, reveal: false });
     setSearching(false);
     if (restoreFocus && previous.current?.isConnected) previous.current.focus();
     previous.current = null;
@@ -154,7 +153,7 @@ export function FindBar() {
     return () => window.removeEventListener(OPEN_FIND, show);
   }, [open, route]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     if (away || route !== openedRoute.current) { close(false); return; }
     input.current?.focus();
@@ -163,22 +162,61 @@ export function FindBar() {
 
   useEffect(() => {
     let cancelled = false;
-    clearHighlights();
-    setMatches([]);
-    setActive(0);
-    if (open && query && bar.current && !away && route === openedRoute.current) {
-      setSearching(true);
-      void findRenderedText(query, bar.current, () => cancelled).then(found => {
-        if (cancelled) return;
-        setMatches(found);
-        setSearching(false);
-      }).catch(error => {
-        if (cancelled) return;
-        console.error('Could not search rendered text', error);
-        setSearching(false);
-      });
-    }
-    return () => { cancelled = true; clearHighlights(); };
+    setSelection({ matches: [], active: 0, reveal: false });
+    const currentBar = bar.current;
+    if (!open || !query || !currentBar || away || route !== openedRoute.current) return;
+
+    setSearching(true);
+    // Finish the current scan even while text streams in. Queue only one
+    // refresh for all changes since it started. Query edits cancel this loop.
+    let running = false;
+    let dirty = false;
+    let first = true;
+    const schedule = async () => {
+      if (running) {
+        dirty = true;
+        return;
+      }
+      running = true;
+      try {
+        do {
+          await new Promise<number>(resolve => requestAnimationFrame(resolve));
+          if (cancelled) return;
+          dirty = false;
+          const found = await findRenderedText(query, currentBar, () => cancelled);
+          if (cancelled) return;
+          const initial = first;
+          first = false;
+          setSelection(current => {
+            const selected = current.matches[current.active];
+            const preserved = selected ? found.findIndex(range =>
+              range.startContainer === selected.startContainer && range.startOffset === selected.startOffset &&
+              range.endContainer === selected.endContainer && range.endOffset === selected.endOffset,
+            ) : -1;
+            const active = preserved >= 0 ? preserved : Math.min(current.active, Math.max(0, found.length - 1));
+            return { matches: found, active, reveal: initial };
+          });
+          setSearching(false);
+        } while (dirty);
+      } catch (error) {
+        if (!cancelled) {
+          console.error('Could not search rendered text', error);
+          setSearching(false);
+        }
+      } finally {
+        running = false;
+      }
+    };
+    const observer = new MutationObserver(records => {
+      if (records.some(record => !currentBar.contains(record.target))) void schedule();
+    });
+    observer.observe(document.body, { childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'], subtree: true });
+    void schedule();
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      clearHighlights();
+    };
   }, [open, query, route, away]);
 
   useEffect(() => {
@@ -192,14 +230,14 @@ export function FindBar() {
   useEffect(() => {
     if (!matches.length) return;
     CSS.highlights.set(ACTIVE_MATCH, new Highlight(matches[active]));
-    reveal(matches[active]);
+    if (selection.reveal) reveal(matches[active]);
     return () => { CSS.highlights.delete(ACTIVE_MATCH); };
-  }, [matches, active]);
+  }, [selection]);
 
   if (!open || away || route !== openedRoute.current) return null;
   const count = query && !searching ? (matches.length ? tf('%d of %d', active + 1, matches.length) : t('No results')) : '';
   const step = (forward: boolean) => {
-    if (matches.length) setActive(current => (current + (forward ? 1 : -1) + matches.length) % matches.length);
+    setSelection(current => current.matches.length ? { ...current, active: (current.active + (forward ? 1 : -1) + current.matches.length) % current.matches.length, reveal: true } : current);
   };
   return (
     <div ref={bar} role="search" aria-label={t('Find in page')} className="fixed right-4 top-12 z-[100] flex items-center gap-1 rounded-lg border border-line bg-surface p-2 shadow-xl" onKeyDown={event => {
