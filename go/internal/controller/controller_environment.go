@@ -1379,15 +1379,15 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 		}
 		return current.State, nil
 	}
-	write := store.MarkSessionTargetMissingIfCurrent
-	if session.State == core.SessionStateError {
-		write = store.ReconfirmSessionTargetMissingIfCurrent
+	kind := core.SessionFailureHostRemoved
+	if loss.ec2 != nil {
+		kind = core.SessionFailureTargetMissing
 	}
-	state, ok, err := write(
-		session.ID,
+	state, ok, err := store.MarkResumeTargetMissingIfCurrent(
+		session,
 		"Session target is confirmed gone",
 		time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"),
-		session.UpdatedAt,
+		kind,
 	)
 	if err != nil {
 		return "", err

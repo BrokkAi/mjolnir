@@ -20,6 +20,7 @@ After this change, removing a remote host from `config.toml` causes the daemon's
 - [x] (2026-12-15 18:20Z) Removed automatic cascading destruction. Startup considers lost children first and retains any parent with surviving children.
 - [x] (2026-12-15 18:25Z) Verified that deleting the last child of a lost parent triggers another cleanup attempt without a daemon restart.
 - [x] (2026-12-15 20:45Z) Verified that a malformed recent-launch preferences file cannot prevent cleanup after physical loss or deletion of the last child.
+- [x] (2026-12-15 20:50Z) Distinguished physical loss from configuration removal in the existing failure facts for lost sessions, including explicit Resume.
 
 ## Surprises & Discoveries
 
@@ -97,6 +98,8 @@ Call `suppressParkedHostLossWith` before commit to set the existing suppression 
 ### 2. Host observation and startup cleanup
 
 In `go/internal/daemon/daemon_snapshot.go`, include parked records in `removedHostObservations`. Skip parked sessions with unresolved Moves in the committed snapshot on each refresh to avoid repeated write attempts. After admission, attachment inspection and locked configuration recheck, use the removed-host store entry point. Log retirement once instead of pushing a notice for a parked child. Physical loss remains separate.
+
+Record `target_missing` for definitive worker or EC2 evidence and `host_removed` for configuration removal in the same transaction as the loss. Startup and last-child deletion require positive evidence for a lost session retaining a remote target. Older remote losses without that evidence stay available for manual cleanup. Both paths select only leaves. Process pending cleanup on the background policy timer independently of recent-launch preferences.
 
 In `go/internal/daemon/daemon_resume.go`, apply `shouldKeepLostSession` before attachment inspection, clone probing and automatic teardown. Preserve any removed placement and any retired child with a target and suppression flag. Spot fencing clears the target. Explicit destroy uses a separate lifecycle kind.
 

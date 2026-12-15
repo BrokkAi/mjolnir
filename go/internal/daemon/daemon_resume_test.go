@@ -1591,7 +1591,7 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 	withoutPayload.Checkpoint = nil
 	withoutPayload.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/" + withoutPayload.ID}
 	resumeSaveSession(t, &withoutPayload)
-	marked, changed, err := store.MarkSessionTargetMissingIfCurrent(
+	marked, changed, err := store.MarkRemovedHostSessionMissingIfCurrent(
 		withoutPayload.ID,
 		"Session target was removed from configuration",
 		"2026-12-03T00:00:00Z",
@@ -2857,6 +2857,9 @@ func TestLastChildDeletionRevisitsLostParent(t *testing.T) {
 	resumeMust(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	resumeMust(t, os.WriteFile(path, []byte("{"), 0o600))
 	state.persistMissingTarget(t.Context(), parent.ID, "gone", parent.UpdatedAt)
+	if got := resumeDurableRecord(t, parent.ID).FailureKind(); got != core.SessionFailureTargetMissing {
+		t.Fatalf("loss evidence = %q", got)
+	}
 	tasks := async.NewJoinSet[struct{}]()
 	state.refreshBackgroundPolicies(t.Context(), tasks)
 	if !tasks.IsEmpty() {
@@ -2874,5 +2877,40 @@ func TestLastChildDeletionRevisitsLostParent(t *testing.T) {
 		if saved := resumeDurableRecord(t, id); saved != nil {
 			t.Fatalf("lost %s after cleanup = %+v, notices = %v", id, saved, resumeNoticeTexts(state))
 		}
+	}
+}
+
+func TestLastChildDeletionKeepsParentLostThroughHostRemoval(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	machine, err := core.NewMachineID("removed")
+	resumeMust(t, err)
+	parent.MachineID = &machine
+	parent.TargetTemplateID = "removed"
+	parent.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/parent"}
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("child", parent.WorkspaceID, core.SessionStateStopped)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	state, _ := resumeStoreRuntimeWithManager(t)
+	followActiveTestStore(t, state)
+	state.persistRemovedHost(t.Context(), parent.ID, "gone", parent.UpdatedAt)
+	if got := resumeDurableRecord(t, parent.ID); got.State != core.SessionStateLost || got.FailureKind() != core.SessionFailureHostRemoved {
+		t.Fatalf("removed parent = %+v", got)
+	}
+	resumeMust(t, os.MkdirAll(filepath.Dir(core.ConfigPath()), 0o755))
+	resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n[machines.removed]\nkind = \"ssh\"\nhost = \"new.example.test\"\n"), 0o600))
+	resumeMust(t, state.ReloadController(t.Context()))
+	resumeMust(t, store.DeleteSession(child.ID))
+	tasks := async.NewJoinSet[struct{}]()
+	state.refreshBackgroundPolicies(t.Context(), tasks)
+	if !tasks.IsEmpty() {
+		t.Fatal("host name reuse scheduled parent discard")
+	}
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	if ids := tombstoneSessionIDs(&loaded); len(ids) != 0 || !loaded.State.Sessions.ContainsKey(parent.ID) {
+		t.Fatalf("unexpected startup cleanup after host name reuse: %v", ids)
 	}
 }

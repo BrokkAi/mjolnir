@@ -549,7 +549,7 @@ func markSessionTargetMissingIfCurrentTo(path, sessionID, detail, updatedAt stri
 		return "", false, err
 	}
 	defer connection.Close()
-	return markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState)
+	return markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState, core.SessionFailureTargetMissing)
 }
 
 func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {

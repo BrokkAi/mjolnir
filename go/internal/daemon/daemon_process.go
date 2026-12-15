@@ -483,7 +483,15 @@ func logStartupPhase(phase string, started time.Time) {
 
 // DestroyedWithDataLoss only ever comes from an older build.
 func isTombstone(session *core.SessionRecord) bool {
-	return session != nil && (session.State == core.SessionStateLost || session.State == core.SessionStateDestroyedWithDataLoss)
+	if session == nil {
+		return false
+	}
+	if session.State != core.SessionStateLost {
+		return session.State == core.SessionStateDestroyedWithDataLoss
+	}
+	// A removed machine name can be reused. Require positive evidence
+	// before discarding a remote placement, including after restart.
+	return !controller.RecordedPlacementIsRemote(session.Target) || session.FailureKind() == core.SessionFailureTargetMissing
 }
 
 // Only leaves are eligible. Removing the last child schedules its parent.

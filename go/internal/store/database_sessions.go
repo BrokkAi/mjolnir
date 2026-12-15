@@ -3167,42 +3167,45 @@ func SetSessionArchived(sessionID string, archived bool) error {
 // lost. The state predicate keeps a late poll result from overwriting a
 // concurrent lifecycle transition. The bool is false when nothing changed.
 func MarkSessionTargetMissing(sessionID string, detail string, updatedAt string) (core.SessionState, bool, error) {
-	return submitTargetMissing("mark_session_target_missing", sessionID, detail, updatedAt, nil, "")
+	return submitTargetMissing("mark_session_target_missing", sessionID, detail, updatedAt, nil, "", core.SessionFailureTargetMissing)
 }
 
 // MarkSessionTargetMissingIfCurrent records a definitive worker failure only
 // while the observed session record is still current. A delayed background
 // write must not invalidate a resume.
 func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedAt string, observedUpdatedAt string) (core.SessionState, bool, error) {
-	return submitTargetMissing("mark_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, "")
+	return submitTargetMissing("mark_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, "", core.SessionFailureTargetMissing)
 }
 
 // MarkRemovedHostSessionMissingIfCurrent also retires parked children. Only
 // the removed-host watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
-	return submitTargetMissing("mark_removed_host_session_missing", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateParked)
+	return submitTargetMissing("mark_removed_host_session_missing", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateParked, core.SessionFailureHostRemoved)
 }
 
-// ReconfirmSessionTargetMissingIfCurrent reconfirms an Error placement for an
-// explicit Resume while its caller holds the configuration lock. Background
-// observations never use this entry point.
-func ReconfirmSessionTargetMissingIfCurrent(sessionID string, detail string, updatedAt string, observedUpdatedAt string) (core.SessionState, bool, error) {
-	return submitTargetMissing("reconfirm_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateError)
+// MarkResumeTargetMissingIfCurrent also permits reconfirming an Error
+// placement during explicit Resume under the configuration lock.
+func MarkResumeTargetMissingIfCurrent(session *core.SessionRecord, detail, updatedAt string, kind core.SessionFailureKind) (core.SessionState, bool, error) {
+	var extraState core.SessionState
+	if session.State == core.SessionStateError {
+		extraState = core.SessionStateError
+	}
+	return submitTargetMissing("mark_resume_target_missing_if_current", session.ID, detail, updatedAt, &session.UpdatedAt, extraState, kind)
 }
 
-func submitTargetMissing(label, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState) (core.SessionState, bool, error) {
+func submitTargetMissing(label, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
 	type marked struct {
 		state core.SessionState
 		ok    bool
 	}
 	result, err := submitDatabaseWrite(label, func(connection *Connection) (marked, error) {
-		state, ok, err := markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState)
+		state, ok, err := markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState, kind)
 		return marked{state, ok}, err
 	})
 	return result.state, result.ok, err
 }
 
-func markSessionTargetMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState) (core.SessionState, bool, error) {
+func markSessionTargetMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", false, err
@@ -3240,6 +3243,13 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4 WHERE session_id=?1",
 		sessionID, state.AsStr(), detail, updatedAt); err != nil {
 		return "", false, err
+	}
+	if state == core.SessionStateLost {
+		record := core.SessionRecord{ID: sessionID}
+		record.SetLastFailure(kind, detail)
+		if err := saveFailureFact(tx, &record); err != nil {
+			return "", false, err
+		}
 	}
 	if err := settleRecipientKeep(tx, sessionID); err != nil {
 		return "", false, err
