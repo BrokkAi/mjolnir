@@ -644,9 +644,13 @@ as [`mj history`](/cli-reference/).
   while the original detail is available. Mjolnir checks local storage
   first, including the tool detail file (`.mjtd`). If a retained tool call
   has lost its local detail, Mjolnir can recover it from an untrimmed
-  checkpoint. It checks the session ID and verifies the saved transcript
-  against the checkpoint manifest. This read skips repository and native
-  payloads, so it can succeed even if damage elsewhere prevents a restore.
+  checkpoint that covers the same sequence of session events. Even the
+  event recording checkpoint completion can put the live session ahead
+  of that snapshot. In that case, both history and `mj trace` report the
+  missing detail as unavailable. The compact action record remains searchable.
+  Mjolnir checks the session ID and verifies the saved transcript against
+  the manifest. This read skips repository and native payloads, so it can
+  succeed even if damage elsewhere prevents a restore.
 
 If another SessionWiki writer replaces an archived transcript, Mjolnir
 checks the saved source path, modification time, size and message count

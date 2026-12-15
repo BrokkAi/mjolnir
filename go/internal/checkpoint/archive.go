@@ -705,13 +705,13 @@ func VerifyArchiveStreamingUnless(path string, cancelled ArchivePurgeCancel) (Ve
 // ReadCheckpointTranscript verifies the checkpoint directory, manifest and
 // canonical session, including all its parts. It skips unrelated payload
 // bodies, so a successful read says nothing about whether restore will work.
-func ReadCheckpointTranscript(path, sessionID string, cancelled ArchivePurgeCancel) ([]core.CanonicalTranscriptItem, error) {
+func ReadCheckpointTranscript(path, sessionID string, cancelled ArchivePurgeCancel) (*core.CanonicalSessionSnapshot, error) {
 	plan := zipReadPlan{retention: payloadRetentionCanonicalOnly, transcriptSession: &sessionID}
 	contents, err := readZipContents(path, plan, nil, cancelled)
 	if err != nil {
 		return nil, err
 	}
-	return contents.canonicalSession.Transcript, nil
+	return &contents.canonicalSession, nil
 }
 
 func verifyArchiveStreamingProbed(path string, cancelled *atomic.Bool, probe ArchivePurgeCancel) (VerifiedArchiveMetadata, error) {

@@ -1155,6 +1155,11 @@ type TranscriptItem struct {
 	Body                      TranscriptBody `json:"body"`
 }
 
+// CheckpointFrontierMatches confirms both represent the same relay event prefix.
+func CheckpointFrontierMatches(snapshot *CanonicalSessionSnapshot, current *RelayCursor) bool {
+	return snapshot != nil && current != nil && snapshot.EventFrontier == current.Ordinal && snapshot.EventFrontierDigest == current.Digest
+}
+
 // SameTranscriptRevision compares the retained identity and revision of an item.
 func SameTranscriptRevision(a, b *TranscriptItem) bool {
 	return a.StableID == b.StableID &&

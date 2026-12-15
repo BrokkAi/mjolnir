@@ -38,6 +38,9 @@ func TestLoadSessionTraceCapturesSpilledDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if trace.Frontier == nil || trace.Frontier.Ordinal != projection.AppliedEventOrdinal || trace.Frontier.Digest != projection.AppliedEventDigest {
+		t.Fatalf("trace frontier: %#v", trace.Frontier)
+	}
 	if trace.CreatedAt == nil || len(trace.Transcript) != 1 || trace.Transcript[0].Detail == nil {
 		t.Fatalf("trace missing creation time or spill: %#v", trace)
 	}
@@ -47,7 +50,7 @@ func TestLoadSessionTraceCapturesSpilledDetail(t *testing.T) {
 		t.Fatalf("spilled detail = %#v, %v; want %#v", body, err, full)
 	}
 	missing, err := LoadSessionTrace(path, "missing")
-	if err != nil || missing.CreatedAt != nil || len(missing.Events)+len(missing.Transcript)+len(missing.Notices) != 0 {
+	if err != nil || missing.CreatedAt != nil || missing.Frontier != nil || len(missing.Events)+len(missing.Transcript)+len(missing.Notices) != 0 {
 		t.Fatalf("missing session = %#v, %v", missing, err)
 	}
 }

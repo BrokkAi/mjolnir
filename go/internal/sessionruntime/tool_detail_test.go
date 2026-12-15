@@ -130,9 +130,38 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 		t.Fatalf("detail = %#v, want %#v", got, want)
 	}
 	selected := map[string]struct{}{stableID: {}, secondID: {}, "missing": {}}
-	items, err := LoadCheckpointToolDetails(sessionsDir, sessionID, selected)
+	items, err := LoadCheckpointToolDetails(sessionsDir, sessionID, selected, &core.RelayCursor{Ordinal: 2, Digest: strings.Repeat("a", 64)})
 	if err != nil || len(items) != 2 || !reflect.DeepEqual(items[stableID].Body, body) || !reflect.DeepEqual(items[secondID].Body, secondBody) {
 		t.Fatalf("checkpoint details = %#v, %v", items, err)
+	}
+	// The item identity and millisecond timestamps are unchanged, but the
+	// relay frontier independently guards the ordinal and digest.
+	conn, err := store.OpenConnection(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	setFrontier := func(ordinal uint64, digest string) {
+		t.Helper()
+		if _, err := conn.Exec(`UPDATE materialized_sessions SET applied_event_ordinal=?1,applied_event_digest=?2 WHERE session_id=?3`, ordinal, digest, sessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		ordinal uint64
+		digest  string
+	}{
+		{3, strings.Repeat("a", 64)},
+		{2, strings.Repeat("b", 64)},
+	} {
+		setFrontier(tc.ordinal, tc.digest)
+		if _, ok := lookup().(core.ToolCallDetailResultUnavailable); !ok {
+			t.Fatalf("frontier %d/%s returned stale detail", tc.ordinal, tc.digest)
+		}
+		items, err := LoadCheckpointToolDetails(sessionsDir, sessionID, selected, &core.RelayCursor{Ordinal: tc.ordinal, Digest: tc.digest})
+		if err != nil || len(items) != 0 {
+			t.Fatalf("frontier %d/%s returned stale trace: %#v %v", tc.ordinal, tc.digest, items, err)
+		}
 	}
 	// A verified newer checkpoint is authoritative even when it only
 	// carries the compacted row itself.
@@ -145,6 +174,7 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 	if _, err := checkpoint.WriteArchiveAtomic(archivePath(3), input); err != nil {
 		t.Fatal(err)
 	}
+	setFrontier(3, strings.Repeat("a", 64))
 	want := core.ToolCallDetailResult(core.ToolCallDetailResultUnavailable{
 		Summary: summary,
 		Reason:  "full tool detail is not stored locally",
@@ -152,7 +182,7 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 	if got := lookup(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("detail = %#v, want %#v", got, want)
 	}
-	items, err = LoadCheckpointToolDetails(sessionsDir, sessionID, selected)
+	items, err = LoadCheckpointToolDetails(sessionsDir, sessionID, selected, &core.RelayCursor{Ordinal: 3, Digest: strings.Repeat("a", 64)})
 	if err != nil || len(items) != 1 || !reflect.DeepEqual(items[secondID].Body, secondBody) {
 		t.Fatalf("newest checkpoint details = %#v, %v", items, err)
 	}

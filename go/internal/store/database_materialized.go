@@ -1095,18 +1095,22 @@ func LoadMaterializedTranscriptItem(sessionID string, stableID string) (*core.Tr
 }
 
 // LoadMaterializedTranscriptItemsFrom reads selected current items in one snapshot.
-func LoadMaterializedTranscriptItemsFrom(ctx context.Context, path, sessionID string, ids []string) (map[string]core.TranscriptItem, error) {
+func LoadMaterializedTranscriptItemsFrom(ctx context.Context, path, sessionID string, ids []string) (map[string]core.TranscriptItem, *core.RelayCursor, error) {
 	connection, err := openReader(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer connection.Close()
 	tx, err := connection.Begin()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 	query := tx.WithContext(ctx)
+	frontier, err := materializedEventFrontier(query, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
 	items := make(map[string]core.TranscriptItem, len(ids))
 	for _, id := range ids {
 		item, err := scanStoredTranscriptItem(query.QueryRow(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`, sessionID, id).Scan, sessionID)
@@ -1114,11 +1118,11 @@ func LoadMaterializedTranscriptItemsFrom(ctx context.Context, path, sessionID st
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		items[id] = *item
 	}
-	return items, ctx.Err()
+	return items, frontier, ctx.Err()
 }
 
 func MaterializedTranscriptItemExists(sessionID string, stableID string) (bool, error) {
@@ -2337,17 +2341,23 @@ func materializedEventFrontierFrom(path string, sessionID string) (uint64, strin
 		return 0, "", false, err
 	}
 	defer connection.Close()
-	var ordinal uint64
-	var digest string
-	err = connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest
-             FROM materialized_sessions WHERE session_id = ?1`, sessionID).Scan(&ordinal, &digest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", false, nil
-	}
-	if err != nil {
+	frontier, err := materializedEventFrontier(connection, sessionID)
+	if err != nil || frontier == nil {
 		return 0, "", false, err
 	}
-	return ordinal, digest, true, nil
+	return frontier.Ordinal, frontier.Digest, true, nil
+}
+
+func materializedEventFrontier(connection Queryer, sessionID string) (*core.RelayCursor, error) {
+	var frontier core.RelayCursor
+	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest FROM materialized_sessions WHERE session_id = ?1`, sessionID).Scan(&frontier.Ordinal, &frontier.Digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &frontier, nil
 }
 
 // ReplaceMaterializedQueuedPrompts replaces a session's durable prompt queue

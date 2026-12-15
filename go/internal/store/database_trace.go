@@ -12,6 +12,7 @@ import (
 
 // SessionTrace is the retained, session-specific data visible in one store snapshot.
 type SessionTrace struct {
+	Frontier   *core.RelayCursor
 	Events     []core.ApiEvent
 	Transcript []TraceItem
 	Notices    []TraceNotice
@@ -41,6 +42,10 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 	defer done()
 
 	var trace SessionTrace
+	trace.Frontier, err = materializedEventFrontier(tx, sessionID)
+	if err != nil {
+		return SessionTrace{}, err
+	}
 	var created string
 	err = tx.QueryRow(`SELECT created_at FROM session_contexts WHERE session_id = ?1`, sessionID).Scan(&created)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

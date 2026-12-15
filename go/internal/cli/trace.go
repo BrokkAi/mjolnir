@@ -76,7 +76,7 @@ func writeTrace(out io.Writer, dataDir, sessionID string, asJSON bool) error {
 	}
 	slices.SortStableFunc(records, func(a, b traceRecord) int { return a.Time.Compare(b.Time) })
 
-	checkpointItems, checkpointErr := sessionruntime.LoadCheckpointToolDetails(core.DataLayoutAt(dataDir).SessionsDir(), sessionID, checkpointIDs)
+	checkpointItems, checkpointErr := sessionruntime.LoadCheckpointToolDetails(core.DataLayoutAt(dataDir).SessionsDir(), sessionID, checkpointIDs, db.Frontier)
 	enc := json.NewEncoder(out)
 	for _, record := range records {
 		// Resolve one external body at a time, from the frame named by the

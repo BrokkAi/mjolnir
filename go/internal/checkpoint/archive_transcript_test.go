@@ -31,7 +31,7 @@ func TestReadCheckpointTranscriptSelectiveVerification(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(got, in.CanonicalSession.Transcript) {
+		if !reflect.DeepEqual(got, &in.CanonicalSession) {
 			t.Fatalf("transcript = %#v", got)
 		}
 	})
@@ -105,7 +105,7 @@ func TestReadCheckpointTranscriptSharded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, in.CanonicalSession.Transcript) {
+	if !reflect.DeepEqual(got, &in.CanonicalSession) {
 		t.Fatalf("transcript = %#v", got)
 	}
 	archiveOverwriteEntryData(t, path, partPath, []byte("X"))

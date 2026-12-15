@@ -58,17 +58,17 @@ func LoadToolCallDetailWithCheckpointFallbackFrom(ctx context.Context, dbPath st
 }
 
 // LoadCheckpointToolDetails reads selected raw items from the newest readable checkpoint.
-func LoadCheckpointToolDetails(sessionsDir, sessionID string, stableIDs map[string]struct{}) (map[string]core.TranscriptItem, error) {
+func LoadCheckpointToolDetails(sessionsDir, sessionID string, stableIDs map[string]struct{}, frontier *core.RelayCursor) (map[string]core.TranscriptItem, error) {
 	if len(stableIDs) == 0 {
 		return nil, nil
 	}
-	items, err := loadCheckpointTranscript(context.Background(), sessionsDir, sessionID)
-	if err != nil || items == nil {
+	snapshot, err := loadCheckpointTranscript(context.Background(), sessionsDir, sessionID)
+	if err != nil || !core.CheckpointFrontierMatches(snapshot, frontier) {
 		return nil, err
 	}
 	result := make(map[string]core.TranscriptItem)
-	for index := range items {
-		canonical := &items[index]
+	for index := range snapshot.Transcript {
+		canonical := &snapshot.Transcript[index]
 		if _, selected := stableIDs[canonical.StableID]; !selected {
 			continue
 		}
@@ -81,23 +81,26 @@ func LoadCheckpointToolDetails(sessionsDir, sessionID string, stableIDs map[stri
 }
 
 func checkpointToolDetail(ctx context.Context, dbPath, sessionsDir, sessionID, stableID string) (core.TranscriptBody, error) {
-	items, err := loadCheckpointTranscript(ctx, sessionsDir, sessionID)
+	snapshot, err := loadCheckpointTranscript(ctx, sessionsDir, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	for index := range items {
+	if snapshot == nil {
+		return nil, nil
+	}
+	for index := range snapshot.Transcript {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if items[index].StableID == stableID {
-			return checkpointTranscriptDetail(ctx, dbPath, sessionID, &items[index], items)
+		if snapshot.Transcript[index].StableID == stableID {
+			return checkpointTranscriptDetail(ctx, dbPath, sessionID, &snapshot.Transcript[index], snapshot)
 		}
 	}
 	return nil, ctx.Err()
 }
 
 // loadCheckpointTranscript selects one authoritative readable transcript.
-func loadCheckpointTranscript(ctx context.Context, sessionsDir, sessionID string) ([]core.CanonicalTranscriptItem, error) {
+func loadCheckpointTranscript(ctx context.Context, sessionsDir, sessionID string) (*core.CanonicalSessionSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -159,7 +162,7 @@ func loadCheckpointTranscript(ctx context.Context, sessionsDir, sessionID string
 }
 
 // checkpointTranscriptDetail joins only terminal rows belonging to this tool.
-func checkpointTranscriptDetail(ctx context.Context, dbPath, sessionID string, item *core.CanonicalTranscriptItem, items []core.CanonicalTranscriptItem) (core.TranscriptBody, error) {
+func checkpointTranscriptDetail(ctx context.Context, dbPath, sessionID string, item *core.CanonicalTranscriptItem, snapshot *core.CanonicalSessionSnapshot) (core.TranscriptBody, error) {
 	selected := transcript.MaterializedTranscriptItemFromCanonical(item)
 	if core.TranscriptBodyHasTrimmedDetail(selected.Body) {
 		return nil, nil
@@ -173,9 +176,12 @@ func checkpointTranscriptDetail(ctx context.Context, dbPath, sessionID string, i
 	for _, id := range outputs.ReferencedTerminalIDs() {
 		ids = append(ids, "terminal:"+id)
 	}
-	current, err := store.LoadMaterializedTranscriptItemsFrom(ctx, dbPath, sessionID, ids)
+	current, frontier, err := store.LoadMaterializedTranscriptItemsFrom(ctx, dbPath, sessionID, ids)
 	if err != nil {
 		return nil, err
+	}
+	if !core.CheckpointFrontierMatches(snapshot, frontier) {
+		return nil, nil
 	}
 	local, ok := current[item.StableID]
 	if !ok || !core.SameTranscriptRevision(&local, &selected) {
@@ -183,23 +189,23 @@ func checkpointTranscriptDetail(ctx context.Context, dbPath, sessionID string, i
 	}
 	delete(current, item.StableID)
 	if len(ids) > 1 {
-		for i := range items {
+		for i := range snapshot.Transcript {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			terminal, ok := items[i].Body.(core.CanonicalTranscriptBodyTerminalOutput)
+			terminal, ok := snapshot.Transcript[i].Body.(core.CanonicalTranscriptBodyTerminalOutput)
 			if !ok || !outputs.ShownUnderTool(terminal.Record.TerminalID) {
 				continue
 			}
-			local, present := current[items[i].StableID]
+			local, present := current[snapshot.Transcript[i].StableID]
 			if !present {
 				return nil, nil
 			}
-			archived := transcript.MaterializedTranscriptItemFromCanonical(&items[i])
+			archived := transcript.MaterializedTranscriptItemFromCanonical(&snapshot.Transcript[i])
 			if terminal.DetailTrimmed || !core.SameTranscriptRevision(&local, &archived) {
 				return nil, nil
 			}
-			delete(current, items[i].StableID)
+			delete(current, snapshot.Transcript[i].StableID)
 			outputs.Standalone(core.TerminalOutputRecordFromCanonical(&terminal.Record))
 		}
 		if len(current) != 0 {
