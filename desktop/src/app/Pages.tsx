@@ -6,7 +6,6 @@ import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { bridge, connectionName, type ConnectionState } from './bridge';
 import { openNewSession } from './newSession';
-import { DesktopSettingsCard } from './DesktopSettings';
 import { Button, withElements } from './ui';
 
 // The web viewer's screens for everything that is not a conversation. They
@@ -51,7 +50,7 @@ function view(route: PageRoute, hasConversation: boolean, onBack: () => void) {
     case 'quota':
       return <QuotaView />;
     case 'settings':
-      return <>{route.path.length === 0 && bridge && <DesktopSettingsCard />}<SettingsView path={route.path} /></>;
+      return <SettingsView path={route.path} />;
   }
 }
 

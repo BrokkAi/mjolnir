@@ -2,8 +2,6 @@
 // browser (`npm run dev`) there is no bridge and the app runs without it.
 
 import { t } from '@/l10n';
-import type { DesktopPrefs } from '../../electron/prefs';
-export type { DesktopPrefs } from '../../electron/prefs';
 
 export interface Connection {
   id: string;
@@ -47,11 +45,7 @@ export type PendingTarget =
 
 export interface DesktopBridge {
   setTheme(theme: 'dark' | 'light'): void;
-  getDesktopPrefs(): Promise<DesktopPrefs>;
-  setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
-  onDesktopPrefs(listener: (prefs: DesktopPrefs) => void): () => void;
   onResume(listener: () => void): () => void;
-  onScreenLock(listener: (lockId: string | null) => void): () => void;
   platform: 'darwin' | 'win32' | 'linux';
   appVersion: string;
   /** The connection state once any discovery in flight has finished. */

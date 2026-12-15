@@ -355,57 +355,50 @@ test('a scoped action is refused if the selected connection changes during admis
   assert.equal(sends, 0);
 });
 
-for (const [method, path, payload] of [
-  ['PUT', '/api/v1/operator/away', { away: true }],
-  ['POST', '/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { Bytes: [120, 13] }],
-] as const) {
-  test(`a lost response cannot replay ${method} ${path}`, async () => {
-    const connections = new Connections({
-      fetch: async () => new Response(null, { status: 204 }),
-      findLocal: async () => { throw new Error('discovery unavailable'); },
-      env: process.env,
-      load: async () => ({ activeId: 'local', remotes: [] }),
-      save: async () => undefined,
-    });
-    await connections.start();
-    const local = { origin: 'http://localhost', cookie: null };
-    connections.target = () => local;
-    let sends = 0;
-    const response = await forward(
-      new Request('mj://app' + path, { method, body: JSON.stringify(payload) }),
-      connections,
-      async () => {
-        sends++;
-        throw new Error('connection reset after delivery');
-      },
-    );
-    assert.equal(response.status, 502);
-    assert.equal(sends, 1);
-  });
-}
-
-test('unlock expires a scoped renderer lock while daemon admission waits', async () => {
+test('a lost response cannot replay terminal input', async () => {
   const connections = new Connections({
     fetch: async () => new Response(null, { status: 204 }),
-    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
-    load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
+    findLocal: async () => { throw new Error('discovery unavailable'); },
+    env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [] }),
     save: async () => undefined,
   });
   await connections.start();
-  let release!: () => void;
-  let started!: () => void;
-  const waiting = new Promise<void>(resolve => { release = resolve; });
-  const entered = new Promise<void>(resolve => { started = resolve; });
-  connections.settled = async () => { started(); await waiting; };
-  let lockId: string | null = 'first-lock';
-  const selected = connections.selectionScope();
+  connections.target = () => ({ origin: 'http://localhost', cookie: null });
   let sends = 0;
-  const result = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: JSON.stringify({ away: true }) }), connections,
-    async () => { sends++; return new Response(null, { status: 204 }); },
-    { current: () => lockId === 'first-lock' && selected() });
-  await entered;
-  lockId = null;
+  const response = await forward(
+    new Request('mj://app/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { method: 'POST', body: JSON.stringify({ Bytes: [120, 13] }) }),
+    connections,
+    async () => { sends++; throw new Error('connection reset after delivery'); },
+  );
+  assert.equal(response.status, 502);
+  assert.equal(sends, 1);
+});
+
+test('terminal input is not sent after its daemon selection changes away and back', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  connections.settled = async () => { entered(); await waiting; };
+  let sends = 0;
+  const response = forward(
+    new Request('mj://app/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { method: 'POST', body: '{}' }),
+    connections, async () => { sends++; return new Response(null, { status: 204 }); },
+  );
+  await started;
+  await connections.select('remote-2');
+  await connections.select('remote-1');
   release();
-  assert.equal((await result).status, 409);
+  assert.equal((await response).status, 409);
   assert.equal(sends, 0);
 });

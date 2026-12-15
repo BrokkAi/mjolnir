@@ -1263,11 +1263,6 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "After unlocking, the AFK screen remains visible. Press Enter or Esc to return. Manual AFK is preserved.": {
-      "in": [
-        "desktop/src/app/DesktopSettings.tsx"
-      ]
-    },
     "Agents": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -2198,7 +2193,6 @@
     },
     "Could not go AFK: %s": {
       "in": [
-        "desktop/src/app/App.tsx",
         "desktop/src/app/Away.tsx"
       ]
     },
@@ -2319,11 +2313,6 @@
     "Could not run `%s`: %s": {
       "in": [
         "desktop/electron/daemon.ts"
-      ]
-    },
-    "Could not save or load desktop settings.": {
-      "in": [
-        "desktop/src/app/DesktopSettings.tsx"
       ]
     },
     "Could not save the Git identity: %s": {
@@ -2991,11 +2980,6 @@
     "Go AFK (%s). %s": {
       "in": [
         "desktop/src/app/Away.tsx"
-      ]
-    },
-    "Go AFK when screen locks": {
-      "in": [
-        "desktop/src/app/DesktopSettings.tsx"
       ]
     },
     "Go AFK: %s": {

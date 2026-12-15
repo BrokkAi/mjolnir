@@ -10,7 +10,7 @@ import type { Fetch } from './daemon.ts';
 import { t, tf } from './l10n.ts';
 
 /** Request headers that describe the renderer's own origin and must not reach the daemon. */
-const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length', 'x-mj-desktop-lock'];
+const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length'];
 /** Response headers the renderer must not see, or that no longer describe the body it gets. */
 const DROPPED_RESPONSE_HEADERS = ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection'];
 
@@ -84,12 +84,10 @@ interface ForwardScope {
 
 export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
   const url = new URL(request.url);
-  // A disconnected daemon may already have applied a toggle or typed the
-  // bytes. Bind these writes to their original selection and never replay
-  // them on a lost response.
-  const presence = request.method === 'PUT' && url.pathname === '/api/v1/operator/away';
+  // A disconnected daemon may already have typed the bytes. Bind terminal
+  // input to its original selection and never replay it on a lost response.
   const input = request.method === 'POST' && /^\/api\/v1\/viewer\/sessions\/[^/]+\/terminal\/[^/]+\/input$/.test(url.pathname);
-  if (!scope && (presence || input)) {
+  if (!scope && input) {
     scope = { current: connections.selectionScope() };
   }
   const headers = new Headers(request.headers);
@@ -140,7 +138,7 @@ export async function forward(request: Request, connections: Connections, fetchI
   } catch (error) {
     if (request.signal.aborted) throw error;
     // The daemon may already have applied a scoped mutation. Only an explicit
-    // refusal (above) authorizes replay, even when setting a boolean.
+    // refusal (above) authorizes replay.
     if ((scope && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
       return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     }

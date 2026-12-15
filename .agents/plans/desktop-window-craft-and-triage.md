@@ -8,11 +8,14 @@ Mjolnir's Electron desktop app (`desktop/`) currently opens at a fixed 1500x950 
 
 After completing this plan, desktop users will get two cohesive upgrades delivered as separate reviewed milestones:
 
-1. **Milestone 1 (Window craft, resilience, and OS lock-to-AFK):** Mjolnir Desktop remembers its window bounds, display placement, maximized state, zoom level, and resolved light/dark theme across restarts without ever restoring off-screen onto a disconnected monitor. Windows and Linux get a single clean titlebar via Electron's `titleBarOverlay` with CSS Window Controls Overlay safe-area insets. Right-clicking editable text, links, images, or selections opens a localized native context menu with spellcheck suggestions and "Add to dictionary" without interfering with the sidebar's custom session menu. Renderer crashes automatically recover within a bounded rolling budget and fall back to an explicit Reload/Quit prompt instead of leaving a dead blank window, while unresponsive renderers prompt only after a grace period without discarding drafts. Waking from sleep immediately kicks SSE and mounted worker terminal streams to reconnect cleanly, and an opt-in macOS/Windows desktop preference automatically marks Mjolnir AFK when the screen locks (leaving the AFK summary visible on unlock so nothing clobbers manual or multi-client AFK).
+1. **Milestone 1 (Window craft, resilience, and syntax highlighting):** Mjolnir Desktop remembers its window bounds, display placement, maximized state, zoom level, and resolved light/dark theme across restarts without ever restoring off-screen onto a disconnected monitor. Windows and Linux get a single clean titlebar via Electron's `titleBarOverlay` with CSS Window Controls Overlay safe-area insets. Right-clicking editable text, links, images, or selections opens a localized native context menu with spellcheck suggestions and "Add to dictionary" without interfering with the sidebar's custom session menu. Renderer crashes automatically recover within a bounded rolling budget and fall back to an explicit Reload/Quit prompt instead of leaving a dead blank window, while unresponsive renderers prompt only after a grace period without discarding drafts. Waking from sleep immediately kicks SSE and mounted worker terminal streams to reconnect cleanly. The Changes panel highlights supported languages in a worker.
 
 2. **Milestone 2 (System tray, global hotkeys, actionable connection-scoped notifications, and Windows taskbar overlay badge — also fixing #2138):** Mjolnir Desktop gains an always-on system tray / menubar icon (monochrome template hammer + live count title on macOS, localized tooltip and quick-jump menu on all platforms, optional minimize-to-tray on Windows when a tray is active), global hotkeys to summon Priority and trigger dictation from any app with honest live registration status, a Windows 16x16 taskbar overlay badge generated via renderer canvas to match macOS/Linux Dock badges, and connection-scoped actionable OS notifications (accept recommended decision option, inline reply on macOS/Windows, dismiss when allowed, mute session, optional sound, optional unfocused-session notifications while the window is focused, and cross-daemon click confirmation that resolves #2138). All desktop-local preferences are persisted in Electron `userData` (`desktop-prefs.json`) and surfaced in a desktop-only card at the top of Settings without touching daemon `config.toml` or browser Web UI code.
 
 ## Progress
+
+- [x] At the fifteenth review check-in, the owner moved lock-to-AFK, shared presence changes and desktop preferences into Milestone 2. The earlier presence entries below describe development history. Only window recovery, wake and diff highlighting ship in Milestone 1.
+- [ ] Verify that delayed AFK retries stay on their original connection, and that a second lock reports an uncertain first write once without sending it again.
 
 - [x] (2026-12-14 20:24Z) Diagnosed, fixed, reviewed cleanly, and pushed flaky proxy retry bug #2047 (`75c57dc24`).
 - [x] (2026-12-14 20:39Z) Completed read-only reconnaissance for Milestone 1 (`window-craft`, `powerMonitor`, daemon AFK contract) and Milestone 2 (Electron 45 `Tray`, `globalShortcut`, `Notification`, `setOverlayIcon`, #2138 scoping, icons, preferences).
@@ -42,6 +45,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] A bare terminal 503 can mean the worker never acknowledged input. The proxy and terminal must not replay bytes in this case. Only an explicit refusal, such as the marked upgrade response, permits retry.
 
 ## Surprises & Discoveries
+
+On unmodified master, one Chromium fetch delivered the same terminal input twice when the daemon dropped a response on a reused socket. This reproduces without sleep or reattachment and is tracked separately in #2146. The desktop proxy does not itself replay uncertain terminal writes.
 
 An input request can outlast the terminal stream that started it. The Electron test held a keystroke across wake and reattachment. Refusing the old request left the character queued until another key was pressed. Successful delivery must still consume that character exactly once.
 
@@ -92,39 +97,39 @@ Mjolnir Desktop lives under `desktop/` with the Electron main process in `deskto
 
 ## Plan of Work
 
-### Milestone 1: Window craft, crash/wake resilience, and opt-in lock-to-AFK
+### Milestone 1: Window craft, crash and wake recovery, and syntax highlighting
 
-Create four small, pure-logic-first modules under `desktop/electron/`:
+Create three modules under `desktop/electron/`.
 
-1. `desktop/electron/prefs.ts`: Defines `DesktopPrefs`, defaults (`afkOnLock: false`, `showTray: true`, `minimizeToTray: false`, `globalShortcuts: true`, `notificationSound: true`, `notifyUnfocusedSessions: false`), validation/normalization (`normalizeDesktopPrefs`), and a serialized file store (`DesktopPrefsStore`) persisting JSON to `userData/desktop-prefs.json` (mode `0o600`). Introducing `prefs.ts` in Milestone 1 lets `afkOnLock` use the exact same store Milestone 2 expands without rework.
-2. `desktop/electron/windowState.ts`: Defines `WindowBounds`, `DisplayRect`, `PersistedWindowState`, pure `resolveInitialBounds(saved, displays, defaults)` that validates saved rectangles against connected display work areas (requiring reachable titlebar drag area and clamping sizes to work area), pure `clampZoomLevel(level)`, `windowAppearanceFor(resolvedTheme)` returning Mjolnir's exact `--mj-bg` / `--mj-fg` colors (`#0b0d12` / `#e7eaf0` dark, `#f5f6f9` / `#141821` light), and `WindowStateStore` with 300ms debounced async writes with an asynchronous flush for `close` and a bounded wait on quit.
-3. `desktop/electron/contextMenu.ts`: Defines pure `buildContextMenuTemplate(params, handlers)` producing localized Electron menu item descriptors for spellcheck suggestions (up to 5 + disabled "No spelling suggestions" + "Add to dictionary"), safe `http:`/`https:` links ("Open link" + "Copy link"), images ("Copy image"), editable fields (Undo/Redo/Cut/Copy/Paste/Select All gated by `editFlags`), and non-empty text selections (Copy). Returns an empty array when nothing applies so right-clicking empty chrome shows no popup.
-4. `desktop/electron/crashRecovery.ts`: Defines pure `CrashRecoveryTracker` tracking recoverable renderer exit reasons (`crashed`, `oom`, `killed`, `abnormal-exit`, `memory-eviction`) over a rolling 60-second window (max 3 automatic reloads with 500ms delay), ignoring `clean-exit`, and returning `prompt` when the budget is exhausted or the exit is non-recoverable (`launch-failed`, `integrity-failure`).
+1. `desktop/electron/windowState.ts`: Defines `WindowBounds`, `DisplayRect`, `PersistedWindowState`, pure `resolveInitialBounds(saved, displays, defaults)` that validates saved rectangles against connected display work areas (requiring reachable titlebar drag area and clamping sizes to work area), pure `clampZoomLevel(level)`, `windowAppearanceFor(resolvedTheme)` returning Mjolnir's exact `--mj-bg` / `--mj-fg` colors (`#0b0d12` / `#e7eaf0` dark, `#f5f6f9` / `#141821` light), and `WindowStateStore` with 300ms debounced async writes with an asynchronous flush for `close` and a bounded wait on quit.
+2. `desktop/electron/contextMenu.ts`: Defines pure `buildContextMenuTemplate(params, handlers)` producing localized Electron menu item descriptors for spellcheck suggestions (up to 5 + disabled "No spelling suggestions" + "Add to dictionary"), safe `http:`/`https:` links ("Open link" + "Copy link"), images ("Copy image"), editable fields (Undo/Redo/Cut/Copy/Paste/Select All gated by `editFlags`), and non-empty text selections (Copy). Returns an empty array when nothing applies so right-clicking empty chrome shows no popup.
+3. `desktop/electron/crashRecovery.ts`: Defines pure `CrashRecoveryTracker` tracking recoverable renderer exit reasons (`crashed`, `oom`, `killed`, `abnormal-exit`, `memory-eviction`) over a rolling 60-second window (max 3 automatic reloads with 500ms delay), ignoring `clean-exit`, and returning `prompt` when the budget is exhausted or the exit is non-recoverable (`launch-failed`, `integrity-failure`).
 
 Wire these into `desktop/electron/main.ts`, `desktop/electron/preload.ts`, and `desktop/src/app/`:
 
 - In `desktop/electron/main.ts`:
-  - Load `WindowStateStore` and `DesktopPrefsStore` in `whenReady` before creating the window.
+  - Load `WindowStateStore` in `whenReady` before creating the window.
   - Create the `BrowserWindow` with validated bounds from `resolveInitialBounds`, `backgroundColor` from `windowAppearanceFor`, macOS `titleBarStyle: 'hiddenInset'` with `trafficLightPosition: { x: 14, y: 14 }`, and Windows/Linux `titleBarStyle: 'hidden'` with `titleBarOverlay: { color: '#00000000', symbolColor, height: 40 }`. Apply `win.maximize()` if saved maximized.
   - Track `move`, `resize`, `maximize`, `unmaximize` (skipping minimized/fullscreen, using `getNormalBounds()`), flush asynchronously on `close` and wait for pending writes on `before-quit`.
   - Replace menu zoom roles with localized click handlers calling one `applyZoom(win, level)` helper, handle `webContents.on('zoom-changed')`, and reapply persisted `zoomLevel` on `'did-finish-load'`.
   - Attach `webContents.on('context-menu')` using `buildContextMenuTemplate`.
   - Attach `webContents.on('render-process-gone')` using `CrashRecoveryTracker` and `win.on('unresponsive')` / `'responsive'` with a 15-second grace timer offering Wait vs Reload.
-  - Forward `powerMonitor.on('resume')` to the renderer. On `powerMonitor.on('lock-screen')`, send the opt-in AFK action to the signed-in daemon selected at the instant of the lock.
-  - Expose `setTheme`, `getDesktopPrefs`, `setDesktopPrefs`, `onDesktopPrefs`, and `onResume` via `preload.ts` and `desktop/src/app/bridge.ts`.
+  - Forward `powerMonitor.on('resume')` to the renderer.
+  - Expose `setTheme` and `onResume` via `preload.ts` and `desktop/src/app/bridge.ts`.
 - In `web/src/api/events.ts` and `web/src/stores/useSessionStore.ts`:
-  - Add `reconnectNow()` to `ViewerEventStream` (closes existing EventSource, clears pending timer, resets backoff, and immediately reconnects from the last applied cursor if open, online, and visible) and expose `reconnectAfterResume()` on `useSessionStore` delegating to it.
+  - Add `reconnectNow()` to `ViewerEventStream` (closes existing EventSource, clears pending timer, resets backoff, and immediately reconnects from the last applied cursor if open and online, including hidden desktop windows) and expose `reconnectAfterResume()` on `useSessionStore` delegating to it.
 - In `desktop/src/terminal/main.ts` and `desktop/src/app/TerminalDrawer.tsx`:
   - Broadcast `{ type: 'mj-system-resume' }` via `postMessage` to mounted terminal iframes on system resume; in `terminal/main.ts`, handle same-origin parent messages by aborting the active attach request and immediately reattaching from `shell.next` without discarding `shell.id` or queued input.
 - In `desktop/src/styles/desktop.css`, `desktop/src/app/Chrome.tsx`, and `desktop/src/app/App.tsx`:
   - Use CSS Window Controls Overlay `env(titlebar-area-x, 0px)` and `env(titlebar-area-width, 100vw)` on Windows/Linux Electron windows so `TitleBar` reserves exact safe space for native window controls on either side.
   - Add a top `.drag-region` strip to the signed-out `LoginView` wrapper in `App.tsx`.
   - Sync the resolved `'dark' | 'light'` theme to `bridge.setTheme(...)` on mount, theme changes, and `prefers-color-scheme` changes.
-  - Subscribe to `bridge.onResume` to reconnect the runtime stream and mounted terminals. Use `bridge.onScreenLock` to request AFK for a loaded signed-in session. Unlock cancels any unaccepted retry. Never send a return action on unlock.
-- Add `desktop/src/app/DesktopSettings.tsx` (initially showing the macOS/Windows `Go AFK when screen locks` toggle; Milestone 2 adds tray, hotkey, and notification controls to the same card) and mount it in `desktop/src/app/Pages.tsx` when `route.name === 'settings' && route.path.length === 0 && bridge`.
-- Add pure unit tests in `desktop/test/windowState.test.ts`, `desktop/test/contextMenu.test.ts`, `desktop/test/crashRecovery.test.ts`, and `desktop/test/prefs.test.ts`, plus a focused Vitest test for `ViewerEventStream.reconnectNow` in `web/src/`. Update l10n catalogs (`source`, `es`, `fr`, `pt-BR`) and rebuild `go/internal/server/data/web/dist`.
+  - Subscribe to `bridge.onResume` to reconnect the runtime stream and mounted terminals.
+- Add pure unit tests in `desktop/test/windowState.test.ts`, `desktop/test/contextMenu.test.ts`, `desktop/test/crashRecovery.test.ts`, plus a focused Vitest test for `ViewerEventStream.reconnectNow` in `web/src/`. Update l10n catalogs (`source`, `es`, `fr`, `pt-BR`) and rebuild `go/internal/server/data/web/dist`.
 
 ### Milestone 2: System tray, global hotkeys, actionable connection-scoped notifications (#2138), and Windows taskbar overlay badge
+
+Persist desktop preferences in `desktop-prefs.json`. Add an opt-in setting for macOS and Windows to request AFK on screen lock from the signed-in window. Reuse the document and daemon identity used for notification actions. Unlock cancels unsent retries and never sends a return action. Let dispatched writes finish before applying a newer choice. Verify this with a held upgrade probe across a daemon switch and a lost response across two locks.
 
 1. Create tray icon assets under `desktop/build/`: `trayTemplate.png` (18x18 monochrome alpha hammer silhouette), `trayTemplate@2x.png` (36x36 monochrome alpha hammer silhouette), and `tray.png` (32x32 color/crisp hammer icon), and add all three to `build.files` in `desktop/package.json`.
 2. Create four focused modules under `desktop/electron/`:
@@ -154,7 +159,7 @@ All commands run from the repository root (`/home/jonathan/Projects/mjolnir/.mj/
 ## Validation and Acceptance
 
 - Milestone 1 acceptance:
-  - `npm --prefix desktop test` passes all existing tests plus new unit tests proving: off-screen/disconnected-monitor bounds clamp onto visible display work area; valid multi-monitor bounds preserve exact coordinates; zoom clamping works across bounds; context menu template includes spellcheck suggestions, safe links only, images, edit flags, and returns empty for non-editable unhighlighted clicks; crash recovery allows 3 reloads in 60s, ignores `clean-exit`, and escalates to `prompt` on the 4th crash or non-recoverable reasons; `DesktopPrefsStore` normalizes corrupted/partial JSON and persists cleanly.
+  - `npm --prefix desktop test` passes all existing tests plus new unit tests proving: off-screen/disconnected-monitor bounds clamp onto visible display work area; valid multi-monitor bounds preserve exact coordinates; zoom clamping works across bounds; context menu template includes spellcheck suggestions, safe links only, images, edit flags, and returns empty for non-editable unhighlighted clicks; crash recovery allows 3 reloads in 60s, ignores `clean-exit`, and escalates to `prompt` on the 4th crash or non-recoverable reasons.
   - `npm --prefix web test` passes all tests including a new `ViewerEventStream.reconnectNow()` test proving an active or backed-off stream immediately reconnects from the last cursor.
   - `npm --prefix web run l10n`, `typecheck`, `build` (web + desktop), and Go server compile check all pass with zero errors.
   - Pre-push review (`request_review`) returns clean before pushing Milestone 1.

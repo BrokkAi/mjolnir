@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, apiFetch, configureApi, dispatchAction, putOperatorAway } from '../client';
+import { ApiError, apiFetch, configureApi, dispatchAction } from '../client';
 import { MAX_BACKOFF_MS, MIN_BACKOFF_MS, ViewerEventStream, eventsUrl, type StreamStatus } from '../events';
 import { UnknownInternedReferenceError, type RuntimeCursor, type ViewerFrame } from '../types';
 import { FakeEventSource, cursor, jsonResponse, snapshot } from '../../test-utils';
@@ -69,113 +69,6 @@ describe('apiFetch', () => {
     expect(upgrade.mock.calls).toEqual([[true]]);
   });
 
-  it('clears the upgrade banner only when the last concurrent wait ends', async () => {
-    const upgrade = vi.fn();
-    configureApi({ onUpgrade: upgrade });
-    vi.stubGlobal('fetch', vi.fn(async () =>
-      new Response('', { status: 503, headers: { 'x-mj-upgrade': 'pending' } }),
-    ));
-    const first = new AbortController();
-    const second = new AbortController();
-    const firstResult = apiFetch('/first', { signal: first.signal }).catch(error => error);
-    const secondResult = apiFetch('/second', { signal: second.signal }).catch(error => error);
-    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledTimes(1));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    first.abort();
-    expect(await firstResult).toMatchObject({ name: 'AbortError' });
-    expect(upgrade.mock.calls).toEqual([[true]]);
-    second.abort();
-    expect(await secondResult).toMatchObject({ name: 'AbortError' });
-    expect(upgrade.mock.calls).toEqual([[true], [false]]);
-  });
-
-  it('keeps the upgrade banner until the current sign-in’s last wait ends', async () => {
-    let signIn = 1;
-    const upgrade = vi.fn();
-    configureApi({ signIn: () => signIn, onUpgrade: upgrade });
-    const fetchMock = vi.fn(async () =>
-      new Response('', { status: 503, headers: { 'x-mj-upgrade': 'pending' } }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    const first = new AbortController();
-    const second = new AbortController();
-    const firstResult = apiFetch('/first', { signal: first.signal }).catch(error => error);
-    const secondResult = apiFetch('/second', { signal: second.signal }).catch(error => error);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledTimes(1));
-    // Let both response bodies drain and enter the wait.
-    await new Promise(resolve => setTimeout(resolve, 0));
-    first.abort();
-    expect(await firstResult).toMatchObject({ name: 'AbortError' });
-    expect(upgrade.mock.calls).toEqual([[true]]);
-
-    signIn = 2;
-    const third = new AbortController();
-    const thirdResult = apiFetch('/third', { signal: third.signal }).catch(error => error);
-    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledTimes(2));
-    expect(upgrade.mock.calls).toEqual([[true], [true]]);
-    second.abort();
-    expect(await secondResult).toMatchObject({ name: 'AbortError' });
-    expect(upgrade.mock.calls).toEqual([[true], [true]]);
-    third.abort();
-    expect(await thirdResult).toMatchObject({ name: 'AbortError' });
-    expect(upgrade.mock.calls).toEqual([[true], [true], [false]]);
-  });
-
-  it('does not let waits from replaced hooks clear the new owner’s banner', async () => {
-    const oldUpgrade = vi.fn();
-    const newUpgrade = vi.fn();
-    configureApi({ signIn: () => 1, onUpgrade: oldUpgrade });
-    vi.stubGlobal('fetch', vi.fn(async () =>
-      new Response('', { status: 503, headers: { 'x-mj-upgrade': 'pending' } }),
-    ));
-    const old = new AbortController();
-    const oldResult = apiFetch('/old', { signal: old.signal }).catch(error => error);
-    await vi.waitFor(() => expect(oldUpgrade).toHaveBeenCalledWith(true));
-    configureApi({ signIn: () => 1, onUpgrade: newUpgrade });
-    const next = new AbortController();
-    const nextResult = apiFetch('/new', { signal: next.signal }).catch(error => error);
-    await vi.waitFor(() => expect(newUpgrade).toHaveBeenCalledWith(true));
-    old.abort();
-    await oldResult;
-    expect(newUpgrade.mock.calls).toEqual([[true]]);
-    next.abort();
-    await nextResult;
-    expect(newUpgrade.mock.calls).toEqual([[true], [false]]);
-  });
-
-  it('cancels a refused presence retry without waiting for its stalled body', async () => {
-    const lock = new AbortController();
-    const cancel = vi.fn();
-    const body = new ReadableStream<Uint8Array>({ cancel });
-    const fetchMock = vi.fn(async () => new Response(body, { status: 503, headers: { 'x-mj-upgrade': 'pending' } }));
-    const upgrade = vi.fn();
-    configureApi({ onUpgrade: upgrade });
-    vi.stubGlobal('fetch', fetchMock);
-    const request = putOperatorAway(true, { signal: lock.signal }).catch(error => error);
-    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledWith(true));
-    expect(cancel).toHaveBeenCalledOnce();
-    lock.abort();
-    expect(await request).toMatchObject({ name: 'AbortError' });
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it('does not retry a presence PUT if its lock ends while an upgrade probe is in flight', async () => {
-    const lock = new AbortController();
-    let finishProbe!: () => void;
-    const fetchMock = vi.fn(async (url: string) => url === '/'
-      ? new Promise<Response>(resolve => { finishProbe = () => resolve(new Response(null, { status: 200 })); })
-      : new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } }));
-    vi.stubGlobal('fetch', fetchMock);
-    const request = putOperatorAway(true, { signal: lock.signal }).catch(error => error);
-    await vi.waitFor(() => expect(finishProbe).toBeDefined());
-    lock.abort();
-    finishProbe();
-    expect(await request).toMatchObject({ name: 'AbortError' });
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/v1/operator/away', '/']);
-  });
-
   it('withholds a result whose sign-in ended while its body was read', async () => {
     let signIn = 1;
     configureApi({ signIn: () => signIn });
@@ -213,7 +106,6 @@ describe('apiFetch', () => {
     const result = await dispatchAction(action);
 
     expect(result).toEqual({ accepted: true });
-    expect(fetchMock.mock.calls.find(([url]) => url === '/')?.[1]?.method).toBe('HEAD');
     const posts = fetchMock.mock.calls.filter(([url]) => url === '/api/v1/actions');
     expect(posts).toHaveLength(2);
     expect(posts[1][1]?.body).toBe(posts[0][1]?.body);

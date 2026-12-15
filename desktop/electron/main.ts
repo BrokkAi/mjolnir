@@ -4,7 +4,6 @@
 
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
@@ -14,7 +13,6 @@ import { installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
 import { MjUpdater } from './updates.ts';
-import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
@@ -24,13 +22,11 @@ const APP_ORIGIN = `${SCHEME}://app`;
 const DEEP_LINK = 'mjolnir';
 const APP_URL = APP_ORIGIN + '/';
 const windowState = new WindowStateStore(join(app.getPath('userData'), 'window-state.json'));
-const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'desktop-prefs.json'));
 const crashRecovery = new CrashRecoveryTracker();
 let quitting = false;
 let flushedBeforeQuit = false;
 function beginQuit(): void {
   quitting = true;
-  invalidateScreenLock();
 }
 // An update can fail before quitting. On success the native updater closes
 // windows before app's before-quit event, so allow those closes here too.
@@ -210,13 +206,7 @@ async function serveRenderer(pathname: string): Promise<Response> {
 function handleProtocol(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== 'app') return Promise.resolve(new Response('Not found', { status: 404 }));
-  if (isDaemonPath(url.pathname)) {
-    const lockId = request.headers.get('x-mj-desktop-lock');
-    const lock = screenLock;
-    return forward(request, connections, daemonFetch, lockId === null ? undefined : {
-      current: () => lock !== null && screenLock === lock && lock.id === lockId && lock.current() && desktopPrefs.get().afkOnLock,
-    });
-  }
+  if (isDaemonPath(url.pathname)) return forward(request, connections, daemonFetch);
   // The shared client asks the daemon's root whether an upgrade handoff has
   // ended. A page load of `/` wants the app; that probe wants the daemon.
   if (url.pathname === '/' && request.method === 'HEAD') {
@@ -229,14 +219,6 @@ let window: BrowserWindow | null = null;
 let ready = false;
 let rendererReady = false;
 let pendingTarget: DeepLinkTarget | null = null;
-let screenLock: { id: string; current: () => boolean } | null = null;
-
-function invalidateScreenLock(): void {
-  if (!screenLock) return;
-  screenLock = null;
-  if (rendererReady && window && !window.isDestroyed()) send('mj:screen-lock', null);
-}
-
 function send(channel: string, value: unknown): void {
   window?.webContents.send(channel, value);
 }
@@ -451,7 +433,6 @@ function createWindow(): void {
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
   created.on('close', event => {
     if (process.platform === 'darwin' && !quitting) { event.preventDefault(); created.hide(); return; }
-    invalidateScreenLock();
     cancelHang();
     void windowState.flush();
   });
@@ -478,7 +459,6 @@ function createWindow(): void {
   });
   created.webContents.on('render-process-gone', (_event, details) => {
     if (quitting || created.isDestroyed() || window !== created) return;
-    invalidateScreenLock();
     rendererReady = false;
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     cancelHang();
@@ -532,22 +512,13 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) { cancelHang(); invalidateScreenLock(); rendererReady = false; }
+    if (isMainFrame && !isInPlace) { cancelHang(); rendererReady = false; }
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
 
 function registerIpc(): void {
   ipcMain.on('mj:theme', (_event, value: unknown) => { if (value === 'dark' || value === 'light') applyWindowTheme(value); });
-  ipcMain.handle('mj:prefs-get', () => desktopPrefs.get());
-  ipcMain.handle('mj:prefs-set', async (_event, patch: unknown) => {
-    const next = await desktopPrefs.update(patch);
-    // Locks can arrive during the write. Retire whichever lock is active
-    // when the saved preference takes effect, including any pending retry.
-    if (!next.afkOnLock) invalidateScreenLock();
-    send('mj:prefs-changed', next);
-    return next;
-  });
   ipcMain.on('mj:version', event => {
     event.returnValue = app.getVersion();
   });
@@ -559,7 +530,6 @@ function registerIpc(): void {
   ipcMain.handle('mj:state-now', () => connections.state());
   ipcMain.handle('mj:select', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
-    invalidateScreenLock();
     rendererReady = false;
     await connections.select(id);
     window?.webContents.reload();
@@ -572,14 +542,13 @@ function registerIpc(): void {
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
     const wasActive = connections.selectedId === id;
-    if (wasActive) { invalidateScreenLock(); rendererReady = false; }
+    if (wasActive) rendererReady = false;
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
   });
   ipcMain.handle('mj:install', async () => {
     const failure = await runInstaller();
     if (failure === null) {
-      invalidateScreenLock();
       rendererReady = false;
       await connections.select('local');
       window?.webContents.reload();
@@ -587,7 +556,6 @@ function registerIpc(): void {
     return failure;
   });
   ipcMain.handle('mj:retry-local', async () => {
-    invalidateScreenLock();
     rendererReady = false;
     await connections.select('local');
     window?.webContents.reload();
@@ -736,15 +704,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
-    await Promise.all([windowState.load(), desktopPrefs.load()]);
+    await windowState.load();
     powerMonitor.on('resume', () => send('mj:resume', undefined));
-    powerMonitor.on('lock-screen', () => {
-      invalidateScreenLock();
-      if (!desktopPrefs.get().afkOnLock || !rendererReady || !window || window.isDestroyed()) return;
-      screenLock = { id: randomUUID(), current: connections.selectionScope() };
-      send('mj:screen-lock', screenLock.id);
-    });
-    powerMonitor.on('unlock-screen', invalidateScreenLock);
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.
