@@ -461,15 +461,25 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 		}
 		return -1
 	}
-	// Within a group a skipped card follows the unskipped ones.
+	// Within a group a skipped card follows the unskipped ones, and actionable
+	// decisions/questions precede Work Complete follow-ups.
+	entryTier := func(entry *NotificationEntry) int {
+		if entry.workComplete != nil {
+			return 1
+		}
+		return 0
+	}
 	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {
-		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), byRecency(a, b))
+		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), cmp.Compare(entryTier(&a), entryTier(&b)), byRecency(a, b))
 	})
 	// entries are now in the order inside a group. A group is as recent as
 	// its newest unskipped card, or else its newest card.
 	type group struct {
 		sessionID string
 		unskipped bool
+		// workOnly is true when every unskipped card in this group (or every
+		// card when all are skipped) is a Work Complete follow-up.
+		workOnly bool
 		// skipRank is, for a group with every card skipped, how long ago its
 		// earliest skipped card was deferred: the order of deferral.
 		skipRank int
@@ -481,15 +491,18 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	for _, entry := range entries {
 		g := byID[entry.sessionID]
 		if g == nil {
-			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry)}
+			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry), workOnly: true}
 			byID[entry.sessionID] = g
 			groups = append(groups, g)
 		}
 		g.cards = append(g.cards, entry)
 		if skipped := rank(&entry) >= 0; !skipped && !g.unskipped {
-			g.unskipped, g.recency = true, 0
+			g.unskipped, g.recency, g.workOnly = true, 0, true
 		} else if skipped && g.unskipped {
 			continue
+		}
+		if entry.workComplete == nil {
+			g.workOnly = false
 		}
 		g.recency = max(g.recency, entry.recency)
 	}
@@ -499,6 +512,11 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 			// Every group was deferred: the one deferred longest ago is next,
 			// so skipping always moves on.
 			order = cmp.Compare(a.skipRank, b.skipRank)
+		}
+		if order == 0 && a.unskipped {
+			// Among unskipped groups, open decisions and waiting questions come
+			// ahead of Work Complete follow-ups, matching newestDecisionPreview.
+			order = cmp.Compare(combinedFlag(a.workOnly), combinedFlag(b.workOnly))
 		}
 		return cmp.Or(order, cmp.Compare(b.recency, a.recency), strings.Compare(a.sessionID, b.sessionID))
 	})

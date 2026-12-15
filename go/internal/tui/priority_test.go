@@ -5152,11 +5152,19 @@ func TestPriorityBandPreviewPrefersDecisionOverNewerWorkComplete(t *testing.T) {
 	if !ok || title != card.Headline || recency != card.CreatedAtMs {
 		t.Fatalf("preview = (%q, %d, %v), want open decision (%q, %d, true)", title, recency, ok, card.Headline, card.CreatedAtMs)
 	}
+	deck := d.priorityEntries(PriorityTabDecisions)
+	if len(deck) == 0 || deck[len(deck)-1].decision == nil || deck[len(deck)-1].decision.DecisionID != card.DecisionID {
+		t.Fatalf("Decisions deck first card = %+v, want open decision %q ahead of newer Work Complete", deck[len(deck)-1], card.DecisionID)
+	}
 	// Once the Decision Card clears, an older waiting question still precedes Work Complete.
 	d.SetDecisionCards(nil)
 	title, _, ok = d.newestDecisionPreview()
 	if !ok || title == "Agent has finished its work" {
 		t.Fatalf("preview after decision cleared = (%q, %v), want waiting question ahead of Work Complete", title, ok)
+	}
+	deck = d.priorityEntries(PriorityTabDecisions)
+	if len(deck) == 0 || deck[len(deck)-1].workComplete != nil {
+		t.Fatalf("Decisions deck first card after decision cleared = %+v, want waiting question ahead of Work Complete", deck[len(deck)-1])
 	}
 	// With only Work Complete waiting, the preview shows it.
 	onlyWork := decisionCardOnlyDashboard()

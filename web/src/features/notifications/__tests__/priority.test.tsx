@@ -2579,3 +2579,66 @@ it('shows Live instead of Idle in Decisions headers when idle is unconfirmed', (
   expect(within(section).queryByText('Idle')).not.toBeInTheDocument();
   expect(within(section).getAllByText('Live')).toHaveLength(2);
 });
+
+it('orders open decisions ahead of newer work-complete follow-ups in Decisions', () => {
+  const decisionRow = liveRow('dec-row', { attention: 'needs_input', notification_card: null });
+  const workBase = liveRow('work-row');
+  const workRow = {
+    ...workBase,
+    verdict: { ...workBase.verdict, work_complete: { episode_id: 'ep-new', completed_ordinal: 2, completed_at_ms: NOW, idle_since_ms: NOW } },
+  };
+  const map = new Map([decisionRow, workRow].map(row => [row.id, row]));
+  const cards = [decision('d-older', 'dec-row', NOW - 60_000)];
+  const ordered = flattenDecisionGroups(decisionSessionGroups(cards, map, []));
+  expect(ordered.map(entry => entry.kind)).toEqual(['decision', 'work_complete']);
+});
+
+it('preserves work-complete quick-reply drafts across episode turnover and edits while sending', async () => {
+  const base = liveRow('done');
+  const ep1 = {
+    ...base,
+    verdict: { ...base.verdict, work_complete: { episode_id: 'ep-1', completed_ordinal: 1, completed_at_ms: NOW - 2_000, idle_since_ms: NOW - 2_000 } },
+  };
+  const working = {
+    ...base,
+    verdict: { ...base.verdict, working: true, idle: false, subtree_idle: false, work_complete: null },
+  };
+  const ep2 = {
+    ...base,
+    verdict: { ...base.verdict, work_complete: { episode_id: 'ep-2', completed_ordinal: 2, completed_at_ms: NOW, idle_since_ms: NOW } },
+  };
+  hydrate([ep1], []);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'still typing this' } });
+  // Agent briefly resumes work (card vanishes) and finishes again with a new episode ID.
+  act(() => {
+    hydrate([working], []);
+  });
+  expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument();
+  act(() => {
+    hydrate([ep2], []);
+  });
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('still typing this');
+
+  // Editing while a send is in flight also survives episode turnover.
+  let resolveSend!: () => void;
+  const dispatch = vi.fn(() => new Promise<void>(resolve => { resolveSend = resolve; })) as unknown as ReturnType<typeof useSessionStore.getState>['dispatchAction'];
+  act(() => {
+    useSessionStore.setState({ dispatchAction: dispatch });
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'second follow-up' } });
+  const ep3 = {
+    ...base,
+    verdict: { ...base.verdict, work_complete: { episode_id: 'ep-3', completed_ordinal: 3, completed_at_ms: NOW + 1_000, idle_since_ms: NOW + 1_000 } },
+  };
+  act(() => {
+    hydrate([ep3], []);
+  });
+  resolveSend();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('second follow-up');
+});

@@ -399,9 +399,11 @@ export function decisionSessionGroups(
       ...deferred.map(entry => ({ ...group, groupKey: `${group.sessionId}:deferred:${entry.key}`, entries: [entry], newestTimestampMs: entry.timestampMs })),
     ];
   });
+  const isWorkOnly = (group: DecisionSessionGroup) => group.entries.every(entry => entry.kind === 'work_complete');
   return orderedGroups.sort(
     (left, right) =>
       skipRank(left.entries[0].key) - skipRank(right.entries[0].key) ||
+      (skipRank(left.entries[0].key) < 0 ? Number(isWorkOnly(left)) - Number(isWorkOnly(right)) : 0) ||
       right.newestTimestampMs - left.newestTimestampMs ||
       (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0),
   );
