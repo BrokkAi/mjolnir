@@ -11,7 +11,7 @@ Suspend should agree with Move, parking and upgrades when a session's only remai
 - [x] (2026-12-15 17:35Z) Put stop decisions and typed reasons in core and use them for worker reservations.
 - [x] (2026-12-15 17:37Z) Passed focused and wider tests in five packages and lint.
 - [x] (2026-12-15 17:38Z) Addressed review feedback about refreshing Antigravity inventory while a separate blocker exists.
-- [ ] Verify the review fix and publish after review.
+- [x] (2026-12-15 17:41Z) Verified the review fix and pushed through `32ba1d9f3` to master after a clean review.
 
 ## Surprises & Discoveries
 
@@ -28,6 +28,8 @@ On December 15 we chose to count messages in delivery and pending messages that 
 ## Outcomes & Retrospective
 
 The two reservation regressions now pass. The shared quiet decision supplies its primary cause and the verdict adds worker and provider blockers. The worker still verifies that the particular reserved checkpoint is valid. Its retry handling depends on command identity and the checkpoint history.
+
+After correcting the order of the Antigravity checks, the focused tests and the five-package lifecycle selection passed again. The pinned linter reported zero issues. The regression covers both a user shell and a held checkpoint when the task inventory is unknown.
 
 ## Context and Orientation
 
@@ -69,3 +71,5 @@ Updated December 15 after testing both reservation paths to record the mailbox d
 Updated December 15 after implementation to describe verdict diagnostics and wider validation.
 
 Updated December 15 to record the ordering required before releasing the lock for an inventory refresh.
+
+Completed December 15 with the verification and publication results.
