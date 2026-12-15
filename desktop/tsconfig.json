@@ -26,7 +26,9 @@
       "lucide-react": ["./node_modules/lucide-react"],
       "react-markdown": ["./node_modules/react-markdown"],
       "rehype-sanitize": ["./node_modules/rehype-sanitize"],
-      "remark-gfm": ["./node_modules/remark-gfm"]
+      "remark-gfm": ["./node_modules/remark-gfm"],
+      "@xterm/addon-fit": ["./node_modules/@xterm/addon-fit"],
+      "@xterm/xterm": ["./node_modules/@xterm/xterm"]
     }
   },
   "include": ["src", "vite.config.ts"]

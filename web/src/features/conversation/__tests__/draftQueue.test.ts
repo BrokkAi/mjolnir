@@ -3,7 +3,13 @@ import { putDraft } from "../../../api/client";
 import { useSessionStore } from "../../../stores/useSessionStore";
 import {
   DRAFT_SAVE_DELAY_MS,
+  beginDraftRead,
+  clearSentDraft,
   clearAllDraftState,
+  draftRevision,
+  editDraft,
+  finishDraftRead,
+  flushDraftSave,
   getDraftSaveError,
   getPendingDraft,
   scheduleDraftSave,
@@ -61,6 +67,59 @@ describe("draft state across sign-out", () => {
     vi.mocked(putDraft).mockResolvedValue(undefined);
     scheduleDraftSave("s1", "one");
     expect(getPendingDraft("s1")).toBe("one");
+  });
+
+  it("does not clear a later sign-in's draft using an earlier send identity", () => {
+    vi.mocked(putDraft).mockResolvedValue(undefined);
+    editDraft('s1', 'old');
+    const sent = draftRevision('s1');
+    clearAllDraftState();
+    editDraft('s1', 'new');
+    clearSentDraft('s1', sent, sent.text);
+    expect(getPendingDraft('s1')).toBe('new');
+    expect(putDraft).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a draft for an empty or mismatched submitted value', () => {
+    editDraft('s1', 'saved draft');
+    const revision = draftRevision('s1');
+    clearSentDraft('s1', revision, '');
+    clearSentDraft('s1', revision, 'different');
+    expect(getPendingDraft('s1')).toBe('saved draft');
+    expect(putDraft).not.toHaveBeenCalled();
+  });
+
+  it("invalidates an old saved value during a fresh read, including same-text edits", async () => {
+    vi.mocked(putDraft).mockResolvedValue(undefined);
+    writeDraftNow('s1', 'old');
+    await flushMicrotasks();
+    const read = beginDraftRead('s1');
+    expect(read).not.toBeNull();
+    editDraft('s1', 'old');
+    expect(finishDraftRead('s1', read!, 'remote')).toBe(false);
+    vi.advanceTimersByTime(DRAFT_SAVE_DELAY_MS);
+    await flushMicrotasks();
+    expect(vi.mocked(putDraft).mock.calls.map(call => call[1])).toEqual(['old', 'old']);
+  });
+
+  it("does not start a server read over a pending local draft", () => {
+    editDraft('s1', 'waiting');
+    expect(beginDraftRead('s1')).toBeNull();
+  });
+
+  it("invalidates an old send after repeated clean reads reveal a different server draft", async () => {
+    vi.mocked(putDraft).mockResolvedValue(undefined);
+    editDraft('s1', 'sent');
+    const sent = draftRevision('s1');
+    flushDraftSave('s1');
+    await flushMicrotasks();
+    expect(beginDraftRead('s1')).not.toBeNull();
+    const replay = beginDraftRead('s1');
+    expect(replay).not.toBeNull();
+    expect(finishDraftRead('s1', replay!, 'remote')).toBe(true);
+    clearSentDraft('s1', sent, sent.text);
+    expect(vi.mocked(putDraft).mock.calls.map(call => call[1])).toEqual(['sent']);
+    expect(getPendingDraft('s1')).toBeNull();
   });
 });
 

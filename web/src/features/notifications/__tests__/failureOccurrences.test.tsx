@@ -1,7 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { liveRow, metadata } from '../../../test-utils';
-import { installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../../stores/activitySinceViewed';
+import { getPriorityActivityEntries, installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../../stores/activitySinceViewed';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import NotificationsView from '../NotificationsView';
@@ -59,6 +59,7 @@ it('does not restore evicted equal-time events after a newer one disappears', ()
   act(() => setActivityViewing(false));
   act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: failures.slice(0, -1) } })));
   expect(result.current.entries).toHaveLength(999);
+  expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(result.current.entries?.map(entry => entry.id));
   expect(result.current.count).toBe(0);
   expect(result.current.entries?.some(entry => entry.id === 'launch-failure:0000')).toBe(false);
   const late = { id: 'late', workspace_id: 'w', created_at_ms: 1 };

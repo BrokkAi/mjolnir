@@ -8,13 +8,16 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
+import { priorityDestination } from '@/features/notifications/notificationsLogic';
+import { getPriorityActivityEntries } from '@/stores/activitySinceViewed';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
-import { openPriority, useDesktop } from './store';
+import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority } from './sessionNavigation';
+import { useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
 function Centered({ children }: { children: ReactNode }) {
@@ -64,7 +67,9 @@ function notLiveMessage(session: ViewerSession): string {
 
 function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split' }) {
   const meta = useSessionStore(state => state.meta);
-  const fromPriority = useUiStore(state => pane === 'main' && state.route.name === 'conversation' && state.route.from === 'priority');
+  const mainFromPriority = useUiStore(state => state.route.name === 'conversation' && state.route.from === 'priority');
+  const splitFromPriority = useDesktop(state => state.splitRoute?.from === 'priority');
+  const fromPriority = pane === 'main' ? mainFromPriority : splitFromPriority;
   const { set, closeSplit, focus } = useDesktop.getState();
   const transition = session.verdict.transition;
   const status = transition ? transition : session.lifecycle === 'suspended' ? t('Suspended') : ATTENTION_LABEL[session.attention]();
@@ -115,13 +120,52 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailError = useSessionStore(state => selectDetailError(state, sessionId));
-  const split = useDesktop(state => state.splitId !== null);
+  const split = useDesktop(state => state.splitRoute !== null);
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
+  const sendAndNext = useCallback(() => {
+    const desktop = useDesktop.getState();
+    const route = useUiStore.getState().route;
+    const mainId = route.name === 'conversation' ? route.sessionId : null;
+    if (!canNavigate() || !mainId || desktop.focused !== pane) return;
+    if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
+    const state = useSessionStore.getState();
+    const entries = getPriorityActivityEntries();
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index];
+      if (entry.kind === 'launch') continue;
+      const id = entry.sessionId;
+      if (id === sessionId) continue;
+      const destination = entry.kind === 'notification'
+        ? priorityDestination(entry.item.row)
+        : { name: 'decision' as const, decisionId: entry.card.decision_id };
+      if (destination.name === 'conversation') {
+        if (state.missingSessions[id]) continue;
+        activateSession(destination);
+        return;
+      }
+      if (destination.name === 'decision') {
+        return openPriority({ tab: 'decisions', decisionId: destination.decisionId }, pane);
+      }
+      if (!canLeaveConversations(pane)) return false;
+      useUiStore.getState().navigate(destination);
+      return;
+    }
+    useUiStore.getState().pushToast('info', t('No other sessions need you.'));
+    return false;
+  }, [pane, sessionId]);
 
   useRetainedSessionDetail(sessionId);
   useRetainedSessionDetail(session?.subagent_parent_id);
+
+  // The composer can mount disabled during a transition. On detail updates
+  // let the enabled input take focus only if the pane itself still has it.
+  useEffect(() => {
+    const section = document.activeElement;
+    if (detail?.capabilities.open && focused && section instanceof HTMLElement &&
+        section.dataset.pane === pane && canNavigate()) focusComposer(section);
+  }, [detail, focused, pane]);
 
   // A prompt the session accepted into its queue is shown in the queue; its
   // optimistic transcript row must not linger as "Sending…".
@@ -205,6 +249,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   return (
     <section
       data-pane={pane}
+      tabIndex={-1}
       data-testid="conversation-pane"
       onPointerDownCapture={() => focus(pane)}
       onFocusCapture={() => focus(pane)}
@@ -222,7 +267,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         <>
           <LiveActivityBars session={detail} />
           <ElicitationHost session={detail} />
-          <Composer session={detail} onFollowBottom={scroll.follow} offerDictation />
+          <Composer session={detail} onFollowBottom={scroll.follow} onSendAndNext={sendAndNext} offerDictation />
         </>
       ) : (
         <p className="shrink-0 border-t border-line bg-surface px-3 py-3 text-center text-[12px] text-muted">

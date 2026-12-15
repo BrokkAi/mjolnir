@@ -479,6 +479,20 @@ func (c *dashboardContext) drainWorkerUpdates() {
 	}
 }
 
+// workspaceExistence is the workspace IDs that currently exist in the
+// daemon snapshot. The raw default row is an existing workspace even while
+// the listed names hide it.
+func workspaceExistence(names map[string]string, defaultExists bool) map[string]struct{} {
+	exists := make(map[string]struct{}, len(names)+1)
+	for id := range names {
+		exists[id] = struct{}{}
+	}
+	if defaultExists {
+		exists[core.DefaultWorkspaceID] = struct{}{}
+	}
+	return exists
+}
+
 func (c *dashboardContext) drainRuntimeState() {
 	var update daemonfeed.RuntimeStateUpdate
 	arrived := false
@@ -492,32 +506,43 @@ func (c *dashboardContext) drainRuntimeState() {
 	if !arrived {
 		return
 	}
-	if !maps.Equal(update.SubagentParents, c.runtimeSubagentParents.Borrow()) {
+	if c.runtimeSubagentParents != nil && !maps.Equal(update.SubagentParents, c.runtimeSubagentParents.Borrow()) {
 		return
 	}
 	if notice, ok := c.dashboard.Notice(); ok && (readsAs(notice, "Loading sub-agents…") || readsAs(notice, "Loading reviewers…")) {
 		c.dashboard.ClearNotice()
 	}
-	c.autoAfk.configure(c.controller.Config.Advanced.AutoAfkMinutes > 0, update.OperatorPresence.Away)
+	if c.autoAfk != nil {
+		c.autoAfk.configure(c.controller.Config.Advanced.AutoAfkMinutes > 0, update.OperatorPresence.Away)
+	}
 	// The serialized runtime feed owns ordering through incarnation-scoped
 	// cursors. A replacement daemon's revision can start below the old one.
-	var removedLayouts []string
-	for _, id := range slices.Sorted(maps.Keys(c.knownWorkspaceLayouts)) {
-		if _, ok := update.WorkspaceNames[id]; !ok {
-			removedLayouts = append(removedLayouts, id)
+	currentWorkspaces := workspaceExistence(update.WorkspaceNames, update.DefaultWorkspaceExists)
+	if c.knownWorkspaces == nil {
+		c.knownWorkspaces = make(map[string]struct{}, len(c.knownWorkspaceLayouts))
+		for id := range c.knownWorkspaceLayouts {
+			c.knownWorkspaces[id] = struct{}{}
 		}
 	}
-	for _, id := range removedLayouts {
-		// The legacy default is also hidden when merely empty, so its
-		// explicit deletion response owns composer disposal.
-		if id != core.DefaultWorkspaceID {
-			c.discardWorkspaceComposers(id)
+	var removedWorkspaces []string
+	for id := range c.knownWorkspaces {
+		if _, ok := currentWorkspaces[id]; !ok {
+			removedWorkspaces = append(removedWorkspaces, id)
 		}
-		c.paneSizePersistence.forget(id)
-		c.layoutPersistence.forget(id)
+	}
+	slices.Sort(removedWorkspaces)
+	for _, id := range removedWorkspaces {
+		c.discardWorkspaceComposers(id)
+		if c.paneSizePersistence != nil {
+			c.paneSizePersistence.forget(id)
+		}
+		if c.layoutPersistence != nil {
+			c.layoutPersistence.forget(id)
+		}
 		delete(c.workspaceLayouts, id)
 		delete(c.knownWorkspaceLayouts, id)
 	}
+	c.knownWorkspaces = currentWorkspaces
 	var newLayouts []string
 	for _, id := range slices.Sorted(maps.Keys(update.WorkspaceNames)) {
 		if _, known := c.knownWorkspaceLayouts[id]; !known {

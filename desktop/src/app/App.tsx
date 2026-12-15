@@ -22,26 +22,39 @@ import { openNewSession } from './newSession';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
+import { canNavigate, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
-import { openPriority, useDesktop, useFocusedSessionId } from './store';
+import { useDesktop, useFocusedSessionId } from './store';
 import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
-function runCommand(name: string): void {
+function runCommand(name: string, heldControl = false): void {
   // The AFK screen owns the window: menu items and their accelerators, which
   // arrive here from the main process past its key handler, wait too.
   if (operatorAwayShown()) return;
   const desktop = useDesktop.getState();
   const ui = useUiStore.getState();
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
+  const focusedId = desktop.focused === 'split' && desktop.splitRoute ? desktop.splitRoute.sessionId : mainId;
   switch (name) {
+    case 'recent':
+    case 'recent-reverse':
+    case 'focus-pane':
+      // A menu accelerator also reaches here when a modal owns the keyboard.
+      if (!canNavigate()) return;
+      if (name === 'focus-pane') focusOtherPane();
+      else {
+        cycleRecentSession(name === 'recent-reverse');
+        if (!heldControl) finishRecentSessionCycle();
+      }
+      break;
     case 'new-session':
     case 'resume-session':
       openNewSession(name === 'new-session' ? 'new' : 'resume');
       break;
     case 'toggle-split': {
-      if (desktop.splitId) {
+      if (desktop.splitRoute) {
         desktop.closeSplit();
         break;
       }
@@ -69,7 +82,6 @@ function runCommand(name: string): void {
       break;
     case 'dictate': {
       // The composer of the pane the person is working in.
-      const focusedId = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
       if (focusedId) window.dispatchEvent(new CustomEvent(DICTATE_EVENT, { detail: focusedId }));
       break;
     }
@@ -86,16 +98,14 @@ function runCommand(name: string): void {
       break;
     case 'session-menu': {
       // The menu of the session in the focused pane, as `.` opens it on the terminal dashboard.
-      const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
-      if (current) openSessionMenuFromHeader(current);
+      if (focusedId) openSessionMenuFromHeader(focusedId);
       break;
     }
     case 'next-session':
     case 'previous-session': {
       // Walk the sidebar in the order it is shown.
       const ids = visibleSessionIds();
-      const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
-      const at = current ? ids.indexOf(current) : -1;
+      const at = focusedId ? ids.indexOf(focusedId) : -1;
       const next = ids[Math.max(0, Math.min(ids.length - 1, at + (name === 'next-session' ? 1 : -1)))];
       if (next) {
         desktop.open(next);
@@ -115,6 +125,7 @@ function isTyping(target: EventTarget | null): boolean {
 function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       const shortcut = SHORTCUTS.find(
@@ -123,13 +134,13 @@ function useShortcuts(): void {
           Boolean(item.shift) === event.shiftKey &&
           (item.ctrl ? event.ctrlKey && !event.metaKey : Boolean(item.mod) === mod),
       );
-      if (mod) {
-        if (!shortcut || event.altKey) return;
+      if (!shortcut || shortcut.scope === 'composer') return;
+      if (mod || shortcut.scope === 'anywhere') {
         event.preventDefault();
-        runCommand(shortcut.command);
+        runCommand(shortcut.command, event.ctrlKey);
         return;
       }
-      if (!shortcut || event.altKey || event.defaultPrevented || isTyping(event.target)) return;
+      if (isTyping(event.target)) return;
       const desktop = useDesktop.getState();
       if (desktop.paletteOpen || desktop.shortcutsOpen) return;
       // Escape is left to whoever else wants it unless a page is showing.
@@ -138,12 +149,19 @@ function useShortcuts(): void {
       // The page's Back handler listens for the event; `runCommand` hears it too.
       window.dispatchEvent(new CustomEvent('mj-command', { detail: shortcut.command }));
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Control') finishRecentSessionCycle();
+    };
     const onCommand = (event: Event) => runCommand((event as CustomEvent<string>).detail);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', finishRecentSessionCycle);
     window.addEventListener('mj-command', onCommand);
     const offMenu = bridge?.onCommand(runCommand);
     return () => {
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', finishRecentSessionCycle);
       window.removeEventListener('mj-command', onCommand);
       offMenu?.();
     };
@@ -480,7 +498,8 @@ export function App() {
   const route = useUiStore(state => state.route);
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
-  const splitId = useDesktop(state => state.splitId);
+  const splitId = useDesktop(state => state.splitRoute?.sessionId ?? null);
+  const splitPercent = useDesktop(state => state.splitPercent);
   const paletteOpen = useDesktop(state => state.paletteOpen);
   const phoneOpen = useDesktop(state => state.phoneOpen);
   const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
@@ -490,17 +509,30 @@ export function App() {
   /** The conversation a page was opened over, so Back returns to it. */
   const lastConversation = useRef<string | null>(null);
   const mainId = route.name === 'conversation' ? route.sessionId : null;
+  useEffect(() => {
+    if (auth !== 'signed_in') clearRecentSessions();
+    else recordFocusedSession(mainId ? focusedId : null);
+  }, [auth, mainId, focusedId]);
   if (mainId) lastConversation.current = mainId;
   const lastId = lastConversation.current;
   const hasConversation = useSessionStore(state => Boolean(lastId && selectSessionRow(state, lastId)));
 
   useEffect(() => {
+    // Activity links and history can replace the main route without calling
+    // desktop.open. A conversation promoted to main must have only one pane.
+    const stopFollowingRoute = useUiStore.subscribe(({ route }, previous) => {
+      if (route === previous.route || route.name !== 'conversation') return;
+      const desktop = useDesktop.getState();
+      if (route.sessionId === desktop.splitRoute?.sessionId) desktop.closeSplit();
+      else desktop.focus('main');
+    });
     const removeListeners = installUiListeners();
     const stopSync = startTranscriptSync();
     void useSessionStore.getState().boot();
     return () => {
       stopSync();
       removeListeners();
+      stopFollowingRoute();
     };
   }, []);
   useConversationRoute();
@@ -622,18 +654,27 @@ export function App() {
         {/* The terminal drawer keeps its place in the tree whatever is above
             it, so opening a screen such as Settings does not end the shells. */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1">
+          <div className="flex min-h-0 flex-1" style={!page && mainId && splitId ? {
+            display: 'grid',
+            gridTemplateColumns: `minmax(0, ${splitPercent}fr) 1px minmax(0, ${100 - splitPercent}fr)`,
+            gridTemplateRows: 'minmax(0, 1fr)',
+          } : undefined}>
             {page ? (
               <Page route={page} onBack={back} hasConversation={hasConversation} />
             ) : (
               <>
+                {/* Keep both conversations as keyed siblings so a split promoted
+                    by Back or a direct link keeps its composer and local files. */}
                 {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome onConnections={() => setConnectionsOpen(true)} />}
                 {mainId && splitId && (
-                  <>
-                    <div className="w-px shrink-0 bg-line" aria-hidden />
-                    <Conversation key={splitId} sessionId={splitId} pane="split" />
-                  </>
+                  <Divider
+                    label={t('Resize conversations')}
+                    percent={splitPercent}
+                    onResize={value => useDesktop.setState({ splitPercent: value })}
+                    onCommit={value => set({ splitPercent: value })}
+                  />
                 )}
+                {mainId && splitId && <Conversation key={splitId} sessionId={splitId} pane="split" />}
               </>
             )}
           </div>

@@ -1659,7 +1659,7 @@ describe('Decisions tab', () => {
     } finally { restore(); }
   });
 
-  it('cancels a pending decision target on input while Priority is still loading', () => {
+  it('keeps the decision target through held Enter but cancels on a fresh press while Priority loads', () => {
     const restore = fakeLayout({ stack: true });
     try {
       hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d3', 's1', NOW - 3_000)]);
@@ -1676,7 +1676,11 @@ describe('Decisions tab', () => {
       );
       const filter = screen.getByLabelText('Sidebar filter');
       filter.focus();
-      fireEvent.keyDown(filter, { key: 'a' });
+      fireEvent.keyDown(filter, { key: 'Enter', ctrlKey: true, shiftKey: true, repeat: true });
+      expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+      fireEvent.keyDown(filter, { key: 'Enter', repeat: true });
+      expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+      fireEvent.keyDown(filter, { key: 'Enter' });
       expect(useUiStore.getState().pendingDecisionId).toBeNull();
 
       rerender(

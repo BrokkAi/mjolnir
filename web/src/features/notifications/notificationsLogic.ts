@@ -290,6 +290,22 @@ export function projectActivity(
   return result.sort(compareActivity);
 }
 
+/** A failure alongside a card is a distinct event, not part of its dismissal. */
+export function isSeparateCardFailure(entry: ActivityEntry): boolean {
+  return entry.kind === 'notification' && entry.part === 'fallback' &&
+    Boolean(entry.item.row.notification_card) && isFailedSession(entry.item.row);
+}
+
+/** Remove accepted dismissals while retaining a concurrent failure beside a card. */
+export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, AcceptedDismissal>): ActivityEntry[] {
+  return entries.filter(entry => {
+    if (entry.kind !== 'notification') return true;
+    const { row } = entry.item;
+    if (isSeparateCardFailure(entry)) return true;
+    return !acceptedMatches(row, accepted);
+  });
+}
+
 /** Keep the newest thousand; remember only discarded IDs still being published. */
 export function retainActivity(
   published: readonly ActivityEntry[],
@@ -459,4 +475,12 @@ export function openRouteFor(row: SessionRow): 'conversation' | 'resume' {
   if (row.lifecycle === 'suspended') return 'resume';
   if (!row.capabilities.open && row.lifecycle !== 'live') return 'resume';
   return 'conversation';
+}
+
+/** The Activity card and desktop Send & Next open the same destination. */
+export function priorityDestination(row: SessionRow) {
+  if (openRouteFor(row) === 'resume' && row.workspace_id) {
+    return { name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' } as const;
+  }
+  return { name: 'conversation', sessionId: row.id, from: 'priority' } as const;
 }

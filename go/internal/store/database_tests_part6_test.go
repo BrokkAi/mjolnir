@@ -418,6 +418,26 @@ func TestResumePublicationMovesWorkspaceAtomicallyWithDetachedDrafts(t *testing.
 	dtEqual(t, stayed[0].Text, "stays with the running session")
 }
 
+func TestWorkspaceListingReportsRawDefaultRowExistence(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	listing := dtMust(ListWorkspacesListingFrom(database))
+	dtTrue(t, listing.DefaultWorkspaceExists)
+	dtTrue(t, !dtContains(dtWorkspaceIDs(listing.Workspaces), core.DefaultWorkspaceID))
+
+	record := session("default-session", "project-1")
+	record.WorkspaceID = core.DefaultWorkspaceID
+	record.State = core.SessionStateStopped
+	dtOK(t, SaveSessionTo(database, &record))
+	listing = dtMust(ListWorkspacesListingFrom(database))
+	dtTrue(t, listing.DefaultWorkspaceExists)
+	dtTrue(t, dtContains(dtWorkspaceIDs(listing.Workspaces), core.DefaultWorkspaceID))
+
+	dtOK(t, CloseWorkspaceAt(database, core.DefaultWorkspaceID))
+	listing = dtMust(ListWorkspacesListingFrom(database))
+	dtTrue(t, !listing.DefaultWorkspaceExists)
+	dtTrue(t, !dtContains(dtWorkspaceIDs(listing.Workspaces), core.DefaultWorkspaceID))
+}
+
 func TestAssigningNewSessionWorkspaceMovesManagedTerminalDraft(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
 	destination := dtMust(CreateWorkspaceAt(database, "Assigned"))

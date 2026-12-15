@@ -18,7 +18,7 @@ import {
   formSelector,
   dismissalTarget,
   notificationsIgnored,
-  openRouteFor,
+  priorityDestination,
   relativeTime,
   type InboxItem,
 } from './notificationsLogic';
@@ -166,14 +166,8 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
   const [expanded, setExpanded] = useState(false);
   const toggle = () => setExpanded(current => !current);
 
-  const open = () => {
-    const destination = openRouteFor(row);
-    if (destination === 'resume' && row.workspace_id) {
-      navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' });
-    } else {
-      navigate({ name: 'conversation', sessionId: row.id, from: 'priority' });
-    }
-  };
+  const destination = priorityDestination(row);
+  const open = () => navigate(destination);
 
   const dismiss = async () => {
     if (!target || busy) return;
@@ -273,7 +267,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
           onClick={open}
           className="min-h-8 rounded border border-line px-2 text-xs font-semibold text-fg"
         >
-          {openRouteFor(row) === 'resume' ? t('Resume session') : t('Open conversation')}
+          {destination.name === 'resume' ? t('Resume session') : t('Open conversation')}
         </button>
         {showDismiss && <button
           type="button"

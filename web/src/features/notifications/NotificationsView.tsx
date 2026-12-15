@@ -12,7 +12,7 @@ import type { DecisionCard, SessionRow } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
+import { getPriorityActivityEntries, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
@@ -20,19 +20,14 @@ import { NotificationItem } from './NotificationItem';
 import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPresence';
 import { t, tf, tn } from '../../l10n';
 import {
-  acceptedMatches,
   decisionSessionGroups,
-  dismissalTarget,
   notificationsIgnored,
-  publishedDismissal,
   relativeTime,
-  type AcceptedDismissal,
   flattenDecisionGroups,
   hasLiveElicitation,
   inboxItems,
-  isFailedSession,
+  isSeparateCardFailure,
   openRouteFor,
-  activityEntries,
   visibleDecisionCards,
 } from './notificationsLogic';
 
@@ -266,6 +261,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
+  const acceptedDismissals = useSessionStore(state => state.acceptedDismissals);
+  const dismissNotification = useSessionStore(state => state.dismissNotification);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
@@ -275,20 +272,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     return () => setActivityViewing(false);
   }, [tab]);
 
-  const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
-  // Retire optimistic dismissals once the server stream moves past the dismissed target.
-  useEffect(() => {
-    setAccepted(current => {
-      let changed = false;
-      const next: Record<string, AcceptedDismissal> = {};
-      for (const [id, seen] of Object.entries(current)) {
-        const row = sessionsById[id];
-        if (!row || !acceptedMatches(row, { [id]: seen })) changed = true;
-        else next[id] = seen;
-      }
-      return changed ? next : current;
-    });
-  }, [sessionsById]);
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const activeDecisionId = useUiStore(state => state.activeDecisionId);
@@ -296,28 +279,20 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const pendingDecisionId = useUiStore(state => state.pendingDecisionId);
   const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
 
-  const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
-
-  const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
+  const rows = useMemo(() => Object.values(sessionsById), [sessionsById]);
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
+  const items = useMemo(() => inboxItems(rows, acceptedDismissals), [rows, acceptedDismissals]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const trackedActivity = useTrackedActivity();
   const { entries, lastNotification } = useMemo(() => {
+    const entries = trackedActivity ?? getPriorityActivityEntries();
     const lastNotification = new Map<string, string>();
-    const feed = trackedActivity ?? activityEntries(rows, decisionCards, launchFailures);
-    const entries = feed.filter(entry => {
-      if (entry.kind !== 'notification') return true;
-      const { row } = entry.item;
-      // Dismissing a card covers its own messages. A concurrent failure
-      // gets its own actions once the daemon stops publishing the card.
-      if (entry.part === 'fallback' && row.notification_card && isFailedSession(row)) return true;
-      if (acceptedMatches(row, accepted)) return false;
-      lastNotification.set(entry.sessionId, entry.id);
-      return true;
-    });
+    for (const entry of entries) {
+      if (entry.kind === 'notification' && !isSeparateCardFailure(entry)) lastNotification.set(entry.sessionId, entry.id);
+    }
     return { entries, lastNotification };
-  }, [trackedActivity, rows, decisionCards, launchFailures, accepted]);
+  }, [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
     () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
@@ -451,25 +426,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const { away, pending: afkPending, error: afkError } = useOperatorAway();
   const toggleAway = () => setOperatorAway(!away);
 
-  const onDismiss = useCallback(
-    async (row: SessionRow) => {
-      const target = dismissalTarget(row);
-      if (!target) throw new Error(t('This notification cannot be dismissed.'));
-      await dispatchAction({
-        action: 'dismiss-notification',
-        session_id: row.id,
-        target,
-      });
-      const entry: AcceptedDismissal = {
-        target: JSON.stringify(publishedDismissal(row)),
-        card: Boolean(row.notification_card),
-      };
-      const latest = useSessionStore.getState().sessionsById[row.id];
-      if (!latest || !acceptedMatches(latest, { [row.id]: entry })) return;
-      setAccepted(current => ({ ...current, [row.id]: entry }));
-    },
-    [dispatchAction],
-  );
+  const onDismiss = dismissNotification;
 
   const onMute = useCallback(
     async (row: SessionRow) => {

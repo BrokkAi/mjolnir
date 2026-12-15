@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   failureActivityId,
+  filterAcceptedActivity,
   isFailedSession,
   notificationsIgnored,
   projectActivity,
@@ -24,6 +25,16 @@ export function useActivitySinceViewed(): number {
 /** Shared feed, or null when no dashboard tracker is installed. */
 export function useTrackedActivity(): ActivityEntry[] | null {
   return useActivityState(state => state.entries);
+}
+
+/** Current retained Activity in chronological order. */
+export function getPriorityActivityEntries(): readonly ActivityEntry[] {
+  const tracked = useActivityState.getState().entries;
+  if (tracked) return tracked;
+  const state = useSessionStore.getState();
+  const failures = visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds);
+  const published = projectActivity(Object.values(state.sessionsById), state.decisionCards, failures);
+  return filterAcceptedActivity(retainActivity(published, new Set()).entries, state.acceptedDismissals);
 }
 
 /** Called by the displayed Activity view, including when it unmounts. */
@@ -77,7 +88,7 @@ export function installActivitySinceViewed(): () => void {
     const published = projectActivity(rows, session.decisionCards, failures, episodes);
     const retained = retainActivity(published, discarded);
     discarded = retained.discarded;
-    const entries = retained.entries;
+    const entries = filterAcceptedActivity(retained.entries, session.acceptedDismissals);
     const ids = new Set(entries.map(entry => entry.id));
     if (viewing && document.visibilityState === 'visible') seen = ids;
     let count = 0;
@@ -88,7 +99,8 @@ export function installActivitySinceViewed(): () => void {
   const offSessions = useSessionStore.subscribe((state, previous) => {
     if (state.meta !== previous.meta || state.auth !== previous.auth ||
         state.sessionsById !== previous.sessionsById || state.decisionCards !== previous.decisionCards ||
-        state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds) update();
+        state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds ||
+        state.acceptedDismissals !== previous.acceptedDismissals) update();
   });
   document.addEventListener('visibilitychange', update);
   update();
