@@ -18,6 +18,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 04:20Z) Separated Find at the owner's request and opened [#2157](https://github.com/BrokkAi/mjolnir/issues/2157) for the remaining search work.
 - [x] (2026-12-15 04:24Z) Confirmed the keyboard controls without Find in Electron. Handled held Enter, protected local attachments when cycling and shared the Activity destination logic with Send & Next.
 - [x] (2026-12-15 04:29Z) Verified held-key behavior, attachment protection, Resume and stored history in Electron. Preserved the Priority return route and restored keyboard focus when no item opens.
+- [x] (2026-12-15 04:42Z) Preserved the full split destination and applied the same rule to direct links and Activity when the main pane opens the split session.
 
 ## Surprises & Discoveries
 
@@ -36,6 +37,8 @@ Use the same newest-first ordering as Priority for Send & Next. Advance only on 
 One press of Enter can reach more than one composer as a held key repeats. Ignore repetitions that would submit a prompt or accept a command. The shared `priorityDestination` helper routes suspended sessions to Resume and stopped sessions with history to their stored conversations. When a pane has local file attachments, Ctrl+Tab can still focus the other pane. Keep temporarily blocked replacements in the visit order.
 
 Keep accepted notification dismissals in the session store so they outlive the Priority screen while the daemon is publishing its next update. Both Activity and Send & Next read `selectPriorityEntries` from that store. Preserve the Priority route when opening the main conversation so the reader can return to the queue.
+
+The owner chose the same return behavior for the second pane. Store its conversation route in the desktop store, deriving the session ID for rendering, focus and transcript subscriptions. This lets a visible session gain a Priority button without remounting the composer. When Activity or browser history opens the same session in the main pane, close the redundant split as part of following that route.
 
 ## Outcomes & Retrospective
 
@@ -71,6 +74,8 @@ From the repository root, with Node 24, installed web and desktop dependencies a
 ## Validation and Acceptance
 
 Expect successful checks. In Electron with three live sessions, visit each and use Ctrl+Tab to go back, then cycle in reverse with Shift held. Open a split with Cmd/Ctrl+backslash, use F6, and drag the divider or focus it and use the arrow keys. Both drafts must survive. Cmd/Ctrl+Shift+Enter should submit once, wait for acceptance, then open the next waiting item. Exercise rejection and the empty queue. The browser viewer should keep its existing send behavior.
+
+Test both replacing the second conversation and advancing to a conversation already there. Its Priority return button should survive F6 and the main URL should stay unchanged. Return to Activity and reopen the same conversation. Only one pane should show it.
 
 ## Idempotence and Recovery
 

@@ -64,8 +64,8 @@ export interface SessionMenuAnchor {
 }
 
 interface DesktopState extends Saved {
-  /** The session in the second pane, when the view is split. */
-  splitId: string | null;
+  /** The conversation route in the second pane, when the view is split. */
+  splitRoute: Extract<Route, { name: 'conversation' }> | null;
   focused: 'main' | 'split';
   filter: string;
   /** Explicit fold choices; absent means "use the default for this row". */
@@ -95,7 +95,7 @@ interface DesktopState extends Saved {
 
 export const useDesktop = create<DesktopState>((set, get) => ({
   ...load(),
-  splitId: null,
+  splitRoute: null,
   focused: 'main',
   filter: '',
   collapsed: {},
@@ -108,24 +108,23 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   pushBranchFor: null,
 
   open(target, inSplit) {
-    const id = typeof target === 'string' ? target : target.sessionId;
-    const { focused, splitId } = get();
+    const destination = typeof target === 'string' ? { name: 'conversation' as const, sessionId: target } : target;
+    const id = destination.sessionId;
+    const { focused, splitRoute } = get();
     const route = useUiStore.getState().route;
     const mainId = route.name === 'conversation' ? route.sessionId : null;
     if (inSplit && mainId && mainId !== id) {
-      set({ splitId: id, focused: 'split' });
+      set({ splitRoute: destination, focused: 'split' });
       return;
     }
-    if (!inSplit && focused === 'split' && splitId && mainId) {
-      if (id !== mainId) set({ splitId: id });
+    if (!inSplit && focused === 'split' && splitRoute && mainId) {
+      if (id !== mainId) set({ splitRoute: destination });
       return;
     }
-    if (id === splitId) set({ splitId: null });
-    set({ focused: 'main' });
-    useUiStore.getState().navigate(typeof target === 'string' ? { name: 'conversation', sessionId: id } : target);
+    useUiStore.getState().navigate(destination);
   },
   closeSplit() {
-    set({ splitId: null, focused: 'main' });
+    set({ splitRoute: null, focused: 'main' });
   },
   focus(pane) {
     if (get().focused !== pane) set({ focused: pane });
@@ -153,7 +152,7 @@ export const useDesktop = create<DesktopState>((set, get) => ({
 /** The session the side panel and the terminal drawer describe: the focused pane's. */
 export function useFocusedSessionId(): string | null {
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
-  const splitId = useDesktop(state => state.splitId);
+  const splitId = useDesktop(state => state.splitRoute?.sessionId ?? null);
   const focused = useDesktop(state => state.focused);
   return focused === 'split' && splitId ? splitId : mainId;
 }

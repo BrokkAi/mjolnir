@@ -66,7 +66,9 @@ function notLiveMessage(session: ViewerSession): string {
 
 function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split' }) {
   const meta = useSessionStore(state => state.meta);
-  const fromPriority = useUiStore(state => pane === 'main' && state.route.name === 'conversation' && state.route.from === 'priority');
+  const mainFromPriority = useUiStore(state => state.route.name === 'conversation' && state.route.from === 'priority');
+  const splitFromPriority = useDesktop(state => state.splitRoute?.from === 'priority');
+  const fromPriority = pane === 'main' ? mainFromPriority : splitFromPriority;
   const { set, closeSplit, focus } = useDesktop.getState();
   const transition = session.verdict.transition;
   const status = transition ? transition : session.lifecycle === 'suspended' ? t('Suspended') : ATTENTION_LABEL[session.attention]();
@@ -117,7 +119,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailError = useSessionStore(state => selectDetailError(state, sessionId));
-  const split = useDesktop(state => state.splitId !== null);
+  const split = useDesktop(state => state.splitRoute !== null);
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
@@ -126,7 +128,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     const route = useUiStore.getState().route;
     const mainId = route.name === 'conversation' ? route.sessionId : null;
     if (!canNavigate() || !mainId || desktop.focused !== pane) return;
-    if ((pane === 'main' ? mainId : desktop.splitId) !== sessionId) return;
+    if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
     const state = useSessionStore.getState();
     for (const entry of selectPriorityEntries(state).entries) {
       const id = entry.kind === 'decision' ? entry.card.session_id : entry.item.row.id;

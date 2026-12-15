@@ -19,7 +19,8 @@ export function canNavigate(): boolean {
 function currentSession(): string | null {
   const route = useUiStore.getState().route;
   if (route.name !== 'conversation') return null;
-  const { focused, splitId } = useDesktop.getState();
+  const { focused, splitRoute } = useDesktop.getState();
+  const splitId = splitRoute?.sessionId;
   return focused === 'split' && splitId ? splitId : route.sessionId;
 }
 
@@ -55,9 +56,11 @@ export function activateSession(target: ConversationTarget): void {
   const desktop = useDesktop.getState();
   if (route.name === 'conversation' && route.sessionId === id) {
     desktop.focus('main');
-    if (typeof target !== 'string' && target.from !== route.from) useUiStore.getState().navigate(target);
-  } else if (route.name === 'conversation' && desktop.splitId === id) desktop.focus('split');
-  else desktop.open(target);
+    if (typeof target !== 'string') useUiStore.getState().navigate(target);
+  } else if (route.name === 'conversation' && desktop.splitRoute?.sessionId === id) {
+    if (typeof target === 'string') desktop.focus('split');
+    else desktop.open(target, true);
+  } else desktop.open(target);
   focusPane(useDesktop.getState().focused, id);
 }
 
@@ -65,8 +68,8 @@ export function activateSession(target: ConversationTarget): void {
 export function focusOtherPane(): void {
   const route = useUiStore.getState().route;
   const desktop = useDesktop.getState();
-  if (route.name !== 'conversation' || !desktop.splitId) return;
-  activateSession(desktop.focused === 'main' ? desktop.splitId : route.sessionId);
+  if (route.name !== 'conversation' || !desktop.splitRoute) return;
+  activateSession(desktop.focused === 'main' ? desktop.splitRoute.sessionId : route.sessionId);
 }
 
 /** Call for each Ctrl+Tab, then finishRecentSessionCycle on Ctrl release. */
@@ -77,7 +80,7 @@ export function cycleRecentSession(reverse: boolean): void {
   const protectedPane = route.name === 'conversation' && hasAttachments(desktop.focused);
   let blocked = false;
   const id = recent.next(current, reverse, available, candidate => {
-    const safe = !protectedPane || (route.name === 'conversation' && (candidate === route.sessionId || candidate === desktop.splitId));
+    const safe = !protectedPane || (route.name === 'conversation' && (candidate === route.sessionId || candidate === desktop.splitRoute?.sessionId));
     if (!safe) blocked = true;
     return safe;
   });

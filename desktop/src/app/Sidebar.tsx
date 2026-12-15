@@ -146,7 +146,7 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
   const collapsed = useDesktop(state => state.collapsed);
   const filter = useDesktop(state => state.filter);
   const groupBy = useDesktop(state => state.groupBy);
-  const splitId = useDesktop(state => state.splitId);
+  const splitId = useDesktop(state => state.splitRoute?.sessionId);
   const menuOpen = useSessionMenuOpen(row.id, 'row');
   const focusedId = useFocusedSessionId();
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));

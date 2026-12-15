@@ -101,7 +101,7 @@ function UpdateButton() {
 export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
-  const split = useDesktop(state => state.splitId !== null);
+  const split = useDesktop(state => state.splitRoute !== null);
   const terminal = useDesktop(state => state.terminalOpen);
   const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
   const set = useDesktop(state => state.set);

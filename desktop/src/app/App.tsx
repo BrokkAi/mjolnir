@@ -35,6 +35,7 @@ function runCommand(name: string, heldControl = false): void {
   const desktop = useDesktop.getState();
   const ui = useUiStore.getState();
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
+  const focusedId = desktop.focused === 'split' && desktop.splitRoute ? desktop.splitRoute.sessionId : mainId;
   switch (name) {
     case 'recent':
     case 'recent-reverse':
@@ -52,7 +53,7 @@ function runCommand(name: string, heldControl = false): void {
       openNewSession(name === 'new-session' ? 'new' : 'resume');
       break;
     case 'toggle-split': {
-      if (desktop.splitId) {
+      if (desktop.splitRoute) {
         desktop.closeSplit();
         break;
       }
@@ -80,7 +81,6 @@ function runCommand(name: string, heldControl = false): void {
       break;
     case 'dictate': {
       // The composer of the pane the person is working in.
-      const focusedId = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
       if (focusedId) window.dispatchEvent(new CustomEvent(DICTATE_EVENT, { detail: focusedId }));
       break;
     }
@@ -97,16 +97,14 @@ function runCommand(name: string, heldControl = false): void {
       break;
     case 'session-menu': {
       // The menu of the session in the focused pane, as `.` opens it on the terminal dashboard.
-      const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
-      if (current) openSessionMenuFromHeader(current);
+      if (focusedId) openSessionMenuFromHeader(focusedId);
       break;
     }
     case 'next-session':
     case 'previous-session': {
       // Walk the sidebar in the order it is shown.
       const ids = visibleSessionIds();
-      const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
-      const at = current ? ids.indexOf(current) : -1;
+      const at = focusedId ? ids.indexOf(focusedId) : -1;
       const next = ids[Math.max(0, Math.min(ids.length - 1, at + (name === 'next-session' ? 1 : -1)))];
       if (next) {
         desktop.open(next);
@@ -498,7 +496,7 @@ export function App() {
   const route = useUiStore(state => state.route);
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
-  const splitId = useDesktop(state => state.splitId);
+  const splitId = useDesktop(state => state.splitRoute?.sessionId ?? null);
   const splitPercent = useDesktop(state => state.splitPercent);
   const paletteOpen = useDesktop(state => state.paletteOpen);
   const phoneOpen = useDesktop(state => state.phoneOpen);
@@ -518,12 +516,21 @@ export function App() {
   const hasConversation = useSessionStore(state => Boolean(lastId && selectSessionRow(state, lastId)));
 
   useEffect(() => {
+    // Activity links and history can replace the main route without calling
+    // desktop.open. A conversation promoted to main must have only one pane.
+    const stopFollowingRoute = useUiStore.subscribe(({ route }, previous) => {
+      if (route === previous.route || route.name !== 'conversation') return;
+      const desktop = useDesktop.getState();
+      if (route.sessionId === desktop.splitRoute?.sessionId) desktop.closeSplit();
+      else desktop.focus('main');
+    });
     const removeListeners = installUiListeners();
     const stopSync = startTranscriptSync();
     void useSessionStore.getState().boot();
     return () => {
       stopSync();
       removeListeners();
+      stopFollowingRoute();
     };
   }, []);
   useConversationRoute();
