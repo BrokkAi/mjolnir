@@ -2867,8 +2867,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		finished := store.SubagentFinishReport{Identity: *child.identity, Report: report}
 		// Interrupt All cancels parent and child concurrently. Keep the report
 		// for the next turn without letting the cancellation restart the parent.
-		// Unexpected interruptions still need the parent's attention.
-		if turn := child.progress.Answer; child.state == "interrupted" && turn != nil {
+		// An empty cancelled mailbox turn can still show a previous completed
+		// report. Use the latest turn's reason, leaving failures actionable.
+		if turn := child.progress.Answer; turn != nil && (child.state == "interrupted" || child.state == "completed") {
 			reason := turn.Outcome.Result().Reason
 			finished.SuppressWake = reason != nil && *reason == core.OutcomeReasonRequestedCancellation
 		}

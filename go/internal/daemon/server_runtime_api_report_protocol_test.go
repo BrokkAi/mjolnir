@@ -18,52 +18,61 @@ func TestReconcileCancelledChildReportDoesNotWakeParent(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	for _, child := range []struct {
-		id, reason string
+	requested := core.OutcomeReasonRequestedCancellation
+	lost := core.OutcomeReasonOwnerLostOnRestart
+	cases := []struct {
+		id, command, state string
+		outcome            core.TurnOutcomeKind
+		handback, wake     bool
 	}{
-		{"cancelled-child", "Cancelled"},
-		{"completed-child", "end_turn"},
-		{"lost-child", "owner_lost"},
-	} {
+		{"cancelled-child", "task-1", "interrupted", core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}, false, false},
+		{"completed-child", "task-1", "completed", core.TurnOutcomeKindCompleted{StopReason: "end_turn"}, true, true},
+		{"lost-child", "task-1", "interrupted", core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &lost}, false, true},
+		{"empty-wake-child", "mailbox-wake-12345678", "completed", core.TurnOutcomeKindInterrupted{Message: "cancelled", Reason: &requested}, false, false},
+	}
+	backend, exports := activeReportBackend(nil)
+	for _, child := range cases {
 		storeParentAndChild(t, child.id)
 		conversation := core.MaterializedSessionEmpty(child.id)
 		conversation.AppliedEventOrdinal = 9
 		conversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
-		turn := finishedTurnOutcome("task-1")
+		turn := finishedTurnOutcome(child.command)
 		accepted := uint64(7)
 		turn.AcceptedOrdinal = &accepted
-		turn.Outcome = core.TurnOutcomeKindCompleted{StopReason: child.reason}
-		if child.reason == "owner_lost" {
-			reason := core.OutcomeReasonOwnerLostOnRestart
-			turn.Outcome = core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &reason}
-		}
+		turn.Outcome = child.outcome
 		conversation.LastTurnOutcome = &turn
 		if err := store.SaveMaterializedSession(&conversation); err != nil {
 			t.Fatal(err)
 		}
-		if child.reason == "end_turn" {
-			recorded, err := store.RecordSubagentHandback(child.id, &core.SubagentHandback{CommandID: "task-1", Message: "done", RecordedAtMs: 1})
+		if child.handback {
+			recorded, err := store.RecordSubagentHandback(child.id, &core.SubagentHandback{CommandID: child.command, Message: "done", RecordedAtMs: 1})
 			if err != nil || !recorded {
 				t.Fatalf("handback = %v, %v", recorded, err)
 			}
 		}
-	}
-	backend, exports := activeReportBackend(nil)
-	exports.mu.Lock()
-	for _, id := range []string{"cancelled-child", "completed-child", "lost-child"} {
-		record := apiParentRecord(id, "helper")
+		record := apiParentRecord(child.id, "helper")
 		record.State = core.SessionStateParked
-		exports.records[id] = record
+		exports.mu.Lock()
+		exports.records[child.id] = record
+		exports.mu.Unlock()
 	}
-	exports.mu.Unlock()
 	if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := store.PendingMailboxEvents(10)
-	if err != nil || len(rows) != 3 {
-		t.Fatalf("pending = %#v, %v; want three reports", rows, err)
+	if err != nil || len(rows) != len(cases) {
+		t.Fatalf("pending = %#v, %v; want %d reports", rows, err, len(cases))
 	}
-	seen := map[string]bool{}
+	expected := make(map[string]struct {
+		state string
+		wake  bool
+	}, len(cases))
+	for _, child := range cases {
+		expected[child.id] = struct {
+			state string
+			wake  bool
+		}{child.state, child.wake}
+	}
 	for _, row := range rows {
 		var event core.MailboxEvent
 		if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
@@ -74,26 +83,18 @@ func TestReconcileCancelledChildReportDoesNotWakeParent(t *testing.T) {
 			t.Fatalf("unexpected report: %#v, %#v", row, event)
 		}
 		report := body.Report
-		seen[report.ChildSessionID] = true
-		switch report.ChildSessionID {
-		case "cancelled-child":
-			if report.State != "interrupted" || event.Wake {
-				t.Errorf("cancelled report state = %q, wake = %v; want interrupted, false", report.State, event.Wake)
-			}
-		case "completed-child":
-			if report.State != "completed" || !event.Wake {
-				t.Errorf("completed report state = %q, wake = %v; want completed, true", report.State, event.Wake)
-			}
-		case "lost-child":
-			if report.State != "interrupted" || !event.Wake {
-				t.Errorf("unexpected interruption report state = %q, wake = %v; want interrupted, true", report.State, event.Wake)
-			}
-		default:
-			t.Errorf("unexpected child report: %#v", report)
+		want, found := expected[report.ChildSessionID]
+		if !found {
+			t.Errorf("unexpected or duplicate child report: %#v", report)
+			continue
+		}
+		delete(expected, report.ChildSessionID)
+		if report.State != want.state || event.Wake != want.wake {
+			t.Errorf("%s report state = %q, wake = %v; want %q, %v", report.ChildSessionID, report.State, event.Wake, want.state, want.wake)
 		}
 	}
-	if !seen["cancelled-child"] || !seen["completed-child"] || !seen["lost-child"] {
-		t.Fatalf("reports found = %v", seen)
+	if len(expected) != 0 {
+		t.Errorf("missing reports: %v", expected)
 	}
 }
 
