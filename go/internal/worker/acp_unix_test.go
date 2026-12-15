@@ -84,6 +84,7 @@ for line in sys.stdin:
             'modes':{'currentModeId':'default','availableModes':[{'id':m,'name':m} for m in ('default','acceptEdits','plan','auto')]}}})
         update({'sessionUpdate':'async_task_spawned','taskType':'turn','asyncTaskId':'live-turn'})
         update({'sessionUpdate':'agent_message_chunk', 'content':{'type':'text','text':'live reply'}})
+        update({'sessionUpdate':'agent_message_chunk', 'content':{'type':'text','text':'trace-end'}})
         continue
     else:
         result = {}
@@ -101,13 +102,18 @@ for line in sys.stdin:
 		spec.ResumeSession = acpTestsStringPointer("native")
 		spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
 		runner := acpTestsStartRun(spec, requests, eventsQueue)
+		defer func() {
+			requests.rx.Close()
+			runner.abort()
+			acpTestsDrain(events, runner)
+			runner.waitBriefly(ioTimeout)
+		}()
 		time.Sleep(500 * time.Millisecond)
 		var trace []string
+	tracing:
 		for {
-			event, closed, timedOut := acpTestsNext(events, runner, 2*time.Second)
-			if closed || timedOut {
-				break
-			}
+			event := acpTestsExpectEvent(t, events, runner, 10*time.Second,
+				"the runtime must emit the trace marker", "the runtime ended before the trace marker")
 			switch event := event.(type) {
 			case core.RuntimeEventAirTaskChanged:
 				if spawned, ok := event.Update.(core.AirTaskUpdateTurnSpawned); ok {
@@ -116,6 +122,9 @@ for line in sys.stdin:
 			case core.RuntimeEventSessionUpdate:
 				update, _ := acpTestsUpdateValue(t, event)
 				if text, ok := acpTestsString(acpTestsGet(update, "content", "text")); ok {
+					if text == "trace-end" {
+						break tracing
+					}
 					trace = append(trace, "text "+text)
 				}
 			case core.RuntimeEventNativeAgent:
@@ -125,10 +134,6 @@ for line in sys.stdin:
 			default:
 			}
 		}
-		requests.rx.Close()
-		runner.abort()
-		acpTestsDrain(events, runner)
-		runner.waitBriefly(ioTimeout)
 		expected := []string{"turn old-turn replayed=true"}
 		if nativeChildren {
 			expected = append(expected, "replay-commit")

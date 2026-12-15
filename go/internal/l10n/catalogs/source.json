@@ -17774,7 +17774,8 @@
     },
     "This workspace no longer exists. Close this dialog or refresh the workspace list.": {
       "in": [
-        "internal/daemon/daemon_close_workspace.go"
+        "internal/daemon/daemon_close_workspace.go",
+        "internal/server/server_api_workspaces.go"
       ]
     },
     "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": {
