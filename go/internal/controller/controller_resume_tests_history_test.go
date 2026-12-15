@@ -69,7 +69,7 @@ func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessi
 	requireNoError(t, store.SaveSession(&session))
 	controller := missingNativeHistoryController(t.TempDir(), session)
 
-	_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, missingNativeHistoryExecutor())
+	_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, missingNativeHistoryExecutor(), nil)
 	if err == nil {
 		t.Fatal("recovering a session without native history succeeded")
 	}
@@ -139,6 +139,7 @@ func TestARecoveryArchiveForAnotherNativeSessionIsRefusedWithBothIdsAndTheFreshP
 		sessionID,
 		false,
 		&RefusingExecutor{Value: "a mismatched archive must not touch the target"},
+		nil,
 	)
 	if err == nil {
 		t.Fatal("recovering from a mismatched archive succeeded")
@@ -196,6 +197,7 @@ func TestRepairExistingEnvironmentKeepsTheMissingNativeHistoryInstruction(t *tes
 			retainedWorkerMissing{},
 			false,
 			missingNativeHistoryExecutor(),
+			nil,
 		)
 		return err
 	})
