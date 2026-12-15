@@ -214,6 +214,11 @@ const syncPeerScript = `import base64, hashlib, json, os, subprocess, sys, threa
 exe, root = sys.argv[1:3]
 env = os.environ.copy()
 env['MJ_TEST_LATCH_RELAY_ROOT'] = root
+settings = os.path.join(root, 'worker-settings.json')
+if os.path.exists(settings):
+    with open(settings) as f:
+        if json.load(f).get('run_mode') == 'checkpoint_only':
+            env['MJ_TEST_LATCH_CHECKPOINT_ONLY'] = '1'
 output_lock = threading.Lock()
 child = subprocess.Popen([exe, '-test.run', '^TestLatchRelayChildServesStdio$', '-test.v'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1)
 def forward():
@@ -284,8 +289,6 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_IN_PLACE_CLOSE_CHILD", func(test *targets.IsolatedTest, root string) {
 		test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
-			// Checkpoint-only mode advances lifecycle commands without an ACP harness.
-			Env(core.LatchCheckpointOnly, "1").
 			Env("MJ_DATA_DIR", filepath.Join(root, "data")).
 			Env("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 	}) {
@@ -439,6 +442,8 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 			}
 			return sessionruntime.SyncInputsFromRepositories(*repositories), nil
 		})
+		unready := filepath.Join(relayRoot, "test-native-not-ready")
+		requireNoError(t, os.WriteFile(unready, nil, 0o600))
 		target := LatchRelayTarget(relayRoot, nil, ReleaseSupportSupported, false)
 		target.Spec = core.NewCommandSpec(core.TestPython(), []string{"-u", peer, executable, relayRoot})
 		sendLatchTargets(t, channels, target)
@@ -460,6 +465,33 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 			t.Fatal("Move prepared its source before checking the pending Suspend")
 		}
 		requireNoError(t, os.Remove(filepath.Join(relayRoot, core.WorkerSuspendRequest)))
+
+		// The old harness has stopped by the time a recovery worker can
+		// refuse quiescence. Only a new harness launch can restore it.
+		execute := executor.execute
+		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "start detached Mjolnir worker" {
+				if _, err := os.Stat(filepath.Join(relayRoot, core.WorkerSuspendRestart)); os.IsNotExist(err) {
+					if err := os.Remove(unready); err != nil && !os.IsNotExist(err) {
+						return core.CommandOutput{}, err
+					}
+					return core.CommandOutput{}, sessionruntime.UnsealedSuspendRefusal{}
+				}
+			}
+			return execute(command)
+		}
+		_, refusal := capture()
+		requireErrorContains(t, refusal, "refused to quiesce")
+		executor.execute = execute
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(relayRoot, core.FencedWorkerSettingsFile))
+		requireNoError(t, err)
+		if launch.RunMode != core.WorkerRunModeHarness || launch.SuspendCapture != nil {
+			t.Fatalf("Move left the source in %v after refusal: %v", launch.RunMode, launch.SuspendCapture)
+		}
+		if _, err := os.Stat(filepath.Join(relayRoot, core.WorkerSuspendAccepted)); !os.IsNotExist(err) {
+			t.Fatalf("accepted stop remained after rollback: %v (%v)", err, refusal)
+		}
+
 		deferred, err := capture()
 		requireNoError(t, err)
 		accepted, present, err := core.WorkerSuspendRead[core.SuspendCapture](relayRoot, core.WorkerSuspendAccepted)

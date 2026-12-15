@@ -2265,6 +2265,12 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			if source := moveIntent.relay; source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
 				capture := originDelta.captureScope()
 				if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, moveIntent.operation, source, &capture); err != nil {
+					// The old harness has already stopped if its replacement
+					// refused checkout quiescence before sealing the relay.
+					var unsealed sessionruntime.UnsealedSuspendRefusal
+					if errors.As(err, &unsealed) {
+						return false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, originDelta, &previous, heldRelay, err)
+					}
 					return false, err
 				}
 			}

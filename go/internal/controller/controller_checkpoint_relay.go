@@ -31,6 +31,8 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				if err != nil {
 					return struct{}{}, err
 				}
+				// A disconnected source may still own its admission and permit.
+				sourceRelay.Drop()
 				*sourceRelay = lease
 				snapshot, held = sourceRelay.snapshot()
 			}

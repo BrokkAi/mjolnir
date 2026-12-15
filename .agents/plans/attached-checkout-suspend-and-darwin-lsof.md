@@ -24,6 +24,7 @@ To observe the change working: start a session against a raw Git directory on lo
 - [x] (2026-12-15) Addressed review findings about releasing the connection during upgrade preparation and reserving the replacement. Repeated Linux upgrades completed with the new reservation.
 - [x] (2026-12-15) Used the durable interrupt consent after handoff and rechecked the exact idle reservation before stopping the live worker. Confirmed that a busy protocol-120 worker defers recovery and remains running. Repeated the raw upgrade case twice with these checks.
 - [x] (2026-12-15) Preserved direct child close behavior, documented the accepted macOS orphan limitation, and moved source preparation after acceptance reconciliation. The cross-target test now covers a pending request and a stale acceptance in the same checkout.
+- [x] (2026-12-15) Reused final capture rollback for an unsealed refusal from the new Move worker. The cross-target test starts with an unready source, injects a refusal, verifies harness restoration and removal of the acceptance, then retries capture successfully.
 
 ## Surprises & Discoveries
 
