@@ -380,3 +380,115 @@ func TestOraclePoolLostFinishDoesNotDuplicateCombinedFailure(t *testing.T) {
 		t.Fatalf("expected one combined wake: %+v", entries)
 	}
 }
+
+func TestOraclePoolLossCorrelatesQuotaRetryHandbacks(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_QUOTA_RETRY_LOSS", "pool-quota-retry-loss", "TestOraclePoolLossCorrelatesQuotaRetryHandbacks") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, mode := range []string{"ordinal-chain", "mailbox-carrier"} {
+		t.Run(mode, func(t *testing.T) {
+			parent := CheckpointTestSession("pool-parent-" + mode)
+			delegationMust(t, SaveSession(&parent))
+			first, _, err := OpenOraclePoolRound(parent.ID, "question-one", []core.SubagentChoice{{Model: "first"}})
+			delegationMust(t, err)
+			child := CheckpointTestSession("pool-child-" + mode)
+			child.State = core.SessionStateRunning
+			relation := testSubagent(parent.ID, child.ID)
+			relation.Kind = core.SubagentKindOracle
+			relation.RequestKey = first.Members[0].DispatchKey
+			delegationMust(t, SaveSubagentSession(&child, &relation))
+			_, err = RecordSubagentHandback(child.ID, &core.SubagentHandback{
+				CommandID: core.GeneratedPromptSubagentInputID(first.Members[0].DispatchKey), Message: "round one answer", RecordedAtMs: 1,
+			})
+			delegationMust(t, err)
+			delegationMust(t, SettleOraclePoolMember(first.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "round one answer"}))
+			second, _, err := OpenOraclePoolRound(parent.ID, "question-two", []core.SubagentChoice{{Model: "first"}})
+			delegationMust(t, err)
+			delegationMust(t, BindOraclePoolMember(second.Members[0].DispatchKey, child.ID))
+			expected := core.GeneratedPromptSubagentInputID(second.Members[0].DispatchKey)
+			recordTurn := func(commandID string, ordinal uint64) {
+				t.Helper()
+				_, err := submitDatabaseWrite("record pooled oracle turn", func(connection *Connection) (struct{}, error) {
+					_, err := connection.Exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,?2,?3,'{}')", child.ID, commandID, ordinal)
+					return struct{}{}, err
+				})
+				delegationMust(t, err)
+			}
+			var handbackCommand string
+			switch mode {
+			case "ordinal-chain":
+				firstRetry := core.GeneratedPromptQuotaRetry.CommandID(uint64(100))
+				secondRetry := core.GeneratedPromptQuotaRetry.CommandID(uint64(101))
+				thirdRetry := core.GeneratedPromptQuotaRetry.CommandID(uint64(102))
+				recordTurn(expected, 100)
+				recordTurn(firstRetry, 101)
+				recordTurn(secondRetry, 102)
+				handbackCommand = core.RestartContinuationID(thirdRetry)
+			case "mailbox-carrier":
+				carrier := "mailbox-wake-round-two-" + mode
+				retry := core.GeneratedPromptQuotaRetry.CommandID(uint64(100))
+				recordTurn(carrier, 100)
+				_, err := submitDatabaseWrite("record pooled oracle mailbox carrier", func(connection *Connection) (struct{}, error) {
+					_, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,updated_at_ms) VALUES (?1,?2,?3,1)", child.ID, core.ParentMessageEventKey(second.Members[0].DispatchKey), carrier)
+					return struct{}{}, err
+				})
+				delegationMust(t, err)
+				handbackCommand = core.RestartContinuationID(retry)
+			}
+			_, err = RecordSubagentHandback(child.ID, &core.SubagentHandback{CommandID: handbackCommand, Message: "round two answer", RecordedAtMs: 2})
+			delegationMust(t, err)
+			child.State = core.SessionStateLost
+			delegationMust(t, SaveSession(&child))
+			loaded, found, err := LoadOraclePoolRound(parent.ID, second.RequestID)
+			delegationMust(t, err)
+			if !found || len(loaded.Members) != 1 || loaded.Members[0].OutcomeJSON == nil {
+				t.Fatalf("round was not settled: %+v", loaded)
+			}
+			var outcome core.OraclePoolOutcome
+			delegationMust(t, json.Unmarshal([]byte(*loaded.Members[0].OutcomeJSON), &outcome))
+			if outcome.State != "completed" || outcome.Output != "round two answer" || outcome.Failure != "" {
+				t.Fatalf("outcome = %+v", outcome)
+			}
+		})
+	}
+}
+
+func TestOraclePoolLossDoesNotAcceptStaleFirstRoundHandback(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_STALE_HANDBACK", "pool-stale-handback", "TestOraclePoolLossDoesNotAcceptStaleFirstRoundHandback") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent-stale")
+	delegationMust(t, SaveSession(&parent))
+	first, _, err := OpenOraclePoolRound(parent.ID, "question-one", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child-stale")
+	child.State = core.SessionStateRunning
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = first.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	_, err = RecordSubagentHandback(child.ID, &core.SubagentHandback{
+		CommandID: core.GeneratedPromptSubagentInputID(first.Members[0].DispatchKey), Message: "round one answer", RecordedAtMs: 1,
+	})
+	delegationMust(t, err)
+	delegationMust(t, SettleOraclePoolMember(first.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "round one answer"}))
+	second, _, err := OpenOraclePoolRound(parent.ID, "question-two", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	delegationMust(t, BindOraclePoolMember(second.Members[0].DispatchKey, child.ID))
+	child.State = core.SessionStateError
+	delegationMust(t, SaveSession(&child))
+	loaded, found, err := LoadOraclePoolRound(parent.ID, second.RequestID)
+	delegationMust(t, err)
+	if !found || loaded.Members[0].OutcomeJSON == nil {
+		t.Fatalf("round was not settled: %+v", loaded)
+	}
+	var outcome core.OraclePoolOutcome
+	delegationMust(t, json.Unmarshal([]byte(*loaded.Members[0].OutcomeJSON), &outcome))
+	if outcome.State != "failed" || outcome.Failure != "the oracle stopped" || outcome.Output != "" {
+		t.Fatalf("stale handback settled the second round: %+v", outcome)
+	}
+}

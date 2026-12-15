@@ -559,10 +559,11 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				if !checked.Active && held {
 					operational := *snapshot.Operational.Get()
 					operational.QueuedPrompts = nil
-					operational.CheckpointBarrier = nil
 					purpose := core.MovePurposeManual
 					if quotaMove != nil && checked.InPlace && !checked.CrossHarness {
-						purpose = core.MovePurposeQuotaRetry
+						purpose = QuotaMovePurpose(c.State.Subagents.ContainsKey(id))
+					} else {
+						operational.CheckpointBarrier = nil
 					}
 					checked.Active = !operational.SafeToMove(sourceHarness, purpose)
 				}

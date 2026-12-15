@@ -110,6 +110,13 @@ func TestClaimReadsTheSessionOwnerOnce(t *testing.T) {
 	}
 	records := core.NewStateState()
 	records.Sessions.Insert(session, store.CheckpointTestSession(session))
+	for _, kind := range []core.SubagentKind{core.SubagentKindWorker, core.SubagentKindOracle, core.SubagentKindReviewer} {
+		id := "claim-" + string(kind)
+		records.Sessions.Insert(id, store.CheckpointTestSession(id))
+		relation := runtimeTestSubagent(id, "claim-parent")
+		relation.Kind = kind
+		records.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.installController(controller.Controller{Config: core.DefaultConfig(), State: records})
 		return struct{}{}
@@ -150,5 +157,17 @@ func TestClaimReadsTheSessionOwnerOnce(t *testing.T) {
 	guard.Close()
 	if got := claimNow(); got != claimAllowed {
 		t.Fatalf("the session is free again once the Move owner is gone: %s", describe(got))
+	}
+	for _, test := range []struct {
+		kind core.SubagentKind
+		want claim
+	}{
+		{core.SubagentKindWorker, claimAllowed},
+		{core.SubagentKindOracle, claimAllowed},
+		{core.SubagentKindReviewer, claimBlocked},
+	} {
+		if got := continuationClaim(state, "claim-"+string(test.kind)); got != test.want {
+			t.Fatalf("%s child claim = %s, want %s", test.kind, describe(got), describe(test.want))
+		}
 	}
 }
