@@ -190,14 +190,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, nil, true, false, false, visibility)
+	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, nil, true, false, false, visibility)
+	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -974,147 +974,105 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	TagsTestingLock(t)
 	connection := TagsTestingIsolatedIndex(t)
 	defer skipWhileQueryDependenciesUnported(t)
-	for _, session := range []struct{ id, kind, text string }{
-		{"sub", "sub", "restic restic restic restic"},
-		{"main", "main", "restic cleanup"},
-	} {
-		TagsTestingIndexRow(t, connection, session.id, "codex")
-		queryTestSetKind(t, connection, session.id, session.kind)
-		queryTestInsertMessage(t, connection, session.id, "user", session.text)
-	}
-
-	rows, err := queryRowsForTest("restic", 1, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := []string{}
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	if !slices.Equal(ids, []string{"main"}) {
-		t.Errorf("ids = %q, want [main]", ids)
-	}
-	// By activity too: a newer child session is read past without taking
-	// the one place on the page.
-	if _, err := connection.Exec("UPDATE files SET started = '2026-06-01T00:00:00Z', ended = '2026-06-02T00:00:00Z' WHERE session_id = 'sub'"); err != nil {
-		t.Fatal(err)
-	}
-	childVisibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
-	recentPage, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, childVisibility)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recentPage) != 1 || recentPage[0].ID != "main" {
-		t.Fatalf("recent page = %+v, want the top-level session past the newer child", recentPage)
-	}
-
-	for _, session := range []struct{ id, text, started, ended string }{
-		{"older-strong", "restic restic restic restic", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"},
-		{"newer-weak", "restic cleanup", "2025-01-01T00:00:00Z", "2026-03-01T00:00:00Z"},
-	} {
-		TagsTestingIndexRow(t, connection, session.id, "codex")
-		queryTestInsertMessage(t, connection, session.id, "user", session.text)
-		if _, err := connection.Exec("UPDATE files SET started = ?2, ended = ?3 WHERE session_id = ?1", session.id, session.started, session.ended); err != nil {
+	const (
+		ownedNative = "0a000000-0000-4000-8000-000000000001"
+		childNative = "0a000000-0000-4000-8000-000000000002"
+	)
+	index := func(id, tool, path, kind, title, text, ended string, archived bool) {
+		TagsTestingIndexRow(t, connection, id, tool)
+		queryTestSetKind(t, connection, id, kind)
+		if text != "" {
+			queryTestInsertMessage(t, connection, id, "user", text)
+		}
+		var archivedAt any
+		if archived {
+			archivedAt = "2026-01-01T00:00:00Z"
+		}
+		if _, err := connection.Exec(`UPDATE files SET path = ?2, title = ?3, started = '2020-01-01T00:00:00Z',
+			ended = ?4, archived_at = ?5 WHERE session_id = ?1`, id, path, title, ended, archivedAt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
-	ranked, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, false, visibility)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ranked) != 1 || ranked[0].ID != "older-strong" {
-		t.Fatalf("ranked page = %+v, want the older strong match", ranked)
-	}
-	recent, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, visibility)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recent) != 1 || recent[0].ID != "newer-weak" {
-		t.Fatalf("recent page = %+v, want the newer-ended weak match", recent)
-	}
-	if recent[0].Ended == nil || *recent[0].Ended != "2026-03-01T00:00:00Z" {
-		t.Fatalf("recent row ended = %v", recent[0].Ended)
-	}
+	// Every tab has an older message match and a newer title-only match.
+	// Newer active, child, owned-native and other-tab matches must not take
+	// the one place on its page in either order.
+	index("suspended-message", mjolnirTool, "/checkpoints/suspended-message", "main", "held", "restic held", "2026-01-01T00:00:00Z", false)
+	index("suspended-title", mjolnirTool, "/checkpoints/suspended-title", "main", "restic held title", "unrelated", "2026-02-01T00:00:00Z", false)
+	index("active-held", mjolnirTool, "/checkpoints/active-held", "main", "active", "restic active", "2026-12-01T00:00:00Z", false)
+	index("child-held", mjolnirTool, "/checkpoints/child-held", "main", "child", "restic child", "2026-11-01T00:00:00Z", false)
+	index("archived-active", mjolnirTool, "/checkpoints/archived-active", "main", "active archive", "restic active archive", "2026-10-01T00:00:00Z", true)
 
-	// A session whose title names the term but whose messages never do
-	// competes on activity, not on leftover room: it is newest, so it takes
-	// the one-row recent page, while the ranked page still prefers the
-	// message match.
-	TagsTestingIndexRow(t, connection, "newest-titled", "codex")
-	queryTestInsertMessage(t, connection, "newest-titled", "user", "unrelated words")
-	if _, err := connection.Exec("UPDATE files SET title = 'restic notes', started = '2020-03-02T00:00:00Z', ended = '2026-04-01T00:00:00Z' WHERE session_id = 'newest-titled'"); err != nil {
-		t.Fatal(err)
-	}
-	// However many newer sessions do not match, they must not hide an older
-	// title match: the title and project scan reads every session.
+	index("archived-message", "codex", "/native/archived-message.jsonl", "main", "archive", "restic archive", "2026-03-01T00:00:00Z", true)
+	index("archived-title", "codex", "/native/archived-title.jsonl", "main", "restic archive title", "unrelated", "2026-04-01T00:00:00Z", true)
+	index("import-message", "codex", "/native/import-message.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
+	index("import-title", "codex", "/native/import-title.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
+	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
+	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
+	index("kind-child", "codex", "/native/kind-child.jsonl", "sub", "kind child", "restic kind child", "2026-07-01T00:00:00Z", false)
+
+	// Title matching is an uncapped SQL metadata scan, not a scan of only the
+	// newest sessions.
 	if _, err := connection.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2001)
 		INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, started, ended)
-		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2026-04-15T00:00:00Z', '2026-04-16T00:00:00Z' FROM n`); err != nil {
+		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2026-01-01T00:00:00Z', '2030-01-01T00:00:00Z' FROM n`); err != nil {
 		t.Fatal(err)
 	}
-	recent, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, visibility)
-	if err != nil {
-		t.Fatal(err)
+	live := map[string]struct{}{
+		"suspended-message": {}, "suspended-title": {}, "active-held": {}, "child-held": {}, "archived-active": {},
 	}
-	if len(recent) != 1 || recent[0].ID != "newest-titled" {
-		t.Fatalf("recent page = %+v, want the newest title match", recent)
-	}
-
-	// A live Mjolnir session is newer still, but the Live tab has its own
-	// search; by activity it would take the page the history tabs read.
-	TagsTestingIndexRow(t, connection, "live-now", mjolnirTool)
-	queryTestInsertMessage(t, connection, "live-now", "user", "restic today")
-	if _, err := connection.Exec("UPDATE files SET started = '2026-05-01T00:00:00Z', ended = '2026-05-02T00:00:00Z' WHERE session_id = 'live-now'"); err != nil {
-		t.Fatal(err)
-	}
-	live := map[string]struct{}{"live-now": {}}
-	recent, err = queryRowsFrom(connection, "restic", 1, live, live, false, false, true, visibility)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recent) != 1 || recent[0].ID != "newest-titled" {
-		t.Fatalf("recent page = %+v, want the newest session that is not live", recent)
-	}
-	TagsTestingIndexRow(t, connection, "held-stopped", mjolnirTool)
-	queryTestInsertMessage(t, connection, "held-stopped", "user", "restic stopped")
-	if _, err := connection.Exec("UPDATE files SET ended = '2026-05-01T12:00:00Z' WHERE session_id = 'held-stopped'"); err != nil {
-		t.Fatal(err)
-	}
-	live["held-stopped"] = struct{}{}
-	recent, err = queryRowsFrom(connection, "restic", 1, live, map[string]struct{}{"live-now": {}}, false, false, true, visibility)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recent) != 1 || recent[0].ID != "held-stopped" || recent[0].HelSessionID == nil || *recent[0].HelSessionID != "held-stopped" {
-		t.Fatalf("stopped page = %+v", recent)
-	}
-
-	const pasted = "abcdef1234567890"
-	TagsTestingIndexRow(t, connection, pasted, "codex")
-	TagsTestingIndexRow(t, connection, "mentions-id", "codex")
-	queryTestInsertMessage(t, connection, "mentions-id", "user", pasted)
-	if _, err := connection.Exec("UPDATE files SET ended = '2026-06-01T00:00:00Z' WHERE session_id = 'mentions-id'"); err != nil {
-		t.Fatal(err)
+	active := map[string]struct{}{"active-held": {}, "archived-active": {}}
+	ownership := &topLevelSnapshot{
+		childSessionIDs: map[string]struct{}{"child-held": {}},
+		childNativeIDs:  map[string]struct{}{childNative: {}},
+		nativeToSession: map[string]string{ownedNative: "suspended-message"},
 	}
 	for _, tc := range []struct {
-		recent bool
-		want   string
-	}{{false, pasted}, {true, "mentions-id"}} {
-		got, err := queryRowsFrom(connection, pasted, 1, nil, nil, false, false, tc.recent, visibility)
+		name       string
+		tab        client.WikiSearchTab
+		rankedWant string
+		recentWant string
+	}{
+		{"suspended", client.WikiSearchTabSuspended, "suspended-message", "suspended-title"},
+		{"archived", client.WikiSearchTabArchived, "archived-message", "archived-title"},
+		{"import", client.WikiSearchTabImport, "import-message", "import-title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, order := range []struct {
+				recent bool
+				want   string
+			}{{false, tc.rankedWant}, {true, tc.recentWant}} {
+				rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, false, order.recent, tc.tab, ownership)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].ID != order.want {
+					t.Fatalf("recent=%v rows = %+v, want %s", order.recent, rows, order.want)
+				}
+				if tc.tab == client.WikiSearchTabSuspended && (rows[0].HelSessionID == nil || *rows[0].HelSessionID != order.want) {
+					t.Fatalf("recent=%v HelSessionID = %v, want %s", order.recent, rows[0].HelSessionID, order.want)
+				}
+			}
+		})
+	}
+	rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, true, true, client.WikiSearchTabImport, ownership)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "import-message" {
+		t.Fatalf("user-only rows = %+v, want no title match", rows)
+	}
+
+	// An exact ID remains ahead of message and activity matches in both orders.
+	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "", "2026-01-01T00:00:00Z", true)
+	index("mentions-id", "codex", "/native/mentions.jsonl", "main", "mention", "abcdef1234567890", "2026-12-01T00:00:00Z", true)
+	for _, recent := range []bool{false, true} {
+		rows, err := queryRowsTabbedFrom(connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, ownership)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || got[0].ID != tc.want {
-			t.Fatalf("recent=%v: %+v, want %s", tc.recent, got, tc.want)
+		if len(rows) != 1 || rows[0].ID != "abcdef1234567890" {
+			t.Fatalf("recent=%v ID rows = %+v, want the pasted ID first", recent, rows)
 		}
-	}
-	ranked, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, false, visibility)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ranked) != 1 || ranked[0].ID != "older-strong" {
-		t.Fatalf("ranked page = %+v, want the older strong match", ranked)
 	}
 }
 
@@ -1320,24 +1278,24 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, nil, false, false, false, visibility)
+	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, nil, false, true, false, visibility)
+	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
 	// Both fixture sessions are titled "an indexed session", which no
 	// message says: a title match alone lists them, but not with the filter.
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, nil, false, false, false, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, nil, false, true, false, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1562,7 +1562,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				previous := c.wikiSearchTask
 				c.wikiSearchTask = &generationTask{
 					generation: requestID,
-					cancel:     spawnWikiSearch(requestID, query, userOnly, mostRecent, 0, c.dashboardIoTx),
+					cancel:     spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), 0, c.dashboardIoTx),
 				}
 				// Rust drops the replaced guard, which cancels its task.
 				if previous != nil {

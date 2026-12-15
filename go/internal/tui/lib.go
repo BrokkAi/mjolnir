@@ -745,6 +745,7 @@ type DashboardActionSearchArchivedSessions struct {
 	Query      string
 	UserOnly   bool
 	MostRecent bool
+	Tab        client.WikiSearchTab
 }
 
 // DashboardActionLoadResumeRecord fetches the whole record of the Mjolnir row

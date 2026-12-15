@@ -115,7 +115,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 		}
 	}
 	first := state.Wiki().State().Started
-	pending, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false)
+	pending, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if synced.Successful != next {
 		t.Fatalf("successful = %d, want %d: %+v", synced.Successful, next, synced.Outcome)
 	}
-	page, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false)
+	page, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if len(rowIDs) != 2 || !reflect.DeepEqual(map[string]bool{rowIDs[0]: true, rowIDs[1]: true}, map[string]bool{id: true, stoppedID: true}) {
 		t.Fatalf("search rows = %v, want both sessions", rowIDs)
 	}
-	recentPage, err := state.WikiSearch(ctx, "swsyncquokka", 1, false, true)
+	recentPage, err := state.WikiSearch(ctx, "swsyncquokka", 1, false, true, client.WikiSearchTabSuspended)
 	if err != nil {
 		t.Fatal(err)
 	}

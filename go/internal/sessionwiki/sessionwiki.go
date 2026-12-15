@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"modernc.org/sqlite"
+
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
@@ -57,6 +60,27 @@ import (
 // under. One name means one search partition; reconciliation is scoped per
 // instance instead (see MjolnirAdapter.ReconcileScope).
 const mjolnirTool = "mjolnir"
+
+func init() {
+	sqlite.MustRegisterScalarFunction("mj_native_id", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		path, ok := args[0].(string)
+		if !ok {
+			return nil, nil
+		}
+		id, ok := brokksessionwiki.NativeIDOf(path)
+		if !ok {
+			return nil, nil
+		}
+		return id, nil
+	})
+	sqlite.MustRegisterScalarFunction("mj_path_session_id", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		path, ok := args[0].(string)
+		if !ok {
+			return nil, nil
+		}
+		return sessionIDFromIndexPath(path), nil
+	})
+}
 
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
@@ -2623,10 +2647,11 @@ func migrateTokenizer(conn store.Queryer) error {
 // decides whether a Mjolnir row names a session the user can simply resume.
 // Only top-level sessions are answered. includeToolMatches keeps tool-only
 // hits for agent history; the resume list requires conversational matches.
-// active is the subset excluded from recent text searches.
-// userOnly restricts message matches to the user's own messages.
+// active is the held subset excluded by the Suspended tab. userOnly restricts
+// message matches to the user's own messages. An empty tab keeps the untabbed
+// rank search used by agents and the web viewer; recent applies only to a tab.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2643,10 +2668,13 @@ func QueryRows(query string, limit int, live, active map[string]struct{}, includ
 	if err != nil {
 		return nil, err
 	}
+	if tab != "" {
+		return queryRowsTabbedFrom(connection, query, limit, live, active, userOnly, recent, tab, &ownership)
+	}
 	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, active, includeToolMatches, userOnly, recent, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2706,7 +2734,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2739,24 +2767,18 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
 	}
-	// admitted is whether a matching session may take a place on the page:
-	// child sessions never do, and by activity neither do active sessions,
-	// which have their own search and would otherwise fill the page the
-	// history tabs read. Candidates are counted only once admitted, so
-	// neither can shorten the page.
+	// The untabbed search still admits only top-level sessions. Tabbed
+	// searches put this rule and the tab's ownership rule in SQL instead.
 	admitted := func(row *brokksessionwiki.SessionRow) bool {
-		if visibility.isChildLenient(row) {
-			return false
-		}
-		return !recent || liveSessionIDOf(row, active) == nil
+		return !visibility.isChildLenient(row)
 	}
-	// One representative message per session, in rank or activity order. The
-	// snippet is built later, only for the sessions that make the page, because
+	// One representative message per session, in rank order. The snippet is
+	// built later, only for the sessions that make the page, because
 	// building it for every duplicate message is the expensive part.
 	var hits []searchCandidate
 	var matchExpression *string
 	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
-		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, recent, limit, admitted)
+		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, limit, admitted)
 		if err != nil {
 			return nil, err
 		}
@@ -2786,10 +2808,8 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 		candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
 	}
 	candidates = append(candidates, hits...)
-	// By rank, title and project matches follow every ID and message match,
-	// so they are read only when those leave room on the page. By activity
-	// they compete for every place.
-	if !userOnly && (recent || admittedSessions(candidates, admitted) < limit) {
+	// Title and project matches follow every ID and message match.
+	if !userOnly {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err
@@ -2797,15 +2817,6 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 		for _, row := range titled {
 			candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
 		}
-	}
-	if recent {
-		// Stable, so a session found both ways keeps its message match.
-		slices.SortStableFunc(candidates, func(left, right searchCandidate) int {
-			if order := cmp.Compare(lastActivityOf(&right.row), lastActivityOf(&left.row)); order != 0 {
-				return order
-			}
-			return cmp.Compare(left.row.SessionID, right.row.SessionID)
-		})
 	}
 	var snippetOf *sql.Stmt
 	if matchExpression != nil {
@@ -2843,30 +2854,6 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 	return rows, nil
 }
 
-// lastActivityOf is when an indexed session was last active, as the recent
-// search orders it in SQL: its last message, else its start.
-func lastActivityOf(row *brokksessionwiki.SessionRow) string {
-	if row.Ended != nil {
-		return *row.Ended
-	}
-	if row.Started != nil {
-		return *row.Started
-	}
-	return ""
-}
-
-// admittedSessions is how many distinct sessions among candidates may take a
-// place on the page.
-func admittedSessions(candidates []searchCandidate, admitted func(*brokksessionwiki.SessionRow) bool) int {
-	sessions := map[string]struct{}{}
-	for index := range candidates {
-		if admitted(&candidates[index].row) {
-			sessions[candidates[index].row.SessionID] = struct{}{}
-		}
-	}
-	return len(sessions)
-}
-
 // searchCandidate is one session's representative message for a search.
 type searchCandidate struct {
 	messageID int64
@@ -2874,10 +2861,9 @@ type searchCandidate struct {
 }
 
 // searchCandidates is one representative message per admitted session, at
-// most limit of them, in rank order or session activity order. Sessions that
-// admitted refuses are read past without counting. userOnly keeps only the
-// user's own messages.
-func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, recent bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
+// most limit of them, in rank order. Sessions that admitted refuses are read
+// past without counting. userOnly keeps only the user's own messages.
+func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
 	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
@@ -2885,14 +2871,6 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	args := []any{fts, int64(0), sqlFlag(userOnly)}
 	if includeToolMatches {
 		args[1] = int64(1)
-	}
-	if recent {
-		query = `SELECT MAX(m.id), f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
-             FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
-             JOIN files f ON f.session_id = m.session_id
-             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user')
-             GROUP BY f.session_id
-             ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id`
 	}
 	statement, err := conn.Prepare(query)
 	if err != nil {
@@ -2971,11 +2949,11 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	if err != nil {
 		return nil, fmt.Errorf("encode live session IDs: %w", err)
 	}
-	type textMatchRow struct {
-		sessionID, path, role, kind string
-		score                       float64
+	type bestMatch struct {
+		score float64
+		kind  client.SessionTextMatchKind
 	}
-	var rows []textMatchRow
+	best := map[string]bestMatch{}
 	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind, bm25(msgs)
          FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
          JOIN files f ON f.session_id = m.session_id
@@ -2991,36 +2969,29 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	}
 	defer result.Close()
 	for result.Next() {
-		var row textMatchRow
-		if err := result.Scan(&row.sessionID, &row.path, &row.role, &row.kind, &row.score); err != nil {
+		var sessionID, path, role, indexedKind string
+		var score float64
+		if err := result.Scan(&sessionID, &path, &role, &indexedKind, &score); err != nil {
 			return nil, fmt.Errorf("search the indexed messages: %w", err)
 		}
-		rows = append(rows, row)
-	}
-	if err := result.Err(); err != nil {
-		return nil, fmt.Errorf("search the indexed messages: %w", err)
-	}
-	type bestMatch struct {
-		score float64
-		kind  client.SessionTextMatchKind
-	}
-	best := map[string]bestMatch{}
-	for _, row := range rows {
-		if ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
+		if ownership.ownsIndexedChild(sessionID, path, mjolnirTool, indexedKind) {
 			continue
 		}
 		kind := client.SessionTextMatchKindAgent
-		if row.role == "user" {
+		if role == "user" {
 			kind = client.SessionTextMatchKindUser
 		}
-		existing, seen := best[row.sessionID]
-		if !seen || row.score < existing.score {
-			existing.score = row.score
+		existing, seen := best[sessionID]
+		if !seen || score < existing.score {
+			existing.score = score
 		}
 		if !seen || kind < existing.kind {
 			existing.kind = kind
 		}
-		best[row.sessionID] = existing
+		best[sessionID] = existing
+	}
+	if err := result.Err(); err != nil {
+		return nil, fmt.Errorf("search the indexed messages: %w", err)
 	}
 	matches := make([]client.SessionTextMatch, 0, len(best))
 	for sessionID, match := range best {
@@ -3073,18 +3044,7 @@ func fillSessionTags(conn store.Queryer, rows []client.WikiRow) error {
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
 func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
-	hexDigits := 0
-	onlyIDCharacters := true
-	for _, character := range query {
-		isHex := character < 0x80 && strings.ContainsRune("0123456789abcdefABCDEF", character)
-		if isHex {
-			hexDigits++
-		}
-		if !isHex && character != '-' {
-			onlyIDCharacters = false
-		}
-	}
-	if !onlyIDCharacters || hexDigits < core.ShortIDLen {
+	if !idLikeQuery(query) {
 		return []brokksessionwiki.SessionRow{}, nil
 	}
 	rows, err := brokksessionwiki.Resolve(conn, query)
@@ -3095,38 +3055,39 @@ func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, er
 }
 
 // namedLike is the indexed sessions whose title or project contains the
-// query, ignoring case, most recently active first. Those columns have no
-// index, so this reads every session's metadata (a few milliseconds for
-// 6,500 sessions, measured 2026-12-14); it fetches only metadata, not the
-// preview, summary and tags the recent-session listing loads.
+// query, most recently active first. SQLite LIKE is ASCII case-insensitive;
+// unlike the old Go comparison it does not fold Unicode case.
 func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
-	needle := strToLowercase(query)
 	statement, err := conn.Prepare(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
                 archived_at IS NOT NULL
-         FROM files ORDER BY COALESCE(ended, started) DESC, session_id`)
+         FROM files WHERE title LIKE ?1 ESCAPE '\' OR project LIKE ?1 ESCAPE '\'
+         ORDER BY COALESCE(ended, started) DESC, session_id`)
 	if err != nil {
-		return nil, fmt.Errorf("prepare recent SessionWiki metadata scan: %w", err)
+		return nil, fmt.Errorf("prepare SessionWiki metadata search: %w", err)
 	}
 	defer statement.Close()
-	result, err := statement.Query()
+	result, err := statement.Query(likeContains(query))
 	if err != nil {
-		return nil, fmt.Errorf("list recent SessionWiki metadata: %w", err)
+		return nil, fmt.Errorf("search SessionWiki metadata: %w", err)
 	}
 	defer result.Close()
 	var named []brokksessionwiki.SessionRow
 	for result.Next() {
 		var row brokksessionwiki.SessionRow
 		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
-			return nil, fmt.Errorf("read recent SessionWiki metadata: %w", err)
+			return nil, fmt.Errorf("read SessionWiki metadata matches: %w", err)
 		}
-		if strings.Contains(strToLowercase(row.Title), needle) || strings.Contains(strToLowercase(row.Project), needle) {
-			named = append(named, row)
-		}
+		named = append(named, row)
 	}
 	if err := result.Err(); err != nil {
-		return nil, fmt.Errorf("read recent SessionWiki metadata: %w", err)
+		return nil, fmt.Errorf("read SessionWiki metadata matches: %w", err)
 	}
 	return named, nil
+}
+
+func likeContains(query string) string {
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+	return "%" + escaped + "%"
 }
 
 // strToLowercase is Rust's str::to_lowercase: each character's full
@@ -3838,11 +3799,15 @@ func visibleRowByID(conn store.Queryer, id string, ownership *topLevelSnapshot, 
 // session is live in this daemon. Only this daemon's own sessions can be live
 // here, and only under the key shape the adapter writes: the checkpoint
 // directory and the session id.
+func sessionIDFromIndexPath(path string) string {
+	return path[strings.LastIndex(path, "/")+1:]
+}
+
 func liveSessionIDOf(row *brokksessionwiki.SessionRow, live map[string]struct{}) *string {
 	if row.Tool != mjolnirTool {
 		return nil
 	}
-	sessionID := row.Path[strings.LastIndex(row.Path, "/")+1:]
+	sessionID := sessionIDFromIndexPath(row.Path)
 	if _, isLive := live[sessionID]; !isLive {
 		return nil
 	}

@@ -33,9 +33,7 @@ func queryRowsWithSnapshotForTest(query string, limit int, includeToolMatches bo
 		query,
 		limit,
 		map[string]struct{}{},
-		nil,
 		includeToolMatches,
-		false,
 		false,
 		newQueryVisibility(ownership, mjimport.NewNativeScanCache()),
 	)

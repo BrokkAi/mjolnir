@@ -246,7 +246,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	// (Rust provides a default body.)
-	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error)
+	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error)
 	// (Rust provides a default body.)
 	WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error)
 	// (Rust provides a default body.)
@@ -703,8 +703,8 @@ func (r *RuntimeState) WikiSyncWatch(ctx context.Context, epoch string, after ui
 }
 
 // Rust: `ExportRuntime::wiki_search`.
-func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
-	return r.WikiSearch(ctx, query, limit, userOnly, recent)
+func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+	return r.WikiSearch(ctx, query, limit, userOnly, recent, tab)
 }
 
 // Rust: `ExportRuntime::wiki_brief`.
@@ -5958,8 +5958,8 @@ func (a *ApiBackend) WikiSyncWatch(ctx context.Context, epoch string, after uint
 }
 
 // Rust: `SubagentBackend::wiki_search`.
-func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
-	return a.exports.WikiSearch(ctx, query, limit, userOnly, recent)
+func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+	return a.exports.WikiSearch(ctx, query, limit, userOnly, recent, tab)
 }
 
 // Rust: `SubagentBackend::request_ui`.

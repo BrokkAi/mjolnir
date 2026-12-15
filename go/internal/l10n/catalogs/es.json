@@ -598,7 +598,6 @@
       "one": "%d activada",
       "other": "%d activadas"
     },
-    "%d on %s": "%d en %s",
     "%d queued": {
       "one": "%d en cola",
       "other": "%d en cola"
@@ -2547,7 +2546,6 @@
     "No local-docker target is configured.": "No hay ningún destino local-docker configurado.",
     "No local-podman target is configured.": "No hay ningún destino local-podman configurado.",
     "No matches": "Sin coincidencias",
-    "No matches here · %s": "No hay coincidencias aquí · %s",
     "No matching command": "Ningún comando coincide",
     "No matching live sessions": "No hay sesiones activas que coincidan",
     "No matching passages": "No hay pasajes coincidentes",
@@ -5437,6 +5435,7 @@
     "unknown variant `%s`, expected %s or %s": "variante desconocida `%s`, se esperaba %s o %s",
     "unknown variant `%s`, expected one of %s": "variante desconocida `%s`, se esperaba uno de %s",
     "unknown variant `%s`, there are no variants": "variante desconocida `%s`, no hay ninguna variante",
+    "unknown wiki search tab %q": "pestaña de búsqueda wiki desconocida %q",
     "unknown workspace": "espacio de trabajo desconocido",
     "unknown workspace %s": "espacio de trabajo %s desconocido",
     "unknown workspace %s. Workspaces:": "espacio de trabajo %s desconocido. Espacios de trabajo:",

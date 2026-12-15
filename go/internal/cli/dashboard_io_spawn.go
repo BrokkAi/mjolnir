@@ -2045,6 +2045,7 @@ func spawnWikiSearch(
 	query string,
 	userOnly bool,
 	mostRecent bool,
+	tab client.WikiSearchTab,
 	delay time.Duration,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) context.CancelFunc {
@@ -2073,17 +2074,19 @@ func spawnWikiSearch(
 			})
 			return struct{}{}
 		})
-		result, err := supervisedWikiTask(ctx, "searching the session archive", func(ctx context.Context) (client.WikiSearchPage, error) {
-			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.WikiSearchPage, error) {
-				return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly, mostRecent)
+		if strings.TrimSpace(query) == "" || tab != "" {
+			result, err := supervisedWikiTask(ctx, "searching the session archive", func(ctx context.Context) (client.WikiSearchPage, error) {
+				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.WikiSearchPage, error) {
+					return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly, mostRecent, tab)
+				})
 			})
-		})
-		if ctx.Err() == nil {
-			report[dashboardIoUpdate]("searching the session archive", updates, dashboardIoUpdateWikiRows{
-				requestID: requestID,
-				page:      result,
-				err:       err,
-			})
+			if ctx.Err() == nil {
+				report[dashboardIoUpdate]("searching the session archive", updates, dashboardIoUpdateWikiRows{
+					requestID: requestID,
+					page:      result,
+					err:       err,
+				})
+			}
 		}
 		// The supervisor of the live branch never panics: its job reports
 		// its own failure.

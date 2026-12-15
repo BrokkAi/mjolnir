@@ -319,17 +319,19 @@ func (b *wikiFailureBackend) WikiSyncWatch(ctx context.Context, epoch string, af
 	return client.WikiSyncStatus{}, b.answer(ctx, epoch)
 }
 
-func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
+func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
 	return client.WikiSearchPage{}, b.answer(ctx, query)
 }
 
 type wikiOrderBackend struct {
 	*FakeBackend
 	recent []bool
+	tabs   []client.WikiSearchTab
 }
 
-func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
+func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
 	b.recent = append(b.recent, recent)
+	b.tabs = append(b.tabs, tab)
 	return client.WikiSearchPage{}, nil
 }
 
@@ -337,15 +339,30 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	backend := &wikiOrderBackend{FakeBackend: &FakeBackend{}}
 	state := &serverState{upgradeGate: core.NewGate(), subagent: backend, shutdown: context.Background()}
 	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Serve(state)
-	for _, target := range []string{"/wiki/search?q=needle", "/wiki/search?q=needle&order=recent"} {
+	for _, target := range []string{
+		"/wiki/search?q=needle",
+		"/wiki/search?q=needle&order=recent",
+		"/wiki/search?q=needle&order=recent&tab=suspended",
+		"/wiki/search?q=needle&tab=import",
+		"/wiki/search?q=needle&tab=archived",
+	} {
 		response := httptest.NewRecorder()
 		app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d: %s", target, response.Code, response.Body.String())
 		}
 	}
-	if !reflect.DeepEqual(backend.recent, []bool{false, true}) {
-		t.Fatalf("recent flags = %v, want [false true]", backend.recent)
+	if !reflect.DeepEqual(backend.recent, []bool{false, true, true, false, false}) {
+		t.Fatalf("recent flags = %v, want [false true true false false]", backend.recent)
+	}
+	wantTabs := []client.WikiSearchTab{"", "", client.WikiSearchTabSuspended, client.WikiSearchTabImport, client.WikiSearchTabArchived}
+	if !reflect.DeepEqual(backend.tabs, wantTabs) {
+		t.Fatalf("tabs = %v, want %v", backend.tabs, wantTabs)
+	}
+	response := httptest.NewRecorder()
+	app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/wiki/search?q=needle&tab=unknown", nil))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("unknown tab: status = %d: %s", response.Code, response.Body.String())
 	}
 }
 

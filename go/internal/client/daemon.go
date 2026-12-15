@@ -735,6 +735,16 @@ func (v *SessionTextSearchPage) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
+// WikiSearchTab is the resume-dialog history tab a search answers. The empty
+// value requests the untabbed search used by the web viewer and agents.
+type WikiSearchTab string
+
+const (
+	WikiSearchTabSuspended WikiSearchTab = "suspended"
+	WikiSearchTabImport    WikiSearchTab = "import"
+	WikiSearchTabArchived  WikiSearchTab = "archived"
+)
+
 // WikiSearchPage is one page of search results with the state of the index
 // behind them.
 type WikiSearchPage struct {

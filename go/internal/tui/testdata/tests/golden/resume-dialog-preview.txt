@@ -1,4 +1,4 @@
-=== search hits on each tab (120x40) ===
+=== suspended search hit (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
@@ -6,7 +6,7 @@
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 1   Import · 2   Archived · 1                                            │         │
+│         │  Live · 0   Suspended · 1   Import   Archived                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: the phrase                                                                               │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -39,8 +39,8 @@
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-tab hit counts: [0, 1, 2, 1]
-=== search result on another tab (120x40) ===
+tab hit counts: [0, 1, 0, 0]
+=== import search hit (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
@@ -48,22 +48,22 @@ tab hit counts: [0, 1, 2, 1]
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 1   Archived · 0                                            │         │
+│         │  Live · 0   Suspended   Import · 1   Archived                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: the phrase                                                                               │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
 │         │                                                                                                  │         │
-│         │ ╭ 0 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
+│         │ ╭ 1 match · ? Syncing session index… ──────────────────────────────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│         │ │No matches here · 1 on Import                                                                 │ │         │
+│         │ │codex-1         local/hel                 just now        Native alpha                        │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
-│         │ │                                                                                              │ │         │
-│         │ │                                                                                              │ │         │
-│         │ │                                                                                              │ │         │
-│         │ │                                                                                              │ │         │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
+│         │                                                                                                  │         │
+│         │ ╭ Transcript · no hits ────────────────────────────────────────────────────────────────────────╮ │         │
+│         │ │Loading the matching passages…                                                                │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
@@ -71,9 +71,9 @@ tab hit counts: [0, 1, 2, 1]
 │         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
 │         │                                                                                                  │         │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
+│         │                                  master · 1.0KB · ~/Projects/hel                                 │   ▁   ▄ ╮
 │         │                                                                                                  │  achine │
-│         │   Cancel     Destroy     Resume                                                                  │  ───────╯
+│         │   Cancel     Import                                                                              │  ───────╯
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │                                                                                                                      │
 │                                                                                                                      │
@@ -82,7 +82,6 @@ tab hit counts: [0, 1, 2, 1]
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 tab hit counts after refresh: [0, 0, 1, 0]
-empty tab message: "No matches here · 1 on Import"
 === history search best match (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
@@ -91,7 +90,7 @@ empty tab message: "No matches here · 1 on Import"
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 1   Import · 2   Archived · 0                                            │         │
+│         │  Live · 0   Suspended   Import · 2   Archived                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: the phrase                                                                               │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -124,7 +123,7 @@ empty tab message: "No matches here · 1 on Import"
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-history sort action: SearchArchivedSessions { request_id: 2, query: "the phrase", user_only: false, most_recent: true }
+history sort action: SearchArchivedSessions { request_id: 3, query: "the phrase", user_only: false, most_recent: true, tab: "import" }
 history sort started a new search: true
 === history search most recent (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -134,15 +133,15 @@ history sort started a new search: true
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 1   Import · 2   Archived · 0                                            │         │
+│         │  Live · 0   Suspended   Import · 2   Archived                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: the phrase                                                                               │         │
 │         │ ☐ User messages only    Sort: Most recent                                                        │         │
 │         │                                                                                                  │         │
 │         │ ╭ 2 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│         │ │codex-1         local/hel                 Sep 3, 2026     Native beta                         │ │         │
 │         │ │codex-1         local/hel                 Sep 2, 2026     Native alpha                        │ │         │
+│         │ │codex-1         local/hel                 Sep 3, 2026     Native beta                         │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -175,7 +174,7 @@ history sort started a new search: true
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         │  Live · 0   Suspended   Import   Archived · 3                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: needle                                                                                   │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -216,7 +215,7 @@ history sort started a new search: true
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         │  Live · 0   Suspended   Import   Archived · 3                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: needle                                                                                   │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -257,7 +256,7 @@ history sort started a new search: true
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         │  Live · 0   Suspended   Import   Archived · 3                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: needle                                                                                   │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -298,7 +297,7 @@ history sort started a new search: true
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         │  Live · 0   Suspended   Import   Archived · 3                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: needle                                                                                   │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -381,7 +380,7 @@ briefing request action: None
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
+│         │  Live · 0   Suspended   Import   Archived · 1                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: needle                                                                                   │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -426,7 +425,7 @@ new query request action: LoadArchivedHits { wiki_id: "archive-0", query: "other
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
+│         │  Live · 0   Suspended   Import   Archived · 1                                                    │         │
 │No sess  │                                                                                                  │         │
 │Create   │ Search: other                                                                                    │         │
 │         │ ☐ User messages only    Sort: Best match                                                         │         │

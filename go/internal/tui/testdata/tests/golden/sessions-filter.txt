@@ -942,7 +942,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │New Open                                                                                                                                  │
 │? Syncin  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │  Priori  │                                                                                                                   │           │
-│No sessi  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
+│No sessi  │  Live · 1   Suspended   Import   Archived                                                                         │           │
 │· Esc cl  │                                                                                                                   │           │
 │filter    │ Search: needle                                                                                                    │           │
 │          │ ☐ User messages only    Sort: Best match                                                                          │           │

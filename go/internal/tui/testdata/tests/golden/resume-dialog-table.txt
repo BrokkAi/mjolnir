@@ -731,10 +731,10 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 focus Live search action: None
-search key m action: SearchArchivedSessions { request_id: 2, query: "m", user_only: false, most_recent: false }
-search key a action: SearchArchivedSessions { request_id: 3, query: "ma", user_only: false, most_recent: false }
-search key s action: SearchArchivedSessions { request_id: 4, query: "mas", user_only: false, most_recent: false }
-search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user_only: false, most_recent: false }
+search key m action: SearchArchivedSessions { request_id: 2, query: "m", user_only: false, most_recent: false, tab: "" }
+search key a action: SearchArchivedSessions { request_id: 3, query: "ma", user_only: false, most_recent: false, tab: "" }
+search key s action: SearchArchivedSessions { request_id: 4, query: "mas", user_only: false, most_recent: false, tab: "" }
+search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user_only: false, most_recent: false, tab: "" }
 === Live search result (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ Default  Other                     ≡ ││                                                                              │
@@ -743,7 +743,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
+│         │  Live · 1   Suspended   Import   Archived                                                        │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search: mast                                                                                     │         │
 │  Idle   │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -784,7 +784,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
+│         │  Live · 1   Suspended · 0   Import   Archived                                                    │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search: mast                                                                                     │         │
 │  Idle   │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -825,12 +825,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · blocked · 0   Suspended · 0   Import · 0   Archived · 0                                  │         │
+│         │  Live · blocked · 0   Suspended   Import   Archived                                              │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search: mast                                                                                     │         │
 │  Idle   │ ☐ User messages only    Sort: Best match                                                         │         │
 │  │ No   │                                                                                                  │         │
-│  │      │ ╭ 0 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
+│  │      │ ╭ 0 matches? Searching conversations… · ? Syncing session index… ──────────────────────────────╮ │         │
 │         │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
 │  · Cou  │ │No matching live sessions                                                                     │ │         │
 │  Idle   │ │                                                                                              │ │         │
@@ -866,7 +866,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 3   Suspended · 0   Import · 0   Archived · 0                                            │         │
+│         │  Live · 3   Suspended   Import   Archived                                                        │         │
 │hel ───  │                                                                                                  │         │
 │  · Nee  │ Search: needle                                                                                   │         │
 │  Idle   │ ☐ User messages only    Sort: Best match                                                         │         │
@@ -899,7 +899,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-Live sort action: SearchArchivedSessions { request_id: 8, query: "needle", user_only: false, most_recent: true }
+Live sort action: SearchArchivedSessions { request_id: 8, query: "needle", user_only: false, most_recent: true, tab: "" }
 Live sort started a new search: true
 === Live search most recent (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -909,7 +909,7 @@ Live sort started a new search: true
 │ Create                                                                                                               │
 │         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Prior  │                                                                                                  │         │
-│         │  Live · 3   Suspended · 0   Import · 0   Archived · 0                                            │         │
+│         │  Live · 3   Suspended   Import   Archived                                                        │         │
 │hel ───  │                                                                                                  │         │
 │  · Nee  │ Search: needle                                                                                   │         │
 │  Idle   │ ☐ User messages only    Sort: Most recent                                                        │         │
@@ -947,7 +947,7 @@ Live sort started a new search: true
 │ d                                                      ≡ │
 ╰──  ╭ × Sessões ─────────────────────────────────────╮  ──╯
 ╭ S  │                                                │  ▄ ╮
-│ C  │  Ativas · 3   Suspensas · 0   Importação · 0   │    ▐
+│ C  │  Ativas · 3   Suspensas   Importação   Arquiva │    ▐
 │    │                                                │    ▐
 │he  │ Pesquisa: needle                               │  ──▐
 │    │ ☐ Somente mensagens do   Ordenação: mais recen │  ⋯ ▐

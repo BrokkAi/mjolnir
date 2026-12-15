@@ -1958,11 +1958,6 @@
       ],
       "other": "%d on"
     },
-    "%d on %s": {
-      "in": [
-        "internal/tui/resume.go"
-      ]
-    },
     "%d queued": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -11123,11 +11118,6 @@
     "No matches": {
       "in": [
         "internal/chat/chat_config_picker.go"
-      ]
-    },
-    "No matches here · %s": {
-      "in": [
-        "internal/tui/resume.go"
       ]
     },
     "No matching command": {
@@ -25358,6 +25348,11 @@
     "unknown variant `%s`, there are no variants": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "unknown wiki search tab %q": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "unknown workspace": {

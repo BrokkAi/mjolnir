@@ -208,7 +208,7 @@ func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, afte
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
 }
 
-func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (WikiSearchPage, error) {
+func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab WikiSearchTab) (WikiSearchPage, error) {
 	// Optional fields are sent only when set, so an older daemon that refuses
 	// unknown query fields still answers a default search.
 	pairs := [][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}}
@@ -217,6 +217,9 @@ func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit i
 	}
 	if recent {
 		pairs = append(pairs, [2]string{"order", "recent"})
+	}
+	if tab != "" {
+		pairs = append(pairs, [2]string{"tab", string(tab)})
 	}
 	return httpGetJSONQueryOnce[WikiSearchPage](ctx, c, "/api/v1/wiki/search", pairs)
 }
