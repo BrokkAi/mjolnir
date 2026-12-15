@@ -5,6 +5,8 @@
 package daemon
 
 import (
+	"iter"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -13,18 +15,56 @@ type members = core.SnapshotMap[string, struct{}]
 
 type groups = core.SnapshotMap[string, members]
 
+// activeRecords captures the index and records together while the owner is held.
+func (r *runtimeStateOwner) activeRecords() iter.Seq[*core.SessionRecord] {
+	snapshot := indexedRecords{state: r.controller().State, indexes: r.indexes}
+	return snapshot.records(snapshot.indexes.active)
+}
+
+type indexedRecords struct {
+	state   core.StateState
+	indexes recordIndexes
+}
+
+func (s indexedRecords) records(selected members) iter.Seq[*core.SessionRecord] {
+	return func(yield func(*core.SessionRecord) bool) {
+		for id := range selected.Keys() {
+			if !yield(s.state.Sessions.Index(id)) {
+				return
+			}
+		}
+	}
+}
+
+// indexedState captures the records and indexes from one owner view.
+func (r *RuntimeState) indexedState() (indexedRecords, error) {
+	type snapshot struct {
+		indexedRecords
+		err error
+	}
+	value := withOwner(r, func(owner *runtimeStateOwner) snapshot {
+		if err := owner.ensureAvailable(); err != nil {
+			return snapshot{err: err}
+		}
+		return snapshot{indexedRecords: indexedRecords{state: owner.controller().State, indexes: owner.indexes}}
+	})
+	return value.indexedRecords, value.err
+}
+
 // Rust derives: Clone, Default
 type recordIndexes struct {
-	pollable      members
-	active        members
-	running       members
-	closing       members
-	workspaces    groups
-	profiles      groups
-	targets       groups
-	bundles       groups
-	children      groups
-	reportParents groups
+	pollable        members
+	active          members
+	running         members
+	closing         members
+	startupCleanup  members
+	retainedCleanup members
+	workspaces      groups
+	profiles        groups
+	targets         groups
+	bundles         groups
+	children        groups
+	reportParents   groups
 }
 
 // Rust: `RecordIndexes::bootstrap`.
@@ -84,6 +124,8 @@ func (r *recordIndexes) recordChanged(id string, before *core.SessionRecord, aft
 		after != nil && sessionruntime.SessionTargetIsPollable(after),
 	)
 	changeMember(&r.active, id, before != nil && before.State.IsActive(), after != nil && after.State.IsActive())
+	changeMember(&r.startupCleanup, id, before != nil && before.State == core.SessionStateStartupCleanup, after != nil && after.State == core.SessionStateStartupCleanup)
+	changeMember(&r.retainedCleanup, id, before != nil && before.State == core.SessionStateStopped && before.Target != nil, after != nil && after.State == core.SessionStateStopped && after.Target != nil)
 	changeMember(
 		&r.running,
 		id,

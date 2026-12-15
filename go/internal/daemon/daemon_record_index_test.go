@@ -45,6 +45,41 @@ func TestClosingMembershipTracksBootstrapAndTransitions(t *testing.T) {
 	}
 }
 
+func TestCleanupMembershipTracksStateAndTargetTransitions(t *testing.T) {
+	before := core.NewStateState()
+	cleanup := ownerTestSession("cleanup", "workspace", core.SessionStateStartupCleanup)
+	retained := ownerTestSession("retained", "workspace", core.SessionStateStopped)
+	retained.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker"}
+	before.Sessions.Insert(cleanup.ID, cleanup)
+	before.Sessions.Insert(retained.ID, retained)
+	before.Sessions.Insert("stopped", ownerTestSession("stopped", "workspace", core.SessionStateStopped))
+	indexes := recordIndexesBootstrap(&before)
+	if got := slices.Collect(indexes.startupCleanup.Keys()); !slices.Equal(got, []string{"cleanup"}) {
+		t.Fatalf("startup cleanup = %v", got)
+	}
+	if got := slices.Collect(indexes.retainedCleanup.Keys()); !slices.Equal(got, []string{"retained"}) {
+		t.Fatalf("retained cleanup = %v", got)
+	}
+	after := before
+	after.Sessions.GetMut("cleanup").State = core.SessionStateStopped
+	after.Sessions.GetMut("retained").Target = nil
+	stopped := after.Sessions.GetMut("stopped")
+	stopped.Target = core.TargetLocatorLocalBare{WorkerRoot: "/other"}
+	after.Sessions.Insert("new", ownerTestSession("new", "workspace", core.SessionStateStartupCleanup))
+	indexes.apply(&before, &after)
+	if got := slices.Collect(indexes.startupCleanup.Keys()); !slices.Equal(got, []string{"new"}) {
+		t.Fatalf("startup cleanup after changes = %v", got)
+	}
+	if got := slices.Collect(indexes.retainedCleanup.Keys()); !slices.Equal(got, []string{"stopped"}) {
+		t.Fatalf("retained cleanup after changes = %v", got)
+	}
+	empty := core.NewStateState()
+	indexes.apply(&after, &empty)
+	if !indexes.startupCleanup.IsEmpty() || !indexes.retainedCleanup.IsEmpty() {
+		t.Fatal("cleanup indexes must be empty after deletion")
+	}
+}
+
 func TestTransitionsMoveMembershipAndDeletionRemovesEveryReference(t *testing.T) {
 	before := core.NewStateState()
 	record := ownerTestSession("session", "first", core.SessionStateRunning)

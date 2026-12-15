@@ -329,6 +329,7 @@ func TestIdleParkedUntrackedNoticeSurvivesSweeperRestart(t *testing.T) {
 	borrower.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, borrower.ID)}
 	resumeRegisterSubagent(t, &borrower, runtimeTestSubagent(borrower.ID, childID), false)
 	activeState := testRuntimeStateLoadingTheStore(t)
+	followActiveTestStore(t, activeState)
 	activeSweep := idleParkedSuspender{state: activeState, cfg: idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}}
 	if err := activeSweep.runOnce(t.Context()); err != nil {
 		t.Fatal(err)
@@ -349,6 +350,7 @@ func TestIdleParkedUntrackedNoticeSurvivesSweeperRestart(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	now := time.Now()
+	followActiveTestStore(t, state)
 	cfg := idleParkedSuspendConfig{now: func() time.Time { return now }, threshold: 24 * time.Hour}
 	s := idleParkedSuspender{state: state, cfg: cfg}
 	if err := s.runOnce(t.Context()); err != nil {
@@ -1008,6 +1010,7 @@ func TestIdleParkedHungCandidateDoesNotBlockOthers(t *testing.T) {
 	addChild(childA, false)
 	addChild(childB, true)
 	state := testRuntimeStateLoadingTheStore(t)
+	followActiveTestStore(t, state)
 	reached, resume, remove := hookPair(&suspendBeforeEnqueueTestHook)
 	defer remove()
 	sweepCtx, cancelSweep := context.WithCancel(t.Context())
@@ -1556,6 +1559,7 @@ func TestIdleParkedWindowsRefusalNotifiesOnce(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	cfg := idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}
+	followActiveTestStore(t, state)
 	for range 2 {
 		s := idleParkedSuspender{state: state, cfg: cfg}
 		if err := s.runOnce(t.Context()); err != nil {
@@ -1650,6 +1654,7 @@ func TestIdleParkedRechecksWakeDestinationAfterSweep(t *testing.T) {
 	resumeRegisterSubagent(t, &child, relation, true)
 	resumeMust(t, store.SaveParkedSubagentSession(&child, child.UpdatedAt))
 	state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+	followActiveTestStore(t, state)
 	resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
 	resumeWaitConnected(t, manager, child.ID)
 	reached, proceed, remove := hookPair(&suspendPreparedTestHook)

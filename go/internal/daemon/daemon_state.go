@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -67,12 +68,12 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 }
 
 // Rust: `RuntimeState::new`.
-func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) *RuntimeState {
+func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) (*RuntimeState, iter.Seq[*core.SessionRecord]) {
 	state := runtimeStateNewWithControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, workspaces, controller.ControllerLoad)
 	requests, task := spawnRoleSync(state.ownerField)
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+	startupActive := withOwner(state, func(owner *runtimeStateOwner) iter.Seq[*core.SessionRecord] {
 		owner.setRoleSync(requests)
-		return struct{}{}
+		return owner.activeRecords()
 	})
 	*state.roleSyncTask.Lock() = task
 	state.roleSyncTask.Unlock()
@@ -84,7 +85,7 @@ func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, contro
 		}
 		state.committed = committed
 	}
-	return state
+	return state, startupActive
 }
 
 func (r *RuntimeState) shutdownRoleSync(ctx context.Context) error {

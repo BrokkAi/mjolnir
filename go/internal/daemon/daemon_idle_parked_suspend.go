@@ -81,12 +81,18 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 	}
 	now := s.cfg.now()
 	candidates, err := blocking(ctx, func() ([]idleParkedCandidate, error) {
-		loaded, err := controller.ControllerLoad()
+		config, err := core.ConfigLoad()
+		if err != nil {
+			return nil, core.RefusalPrecondition(err.Error()).Wrap(err)
+		}
+		snapshot, err := s.state.indexedState()
 		if err != nil {
 			return nil, err
 		}
+		loaded := controller.Controller{Config: config, State: snapshot.state}
 		var out []idleParkedCandidate
-		for id, record := range loaded.State.Sessions.All() {
+		for record := range snapshot.records(snapshot.indexes.active) {
+			id := record.ID
 			if record.State != core.SessionStateParked || record.Target == nil {
 				continue
 			}

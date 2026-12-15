@@ -147,13 +147,13 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	if row != nil && row.OldOperation == op {
 		return empty, nil, false, nil
 	}
-	state, err := store.LoadState()
+	snapshot, err := s.state.indexedState()
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("load sessions: %w", err)
 	}
 	var sessions []string
 	active := false
-	for session := range state.Sessions.Values() {
+	for session := range snapshot.records(snapshot.indexes.active) {
 		if !ec2FenceMatches(session, identity) {
 			continue
 		}
