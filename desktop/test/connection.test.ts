@@ -491,3 +491,31 @@ test('a scoped lock request expires if unlocked during admission', async () => {
   assert.equal((await request).status, 409);
   assert.equal(sends, 0);
 });
+
+test('connection changes and local discovery continue after persistence failures', async () => {
+  const errors: unknown[] = [];
+  let discoveryAttempts = 0;
+  const failure = new Error('disk is full');
+  const connections = new Connections({
+    fetch: async () => new Response(JSON.stringify({ signed_in: false }), { status: 200 }),
+    findLocal: async () => { discoveryAttempts++; throw new Error('local unavailable'); },
+    env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }),
+    save: async () => { throw failure; },
+    onSaveError: error => errors.push(error),
+  });
+  await connections.start();
+  await connections.select('remote-2');
+  assert.equal(connections.selectedId, 'remote-2');
+  assert.equal(await connections.add({ name: 'third', url: 'http://third.invalid' }), null);
+  assert.ok(connections.state().connections.some(item => item.name === 'third'));
+  await connections.noteCookies('http://second.invalid', new Response(null, { headers: { 'set-cookie': 'mj_session=new; Path=/' } }));
+  assert.equal(connections.target()?.cookie, 'mj_session=new');
+  await connections.remove('remote-2');
+  assert.equal(connections.selectedId, 'local');
+  assert.equal(discoveryAttempts, 1);
+  assert.deepEqual(errors, [failure, failure, failure, failure]);
+});

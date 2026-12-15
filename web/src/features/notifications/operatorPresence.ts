@@ -62,7 +62,7 @@ interface QueuedIntent {
 }
 
 interface PresenceFlight {
-  settled: Promise<{ outcome: 'accepted' | 'refused' | 'unknown'; winner?: QueuedIntent; suppressed?: string }>;
+  settled: Promise<{ outcome: 'accepted' | 'refused' | 'unknown'; winner?: QueuedIntent; suppressed?: string; result: string | null }>;
   manual?: QueuedIntent;
   automatic?: QueuedIntent;
 }
@@ -78,6 +78,7 @@ let inFlight: PresenceFlight | null = null;
  */
 export async function setOperatorAway(away: boolean, options?: ActionOptions & { optimistic?: boolean }): Promise<string | null> {
   if (options?.signal?.aborted) return null;
+  usePresenceRequest.setState({ error: null });
   const { request } = usePresenceRequest.getState();
   if (request && !request.accepted && inFlight) {
     const flight = inFlight;
@@ -109,6 +110,7 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
   // An older daemon publishes no revision: the request then shows only
   // until the daemon answers, as before revisions existed.
   const revision = useSessionStore.getState().meta?.operator_away_revision;
+  const currentSignIn = currentApiSignIn();
   const current = usePresenceRequest.getState().request;
   const previous = current?.accepted ? current : null;
   const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false, optimistic: options?.optimistic, previous };
@@ -122,10 +124,27 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
     const valid = (intent: QueuedIntent | undefined) => intent && !intent.signal?.aborted && intent.currentSignIn();
     const winner = valid(flight.automatic) ? flight.automatic : valid(flight.manual) ? flight.manual : undefined;
     if (inFlight === flight) inFlight = null;
+    const cancelled = options?.signal?.aborted && error === options.signal.reason;
     const suppressed = outcome === 'unknown' && options?.signal?.aborted
       ? error instanceof Error ? error.message : String(error)
       : undefined;
-    return { outcome, winner, suppressed };
+    let result: string | null = null;
+    if (outcome === 'accepted') {
+      if (usePresenceRequest.getState().request === sent) {
+        usePresenceRequest.setState({ request: revision === undefined ? null : { away, from: sent.from, accepted: true } });
+      }
+    } else {
+      const meta = useSessionStore.getState().meta;
+      const confirmed = meta?.operator_away === away &&
+        (meta.operator_away_revision === undefined || meta.operator_away_revision !== sent.from);
+      if (cancelled || !currentSignIn() || (options?.signal?.aborted && winner) || (options?.optimistic === false && confirmed)) {
+        retire();
+      } else {
+        result = error instanceof Error ? error.message : String(error);
+        if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: { away, message: result, from: meta?.operator_away_revision ?? 0 } });
+      }
+    }
+    return { outcome, winner, suppressed, result };
   };
   flight.settled = dispatched.then(
     () => finish('accepted'),
@@ -136,21 +155,13 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
     ),
   );
   inFlight = flight;
-  try {
-    await dispatched;
-    if (usePresenceRequest.getState().request === sent) {
-      usePresenceRequest.setState({ request: revision === undefined ? null : { away, from: sent.from, accepted: true } });
-    }
-    return null;
-  } catch (error) {
-    if (options?.signal?.aborted) {
-      retire();
-      return null;
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: { away, message, from: sent.from } });
-    return message;
-  }
+  return (await flight.settled).result;
+}
+
+/** Whether a pending error still belongs to the current presence choice. */
+export function presenceFailureCurrent(message: string): boolean {
+  const error = usePresenceRequest.getState().error;
+  return error?.message === message && error.from === (useSessionStore.getState().meta?.operator_away_revision ?? 0);
 }
 
 /** Whether the person is shown as away now, for code outside React. */

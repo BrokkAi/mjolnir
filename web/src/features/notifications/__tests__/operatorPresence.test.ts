@@ -7,7 +7,7 @@ import { configureApi } from '../../../api/client';
 import type { SnapshotMetadata } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { metadata, mockFetch } from '../../../test-utils';
-import { noteFrameActivity, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
+import { noteFrameActivity, presenceFailureCurrent, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
 
 function signIn(overrides: Partial<SnapshotMetadata>) {
   useSessionStore.getState().handleSignedOut();
@@ -99,6 +99,54 @@ describe('operator presence', () => {
     });
     expect(fetchMock.calls).toHaveLength(1);
     expect(result.current.error).toEqual(confirmed ? null : { away: true, message: 'lost lock response' });
+  });
+
+  it.each(['network', 'refusal', 'confirmed', 'sign-in'])('handles a lock failure after unlock: %s', async outcome => {
+    const revision = outcome === 'network' ? 500 : outcome === 'refusal' ? 510 : outcome === 'confirmed' ? 520 : 530;
+    signIn({ operator_away: false, operator_away_revision: revision });
+    let generation = 1;
+    configureApi({ signIn: () => generation });
+    try {
+      let fail!: () => void;
+      const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>((resolve, reject) => {
+        fail = () => outcome === 'refusal' ? resolve(new Response('refused', { status: 409 })) : reject(new TypeError('lost response'));
+      }) });
+      const lock = new AbortController();
+      const request = setOperatorAway(true, { signal: lock.signal, optimistic: false });
+      lock.abort();
+      if (outcome === 'confirmed') publish({ operator_away: true, operator_away_revision: revision + 1 });
+      if (outcome === 'sign-in') generation++;
+      fail();
+      const failure = await request;
+      if (outcome === 'network' || outcome === 'refusal') {
+        expect(failure).toBe(outcome === 'network' ? 'lost response' : 'refused');
+        expect(presenceFailureCurrent(failure!)).toBe(true);
+        await setOperatorAway(false);
+        expect(presenceFailureCurrent(failure!)).toBe(false);
+      } else expect(failure).toBeNull();
+      expect(fetchMock.calls).toHaveLength(1);
+    } finally { configureApi({ signIn: () => 0 }); }
+  });
+
+  it('does not report an old lock failure when a newer manual choice owns the outcome', async () => {
+    signIn({ operator_away: false, operator_away_revision: 540 });
+    let fail!: () => void;
+    const answers: (() => void)[] = [];
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>((resolve, reject) => {
+      if (!fail) fail = () => reject(new TypeError('lost response'));
+      else answers.push(() => resolve(new Response(null, { status: 204 })));
+    }) });
+    const lock = new AbortController();
+    const first = setOperatorAway(true, { signal: lock.signal, optimistic: false });
+    lock.abort();
+    const manual = setOperatorAway(false);
+    fail();
+    expect(await first).toBeNull();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]();
+    expect(await manual).toBeNull();
+    expect(fetchMock.calls).toHaveLength(2);
+    expect(presenceFailureCurrent('lost response')).toBe(false);
   });
 
   it('retains a manual return when a later relock is cancelled', async () => {

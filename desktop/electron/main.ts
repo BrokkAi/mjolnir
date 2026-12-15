@@ -161,6 +161,7 @@ const connections = new Connections({
   env: process.env,
   load: loadConnections,
   save: saveConnections,
+  onSaveError: error => reportSystemError(tf('Could not save daemon connections: %s', String(error))),
   // The window draws where finding the daemon has got to while it waits.
   onChange: () => send('mj:connection-state', connections.state()),
 });
@@ -779,12 +780,14 @@ function setupSystemIntegration(): void {
       urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), completedSessions: t('Completed sessions'),
       acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), muteSession: t('Mute session'), reply: t('Reply'),
     }), {
-      onOpen: (connectionId, target) => { void openNotification(connectionId, target); },
+      onOpen: (connectionId, target) => {
+        void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));
+      },
       onAction: (context, incarnation, intent) => {
         if (rendererReady && window && !window.isDestroyed() && attentionContexts.matches(context, connections.selectedId)) send('mj:notification-action', { context, incarnation, intent });
         else notificationNotice(t('This notification action is no longer available.'));
       },
-      onError: error => console.warn('Could not show desktop notification:', error),
+      onError: reportNotificationFailure,
     }).then(manager => {
       if (quitting) { manager.dispose(); return null; }
       notifications = manager;
@@ -792,6 +795,10 @@ function setupSystemIntegration(): void {
       return manager;
     }).catch((error: unknown) => { reportSystemError(tf('Could not initialize desktop notifications: %s', String(error))); return null; });
   applyDesktopPrefs();
+}
+
+function reportNotificationFailure(error: unknown): void {
+  reportSystemError(tf('Could not show desktop notification: %s', String(error)));
 }
 
 function registerAttentionIpc(): void {
@@ -833,7 +840,7 @@ function registerAttentionIpc(): void {
           : item.decisionId === input.target.decisionId && item.sessionId === input.sessionId);
       if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)
         && (!window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions))) manager.offer(offer);
-    });
+    }).catch(reportNotificationFailure);
   });
 }
 

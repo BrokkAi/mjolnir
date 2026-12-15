@@ -14,6 +14,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 ## Progress
 
+- [x] The first tray review identified three missing error paths. A failed disk save now leaves the selected daemon active and finishes loading it. Native notification failures reach the desktop error display. An AFK request that fails after unlock reports the failure unless the result is obsolete. Validation passed all 68 desktop and 545 web tests.
+
 - [x] At the twenty-first review check-in the owner split terminal wake recovery out of both milestones. Keep dashboard reconnection on wake and the daemon readiness probe. Track stalled terminals, interrupted upgrade refusals and input delivery in [#2155](https://github.com/BrokkAi/mjolnir/issues/2155) alongside [#2146](https://github.com/BrokkAi/mjolnir/issues/2146).
 
 - [x] At the eighteenth review check-in the owner chose to ship crash recovery without a hang prompt. Removed hang detection and its dialog in both milestones. A renderer that stays alive but stops responding may require quitting and reopening the app. Follow-up [#2151](https://github.com/BrokkAi/mjolnir/issues/2151) covers keeping recovery available after Wait.

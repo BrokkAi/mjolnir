@@ -2291,6 +2291,7 @@
     },
     "Could not open notification: %s": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/systemAttention.ts"
       ]
     },
@@ -2350,6 +2351,11 @@
         "desktop/electron/daemon.ts"
       ]
     },
+    "Could not save daemon connections: %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Could not save desktop settings: %s": {
       "in": [
         "desktop/electron/main.ts"
@@ -2368,6 +2374,11 @@
     "Could not select an account: %s": {
       "in": [
         "web/src/features/profile-picker/ProfilePicker.tsx"
+      ]
+    },
+    "Could not show desktop notification: %s": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Could not show the tray icon: %s": {

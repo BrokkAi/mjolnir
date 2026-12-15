@@ -66,6 +66,8 @@ export interface ConnectionsOptions {
   env: NodeJS.ProcessEnv;
   load: () => Promise<Persisted>;
   save: (state: Persisted) => Promise<void>;
+  /** Saving failed; live connection changes still take effect. */
+  onSaveError?: (error: unknown) => void;
   /** Told whenever what state() answers may have changed. */
   onChange?: () => void;
 }
@@ -255,7 +257,16 @@ export class Connections {
     await this.persist();
   }
 
-  private persist(): Promise<void> {
-    return this.options.save({ activeId: this.activeId, remotes: this.remotes });
+  private async persist(): Promise<void> {
+    try {
+      await this.options.save({ activeId: this.activeId, remotes: this.remotes });
+    } catch (error) {
+      try {
+        if (this.options.onSaveError) this.options.onSaveError(error);
+        else console.error('Could not save daemon connections:', error);
+      } catch (reportError) {
+        console.error('Could not report daemon connection save failure:', reportError);
+      }
+    }
   }
 }

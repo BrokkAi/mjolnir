@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
-import { configureApi } from '@/api/client';
+import { configureApi, currentApiSignIn } from '@/api/client';
 import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
@@ -11,7 +11,7 @@ import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
-import { operatorAwayShown, setOperatorAway, useOperatorActivity } from '@/features/notifications/operatorPresence';
+import { operatorAwayShown, presenceFailureCurrent, setOperatorAway, useOperatorActivity } from '@/features/notifications/operatorPresence';
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
@@ -416,10 +416,13 @@ function usePowerEvents(): void {
         return state.auth === 'signed_in' && state.meta !== null;
       },
       signedIn: () => useSessionStore.getState().auth === 'signed_in',
+      currentSignIn: currentApiSignIn,
       request: (lockId, signal) => setOperatorAway(true, {
         signal, optimistic: false, headers: { 'x-mj-desktop-lock': lockId },
       }),
-      report: error => useUiStore.getState().pushToast('error', tf('Could not go AFK: %s', error)),
+      report: error => {
+        if (presenceFailureCurrent(error)) useUiStore.getState().pushToast('error', tf('Could not go AFK: %s', error));
+      },
     });
     const offLock = bridge.onScreenLock(lock.onLock);
     return () => { offResume(); offLock(); lock.dispose(); };
