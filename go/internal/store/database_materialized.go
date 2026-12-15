@@ -4514,21 +4514,22 @@ func ChildReportViewFrom(path, sessionID string) (*ChildReportView, error) {
 	return LoadChildReportView(tx, sessionID)
 }
 
-// ChildProgressSnapshot is one child's turn, report, and mailbox facts, all
-// read from one snapshot.
+// ChildProgressSnapshot is one child's turn, startup, report, and mailbox
+// facts, all read from one snapshot.
 type ChildProgressSnapshot struct {
 	// TurnState is nil when the session has no materialized projection row.
 	TurnState         *MaterializedTurnState
 	Subagent          *core.SubagentRecord
 	Report            core.SubagentReport
 	Session           *core.SessionRecord
+	StartupStatus     *StartupGroupStatus
 	ReportView        *ChildReportView
 	MailboxDeliveries []ProjectedMailboxDelivery
 }
 
-// LoadChildProgressSnapshots reads every child's turn, progress, report, and
-// delivery facts from one snapshot, so a turn completing between two reads
-// cannot pair an older finish identity with a newer report.
+// LoadChildProgressSnapshots reads every child's turn, startup, progress,
+// report, and delivery facts from one snapshot, so a turn completing between
+// two reads cannot pair an older finish identity with a newer report.
 func LoadChildProgressSnapshots(ids []string) (map[string]ChildProgressSnapshot, error) {
 	return loadChildProgressSnapshotsFrom(DatabasePath(), ids)
 }
@@ -4566,6 +4567,13 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		if err != nil {
 			return nil, err
 		}
+		var startupStatus *StartupGroupStatus
+		if session != nil {
+			startupStatus, err = loadLatestStartupStatusWith(connection, id)
+			if err != nil {
+				return nil, err
+			}
+		}
 		turns, err := projectedTurnSummaries(connection, id)
 		if err != nil {
 			return nil, err
@@ -4587,6 +4595,7 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 			Subagent:          subagent,
 			Report:            *report,
 			Session:           session,
+			StartupStatus:     startupStatus,
 			ReportView:        reportView,
 			MailboxDeliveries: mailboxDeliveries,
 		}

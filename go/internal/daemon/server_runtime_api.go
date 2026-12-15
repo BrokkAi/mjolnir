@@ -1785,7 +1785,7 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 	}
 }
 
-// What the store and the start tracker say about each of `ids`.
+// What the store says about each requested child's turns, startup, and reports.
 func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct {
 	V0 string
 	V1 *core.MaterializedSessionSummary
@@ -1856,93 +1856,58 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 		V1 *core.MaterializedSessionSummary
 		V2 childProgress
 	}
-	deliveries := make(map[string][]store.ProjectedMailboxDelivery, len(ids))
-	summarize := func(snapshots map[string]store.ChildProgressSnapshot) ([]childSummary, error) {
-		summaries := make([]childSummary, 0, len(ids))
-		for index, id := range ids {
-			snapshot, found := snapshots[id]
-			if !found {
-				return nil, fmt.Errorf("missing child snapshot for %s", id)
-			}
-			deliveries[id] = snapshot.MailboxDeliveries
-			var summary *core.MaterializedSessionSummary
-			if snapshot.TurnState != nil {
-				synthesized := synthesizedChildSummary(id, snapshot.TurnState.Execution)
-				summary = &synthesized
-			}
-			liveness := live[id]
-			progress := childProgressFromSnapshot(&snapshot, &liveness)
-			// A caller that decided from a captured lifecycle
-			// observation (list_agents or notificationChildren) reads the
-			// wake error from that observation's record, not from the store
-			// record the snapshot loaded; the two may disagree if the record
-			// changed since the observation was taken.
-			if captured, ok := lifecycle[id]; ok {
-				progress.wakeError = nil
-				if message, found := childWakeErrorObserved(captured.record, captured.isAutoSuspended()); found {
-					progress.wakeError = &message
-				}
-			} else if obs := observations[index]; obs.life != nil && *obs.life == core.ChildLifeAutoSuspended {
-				if message, found := childWakeErrorObserved(snapshot.Session, true); found {
-					progress.wakeError = &message
-				}
-			}
-			applyProjectedChildReport(&progress, snapshot.ReportView, snapshot.MailboxDeliveries)
-			summaries = append(summaries, childSummary{id, summary, progress})
-		}
-		return summaries, nil
-	}
-	committed, err := store.WriterCommittedState()
-	if err != nil {
+	// A failed writer publication remains an error even though the batch reads
+	// its facts from SQLite. One store snapshot supplies every child's turn,
+	// startup, report, and delivery facts, online or offline.
+	if _, err := store.WriterCommittedState(); err != nil {
 		return nil, nil, nil, err
 	}
-	if committed != nil {
-		starts := map[string]sessionruntime.StartStatus{}
-		for _, id := range ids {
-			_, status, err := startupContext(committed.StartupGroups.GetShared(id))
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			if status != nil {
-				starts[id] = status
-			}
-		}
-		snapshots, err := apiBlocking(ctx, "read child progress snapshots", func() (map[string]store.ChildProgressSnapshot, error) {
-			return store.LoadChildProgressSnapshots(ids)
-		})
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		summaries, err := summarize(snapshots)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
-			return nil, nil, nil, err
-		}
-		return summaries, starts, deliveries, nil
-	}
-	// An offline backend has no writer publication to observe; one store
-	// snapshot supplies the turn, report, and delivery facts together.
 	snapshots, err := apiBlocking(ctx, "read child progress snapshots", func() (map[string]store.ChildProgressSnapshot, error) {
 		return store.LoadChildProgressSnapshots(ids)
 	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	summaries, err := summarize(snapshots)
-	if err != nil {
-		return nil, nil, nil, err
-	}
+	deliveries := make(map[string][]store.ProjectedMailboxDelivery, len(ids))
 	starts := map[string]sessionruntime.StartStatus{}
-	for _, id := range ids {
-		status, err := a.StartStatus(ctx, id)
+	summaries := make([]childSummary, 0, len(ids))
+	for index, id := range ids {
+		snapshot, found := snapshots[id]
+		if !found {
+			return nil, nil, nil, fmt.Errorf("missing child snapshot for %s", id)
+		}
+		deliveries[id] = snapshot.MailboxDeliveries
+		_, status, err := startupContext(snapshot.StartupStatus)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		if status != nil {
 			starts[id] = status
 		}
+		var summary *core.MaterializedSessionSummary
+		if snapshot.TurnState != nil {
+			synthesized := synthesizedChildSummary(id, snapshot.TurnState.Execution)
+			summary = &synthesized
+		}
+		liveness := live[id]
+		progress := childProgressFromSnapshot(&snapshot, &liveness)
+		// A caller that decided from a captured lifecycle
+		// observation (list_agents or notificationChildren) reads the
+		// wake error from that observation's record, not from the store
+		// record the snapshot loaded; the two may disagree if the record
+		// changed since the observation was taken.
+		if captured, ok := lifecycle[id]; ok {
+			progress.wakeError = nil
+			if message, found := childWakeErrorObserved(captured.record, captured.isAutoSuspended()); found {
+				progress.wakeError = &message
+			}
+		} else if obs := observations[index]; obs.life != nil && *obs.life == core.ChildLifeAutoSuspended {
+			if message, found := childWakeErrorObserved(snapshot.Session, true); found {
+				progress.wakeError = &message
+			}
+		}
+		applyProjectedChildReport(&progress, snapshot.ReportView, snapshot.MailboxDeliveries)
+		summaries = append(summaries, childSummary{id, summary, progress})
 	}
 	if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
 		return nil, nil, nil, err
@@ -4196,28 +4161,32 @@ func loadStartupStatus(ctx context.Context, sessionID string) (sessionruntime.St
 }
 
 func loadStartupContext(ctx context.Context, sessionID string) (*string, sessionruntime.StartStatus, error) {
-	// The daemon's writer publishes each session's latest group with its
-	// other durable records, so a status read costs no store connection. A
-	// `mj wait` reads this on every revision it wakes for. Only a process
-	// without the writer reads the store.
+	// A retained session's latest group is already published, so a `mj wait`
+	// status read costs no store connection. Historical groups stay in SQLite
+	// until requested. A session absent from the committed catalog has no
+	// startup result, even if an orphaned startup row remains.
 	committed, err := store.WriterCommittedState()
 	if err != nil {
 		return nil, nil, err
 	}
-	var status *store.StartupGroupStatus
 	if committed != nil {
-		status = committed.StartupGroups.GetShared(sessionID)
-	} else {
-		status, err = apiBlocking(ctx, "read durable startup status", func() (*store.StartupGroupStatus, error) {
-			steps, err := store.LoadLatestStartupGroup(sessionID)
-			if err != nil {
-				return nil, err
-			}
-			return store.StartupGroupStatusOf(steps), nil
-		})
-		if err != nil {
-			return nil, nil, err
+		record := committed.State.Sessions.GetShared(sessionID)
+		if record == nil {
+			return nil, nil, nil
 		}
+		if store.SessionRuntimeStateRetained(record) {
+			return startupContext(committed.StartupGroups.GetShared(sessionID))
+		}
+	}
+	status, err := apiBlocking(ctx, "read durable startup status", func() (*store.StartupGroupStatus, error) {
+		steps, err := store.LoadLatestStartupGroup(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return store.StartupGroupStatusOf(steps), nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	return startupContext(status)
 }
