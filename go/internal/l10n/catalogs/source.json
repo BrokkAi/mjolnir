@@ -17542,6 +17542,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This action is available in the web viewer.": {
       "in": [
         "internal/client/settings_view.go"
@@ -19137,7 +19142,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)": {
+    "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -19238,7 +19243,17 @@
         "internal/setup/setup_machines.go"
       ]
     },
-    "a Windows target runs in the selected checkout (managed clones are not yet supported, #1791), so `branch` and `base` cannot choose its starting revision": {
+    "a Windows host reached over SSH cannot have a managed clone yet (#1791)": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "a Windows host reached over SSH cannot have a managed clone yet (#1791), so `branch` and `base` cannot choose its starting revision": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "a Windows host reached over SSH cannot have a managed clone yet (#1791); omit `create_managed_worktree` to run in the selected checkout": {
       "in": [
         "internal/controller/controller.go"
       ]
@@ -19266,16 +19281,6 @@
     "a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely": {
       "in": [
         "internal/core/state.go"
-      ]
-    },
-    "a managed clone is not yet supported on Windows targets (#1791)": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "a managed clone is not yet supported on Windows targets (#1791); omit `create_managed_worktree` to run in the selected checkout": {
-      "in": [
-        "internal/controller/controller.go"
       ]
     },
     "a newer daemon has not completed database initialization: %w": {

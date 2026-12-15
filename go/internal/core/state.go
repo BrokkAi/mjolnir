@@ -2250,7 +2250,7 @@ func (w *ManagedWorktree) UsesOriginDeltaSuspend() bool {
 	}
 	switch w.Target.(type) {
 	case ManagedWorktreeTargetLocal:
-		return runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+		return runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 	case ManagedWorktreeTargetSsh:
 		return true
 	}

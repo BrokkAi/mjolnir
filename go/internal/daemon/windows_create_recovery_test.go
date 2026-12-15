@@ -392,7 +392,7 @@ esac
 					if !replay || failedPreparation {
 						select {
 						case err := <-retryDone:
-							if err == nil || !strings.Contains(err.Error(), "managed clone is not supported on a Windows target") {
+							if err == nil || !strings.Contains(err.Error(), "#1791") {
 								t.Fatalf("retry result = %v", err)
 							}
 						case <-ctx.Done():

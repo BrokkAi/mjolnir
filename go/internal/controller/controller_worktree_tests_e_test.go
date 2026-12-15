@@ -207,7 +207,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	if len(host.notices) != 0 {
 		t.Fatalf("executor notices = %q", host.notices)
 	}
-	notice, ok := directCheckoutNotice(controller.Config.Targets["winbox"])
+	notice, ok := directCheckoutNotice(controller.Config.Targets["winbox"], false)
 	if !ok {
 		t.Fatal("a Windows target has no direct checkout notice")
 	}
@@ -219,7 +219,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	// A local target is a Windows session exactly when this controller runs
 	// Windows.
 	local := core.TargetTemplateLocalBare{}
-	if _, ok := directCheckoutNotice(local); ok != local.HostOS().IsWindows() {
+	if _, ok := directCheckoutNotice(local, false); ok != local.HostOS().IsWindows() {
 		t.Fatalf("a local target on %s has a direct checkout notice: %v", runtime.GOOS, ok)
 	}
 	// The project is checked on the host, with Git run

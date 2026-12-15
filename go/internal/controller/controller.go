@@ -895,8 +895,8 @@ func ControllerLoad() (Controller, error) {
 
 // RequireManagedCloneTarget checks the target before recording a managed clone.
 func RequireManagedCloneTarget(template core.TargetTemplate) error {
-	if template.HostOS().IsWindows() {
-		return core.RefusalUnusablef("a managed clone is not yet supported on Windows targets (#1791); omit `create_managed_worktree` to run in the selected checkout")
+	if !core.ManagedCloneSupported(template) {
+		return core.RefusalUnusablef("a Windows host reached over SSH cannot have a managed clone yet (#1791); omit `create_managed_worktree` to run in the selected checkout")
 	}
 	return nil
 }
@@ -1288,10 +1288,9 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
 		return SessionRegistration{}, core.RefusalUnusable(refusal)
 	}
-	if template.HostOS().IsWindows() && (branch != nil || launchBase != nil) {
+	if !core.ManagedCloneSupported(template) && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusablef(
-			"a Windows target runs in the selected checkout (managed clones are not yet " +
-				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
+			"a Windows host reached over SSH cannot have a managed clone yet (#1791), so `branch` and `base` cannot choose its starting revision")
 	}
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree {
 		if err := RequireManagedCloneTarget(template); err != nil {
@@ -1368,6 +1367,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			profile.Kind.DisplayName())
 	}
 	plainDirectory := false
+	primaryCheckout := false
 	var project *core.ProjectBundleSnapshot
 	if bundle != nil {
 		snapshot, err := mjimport.Snapshot(bundle, executor, true)
@@ -1392,6 +1392,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			return SessionRegistration{}, err
 		}
 		plainDirectory = resolved.PlainDirectory
+		primaryCheckout = !resolved.PlainDirectory && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
 		id, snapshot, err := mjimport.AcceptResolvedDirectory(host, directory, resolved)
 		if err != nil {
 			return SessionRegistration{}, err
@@ -1401,8 +1402,20 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	// The choice is stored as requested. The automatic rules apply at
 	// every launch; this reports what they do to this one.
+	managedClone := options.CreateManagedWorktree != nil && *options.CreateManagedWorktree
+	if options.CreateManagedWorktree == nil && (branch != nil || launchBase != nil) {
+		managedClone = true
+	}
+	if options.CreateManagedWorktree == nil && branch == nil && launchBase == nil && primaryCheckout {
+		// Milestone 4 keeps local Windows sessions in the selected checkout
+		// unless a clone is requested; Milestone 5 flips this default.
+		managedClone = !template.HostOS().IsWindows()
+	}
+	if managedClone && !core.ManagedCloneSupported(template) {
+		managedClone = false
+	}
 	var reviewNotice *string
-	if notice, ok := directCheckoutNotice(template); ok {
+	if notice, ok := directCheckoutNotice(template, managedClone); ok {
 		// The one notice a Windows session gets; it also says there is no review gate.
 		reviewNotice = &notice
 	} else if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory); ok {

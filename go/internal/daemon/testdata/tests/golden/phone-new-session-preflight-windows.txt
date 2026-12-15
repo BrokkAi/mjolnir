@@ -2,7 +2,7 @@
 {
   "project_directory": "<project>",
   "managed_worktree": {
-    "available": false,
+    "available": true,
     "default_create": false
   },
   "remote_repairs": [],
