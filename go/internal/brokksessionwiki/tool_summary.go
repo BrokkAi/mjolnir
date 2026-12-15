@@ -160,6 +160,9 @@ func FoldToolParts(session *Session) {
 }
 
 func summaryForCall(call ToolCall, started *time.Time, result *timedResult) ToolSummary {
+	if call.withholdPayload {
+		call.Args = jsonvalue.Object{}
+	}
 	summary := ToolSummary{Name: call.Name, ActionToolName: call.Name, Args: call.Args}
 	if call.ID != nil {
 		summary.StableID = *call.ID
@@ -176,11 +179,18 @@ func summaryForCall(call ToolCall, started *time.Time, result *timedResult) Tool
 		summary.CommandPreview = primaryArg(call.Name, call.Args)
 	}
 	if result == nil {
+		if call.reportedFailure {
+			failed := true
+			summary.IsError = &failed
+		}
 		return summary
 	}
 	lines := lineCount(result.result.Text)
 	output := result.result.Text
-	isError := result.result.IsError
+	if call.withholdPayload {
+		output = ""
+	}
+	isError := result.result.IsError || call.reportedFailure
 	summary.Output = &output
 	summary.IsError = &isError
 	summary.Lines = &lines

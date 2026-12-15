@@ -409,9 +409,6 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		}
 	}
 	mirrors := newCodexMirrors()
-	// An MCP call's failure is stated only in its `mcp_tool_call_end` event;
-	// the `function_call_output` carries the text alone.
-	failedMCPCalls := map[string]bool{}
 	var started, ended *time.Time
 	observeTimestamp := func(ts *time.Time) {
 		if ts != nil {
@@ -424,7 +421,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	// Some rollouts record an MCP call only as its end event. Those are
 	// indexed from the event, unless a `function_call` already stands for
 	// the same call - by id, or by identical arguments under another id.
-	functionCallIDs, functionCallArgs, mcpServerByCallID := codexFunctionCalls(lines)
+	calls := codexFunctionCalls(lines)
 
 	for _, numbered := range lines {
 		ordinal, line := numbered.Ordinal, numbered.Text
@@ -507,18 +504,13 @@ func (a *Codex) Parse(path string) (*Session, error) {
 					name = "?"
 				}
 				callID := codexCallID(payload)
-				// Qualify once, here: from the call's own namespace, else
-				// from its duplicate end event's server by call id. A
-				// namespace-less call whose duplicate event carries a
-				// different call id keeps its bare name.
-				if namespace, ok := jsStr(jsIndex(payload, "namespace")); ok {
+				hint := calls.hints[ordinal]
+				if namespace, ok := jsStr(jsIndex(payload, "namespace")); ok && namespace != "" {
 					name = mjolnirQualifiedToolName(namespace, name)
-				} else if callID != nil {
-					if server, ok := mcpServerByCallID[*callID]; ok {
-						name = mjolnirQualifiedToolName(server, name)
-					}
+				} else if hint.server != "" {
+					name = mjolnirQualifiedToolName(hint.server, name)
 				}
-				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: callID, Name: name, Args: args}))
+				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: callID, Name: name, Args: args, withholdPayload: hint.withhold, reportedFailure: hint.failed}))
 			case "custom_tool_call":
 				input := jsStrOr(jsIndex(payload, "input"))
 				var name string
@@ -542,7 +534,19 @@ func (a *Codex) Parse(path string) (*Session, error) {
 						toolName = text
 					}
 				}
-				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: toolName, Args: args}))
+				hint := calls.hints[ordinal]
+				server := jsStrOr(jsIndex(payload, "namespace"))
+				if server == "" {
+					server = hint.server
+				}
+				if core.IsProtectedMjolnirMCPServer(server) {
+					toolName = mjolnirQualifiedToolName(server, jsStrOr(jsIndex(payload, "name")))
+					hint.withhold = true
+				}
+				messages = append(messages, NewToolCallMessage(ts, ToolCall{
+					ID: codexCallID(payload), Name: toolName, Args: args,
+					withholdPayload: hint.withhold, reportedFailure: hint.failed,
+				}))
 			case "function_call_output", "custom_tool_call_output":
 				var details codexOutputDetails
 				if value, ok := jsGet(payload, "output"); ok {
@@ -560,53 +564,26 @@ func (a *Codex) Parse(path string) (*Session, error) {
 			if !codexEqStr(jsPath(v, "payload", "type"), "mcp_tool_call_end") {
 				break
 			}
-			result, hasResult := jsGet(jsIndex(v, "payload"), "result")
-			failed := false
-			if hasResult {
-				_, hasErr := jsGet(result, "Err")
-				isError, _ := jsBool(jsPath(result, "Ok", "isError"))
-				failed = hasErr || isError
+			if calls.skipped[ordinal] {
+				break
 			}
-			var id *string
-			if text, ok := jsStr(jsPath(v, "payload", "call_id")); ok {
-				id = &text
-			}
-			if failed && id != nil {
-				failedMCPCalls[*id] = true
-			}
-			var args any = jsonvalue.Object{}
-			if value, ok := jsGet(jsPath(v, "payload", "invocation"), "arguments"); ok {
+			payload := jsIndex(v, "payload")
+			result, hasResult := jsGet(payload, "result")
+			failed := codexMCPFailed(result, hasResult)
+			args := any(jsonvalue.Object{})
+			if value, ok := jsGet(jsIndex(payload, "invocation"), "arguments"); ok {
 				args = value
 			}
-			paired := id != nil && functionCallIDs[*id]
-			if !paired {
-				for _, candidate := range functionCallArgs {
-					if jsonvalue.Equal(candidate, args) {
-						paired = true
-						break
-					}
-				}
+			name := jsStrOr(jsPath(payload, "invocation", "tool"))
+			if name == "" {
+				name = "?"
 			}
-			if !paired {
-				args = codexRedactJSONStrings(args)
-				name, ok := jsStr(jsPath(v, "payload", "invocation", "tool"))
-				if !ok {
-					name = "?"
-				}
-				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
-					name = mjolnirQualifiedToolName(server, name)
-				}
-				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: id, Name: name, Args: args}))
-				var resultValue any
-				if hasResult {
-					resultValue = result
-				}
-				messages = append(messages, NewToolResultMessage(ts, ToolResult{
-					CallID:  id,
-					Text:    boundedRedactedOutput(codexMCPResultText(resultValue, hasResult)),
-					IsError: failed,
-				}))
-			}
+			name = mjolnirQualifiedToolName(jsStrOr(jsPath(payload, "invocation", "server")), name)
+			id := codexCallID(payload)
+			messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: id, Name: name, Args: codexRedactJSONStrings(args)}))
+			messages = append(messages, NewToolResultMessage(ts, ToolResult{
+				CallID: id, Text: boundedRedactedOutput(codexMCPResultText(result, hasResult)), IsError: failed,
+			}))
 		}
 	}
 
@@ -615,16 +592,6 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		messages = append(messages, streamedMessage.message)
 	}
 
-	for i := range messages {
-		part, ok := messages[i].Tool.(*ToolEventPart)
-		if !ok {
-			continue
-		}
-		if result, ok := part.Part.(ToolPartResult); ok && result.Result.CallID != nil && failedMCPCalls[*result.Result.CallID] {
-			result.Result.IsError = true
-			messages[i].Tool = &ToolEventPart{Part: result}
-		}
-	}
 	title := titleFromMessages(messages)
 	if windowed {
 		title = "[large] " + title
@@ -1381,47 +1348,160 @@ func codexCallID(payload any) *string {
 	return nil
 }
 
-// codexFunctionCalls is the ids and parsed arguments of every `function_call`
-// in a rollout, and the invocation server of every `mcp_tool_call_end`
-// event by call id. The server map lets a namespace-less `function_call`
-// qualify its name from its duplicate end event wherever that event
-// falls in the rollout.
-func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any, map[string]string) {
-	ids := map[string]bool{}
-	var args []any
-	servers := map[string]string{}
+type codexCallHint struct {
+	server           string
+	withhold, failed bool
+}
+
+type codexCallMetadata struct {
+	hints   map[int]codexCallHint
+	skipped map[int]bool
+}
+
+func codexMCPFailed(result any, present bool) bool {
+	if !present {
+		return false
+	}
+	_, hasErr := jsGet(result, "Err")
+	isError, _ := jsBool(jsPath(result, "Ok", "isError"))
+	return hasErr || isError
+}
+
+// jsonvalue.Equal compares object members in order. Sort only the pre-scan
+// copies so a reordered MCP envelope still matches its function call.
+func codexSortArgumentKeys(value any) {
+	switch v := value.(type) {
+	case jsonvalue.Object:
+		slices.SortStableFunc(v, func(a, b jsonvalue.Member) int { return strings.Compare(a.Key, b.Key) })
+		for _, member := range v {
+			codexSortArgumentKeys(member.Value)
+		}
+	case []any:
+		for _, item := range v {
+			codexSortArgumentKeys(item)
+		}
+	}
+}
+
+// codexFunctionCalls reserves exact IDs before comparing arguments. Broad
+// argument deduplication stays separate from identity and failure attribution.
+func codexFunctionCalls(lines []NumberedLine) codexCallMetadata {
+	type call struct {
+		ordinal         int
+		id              *string
+		name, namespace string
+		args            any
+		hasArgs, custom bool
+	}
+	type end struct {
+		ordinal      int
+		id           *string
+		name, server string
+		args         any
+		failed       bool
+	}
+	var calls []call
+	var ends []end
+	meta := codexCallMetadata{hints: map[int]codexCallHint{}, skipped: map[int]bool{}}
+	byID := map[string][]int{}
 	for _, line := range lines {
 		v, ok := jsParse(line.Text)
 		if !ok {
 			continue
 		}
-		if codexEqStr(jsIndex(v, "type"), "event_msg") &&
-			codexEqStr(jsPath(v, "payload", "type"), "mcp_tool_call_end") {
-			if id, ok := jsStr(jsPath(v, "payload", "call_id")); ok {
-				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
-					servers[id] = server
-				}
+		payload := jsIndex(v, "payload")
+		if codexEqStr(jsIndex(v, "type"), "event_msg") && codexEqStr(jsIndex(payload, "type"), "mcp_tool_call_end") {
+			e := end{ordinal: line.Ordinal, id: codexCallID(payload), name: jsStrOr(jsPath(payload, "invocation", "tool")), server: jsStrOr(jsPath(payload, "invocation", "server")), args: jsonvalue.Object{}}
+			if value, ok := jsGet(jsIndex(payload, "invocation"), "arguments"); ok {
+				e.args = value
 			}
+			result, present := jsGet(payload, "result")
+			e.failed = codexMCPFailed(result, present)
+			ends = append(ends, e)
 			continue
 		}
 		if !codexEqStr(jsIndex(v, "type"), "response_item") {
 			continue
 		}
-		payload := jsIndex(v, "payload")
-		kind, _ := jsStr(jsIndex(payload, "type"))
+		kind := jsStrOr(jsIndex(payload, "type"))
 		if kind != "function_call" && kind != "custom_tool_call" {
 			continue
 		}
-		if id, ok := jsStr(jsIndex(payload, "call_id")); ok {
-			ids[id] = true
-		}
+		c := call{ordinal: line.Ordinal, id: codexCallID(payload), name: jsStrOr(jsIndex(payload, "name")), namespace: jsStrOr(jsIndex(payload, "namespace")), custom: kind == "custom_tool_call"}
 		if raw, ok := jsStr(jsIndex(payload, "arguments")); ok {
-			if parsed, ok := jsParse(raw); ok {
-				args = append(args, parsed)
-			}
+			c.args, c.hasArgs = jsParse(raw)
+		}
+		if c.id != nil {
+			byID[*c.id] = append(byID[*c.id], len(calls))
+		}
+		calls = append(calls, c)
+	}
+	reserved := map[int]bool{}
+	var unmatched []end
+	for _, e := range ends {
+		if e.id != nil && len(byID[*e.id]) > 0 {
+			queue := byID[*e.id]
+			index := queue[0]
+			byID[*e.id] = queue[1:]
+			c := calls[index]
+			reserved[index] = true
+			meta.skipped[e.ordinal] = true
+			meta.hints[c.ordinal] = codexCallHint{server: e.server, failed: e.failed}
+		} else {
+			unmatched = append(unmatched, e)
 		}
 	}
-	return ids, args, servers
+	if len(unmatched) == 0 {
+		return meta
+	}
+	for _, c := range calls {
+		codexSortArgumentKeys(c.args)
+	}
+	type candidate struct {
+		count, first         int
+		server, key          string
+		protected, different bool
+	}
+	candidates := make([]candidate, len(calls))
+	matches := make([]int, len(unmatched))
+	for j, e := range unmatched {
+		codexSortArgumentKeys(e.args)
+		for i, c := range calls {
+			if !c.hasArgs || !jsonvalue.Equal(c.args, e.args) {
+				continue
+			}
+			// Legacy deduplication includes differently named tools.
+			meta.skipped[e.ordinal] = true
+			if reserved[i] || c.custom || c.name == "" || c.name != e.name || (c.namespace != "" && core.MCPServerKey(c.namespace) != core.MCPServerKey(e.server)) {
+				continue
+			}
+			candidate := &candidates[i]
+			key := core.MCPServerKey(e.server)
+			if candidate.count == 0 {
+				candidate.first = j
+			} else if key != candidate.key {
+				candidate.different = true
+			}
+			candidate.count++
+			candidate.key, candidate.server = key, e.server
+			candidate.protected = candidate.protected || core.IsProtectedMjolnirMCPServer(e.server)
+			matches[j]++
+		}
+	}
+	for i, candidate := range candidates {
+		if candidate.count == 0 {
+			continue
+		}
+		hint := codexCallHint{server: candidate.server}
+		if candidate.protected && candidate.different {
+			hint.server, hint.withhold = "", true
+		}
+		if candidate.count == 1 && matches[candidate.first] == 1 {
+			hint.failed = unmatched[candidate.first].failed
+		}
+		meta.hints[calls[i].ordinal] = hint
+	}
+	return meta
 }
 
 // codexMCPResultText is the text an MCP end event's result carries: its text

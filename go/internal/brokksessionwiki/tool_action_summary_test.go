@@ -73,8 +73,8 @@ func TestCodexSeparateMjolnirServerFieldsUseIdentifierSummary(t *testing.T) {
 		t.Fatalf("name = %q", name)
 	}
 	_, ok := mjolnirSummaryTool(name)
-	if ok {
-		t.Fatal("memory rendering changed from the existing generic FTS form")
+	if !ok {
+		t.Fatal("memory tool must use protected summary rendering")
 	}
 	parsed, ok := core.ParseMjolnirMCPTool(name)
 	if !ok {

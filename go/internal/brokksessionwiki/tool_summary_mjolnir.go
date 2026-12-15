@@ -8,11 +8,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// mjolnirSummaryTool recognizes the Mjolnir MCP names whose compact text has
-// always used the allowlist renderer. Other servers keep generic rendering.
+// mjolnirSummaryTool recognizes protected Mjolnir MCP names.
 func mjolnirSummaryTool(name string) (core.MjolnirMCPTool, bool) {
 	if tool, _, ok := core.ParseMjolnirMCPToolTitle(name); ok &&
-		(tool.Server == core.SubagentMCPServer || tool.Server == core.ReviewMCPServer) {
+		core.IsProtectedMjolnirMCPServer(tool.Server) {
 		return tool, true
 	}
 	return core.MjolnirMCPTool{}, false

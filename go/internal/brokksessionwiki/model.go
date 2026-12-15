@@ -89,7 +89,9 @@ type ToolCall struct {
 	ID   *string
 	Name string
 	// Args is a JSON value in acp-go's jsonvalue representation.
-	Args any
+	Args            any
+	withholdPayload bool
+	reportedFailure bool
 }
 
 type ToolResult struct {

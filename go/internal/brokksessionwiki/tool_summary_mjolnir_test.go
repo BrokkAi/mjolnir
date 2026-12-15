@@ -127,10 +127,10 @@ func TestMjolnirToolSummariesRenderAllowlistedIdentifiers(t *testing.T) {
 	}
 }
 
-// The other mj-* servers keep the generic rendering.
-func TestOtherMjolnirServersKeepGenericRendering(t *testing.T) {
+// All protected mj-* servers use the allowlist.
+func TestOtherMjolnirServersUseAllowlistedRendering(t *testing.T) {
 	summary := summaryOf("mcp__mj-memory__search_history", summaryJSON(t, `{"query":"zephyr"}`), summaryStrPtr("done"), summaryBoolPtr(false))
-	if got, want := RenderSummary(&summary), "→ mcp__mj-memory__search_history(zephyr) ⇒ ok · 1 line"; got != want {
+	if got, want := RenderSummary(&summary), "→ mj-memory.search_history() ⇒ ok · 1 line"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// A bare generic name is another server's tool until a harness

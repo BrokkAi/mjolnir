@@ -3,6 +3,7 @@
 package brokksessionwiki
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // codexObj is a JSON object literal. Rust's `json!` builds a serde_json Map
@@ -692,5 +695,164 @@ func TestAWindowedRolloutKeepsTheConversationInBetween(t *testing.T) {
 	}
 	if got := text(RoleAssistant); !reflect.DeepEqual(got, answers) {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCodexCrossIDProtectedMCPIdentityAndFailure(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "rollout.jsonl")
+	args := `{"query":"PRIVATE QUERY","limit":5}`
+	codexWriteRollout(t, file, []codexObj{
+		{"type": "response_item", "payload": codexObj{"type": "function_call", "name": "search_history", "call_id": "function", "arguments": args}},
+		{"type": "response_item", "payload": codexObj{"type": "function_call_output", "call_id": "function", "output": "PRIVATE FAILURE"}},
+		{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": "end", "invocation": codexObj{"server": "mj_memory", "tool": "search_history", "arguments": codexObj{"limit": 5, "query": "PRIVATE QUERY"}}, "result": codexObj{"Err": "PRIVATE FAILURE"}}},
+	})
+	session, err := ParseSession(CodexDefault(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Messages) != 1 {
+		t.Fatalf("messages = %+v", session.Messages)
+	}
+	summary := session.Messages[0].Tool.(*ToolEventSummary).Summary
+	if summary.Name != "mj-memory.search_history" || summary.IsError == nil || !*summary.IsError || strings.Contains(session.Messages[0].Text, "PRIVATE QUERY") {
+		t.Fatalf("summary = %+v text=%q", summary, session.Messages[0].Text)
+	}
+	t.Setenv(core.SessionIndexEnv, t.TempDir())
+	conn, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	indexActionTestSession(t, conn, session, file, ToolOutputModeSummary)
+	var name, preview string
+	var snippet sql.NullString
+	if err := conn.QueryRow(`SELECT tool_name,preview,error_snippet FROM mj_tool_actions WHERE session_id=?1`, session.ID).Scan(&name, &preview, &snippet); err != nil {
+		t.Fatal(err)
+	}
+	if name != "mj-memory.search_history" || preview != "" || snippet.Valid {
+		t.Fatalf("indexed action %q %q %+v", name, preview, snippet)
+	}
+}
+
+func TestCodexRepeatedProtectedMCPArgsRemainProtected(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "rollout.jsonl")
+	var rows []codexObj
+	for _, id := range []string{"one", "two"} {
+		rows = append(rows, codexObj{"type": "response_item", "payload": codexObj{"type": "function_call", "name": "send_message", "call_id": id, "arguments": `{"message":"PRIVATE MESSAGE"}`}})
+	}
+	for _, id := range []string{"end-one", "end-two"} {
+		rows = append(rows, codexObj{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": id, "invocation": codexObj{"server": "mj_agents", "tool": "send_message", "arguments": codexObj{"message": "PRIVATE MESSAGE"}}, "result": codexObj{"Err": "failed"}}})
+	}
+	codexWriteRollout(t, file, rows)
+	session, err := ParseSession(CodexDefault(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Messages) != 2 {
+		t.Fatalf("messages = %+v", session.Messages)
+	}
+	for _, message := range session.Messages {
+		summary := message.Tool.(*ToolEventSummary).Summary
+		if summary.Name != "mj-agents.send_message" || strings.Contains(message.Text, "PRIVATE MESSAGE") {
+			t.Fatalf("summary = %+v text=%q", summary, message.Text)
+		}
+	}
+}
+
+func TestCodexAmbiguousProtectedMCPWithholdsArgumentsAndOutput(t *testing.T) {
+	for _, test := range []struct {
+		name, namespace, callID, protectedID string
+		withheld                             bool
+	}{
+		{"ambiguous", "", "call", "protected-end", true},
+		{"explicit foreign namespace", "browser", "call", "protected-end", false},
+		{"exact protected id", "", "call", "call", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "rollout.jsonl")
+			call := codexObj{"type": "function_call", "name": "fetch", "call_id": test.callID, "arguments": `{"path":"PRIVATE INPUT"}`}
+			if test.namespace != "" {
+				call["namespace"] = test.namespace
+			}
+			codexWriteRollout(t, file, []codexObj{
+				{"type": "response_item", "payload": call},
+				{"type": "response_item", "payload": codexObj{"type": "function_call_output", "call_id": test.callID, "output": "PRIVATE OUTPUT"}},
+				{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": test.protectedID, "invocation": codexObj{"server": "mj_agents", "tool": "fetch", "arguments": codexObj{"path": "PRIVATE INPUT"}}, "result": codexObj{"Err": "error"}}},
+				{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": "foreign-end", "invocation": codexObj{"server": "browser", "tool": "fetch", "arguments": codexObj{"path": "PRIVATE INPUT"}}, "result": codexObj{"Err": "error"}}},
+			})
+			session, err := ParseSession(CodexDefault(), file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(session.Messages) != 1 {
+				t.Fatalf("messages = %+v", session.Messages)
+			}
+			summary := session.Messages[0].Tool.(*ToolEventSummary).Summary
+			if test.withheld {
+				if summary.Name != "fetch" || strings.Contains(session.Messages[0].Text, "PRIVATE") || summary.Output == nil || *summary.Output != "" {
+					t.Fatalf("ambiguous summary = %+v text=%q", summary, session.Messages[0].Text)
+				}
+			} else if test.namespace != "" {
+				if summary.Name != "fetch" || !strings.Contains(session.Messages[0].Text, "PRIVATE INPUT") {
+					t.Fatalf("namespace summary = %+v text=%q", summary, session.Messages[0].Text)
+				}
+			} else if summary.Name != "mj-agents.fetch" {
+				t.Fatalf("exact ID summary = %+v", summary)
+			}
+		})
+	}
+}
+
+func TestCodexAmbiguousNamedCallWithAnonymousOutput(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "rollout.jsonl")
+	codexWriteRollout(t, file, []codexObj{
+		{"type": "response_item", "payload": codexObj{"type": "function_call", "name": "fetch", "call_id": "named", "arguments": `{"path":"PRIVATE INPUT"}`}},
+		{"type": "response_item", "payload": codexObj{"type": "function_call_output", "call_id": "", "output": "PRIVATE OUTPUT"}},
+		{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": "", "invocation": codexObj{"server": "mj_agents", "tool": "fetch", "arguments": codexObj{"path": "PRIVATE INPUT"}}, "result": codexObj{"Err": "error"}}},
+		{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": "foreign", "invocation": codexObj{"server": "browser", "tool": "fetch", "arguments": codexObj{"path": "PRIVATE INPUT"}}, "result": codexObj{"Err": "error"}}},
+	})
+	session, err := ParseSession(CodexDefault(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Messages) != 1 || strings.Contains(session.Messages[0].Text, "PRIVATE") {
+		t.Fatalf("messages = %+v", session.Messages)
+	}
+	t.Setenv(core.SessionIndexEnv, t.TempDir())
+	conn, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	indexActionTestSession(t, conn, session, file, ToolOutputModeFull)
+	var text string
+	var full, snippet sql.NullString
+	if err := conn.QueryRow(`SELECT text,full_text FROM messages WHERE session_id=?1 AND role='tool'`, session.ID).Scan(&text, &full); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(`SELECT error_snippet FROM mj_tool_actions WHERE session_id=?1`, session.ID).Scan(&snippet); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "PRIVATE") || strings.Contains(full.String, "PRIVATE") || strings.Contains(snippet.String, "PRIVATE") {
+		t.Fatalf("indexed text %q full=%+v snippet=%+v", text, full, snippet)
+	}
+}
+
+func TestCodexEmptyIDUniqueMCPFailureWithoutOutput(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "rollout.jsonl")
+	codexWriteRollout(t, file, []codexObj{
+		{"type": "response_item", "payload": codexObj{"type": "function_call", "name": "fetch", "call_id": "", "arguments": `{"path":"/repo"}`}},
+		{"type": "event_msg", "payload": codexObj{"type": "mcp_tool_call_end", "call_id": "", "invocation": codexObj{"server": "mj_agents", "tool": "fetch", "arguments": codexObj{"path": "/repo"}}, "result": codexObj{"Err": "error"}}},
+	})
+	session, err := ParseSession(CodexDefault(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Messages) != 1 {
+		t.Fatalf("messages = %+v", session.Messages)
+	}
+	summary := session.Messages[0].Tool.(*ToolEventSummary).Summary
+	if summary.Name != "mj-agents.fetch" || summary.IsError == nil || !*summary.IsError {
+		t.Fatalf("summary = %+v", summary)
 	}
 }

@@ -14,10 +14,15 @@ const (
 	sessionIDPrefixLength = 8
 )
 
+// MCPServerKey normalizes the server spellings used in harness namespaces.
+func MCPServerKey(server string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(server, "mcp__"), "_", "-")
+}
+
 // IsProtectedMjolnirMCPServer identifies Mjolnir servers whose arguments may
 // contain another session's private prompts, messages, queries or file data.
 func IsProtectedMjolnirMCPServer(server string) bool {
-	server = strings.ReplaceAll(strings.TrimPrefix(server, "mcp__"), "_", "-")
+	server = MCPServerKey(server)
 	switch server {
 	case SubagentMCPServer, ReviewMCPServer, MemoryMcpServer, UtilMCPServer:
 		return true
@@ -33,7 +38,7 @@ func ProtectedMjolnirMCPInput(input any) (MjolnirMCPTool, bool) {
 	if !ok || !IsProtectedMjolnirMCPServer(server) {
 		return MjolnirMCPTool{}, false
 	}
-	server = strings.ReplaceAll(strings.TrimPrefix(server, "mcp__"), "_", "-")
+	server = MCPServerKey(server)
 	nameValue, _ := mjolnirJSONMember(input, "tool")
 	name, _ := nameValue.(string)
 	if tool, ok := ParseMjolnirMCPTool(server + "." + name); ok {
