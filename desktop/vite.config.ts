@@ -18,7 +18,7 @@ const forward = apiUrl ? { target: apiUrl, changeOrigin: true } : undefined;
 // Packages the shared web sources import. Their files live outside this
 // package, so resolution has to be pinned here or they would look for a
 // second copy (and a second React) under web/node_modules.
-const shared = ['react', 'react-dom', 'zustand', 'lucide-react', 'react-markdown', 'rehype-sanitize', 'remark-gfm'];
+const shared = ['react', 'react-dom', 'zustand', 'lucide-react', 'react-markdown', 'rehype-sanitize', 'remark-gfm', '@xterm/addon-fit', '@xterm/xterm'];
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
