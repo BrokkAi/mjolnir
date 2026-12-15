@@ -120,10 +120,7 @@ exit 2
 			core.LatchRelaySession,
 			core.ProcessExecutor{},
 			&channels.Control,
-			&struct {
-				V0 *core.MoveOperation
-				V1 *core.MovePreparation
-			}{V0: &operation, V1: nil},
+			&moveSourceCapture{operation: &operation},
 			SourceTargetDispositionRetainForInPlaceSwap,
 			checkpointExportPolicyOriginDelta,
 			&core.SuspendConsent{},

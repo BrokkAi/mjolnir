@@ -661,7 +661,6 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 							executor,
 							manager,
 							operation,
-							nil,
 							SourceTargetDispositionDestroy,
 							MoveSourceRelay{},
 						); err != nil {
@@ -701,6 +700,7 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 				manager,
 				operation,
 				&sourceRelay,
+				nil,
 			); err != nil {
 				return err
 			}
@@ -750,7 +750,6 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 						executor,
 						manager,
 						operation,
-						nil,
 						SourceTargetDispositionDestroy,
 						MoveSourceRelay{},
 					); err != nil {

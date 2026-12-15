@@ -23,6 +23,7 @@ To observe the change working: start a session against a raw Git directory on lo
 - [x] (2026-12-15) Built for Linux, Darwin and Windows, ran targeted Go suites, the real Darwin `lsof` test, Windows capped-worker suspend and Linux E2E suites.
 - [x] (2026-12-15) Addressed review findings about releasing the connection during upgrade preparation and reserving the replacement. Repeated Linux upgrades completed with the new reservation.
 - [x] (2026-12-15) Used the durable interrupt consent after handoff and rechecked the exact idle reservation before stopping the live worker. Confirmed that a busy protocol-120 worker defers recovery and remains running. Repeated the raw upgrade case twice with these checks.
+- [x] (2026-12-15) Preserved direct child close behavior, documented the accepted macOS orphan limitation, and moved source preparation after acceptance reconciliation. The cross-target test now covers a pending request and a stale acceptance in the same checkout.
 
 ## Surprises & Discoveries
 
@@ -44,7 +45,7 @@ To observe the change working: start a session against a raw Git directory on lo
 - Observation: `moveIntent == nil` in `suspendSessionControlledWithManager` also covers temporary stops for Restart (`SuspendSettlementTemporaryStop`) and non-retaining Move recovery fallbacks, not only user Suspend. The existing `owningSuspend` predicate at `go/internal/controller/controller_lifecycle.go:2070` (`settlement.IsSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy`) cleanly separates Suspend/permanent Close from Move and temporary Restart stops.
   Evidence: `controller_lifecycle.go:2070, 4606-4614`, `daemon/daemon_close.go:1770-1777, 1817-1829`.
 
-- Observation: Pre-existing gap outside this plan's scope — an unready/disconnected Move can launch a `CheckpointOnly` worker with `SuspendCapture == nil` via `go/internal/controller/controller_checkpoint_relay.go:37-85` before acceptance; `prepareCheckpointStop` (`controller_lifecycle.go:350-355, 614-633`) and `originDeltaSuspend.startWorker` (`controller_lifecycle_origin_delta.go:1055-1089`) then reattach by `RunMode` alone without requiring a scoped capture, so an unscoped pre-existing checkpoint-only worker can bypass `quiesceCheckpointCheckout`. This predates our change and should be tracked in its own GitHub issue rather than folded into this plan.
+- An unready Move source could start a checkpoint-only worker before checking the previous Suspend. That made a stale acceptance look active. Move now reconciles first and passes its strict capture to any new worker it starts for capture. A separate recovery probe can still start a worker without a scope, and existing checkpoint-only workers can still be reattached by run mode alone. This pre-existing limitation is outside this change.
   Evidence: Inspection of `controller_checkpoint_relay.go:37-85`, `controller_lifecycle_origin_delta.go:995-1089`, and `worker_runtime_unix.go:1921-1957`.
 
 - Observation: Unstarted plan `.agents/plans/history-actions-slices-and-usage-rollup.md:25` also expects to allocate the next relay protocol version (it was written against 119 -> 120 before `RelayKeepS3Protocol = 120` landed). Whichever plan merges second must rebase its constant onto the next free protocol number.

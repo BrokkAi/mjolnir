@@ -2071,7 +2071,7 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 	)
 }
 
-func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, preparation *core.MovePreparation, disposition SourceTargetDisposition, sourceRelay MoveSourceRelay) (bool, error) {
+func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, disposition SourceTargetDisposition, sourceRelay MoveSourceRelay) (bool, error) {
 	// The relay is this function's to release: the checkpoint takes only its
 	// connection, and the permit and session admission that came with it
 	// would otherwise keep every later lifecycle of the session waiting.
@@ -2082,11 +2082,6 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 		retained = sourceRelay.v1.Clone()
 	}
 	return store.RunWithOwner(ctx, admission, sessionID, "suspend session for move", executor, retained, func(ctx context.Context) (bool, error) {
-		if c.State.Sessions.Index(sessionID).State != core.SessionStateParked {
-			if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, operation, &sourceRelay); err != nil {
-				return false, err
-			}
-		}
 		var exportPolicy checkpointExportPolicy
 		switch {
 		case operation.InPlace && disposition == SourceTargetDispositionRetainForInPlaceSwap:
@@ -2114,15 +2109,12 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 			sessionID,
 			executor,
 			manager,
-			&struct {
-				V0 *core.MoveOperation
-				V1 *core.MovePreparation
-			}{operation, preparation},
+			&moveSourceCapture{operation: operation, relay: &sourceRelay},
 			disposition,
 			exportPolicy,
 			&consent,
 			nil,
-			sourceRelay.take(),
+			nil,
 			exclusivity,
 			nil,
 			SuspendSettlementTemporaryStop,
@@ -2130,14 +2122,19 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 	})
 }
 
-func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *struct {
-	V0 *core.MoveOperation
-	V1 *core.MovePreparation
-}, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
-	// The relay slot this close owns: whatever is still in it when the close
-	// returns is dropped, as Rust drops its `mut held_relay` parameter.
-	heldRelay := heldRelayArg
-	defer func() { dropHeldRelay(&heldRelay) }()
+type moveSourceCapture struct {
+	operation *core.MoveOperation
+	relay     *MoveSourceRelay
+}
+
+func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *moveSourceCapture, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
+	// Move can acquire or replace its source connection after preflight.
+	// Keep one slot so refusal recovery also releases an existing lease.
+	heldRelay := &heldRelayArg
+	if moveIntent != nil && moveIntent.relay != nil {
+		heldRelay = &moveIntent.relay.v0
+	}
+	defer dropHeldRelay(heldRelay)
 	owningSuspend := settlement.IsSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy
 	plainDirectory := false
 	if owningSuspend {
@@ -2182,8 +2179,8 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		}
 		preflight := func() (core.CaptureConsent, error) {
 			captureConsent := consent.CaptureConsent()
-			if moveIntent != nil && !moveIntent.V0.InPlace {
-				keep, err := c.moveKeepSelection(&previous, &moveIntent.V0.Selection, executor)
+			if moveIntent != nil && !moveIntent.operation.InPlace {
+				keep, err := c.moveKeepSelection(&previous, &moveIntent.operation.Selection, executor)
 				if err != nil {
 					return captureConsent, err
 				}
@@ -2192,7 +2189,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			if loadErr == nil && (!loaded.accepted() || (beforeClose == nil && !loaded.requestRecorded())) {
 				var accepted map[string]core.AcceptedOrigin
 				if moveIntent != nil {
-					accepted = maps.Clone(moveCaptureAuthorization(moveIntent.V0).Origins)
+					accepted = maps.Clone(moveCaptureAuthorization(moveIntent.operation).Origins)
 				} else {
 					accepted, err = store.LoadClosingAcceptedOrigins(sessionID)
 					if err != nil {
@@ -2239,7 +2236,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 						return false, fmt.Errorf("wait for accepted suspend: %s: %w", alternateErrorText(waitErr), preflightErr)
 					}
 				}
-				dropHeldRelay(&heldRelay)
+				dropHeldRelay(heldRelay)
 				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, preflightErr)
 			}
 			failure := preflightErr
@@ -2263,7 +2260,15 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		var relaySealed bool
 		var acceptedOrigins map[string]core.AcceptedOrigin
 		if moveIntent != nil {
-			acceptedOrigins = maps.Clone(moveCaptureAuthorization(moveIntent.V0).Origins)
+			// Reconcile any old Suspend before Move can start a recovery
+			// worker. The new worker must quiesce under this Move's scope.
+			if source := moveIntent.relay; source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
+				capture := originDelta.captureScope()
+				if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, moveIntent.operation, source, &capture); err != nil {
+					return false, err
+				}
+			}
+			acceptedOrigins = maps.Clone(moveCaptureAuthorization(moveIntent.operation).Origins)
 		} else {
 			acceptedOrigins, err = store.LoadClosingAcceptedOrigins(sessionID)
 			if err != nil {
@@ -2294,7 +2299,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				manager,
 				originDelta,
 				&previous,
-				&heldRelay,
+				heldRelay,
 				beforeClose,
 				harnessFailure,
 				owningSuspend,
@@ -2314,7 +2319,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			defer checkpoint.syncExclusion.Release()
 			if moveIntent != nil {
-				operation := moveIntent.V0
+				operation := moveIntent.operation
 				sealed := previous
 				if previous.State != core.SessionStateParked {
 					sealed.State = core.SessionStateClosing

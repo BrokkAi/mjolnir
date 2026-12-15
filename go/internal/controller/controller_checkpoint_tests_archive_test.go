@@ -444,9 +444,29 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		sendLatchTargets(t, channels, target)
 		executor := newRecordingExecutor()
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		deferred, err := controller.suspendSessionForMove(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &operation, nil,
-			SourceTargetDispositionRetainForInPlaceSwap, MoveSourceRelay{})
+		capture := func() (bool, error) {
+			return controller.suspendSessionForMove(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &operation,
+				SourceTargetDispositionRetainForInPlaceSwap, MoveSourceRelay{})
+		}
+		// Move must settle the old Suspend before preparing a checkpoint-only
+		// source, or it will mistake its own worker for a pending Suspend.
+		stale := core.SuspendCapture{Operation: "attached-suspend", Checkout: repository, SkipCheckoutHolders: true}
+		requireNoError(t, core.WorkerSuspendWrite(relayRoot, core.WorkerSuspendAccepted, stale))
+		request := core.SuspendRequest{Operation: stale.Operation, Checkout: repository}
+		requireNoError(t, core.WorkerSuspendWrite(relayRoot, core.WorkerSuspendRequest, request))
+		_, err = capture()
+		requireErrorContains(t, err, "in-flight")
+		if operation.SourceCheckpointOnly {
+			t.Fatal("Move prepared its source before checking the pending Suspend")
+		}
+		requireNoError(t, os.Remove(filepath.Join(relayRoot, core.WorkerSuspendRequest)))
+		deferred, err := capture()
 		requireNoError(t, err)
+		accepted, present, err := core.WorkerSuspendRead[core.SuspendCapture](relayRoot, core.WorkerSuspendAccepted)
+		requireNoError(t, err)
+		if !present || accepted.Operation == stale.Operation || accepted.SkipCheckoutHolders {
+			t.Fatalf("Move did not record a fresh strict capture: %+v", accepted)
+		}
 		shutdownLatchSessionManager(ctx, t, channels)
 
 		if deferred {

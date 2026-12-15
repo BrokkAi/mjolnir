@@ -715,10 +715,7 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		name,
 		core.ProcessExecutor{},
 		nil,
-		&struct {
-			V0 *core.MoveOperation
-			V1 *core.MovePreparation
-		}{V0: &moveOperation, V1: nil},
+		&moveSourceCapture{operation: &moveOperation},
 		SourceTargetDispositionRetainForInPlaceSwap,
 		checkpointExportPolicyOriginDelta,
 		&core.SuspendConsent{},
