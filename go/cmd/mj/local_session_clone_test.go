@@ -143,7 +143,7 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 				if wantRunning && view.State == "running" && view.IsIdle {
 					return
 				}
-				if wantStopped && view.State == "stopped" {
+				if wantStopped && (view.State == "stopped" || view.State == "suspended") {
 					return
 				}
 			}

@@ -4655,7 +4655,8 @@
     },
     "Profile (subscription)": {
       "in": [
-        "desktop/src/app/Conversation.tsx"
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/Sidebar.tsx"
       ]
     },
     "Profile default": {
