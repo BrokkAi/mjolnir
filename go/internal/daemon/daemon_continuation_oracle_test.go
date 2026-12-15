@@ -457,7 +457,7 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
 		t.Fatalf("recovery = %#v", recovery)
 	}
-	if state.oracleQuotaBlocked("one") {
+	if state.oracleQuotaBlocked("one", "source") {
 		t.Fatal("hint recorded before the answer")
 	}
 	submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 4})
@@ -473,7 +473,7 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if !state.oracleQuotaBlocked("one") {
+	if !state.oracleQuotaBlocked("one", "source") {
 		t.Fatal("recorded oracle answer did not set hint")
 	}
 	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {

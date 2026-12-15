@@ -158,7 +158,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 			return false, err
 		}
 	}
-	selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), profile, []core.SubagentChoice{member.Choice})
+	selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), profile, []core.SubagentChoice{member.Choice}, "")
 	if err != nil {
 		return false, errors.New(apiFailureText(err))
 	}

@@ -97,7 +97,7 @@ func (GithubSubscriptionQuery) isGithubSubscription() {}
 type ExportRuntime interface {
 	// oracleQuotaBlocked reports a daemon-local hint that a single-mode
 	// oracle cannot answer until its quota resets.
-	oracleQuotaBlocked(string) bool
+	oracleQuotaBlocked(string, string) bool
 	ProposeDecision(context.Context, store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error)
 	AppendDecisionContext(context.Context, store.AppendDecisionContextInput) (core.DecisionCard, error)
 	WithdrawDecision(context.Context, string, string) (store.WithdrawDecisionOutcome, error)

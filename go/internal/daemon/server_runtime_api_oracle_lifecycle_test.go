@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -861,35 +862,66 @@ func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
 
 	exports.setState(t, "oracle-1", core.SessionStateParked)
 	expired := time.Now().Add(-time.Minute).UnixMilli()
-	exports.quotaHints.rememberOracleQuota("oracle-1", &expired)
+	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high", reset: &expired})
 	if result := call("expired"); result.IsError {
 		t.Fatal(result.Message)
 	}
 	if len(exports.captured()) != 1 {
 		t.Fatal("expired hint started a replacement")
 	}
-	exports.quotaHints.rememberOracleQuota("oracle-1", nil)
+
+	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
 	exports.mu.Lock()
-	changed := exports.records["parent-1"]
-	changed.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
-	exports.records["parent-1"] = changed
+	moved := exports.records["oracle-1"]
+	moved.LastProfile = "parent"
+	exports.records["oracle-1"] = moved
 	exports.mu.Unlock()
-	if result := call("no-choice"); result.IsError {
+	if result := call("moved"); result.IsError {
 		t.Fatal(result.Message)
 	}
 	if len(exports.captured()) != 1 {
-		t.Fatal("unavailable selection started a replacement")
+		t.Fatal("moved oracle was replaced")
+	}
+	exports.quotaHints.oracleQuotaMu.Lock()
+	_, stillBlocked := exports.quotaHints.oracleQuota["oracle-1"]
+	exports.quotaHints.oracleQuotaMu.Unlock()
+	if stillBlocked {
+		t.Fatal("move did not clear quota hint")
 	}
 	exports.mu.Lock()
-	changed.OracleChoice = &core.SubagentChoice{Model: "luna"}
-	exports.records["parent-1"] = changed
+	moved.LastProfile = "codex-high"
+	exports.records["oracle-1"] = moved
 	exports.mu.Unlock()
+	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
+	originalCatalog := backend.profileCatalogField
+	onlyExhausted, _ := selectionBackend(t, map[string][]string{"codex-high": {"luna"}})
+	backend.profileCatalogField = onlyExhausted.profileCatalogField
+	reports := backend.quotaReports.Lock()
+	savedReports := make(map[string]accounts.QuotaReportPublication, len(*reports))
+	for id, publication := range *reports {
+		savedReports[id] = publication
+	}
+	clear(*reports)
+	backend.quotaReports.Unlock()
+	if result := call("only-exhausted"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatal("exhausted profile started a replacement")
+	}
+	backend.profileCatalogField = originalCatalog
+	reports = backend.quotaReports.Lock()
+	for id, publication := range savedReports {
+		(*reports)[id] = publication
+	}
+	backend.quotaReports.Unlock()
+	refillParent(backend)
 	result := call("replacement")
 	if result.IsError || !strings.Contains(result.Message, `"context_lost": true`) {
 		t.Fatalf("replacement: %#v", result)
 	}
 	requests := exports.captured()
-	if len(requests) != 2 || requests[1].ReplacesOracle != "oracle-1" {
+	if len(requests) != 2 || requests[1].ReplacesOracle != "oracle-1" || requests[1].ProfileID != "parent" {
 		t.Fatalf("requests: %#v", requests)
 	}
 
@@ -942,4 +974,40 @@ func TestConcurrentOracleReplacementsKeepBothQuestions(t *testing.T) {
 		t.Fatalf("next generation: %v", err)
 	}
 
+}
+
+func TestOracleReplacementPreparedSpawnReplay(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	backend := oracleTestBackend(t, exports)
+	first := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("first-replay", "First?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if first.IsError {
+		t.Fatal(first.Message)
+	}
+	exports.setState(t, "oracle-1", core.SessionStateParked)
+	request := askOracleRequest("replay", "Next?")
+	if _, err := store.PrepareDelegation(parent.ID, store.PreparedDelegation{Request: request}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PrepareDelegationSpawn(parent.ID, request.RequestID, store.PreparedSpawn{ProfileID: "parent", Model: "luna", Prompt: "Question:\nNext?", ReplacesOracle: "oracle-1"}); err != nil {
+		t.Fatal(err)
+	}
+	prepared, _, err := store.LoadDelegation(parent.ID, request.RequestID)
+	if err != nil || prepared == nil || prepared.Spawn == nil || prepared.Spawn.ReplacesOracle != "oracle-1" {
+		t.Fatalf("prepared = %#v, %v", prepared, err)
+	}
+	result := backend.executeSubagentToolPrepared(t.Context(), parent.ID, request, prepared, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if result.IsError || !strings.Contains(result.Message, `"context_lost": true`) {
+		t.Fatalf("replay = %#v", result)
+	}
+	requests := exports.captured()
+	if len(requests) != 2 || requests[1].ReplacesOracle != "oracle-1" {
+		t.Fatalf("requests = %#v", requests)
+	}
 }

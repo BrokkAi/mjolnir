@@ -151,6 +151,6 @@ func (e *oracleTestExports) PowerRanking() accounts.PowerRankingSnapshot {
 func (e *oracleTestExports) RecordPlacement(string, string)                           {}
 func (e *oracleTestExports) PublishedQuotaProjections() []core.ProfileQuotaProjection { return nil }
 
-func (e *oracleTestExports) oracleQuotaBlocked(id string) bool {
-	return e.quotaHints.oracleQuotaBlocked(id)
+func (e *oracleTestExports) oracleQuotaBlocked(id, profile string) bool {
+	return e.quotaHints.oracleQuotaBlocked(id, profile)
 }

@@ -1072,7 +1072,7 @@ func TestSonnetAliasBalancesScopedQuotaAndLaunchesEachHarnessValue(t *testing.T)
 		}
 		for _, request := range []string{"sonnet", "claude-sonnet-5-5"} {
 			selected, err := ResolveOracleSelection(context.Background(), backend, "parent",
-				[]core.SubagentChoice{{Model: request, Effort: ptr("high")}})
+				[]core.SubagentChoice{{Model: request, Effort: ptr("high")}}, "")
 			selected = requireSelected(t, selected, err)
 			if selected.ProfileID != scenario.expected || selected.Model != scenario.value || !equalOptionalString(selected.Effort, ptr("high")) {
 				t.Fatalf("%s selected (%s, %s, %v), want (%s, %s, high)", request,
@@ -1753,5 +1753,20 @@ func TestSelectionDiscoveryHarnessFilter(t *testing.T) {
 func TestResumeRequestRejectsHarness(t *testing.T) {
 	if _, err := DecodeJSONBody[ResumeSessionRequest]([]byte(`{"harness":"codex"}`), true); err == nil {
 		t.Fatal("resume accepted an unknown harness field")
+	}
+}
+
+func TestOracleSelectionExcludesProfileAcrossChoices(t *testing.T) {
+	for _, choices := range [][]core.SubagentChoice{{{Model: "one"}}, {{Model: "one"}, {Model: "two"}}} {
+		backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{
+			profileCandidate("exhausted", percentLeft(100), "one", "two"),
+			profileCandidate("other", percentLeft(50), "one", "two"),
+		}}}
+		selected, err := ResolveOracleSelection(context.Background(), backend, "parent", choices, "exhausted")
+		selected = requireSelected(t, selected, err)
+		if selected.ProfileID != "other" {
+			t.Fatalf("choices %v selected %s", choices, selected.ProfileID)
+		}
+		selected.Reservation.Release()
 	}
 }

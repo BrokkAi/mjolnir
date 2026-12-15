@@ -119,12 +119,13 @@ func (d *PreparedDelegation) UnmarshalJSON(data []byte) error {
 }
 
 type PreparedSpawn struct {
-	Harness   *core.HarnessKind `json:"harness,omitempty"`
-	ProfileID string            `json:"profile_id"`
-	Model     string            `json:"model"`
-	Effort    *string           `json:"effort"`
-	FastMode  bool              `json:"fast_mode"`
-	Prompt    string            `json:"prompt"`
+	ReplacesOracle string            `json:"replaces_oracle,omitempty"`
+	Harness        *core.HarnessKind `json:"harness,omitempty"`
+	ProfileID      string            `json:"profile_id"`
+	Model          string            `json:"model"`
+	Effort         *string           `json:"effort"`
+	FastMode       bool              `json:"fast_mode"`
+	Prompt         string            `json:"prompt"`
 }
 
 // UnmarshalJSON requires every member except effort and harness, as serde does.

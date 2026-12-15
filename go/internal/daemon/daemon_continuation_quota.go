@@ -28,7 +28,10 @@ import (
 //sumtype:decl
 type plan interface{ isPlan() }
 
-type oracleQuotaHint struct{ reset *int64 }
+type oracleQuotaHint struct {
+	profile string
+	reset   *int64
+}
 
 type planObsolete struct{}
 
@@ -562,7 +565,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			return nil, err
 		}
 		if !pooled {
-			oracle = &oracleQuotaHint{reset: resetMsPointer}
+			oracle = &oracleQuotaHint{profile: profileID, reset: resetMsPointer}
 		}
 	}
 	if answerOnly {
@@ -871,7 +874,7 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 		switch {
 		case err == nil:
 			if scheduled.oracle != nil && env.childSwitchRuntime != nil {
-				env.childSwitchRuntime.rememberOracleQuota(id, scheduled.oracle.reset)
+				env.childSwitchRuntime.rememberOracleQuota(id, *scheduled.oracle)
 			}
 			scheduled.state = scheduleStateAccepted
 			remember()
