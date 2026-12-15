@@ -189,6 +189,20 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	mjolnir := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	native := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "available-model"}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	{
+		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+		invalidOracle := request("codex", &mjolnir, false)
+		invalidOracle.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
+		_, _, _, err = state.startCreateSessionInner(t.Context(), invalidOracle, NewLifecycleControl(), publication, createDefaultsInteractive, false, nil)
+		publisher.Drop()
+		if err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
+			t.Fatalf("unavailable oracle accepted: %v", err)
+		}
+	}
 	cases := []struct {
 		profile, model   string
 		supplied         *core.SubagentPolicy

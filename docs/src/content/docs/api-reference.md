@@ -510,8 +510,12 @@ global configuration for the other. Omit `effort` to use the harness default;
 enabled profiles.
 When Mjolnir delegation is required and unavailable, the response is `422` with
 code `subagent_choice_unavailable`.
-Move can explicitly change the policy; omission retains it. Legacy `none`
-policies and child sessions remain readable. Per-profile defaults are ignored.
+Move keeps the policy when omitted. To keep worker model overrides and
+orchestrator access while changing the oracle or enabling orchestrators,
+send `inherit_worker_choices: true` during Move preparation with a `mjolnir`
+policy and no worker overrides. The prepared selection contains the resolved
+policy. Legacy `none` policies and child sessions remain readable. Per-profile
+defaults are ignored.
 
 `oracle_choice` (`{"model": "...", "effort": "..."}`) optionally overrides
 the session's read-only advisor on Create and Move. Workspace owners use

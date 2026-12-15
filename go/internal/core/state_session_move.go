@@ -175,6 +175,10 @@ type MoveSelection struct {
 	// Subagents is the delegation policy for the destination. Nil keeps the
 	// session's own.
 	Subagents *SubagentPolicy `json:"subagents,omitempty"`
+	// InheritWorkerChoices is consumed during preparation. Keep worker
+	// overrides and orchestrator access when only changing the advisor or
+	// enabling orchestrators. The prepared selection contains the result.
+	InheritWorkerChoices bool `json:"inherit_worker_choices,omitempty"`
 	// OracleChoice is the destination oracle model override; omitted retains
 	// the session value.
 	OracleChoice *SubagentChoice `json:"oracle_choice,omitempty"`

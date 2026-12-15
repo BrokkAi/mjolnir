@@ -246,8 +246,10 @@ stays inactive until Mjolnir delegation is selected again.
 `--subagent-straightforward M`, `--subagent-subtle M`, and `--subagent-oracle M`
 each imply Mjolnir delegation and conflict with `native` and `none`. Each
 `--subagent-*-effort` flag requires its model flag. Changing only the oracle
-model on a Mjolnir session keeps the session's worker choices. Without a
-delegation or role flag, Move keeps the recorded policy.
+model on a Mjolnir session keeps its worker model overrides and orchestrator
+setting. Passing `--subagents mjolnir` explicitly resets unspecified worker
+models to the global choices. Mjolnir selects a worker profile at spawn time.
+Without a delegation or role flag, Move keeps the recorded policy.
 
 A session that works in a bare checkout on an SSH host cannot move to
 another machine. Its working tree is the checkout itself, so `--target` is

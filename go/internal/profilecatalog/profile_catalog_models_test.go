@@ -137,7 +137,7 @@ func TestAdmissionSharesPendingMuseWarmupAndRetainsItsResult(t *testing.T) {
 			Subtle:          &subtle,
 		}
 		for range 2 {
-			if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", &policy, "localhost"); err != nil {
+			if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", &policy, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

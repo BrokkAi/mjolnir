@@ -1038,6 +1038,26 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		}
 		return append(argv, extra...)
 	}
+	for _, tc := range []struct {
+		flags   []string
+		inherit bool
+	}{
+		{nil, false},
+		{[]string{"--subagent-oracle", "advisor"}, true},
+		{[]string{"--orchestrators"}, true},
+		{[]string{"--subagents", "mjolnir", "--subagent-oracle", "advisor"}, false},
+		{[]string{"--subagents", "mjolnir", "--orchestrators"}, false},
+		{[]string{"--subagent-straightforward", "worker", "--subagent-oracle", "advisor"}, false},
+		{[]string{"--subagent-subtle", "worker", "--orchestrators"}, false},
+	} {
+		parsed, err := parseCommandLine(commandLine("move", tc.flags))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := parsed.command.(commandMove).args.inheritWorkerChoices(); got != tc.inherit {
+			t.Errorf("move %q: inherit worker choices = %t, want %t", tc.flags, got, tc.inherit)
+		}
+	}
 	for _, command := range []string{"new", "move"} {
 		parse := func(extra ...string) (*core.SubagentPolicy, error) {
 			policy, _, err := parseSubagentCommand(t, commandLine(command, extra))

@@ -343,6 +343,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 				return core.MovePreparation{}, err
 			}
 			notice := recovery.Notice
+			selection.InheritWorkerChoices = false
 			return core.MovePreparation{
 				ContainerUpgrade:          nil,
 				DestinationChecks:         core.DestinationChecksChecked,

@@ -47,8 +47,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if selection.Subagents.UsesMjolnir() && selection.Subagents.Straightforward == nil &&
-		selection.Subagents.Subtle == nil && (selection.OracleChoice != nil || selection.Subagents.Orchestrators) {
+	if selection.InheritWorkerChoices {
+		selection.InheritWorkerChoices = false
+		if !selection.Subagents.UsesMjolnir() || selection.Subagents.Straightforward != nil || selection.Subagents.Subtle != nil {
+			return none, core.RefusalPreconditionf("To keep worker choices, select Mjolnir delegation and omit worker model overrides.")
+		}
 		base := source.Subagents
 		if previous != nil && !core.MoveNeedsFreshCapture(previous, source) &&
 			(previous.HoldsRetryState() || previous.OffersRetry()) && previous.Selection.Subagents != nil {
@@ -219,6 +222,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		selection.OracleChoice = nil
 	}
 	policy := moveSubagentPolicy(source, &selection)
+	oracleChoice := source.OracleChoice
+	if selection.OracleChoice != nil {
+		oracleChoice = selection.OracleChoice
+	}
 	// An unchanged delegation policy on the same target mode has already
 	// been admitted. Changing credentials for the same harness does not
 	// change its eligible models, but a YOLO destination reads a different
@@ -227,12 +234,13 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if !nonOrchestrator &&
 		(profile.Kind != source.HarnessKind ||
 			!preparePolicyEqual(policy, prepareUnwrapOrDefaultPolicy(source.Subagents)) ||
+			!prepareChoiceEqual(oracleChoice, source.OracleChoice) ||
 			yoloTarget != sourceYolo ||
 			(previous != nil &&
 				previous.HoldsSourceEnvironment() &&
 				!prepareOptionalPolicyEqual(previous.Selection.Subagents, selection.Subagents))) {
 		launchPolicy := policy.ForLaunch(profile.Kind, subagentRecord)
-		if err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &c.Config, profileID, &launchPolicy, targetID); err != nil {
+		if err := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &c.Config, profileID, &launchPolicy, oracleChoice); err != nil {
 			return none, err
 		}
 	}

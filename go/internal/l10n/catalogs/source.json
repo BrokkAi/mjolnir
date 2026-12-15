@@ -17857,6 +17857,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "Toggle transcript rendering": {
       "in": [
         "internal/tui/actions.go"

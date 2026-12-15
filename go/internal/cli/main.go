@@ -1497,6 +1497,11 @@ func moveFailure(args *moveArgs, message string) core.MoveOutcome {
 	return outcome
 }
 
+func (args moveArgs) inheritWorkerChoices() bool {
+	return args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil &&
+		(args.subagentOracle != nil || args.orchestrators)
+}
+
 // moveSession runs the daemon-owned move operation from the one-shot CLI.
 //
 // Preparation is deliberately a separate request: it lets unattended
@@ -1576,8 +1581,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	}
 	sizedByFlags := resourceAllocation != nil
 	selection := core.MoveSelection{
-		Subagents:    subagents,
-		OracleChoice: oracleChoice,
+		Subagents:            subagents,
+		OracleChoice:         oracleChoice,
+		InheritWorkerChoices: args.inheritWorkerChoices(),
 		Consent: core.SuspendConsent{
 			WithoutCheckpoint:   false,
 			ConfirmNoCheckpoint: false,

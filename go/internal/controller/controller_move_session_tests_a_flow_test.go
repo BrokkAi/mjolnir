@@ -319,8 +319,9 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		requestedPolicy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		requested := selection
 		requested.Subagents = requestedPolicy
+		requested.InheritWorkerChoices = true
 		if !orchestrators {
-			requested.OracleChoice = &core.SubagentChoice{Model: "advisor"}
+			requested.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
 		}
 		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil)
 		requireNoError(t, err)
@@ -328,6 +329,14 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		expected.Orchestrators = orchestrators
 		if !reflect.DeepEqual(prepared.Selection.Subagents, &expected) || requestedPolicy.Straightforward != nil || requestedPolicy.Subtle != nil || !reflect.DeepEqual(controller.State.Sessions.Index(selection.SessionID).Subagents, savedPolicy) {
 			t.Fatalf("inherited policy=%+v request=%+v source=%+v", prepared.Selection.Subagents, requestedPolicy, controller.State.Sessions.Index(selection.SessionID).Subagents)
+		}
+		if prepared.Selection.InheritWorkerChoices {
+			t.Fatal("inheritance intent leaked into the prepared selection")
+		}
+		reprepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+		requireNoError(t, err)
+		if !reflect.DeepEqual(reprepared.Selection.Subagents, &expected) || reprepared.Selection.InheritWorkerChoices {
+			t.Fatalf("re-prepared policy = %+v", reprepared.Selection.Subagents)
 		}
 		if !orchestrators {
 			changed := *savedPolicy
@@ -348,6 +357,24 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if !reflect.DeepEqual(plainPrepared.Selection.Subagents, plain.Subagents) {
 		t.Fatalf("plain Mjolnir request inherited choices: %+v", plainPrepared.Selection.Subagents)
 	}
+	for _, orchestrators := range []bool{false, true} {
+		reset := selection
+		reset.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
+		reset.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, reset, executor, nil)
+		requireNoError(t, err)
+		if !reflect.DeepEqual(prepared.Selection.Subagents, reset.Subagents) {
+			t.Fatalf("explicit reset inherited worker choices: %+v", prepared.Selection.Subagents)
+		}
+	}
+	// A different oracle is validated even if the delegation policy and harness stay the same.
+	oracleMove := selection
+	sourceProfile := "source"
+	oracleMove.ProfileID = &sourceProfile
+	oracleMove.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil {
+		t.Fatal("same-policy Move accepted an unavailable oracle")
+	}
 	controller.State.Sessions.GetMut(selection.SessionID).Subagents = nil
 	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	choice := core.SubagentChoice{Model: "advisor"}
@@ -357,6 +384,18 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	sessionRecord.OracleChoice = &choice
 	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 	requireNoError(t, err)
+	activate := selection
+	activate.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil); err == nil {
+		t.Fatal("Move activated an unavailable dormant oracle")
+	}
+	activate.InheritWorkerChoices = true
+	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = nil
+	activated, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil)
+	requireNoError(t, err)
+	if activated.Selection.InheritWorkerChoices {
+		t.Fatal("inheritance intent leaked when the source has no Mjolnir policy")
+	}
 	sessionRecord.Subagents = nil
 	sessionRecord.OracleChoice = nil
 	var relation core.SubagentRecord
@@ -563,7 +602,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	failed.Selection.TargetTemplateID = &session.TargetTemplateID
 	// A retry keeps the accepted empty worker choices, not the source's pins.
 	failed.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
+	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "source-model"}
 	failed.Phase = core.MovePhaseFailed
 	failed.Queue = core.ResumeQueueDispositionStart
 	failed.QueueAdmissionStarted = true
@@ -576,7 +615,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		Mailbox:           nil,
 		UncertainSteering: nil,
 	}
-	catalog := profilecatalog.NewProfileCatalog(ctx)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	// The SSH host is a stand-in that answers what preparing the Move asks
@@ -605,9 +644,14 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	// 1) Empty captured queue: explicit conflicting choice is still refused;
 	//    omitted queue inherits the locked Start choice.
 	requireNoError(t, store.SaveMoveOperation(&failed))
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor, nil)
+	retrySelection := failed.Selection
+	retrySelection.InheritWorkerChoices = true
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, retrySelection, executor, nil)
 	requireNoError(t, err)
-	if preparation.Selection.OracleChoice == nil || preparation.Selection.OracleChoice.Model != "advisor" {
+	if preparation.Selection.InheritWorkerChoices {
+		t.Fatal("retry kept the preparation-only inheritance intent")
+	}
+	if preparation.Selection.OracleChoice == nil || preparation.Selection.OracleChoice.Model != "source-model" {
 		t.Fatalf("retry lost oracle choice: %+v", preparation.Selection.OracleChoice)
 	}
 	if preparation.Selection.Subagents.Straightforward != nil {

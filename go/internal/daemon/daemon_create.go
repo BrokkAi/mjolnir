@@ -877,7 +877,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.TargetTemplateID)
+	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
 	validationTiming.End()
 	var delegationNotice *string
 	if validation != nil {

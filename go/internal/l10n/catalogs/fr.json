@@ -3934,6 +3934,7 @@
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Délai dépassé pour l'enregistrement (%s) après %d secondes ; le dernier choix n'a peut-être pas été enregistré",
     "Title displayed in Mjolnir's dashboard": "Titre affiché dans le tableau de bord de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Titre affiché dans les listes de sessions. Par défaut, le projet et le profil",
+    "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": "Pour conserver les modèles des agents de travail, sélectionnez la délégation Mjolnir sans préciser de nouveaux modèles pour ces agents.",
     "Toggle transcript rendering": "Basculer le rendu de la transcription",
     "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": "Activer ou désactiver la sonnerie et les notifications de bureau et push de cette session. Son état d'attention reste affiché.",
     "Tokens": "Tokens",
