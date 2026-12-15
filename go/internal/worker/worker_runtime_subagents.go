@@ -931,7 +931,8 @@ func windowsClaudeMailboxHandler(handler any, root string) bool {
 	return strings.EqualFold(filepath.Clean(text), filepath.Clean(workerRootExecutable(root))) || strings.EqualFold(filepath.Clean(text), staged)
 }
 
-// configureClaudeSettings disables Remote Control startup for staged sessions.
+// configureClaudeSettings disables Remote Control for staged sessions.
+// Claude Code 2.1.347 reports availability and automatic startup separately.
 // claude-agent-acp 0.117.1 sends the connection notice as agent text after
 // setup, opening an autonomous turn with no model result to close it.
 //
@@ -953,6 +954,7 @@ func configureClaudeSettings(root string, sessionID string, home string, managed
 	}
 	return editProfileJSON(path, "staged Claude settings", func(settings *jsonvalue.Object) error {
 		settings.Set("remoteControlAtStartup", false)
+		settings.Set("disableRemoteControl", true)
 		if managedSubagent {
 			settings.Set("promptSuggestionEnabled", false)
 			settings.Set("disableClaudeAiConnectors", true)

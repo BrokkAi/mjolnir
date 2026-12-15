@@ -5931,7 +5931,7 @@ func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testin
 				}
 				runtimeRelayWriteFile(t, codexConfig, []byte(contents))
 			} else {
-				runtimeRelayWriteFile(t, claudeSettings, []byte(`{"remoteControlAtStartup":true,"promptSuggestionEnabled":true,"disableClaudeAiConnectors":false,"outputStyle":"Explanatory"}`))
+				runtimeRelayWriteFile(t, claudeSettings, []byte(`{"remoteControlAtStartup":true,"disableRemoteControl":false,"promptSuggestionEnabled":true,"disableClaudeAiConnectors":false,"outputStyle":"Explanatory"}`))
 			}
 
 			config := launchConfig(home)
@@ -5970,6 +5970,9 @@ func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testin
 				runtimeRelayMust(t, json.Unmarshal(runtimeRelayReadFile(t, claudeSettings), &settings))
 				if value, ok := settings["remoteControlAtStartup"].(bool); !ok || value {
 					t.Fatalf("remoteControlAtStartup, managed=%v: %v", managed, settings["remoteControlAtStartup"])
+				}
+				if settings["disableRemoteControl"] != true {
+					t.Fatalf("disableRemoteControl, managed=%v: %v", managed, settings["disableRemoteControl"])
 				}
 				if value, ok := settings["promptSuggestionEnabled"].(bool); !ok || value != !managed {
 					t.Fatalf("promptSuggestionEnabled, managed=%v: %v", managed, settings["promptSuggestionEnabled"])

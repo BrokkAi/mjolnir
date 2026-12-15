@@ -676,6 +676,7 @@ func TestClaudeChildSettingsExcludeTheDefaultInstructionsAndDropNoiseOnce(t *tes
 	expected := map[string]any{
 		"model":                  "opus",
 		"remoteControlAtStartup": false,
+		"disableRemoteControl":   true,
 		"claudeMdExcludes":       []any{"/work/CLAUDE.md", filepath.Join(login, ".claude/CLAUDE.md")},
 		// The child overrides the person's explicit setting.
 		"promptSuggestionEnabled":   false,
