@@ -104,6 +104,8 @@ interface SessionState {
   conversationVersions: Record<string, ConversationVersion>;
 
   boot: () => Promise<void>;
+  /** Reconnect the active runtime stream after the desktop window resumes. */
+  reconnectAfterResume: () => void;
   signIn: (code: string) => Promise<void>;
   signOut: () => Promise<void>;
   /** Install a snapshot and start the stream. Public so tests and re-sync can use it. */
@@ -382,6 +384,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   interned: {},
   cursor: null,
   conversationVersions: {},
+
+  reconnectAfterResume: () => {
+    if (get().auth !== 'signed_in' || !stream) return;
+    stream.reconnectNow();
+  },
 
   boot: async () => {
     const generation = ++bootGeneration;

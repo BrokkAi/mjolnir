@@ -1512,6 +1512,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				ResumedProjectDirectory:   resumedProjectDirectory,
 				ResumedContainerWorkspace: resumedContainerWorkspace,
 				RestoreRepositories:       restoreRepositories,
+				RestoreKeepFromS3:         moveTransfer == nil,
 				NativeContinuity:          nativeContinuity,
 				DiscardQueuedPrompts:      discardQueuedPrompts,
 				ReplayQueue:               !discardQueue,

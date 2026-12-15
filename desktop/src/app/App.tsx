@@ -398,6 +398,7 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   if (auth === 'signed_out' && !noDaemon && !finding) {
     return (
       <div className="relative h-full">
+        <div className="drag-region absolute inset-x-0 top-0 h-10" aria-hidden />
         <LoginView />
         {bridge && (
           <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 text-[12px] text-muted">
@@ -441,9 +442,33 @@ function useConfiguredLanguage(): void {
   }, [configured]);
 }
 
+function useDesktopThemeSync(): void {
+  const theme = useUiStore(state => state.theme);
+  useEffect(() => {
+    if (!bridge) return;
+    const desktop = bridge;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const sync = () => desktop.setTheme(theme === 'system' ? (media.matches ? 'light' : 'dark') : theme);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [theme]);
+}
+
+function usePowerEvents(): void {
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.onResume(() => {
+      useSessionStore.getState().reconnectAfterResume();
+    });
+  }, []);
+}
+
 export function App() {
   const language = useLanguage();
   useConfiguredLanguage();
+  useDesktopThemeSync();
+  usePowerEvents();
   // The menus and what the main process says follow the window's language.
   useEffect(() => bridge?.setLanguage(language), [language]);
   // What the main process has to tell the person, such as an update of Mjolnir on this computer.

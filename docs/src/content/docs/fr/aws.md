@@ -1,7 +1,7 @@
 ---
 title: "Machines AWS EC2"
 description: "Créer, lister et détruire des hôtes Podman EC2 persistants pour les sessions Mjolnir avec mj ec2."
-sourceHash: "6d6c7a7de719"
+sourceHash: "2bdda3dc3b92"
 ---
 
 Mjolnir provisionne des hôtes EC2 persistants avec Podman. Les sessions partagent
@@ -41,10 +41,17 @@ Les refus de capacité font passer aux préférences suivantes de type et de zon
 Un prix maximal inférieur au prix Spot arrête plutôt la recherche, car AWS
 garde cette demande ouverte et peut encore la satisfaire ; exécutez `mj ec2 destroy` sur
 l'opération pour l'annuler. Les hôtes Spot ne peuvent être ni arrêtés ni démarrés. AWS peut les récupérer
-avec un préavis d'environ deux minutes, donné sans garantie ; les sessions perdent le travail effectué depuis
-leur dernier point de contrôle. `mj ec2 destroy` annule aussi une demande Spot
+avec un préavis d'environ deux minutes, donné sans garantie. Un surveillant IMDSv2 du démon sur chaque hôte Spot Podman actif envoie le miroir du point de contrôle à chaud et, si activé, `.mj/keep` vers S3. Ajoutez `--auto-replace` avec `--spot` pour provisionner un remplacement et reprendre automatiquement les sessions interrompues. `mj ec2 destroy` annule aussi une demande Spot
 en attente. Le balisage de la demande nécessite les autorisations EC2 RunInstances et CreateTags
 pour la ressource `spot-instances-request`.
+
+Les sessions en cours publient des points de contrôle à chaud incrémentaux dans le stockage local `session-mirrors/` du démon lors de la connexion du worker, de la fin d'un tour, d'un changement de référence ou de commit Git, d'un avis d'interruption EC2 Spot et d'une suspension explicite. Le travail postérieur au dernier miroir publié peut encore être perdu si la cible disparaît.
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) contient les fichiers temporaires volumineux, les preuves et les reçus. Il est exclu de Git et des miroirs de points de contrôle du démon. Déplacer vers une autre machine le transfère directement ; Suspendre l'abandonne après confirmation de l'abandon de keep.
+
+Sur les cibles EC2 Spot, `.mj/keep` est synchronisé avec S3 par défaut ; sur les autres cibles EC2, activez-le avec `keep_s3 = true` (le paramètre de la cible EC2 ; Automatique l’active sur Spot) ou `mj ec2 create --keep-s3`. Le bucket par défaut, `mj-keep-<account-id>-<region>`, est créé au besoin avec l'accès public bloqué, le chiffrement AES-256 par défaut, le versionnement désactivé et une règle d'annulation des uploads multipart incomplets après un jour. Remplacez-le avec `keep_bucket = "s3://bucket[/prefix]"` ou `--keep-bucket s3://bucket[/prefix]` ; utilisez `keep_bucket = "off"` ou `--keep-bucket off` pour désactiver la synchronisation, y compris sur Spot.
+
+Le démon présigne des URL de courte durée avec ses identifiants AWS et les envoie par le relay SSH ; aucun rôle IAM d'instance n'est requis. Le worker envoie directement à S3 les fichiers modifiés à la connexion, à la fin d’un tour, lors d’un changement de référence ou de commit Git et lors d’un avis d’interruption Spot, en multipart au-delà de 16 MiB ; le démon termine les uploads multipart et supprime les clés retirées. Après la perte d'un hôte EC2, le remplacement automatique ou `mj resume` sur toute cible télécharge les fichiers enregistrés et vérifie leur SHA-256 avant de démarrer le worker. Si le téléchargement ou la vérification échoue, Reprendre s'arrête avant le démarrage du worker, empêchant un répertoire vide d'écraser S3. La barrière après perte Spot préserve le préfixe ; une suspension ou destruction volontaire, ou un déplacement vers une cible sans configuration keep S3 correspondante, supprime le préfixe de session et les uploads multipart incomplets.
 
 La création relève aussi les limites du noyau de l'hôte pour exécuter de nombreux
 conteneurs à la fois (`/etc/sysctl.d/90-mj-limits.conf` : instances et surveillances

@@ -34,10 +34,17 @@ Capacity refusals advance through the requested type and zone preferences.
 A maximum price below the Spot price stops the search instead, because AWS
 keeps that request open and may still fill it; run `mj ec2 destroy` on the
 operation to cancel it. Spot hosts cannot be stopped or started. AWS may reclaim them
-with approximately two minutes of best-effort notice; sessions lose work since
-their last checkpoint. `mj ec2 destroy` also cancels an outstanding Spot
+with approximately two minutes of best-effort notice. A daemon-owned IMDSv2 watcher on every active Spot Podman host flushes the live checkpoint mirror and, when enabled, `.mj/keep` to S3. Add `--auto-replace` with `--spot` to provision a replacement and resume interrupted sessions automatically. `mj ec2 destroy` also cancels an outstanding Spot
 request. Tagging the request requires EC2 RunInstances and CreateTags
 permissions for the `spot-instances-request` resource.
+
+Running sessions publish live-delta checkpoints to the daemon’s local `session-mirrors/` store on worker attach, turn completion, Git ref or commit changes, an EC2 Spot interruption notice, and explicit Suspend. Work after the latest published mirror can still be lost if the target disappears.
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) holds large scratch files, evidence, and receipts. It is excluded from Git and daemon checkpoint mirrors. Move to another machine transfers it directly; Suspend discards it after the keep-discard consent prompt.
+
+On Spot EC2 targets, `.mj/keep` syncs to S3 by default; on non-Spot EC2 targets, opt in with `keep_s3 = true` (the EC2 target setting; Automatic enables it on Spot) or `mj ec2 create --keep-s3`. The default bucket, `mj-keep-<account-id>-<region>`, is created lazily with public access blocked, AES-256 default encryption, versioning off, and a one-day abort-incomplete-multipart rule. Override it with `keep_bucket = "s3://bucket[/prefix]"` or `--keep-bucket s3://bucket[/prefix]`; use `keep_bucket = "off"` or `--keep-bucket off` to disable sync, including on Spot.
+
+The daemon presigns short-lived URLs with its AWS credentials and sends them over the SSH relay; no IAM instance role is required. The worker uploads changed files directly to S3 on attach, turn completion, Git ref or commit changes, and Spot interruption notices, using multipart uploads above 16 MiB; the daemon completes multipart uploads and deletes removed keys. After EC2 host loss, automatic replacement or `mj resume` onto any target downloads and SHA-256-verifies saved files before starting the worker. A failed download or verification aborts Resume before worker start, preventing an empty directory from overwriting S3. Spot loss fencing preserves the prefix; intentional Suspend, Destroy, or Move to a target without matching S3 keep deletes the session prefix and incomplete multipart uploads.
 
 Create also raises the host's kernel limits for many containers at once
 (`/etc/sysctl.d/90-mj-limits.conf`: inotify instances and watches, keyring

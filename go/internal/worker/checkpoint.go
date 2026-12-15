@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -482,4 +483,22 @@ func resolveRestoreSpec(spec checkpoint.CheckpointRestoreSpec) (checkpoint.Check
 		}
 	}
 	return spec, nil
+}
+
+// RestoreKeepS3Command reads a private restore specification and applies it.
+func RestoreKeepS3Command(ctx context.Context, specPath string) error {
+	var reader io.Reader = os.Stdin
+	if specPath != "-" {
+		f, err := os.Open(specPath)
+		if err != nil {
+			return fmt.Errorf("open keep restore spec: %w", err)
+		}
+		defer func() { _ = f.Close() }()
+		reader = f
+	}
+	var spec checkpoint.KeepS3RestoreSpec
+	if err := json.NewDecoder(reader).Decode(&spec); err != nil {
+		return errors.New("invalid keep restore spec")
+	}
+	return checkpoint.RestoreKeepS3(ctx, &spec, nil)
 }

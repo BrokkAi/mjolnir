@@ -1,7 +1,7 @@
 ---
 title: Referência da CLI
 description: Comandos públicos do mj para o dashboard, a configuração, o diagnóstico, o login, a importação, os pontos de controle, o controle do daemon e a recuperação.
-sourceHash: "214e3198af5f"
+sourceHash: "1405ffc80b68"
 ---
 
 Executar `mj` sem um subcomando inicia o daemon do usuário quando necessário e abre o dashboard no terminal. Se não existir nenhum espaço de trabalho, ele cria um com o nome do diretório atual e o deixa pronto para uma nova sessão explícita. Caso contrário, ele abre o espaço de trabalho pedido ou o espaço de trabalho aberto mais recentemente. A interface do terminal precisa de pelo menos 60 colunas, e de 80 para que a barra lateral Sessões fique ao lado da conversa.
@@ -55,7 +55,7 @@ mj daemon fence --to <destination> [--note <text>]
 mj daemon unfence
 ```
 
-- `status` exibe o PID do daemon, a versão, a hora de início, o número de clientes conectados e o estado do visualizador. Quando o visualizador está pronto, ele também exibe o URL e o código de acesso de seis dígitos; caso contrário, informa o estado desativado, iniciando, parado ou com erro.
+- `status` exibe o PID do daemon, a versão, a hora de início, o número de clientes conectados, o estado do visualizador e a decisão de telemetria (coleta e envio, motivos de desativação, caminho da fila e número de eventos pendentes). Quando o visualizador está pronto, ele também exibe o URL e o código de acesso de seis dígitos; caso contrário, informa o estado desativado, iniciando, parado ou com erro.
 - `stop` para o daemon controlador de forma ordenada. Os workers desconectados continuam em execução.
 - `endpoint --json` exibe as credenciais de controle locais; `--existing` se recusa a iniciar um daemon. `afk` define ou informa a ausência do operador. `fence` para o daemon e marca o armazenamento desta instância como movido; `unfence` remove essa marca sem iniciá-lo.
 - `stop --force` lida com um daemon que não responde; quando o daemon é executado em um contêiner, forçar uma parada também para os workers dentro desse contêiner. `--suspend-sessions` primeiro suspende as sessões ativas, e `--discard-untracked` permite descartar o estado não rastreado delas.
@@ -82,7 +82,9 @@ mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```
 
-O create do EC2 provisiona um host gerenciado; `--spot` solicita um host Spot avulso, e `--spot-max-price <USD/h>` define opcionalmente um preço máximo. Sem um máximo, o preço On-Demand é o limite. As recusas de capacidade Spot passam para o próximo tipo e a próxima zona na ordem de preferência; um preço máximo abaixo do preço Spot interrompe a busca, porque a AWS mantém essa solicitação aberta. Os hosts Spot não podem ser parados nem iniciados; a AWS pode recuperá-los com cerca de dois minutos de aviso, em regime de melhor esforço, e as sessões perdem o trabalho feito desde o último ponto de controle. O list mostra os hosts gerenciados e as operações não concluídas, o destroy encerra um host e remove os recursos dele, e o tune reaplica o ajuste do host. O create também aceita `--type` e `--zone`; execute `mj ec2 create --help` para ver todas as opções. `migrate` move o armazenamento da instância para um endereço SSH; `--dry-run` inspeciona sem alterar os hosts.
+O create do EC2 provisiona um host gerenciado; `--spot` solicita um host Spot avulso, e `--spot-max-price <USD/h>` define opcionalmente um preço máximo. Sem um máximo, o preço On-Demand é o limite. As recusas de capacidade Spot passam para o próximo tipo e a próxima zona na ordem de preferência; um preço máximo abaixo do preço Spot interrompe a busca, porque a AWS mantém essa solicitação aberta. Os hosts Spot não podem ser parados nem iniciados; a AWS pode recuperá-los com cerca de dois minutos de aviso, em regime de melhor esforço, e um monitor IMDSv2 envia o ponto de controle ao vivo e, quando ativada, a cópia keep no S3. `--auto-replace` com `--spot` também provisiona uma substituição e retoma as sessões interrompidas. O list mostra os hosts gerenciados e as operações não concluídas, o destroy encerra um host e remove os recursos dele, e o tune reaplica o ajuste do host. O create também aceita `--type` e `--zone`; execute `mj ec2 create --help` para ver todas as opções. `migrate` move o armazenamento da instância para um endereço SSH; `--dry-run` inspeciona sem alterar os hosts.
+
+`--keep-s3` ativa a sincronização de `.mj/keep` com o S3 em destinos EC2 que não são Spot (no Spot ela é ativada por padrão). `--keep-bucket s3://bucket[/prefix]` escolhe um bucket e prefixo; `--keep-bucket off` desativa a sincronização. Retomar após a perda do host restaura e verifica os arquivos salvos antes de iniciar o worker. Veja [conteúdo do ponto de controle e recuperação no S3](/pt-br/durability/#arquivos-temporários-e-recuperação-do-ec2-s3).
 
 ## Diagnosticar a instalação
 
@@ -99,6 +101,15 @@ O doctor verifica a compatibilidade da configuração, a autenticação dos harn
 `doctor instructions` exibe as etapas de preparação para um host Linux ou macOS. As skills de agente existentes ainda podem usar `mj setup instructions`.
 
 `--json` emite um array legível por máquina. `--smoke` adiciona sondagens reais e descartáveis de pull/run onde um destino as aceita; execute-o depois de resolver as verificações corrigíveis comuns, porque ele pode baixar uma imagem e provisionar recursos de curta duração.
+
+## Atualizar o Mjolnir
+
+```text
+mj update
+mj update --json
+```
+
+Instala sem perguntar a versão mais recente do canal de instalação deste `mj`: o mesmo upgrade oferecido na verificação de inicialização. Não reinicia nada; o próximo comando `mj` que se conectar substitui o daemon em execução. `--json` imprime um objeto JSON com o resultado. Veja [Manter o Mjolnir atualizado](/pt-br/install/).
 
 ## Autenticar um perfil
 
