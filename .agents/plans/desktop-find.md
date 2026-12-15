@@ -21,6 +21,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:42Z) Pause the selected transcript through its own scroll controller and restore ellipses when labels naturally return to the start.
 - [x] (2026-12-15 15:48Z) End Find scrolling on explicit resume. Observe scrolling viewports without treating ordinary growth of clipped messages as a resize.
 - [x] (2026-12-15 15:51Z) Drop the selection when its occurrence disappears. Leave the remaining matches highlighted for explicit navigation. Preserve automatic tall-reply disclosure behavior separately from Find's pause.
+- [x] (2026-12-15 16:04Z) Adopt one scroll per Find action. Remove automatic recentering, validate the hit before pausing and handle Escape after focus moves into the page.
 
 
 ## Surprises & Discoveries
@@ -36,11 +37,11 @@ Use browser ranges, which identify stretches of text without modifying the docum
 
 Keep the page where Find scrolled it, including clipped labels and previews. Resetting those offsets on close hid the located text. Restore keyboard focus without moving the page. Reuse the search loop when the window resizes because a layout breakpoint can change visible labels or move the same match off screen.
 
-Use the browser's live range for text edits that shift a match. Save the endpoints of just the selected result because replacing a text node's value can collapse that range. A resize observer tracks the selected result's scrolling containers and the document viewport. Keeping the same selection retains the observer so each streaming update does not scroll the reader back to the match.
+Use the browser's live range for text edits that shift a match. Save the endpoints of just the selected result because replacing a text node's value can collapse that range.
 
 Selecting a transcript hit pauses that transcript's automatic scrolling and read receipts, even if the hit is already visible. The existing reading pause survives Escape and a scroll near the bottom. Jump to bottom or Send resumes following. A label keeps its position after Escape and gets its ellipsis back when its own scroll offset returns to zero.
 
-Typing a query or stepping to a match starts a Find navigation. The containing transcript cancels it when the reader resumes following. A rescan keeps updating highlights and counts, but cannot revive canceled scrolling even when streaming Markdown is replaced with its final rendering.
+The reader chose one scroll per Find action. Observing layout changes pulled readers back to an old hit when a code block grew. Typing a query or stepping to a match now reveals a valid hit once. Rescans update highlights and counts only. A resize can move the hit out of view. A first hit that arrives after an empty search waits for Enter.
 
 Automatic replacement could unexpectedly pause the other conversation in a split. When the selected occurrence disappears, show 0 of N and clear the active highlight. Enter selects the first remaining match and Shift+Enter selects the last. A live update alone cannot transfer the reading pause to another pane.
 

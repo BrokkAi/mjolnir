@@ -368,7 +368,10 @@ test('the app signs in to the local daemon and follows it across a restart', { s
         document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === 'No results');
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1200, 700));
       await page.waitForFunction(() => getComputedStyle(document.querySelector('#e2e-find-container span')!).display !== 'none' &&
-        document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1');
+        document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '0 of 1' &&
+        (CSS.highlights.get('mj-find-active')?.size ?? 0) === 0);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1');
       await find.fill('quartzresizehit');
       await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1' &&
         Array.from(CSS.highlights.get('mj-find-active') ?? [])[0]?.toString() === 'quartzresizehit');
@@ -378,17 +381,29 @@ test('the app signs in to the local daemon and follows it across a restart', { s
         const scroller = document.querySelector('#find-resize-scroll')!;
         const hit = scroller.querySelector('p')!.getBoundingClientRect();
         const box = scroller.getBoundingClientRect();
-        return scroller.scrollTop > 0 && hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1 &&
+        return hit.top > box.bottom &&
           document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1';
+      });
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      assert.equal(await page.locator('#find-resize-scroll').evaluate(element => element.scrollTop), 0);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => {
+        const scroller = document.querySelector('#find-resize-scroll')!;
+        const hit = scroller.querySelector('p')!.getBoundingClientRect();
+        const box = scroller.getBoundingClientRect();
+        return scroller.scrollTop > 0 && hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
       });
       // Shrinking just the pane, as a sidebar resize does, can clip the same
       // selected hit without changing the window or the search text.
-      const clippedByPaneResize = await page.locator('#find-resize-scroll').evaluate(element => {
+      const paneResize = await page.locator('#find-resize-scroll').evaluate(element => {
         element.scrollTop = element.scrollHeight;
         element.style.height = '28px';
-        return element.querySelector('p')!.getBoundingClientRect().bottom > element.getBoundingClientRect().bottom + 1;
+        return { top: element.scrollTop, clipped: element.querySelector('p')!.getBoundingClientRect().bottom > element.getBoundingClientRect().bottom + 1 };
       });
-      assert.equal(clippedByPaneResize, true);
+      assert.equal(paneResize.clipped, true);
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      assert.equal(await page.locator('#find-resize-scroll').evaluate(element => element.scrollTop), paneResize.top);
+      await page.keyboard.press('Enter');
       await page.waitForFunction(() => {
         const scroller = document.querySelector('#find-resize-scroll')!;
         const hit = scroller.querySelector('p')!.getBoundingClientRect();
@@ -405,6 +420,18 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     } finally {
       await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]!.setSize(width, height), originalSize);
     }
+
+    // Escape closes Find even if the reader moved focus to the sidebar, and
+    // must not also navigate the underlying page.
+    await page.keyboard.press('ControlOrMeta+f');
+    await find.waitFor();
+    await find.fill('session');
+    await page.waitForFunction(() => (CSS.highlights.get('mj-find-active')?.size ?? 0) > 0);
+    const beforeEscape = page.url();
+    await page.getByRole('textbox', { name: 'Filter sessions' }).click();
+    await page.keyboard.press('Escape');
+    await find.waitFor({ state: 'detached' });
+    assert.equal(page.url(), beforeEscape);
 
     // A dialog takes precedence over an open, empty Find bar.
     await page.keyboard.press('ControlOrMeta+f');
