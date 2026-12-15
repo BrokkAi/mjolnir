@@ -11,13 +11,17 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
+  createManagedProfile,
   editSettings,
+  getProfileLoginStatuses,
   getSettings,
   getSettingsPage,
   saveSettings,
 } from '../../api/client';
 import type {
   JsonValue,
+  ManagedHarnessChoice,
+  ProfileLoginStatus,
   SettingsDocument,
   SettingsEdit,
   SettingsPage,
@@ -28,6 +32,8 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
 import { GuardianStatsCard } from './GuardianStatsCard';
 import { GitIdentityCard } from './GitIdentityCard';
+import { ManagedSetupDialog } from './ManagedSetupDialog';
+import { ProfileLoginDialog } from './ProfileLoginDialog';
 import { PushBanner } from '../push/PushBanner';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -113,9 +119,20 @@ function pageActions(page: SettingsPage): SettingsActionView[] {
 /** The settings action that asks the machine whose page is open what it can run. */
 const MACHINE_TEST_ACTION = 'machine.test';
 const DETECT_RUNTIMES_ACTION = 'targets.detect';
+const DETECT_PROFILES_ACTION = 'profiles.detect';
+const MANAGED_SETUP_ACTION = 'profiles.managed';
+const PROFILE_LOGIN_ACTION = 'profiles.login';
 
 function pageAction(page: SettingsPage, id: string): SettingsActionView | undefined {
   return pageActions(page).find(action => action.id === id);
+}
+
+function profileStatusLabel(status: ProfileLoginStatus): string {
+  if (status === 'SignedIn') return t('signed in');
+  if (status === 'Expired') return t('credential expired');
+  if (status === 'SignedOut') return t('signed out');
+  if ('NotRequired' in status) return status.NotRequired;
+  return status.Unknown;
 }
 
 function pageAdd(page: SettingsPage): SettingsAddView | null {
@@ -317,6 +334,7 @@ function SettingRowView({
   onNavigate,
   onClearError,
   error,
+  status,
 }: {
   row: SettingsRow;
   disabled: boolean;
@@ -324,6 +342,7 @@ function SettingRowView({
   onNavigate: (path: string[]) => void;
   onClearError: (path: string[]) => void;
   error?: string;
+  status?: string;
 }) {
 
   const label = (
@@ -343,7 +362,7 @@ function SettingRowView({
       >
         <div className="min-w-0 flex-1">
           <p className="break-words text-sm font-medium text-fg">{row.label}</p>
-          <p className="mt-0.5 truncate text-xs text-muted">{row.summary}</p>
+          <p className="mt-0.5 truncate text-xs text-muted">{status ? `${row.summary} · ${status}` : row.summary}</p>
           {row.help && <p className="mt-0.5 text-xs text-muted">{row.help}</p>}
         </div>
         <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
@@ -483,6 +502,12 @@ export default function SettingsView({ path }: SettingsViewProps) {
   const [asking, setAsking] = useState<string | null>(null);
   /** A machine page whose machine was just added: it is asked as soon as it shows. */
   const pendingTestRef = useRef<string | null>(null);
+  const [managedSetupOpen, setManagedSetupOpen] = useState(false);
+  const [loginProfile, setLoginProfile] = useState<string | null>(null);
+  const [profileStatuses, setProfileStatuses] = useState<Record<string, ProfileLoginStatus> | null>(null);
+  const [profileStatusError, setProfileStatusError] = useState<string | null>(null);
+  const [statusNonce, setStatusNonce] = useState(0);
+  const onProfilesPage = page !== null && page.path[0] === 'profiles';
 
   const pagePathRef = useRef<string>('[]');
   const draftRef = useRef<JsonValue>(null);
@@ -537,6 +562,25 @@ export default function SettingsView({ path }: SettingsViewProps) {
     });
     return () => { ++epochRef.current; };
   }, [applyOptions, applyPage, enqueue, loadNonce]);
+
+  useEffect(() => {
+    if (!onProfilesPage) {
+      setProfileStatusError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setProfileStatusError(null);
+    getProfileLoginStatuses(controller.signal)
+      .then(statuses => {
+        if (!controller.signal.aborted) setProfileStatuses(statuses);
+      })
+      .catch(failure => {
+        if (controller.signal.aborted) return;
+        setProfileStatuses(null);
+        setProfileStatusError(describe(failure));
+      });
+    return () => controller.abort();
+  }, [onProfilesPage, statusNonce]);
 
   useEffect(() => {
     if (loading || !document) return;
@@ -638,7 +682,9 @@ export default function SettingsView({ path }: SettingsViewProps) {
           : t('Asking the machine what it can run…')
         : edit.id === DETECT_RUNTIMES_ACTION
           ? t('Asking this computer and every machine what they can run…')
-          : null;
+          : edit.id === DETECT_PROFILES_ACTION
+            ? t('Looking for installed agents…')
+            : null;
     setAsking(askingWhat);
     setError(null);
     setNotice(null);
@@ -700,6 +746,20 @@ export default function SettingsView({ path }: SettingsViewProps) {
     return outcome;
   };
 
+  const runAction = (action: SettingsActionView) => {
+    if (action.disabled_reason) return;
+    if (action.id === PROFILE_LOGIN_ACTION) {
+      const current = pageRef.current;
+      if (current?.path.length === 2 && current.path[0] === 'profiles') setLoginProfile(current.path[1]);
+      return;
+    }
+    if (action.id === MANAGED_SETUP_ACTION) {
+      if ((pageRef.current?.managed_setup?.length ?? 0) > 0) setManagedSetupOpen(true);
+      return;
+    }
+    void runEdit({ kind: 'action', id: action.id });
+  };
+
   // The new machine's page has shown: ask the machine what it can run.
   useEffect(() => {
     const pending = pendingTestRef.current;
@@ -715,8 +775,48 @@ export default function SettingsView({ path }: SettingsViewProps) {
     const action = pageAction(page, pendingSettingsAction);
     if (!action) return;
     useUiStore.setState({ pendingSettingsAction: null });
-    if (!action.disabled_reason) void runEdit({ kind: 'action', id: action.id });
+    if (!action.disabled_reason) runAction(action);
   });
+
+  const submitManaged = async (choice: ManagedHarnessChoice, key?: string): Promise<string | null> => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setWarning(null);
+    pollSuppressedRef.current = false;
+    setPollGeneration(value => value + 1);
+    let failureText: string | null = null;
+    await enqueue(async valid => {
+      try {
+        const currentPath = pageRef.current?.path ?? [];
+        const saved = await createManagedProfile(originalRef.current, draftRef.current, choice.kind, key);
+        if (!valid()) return;
+        draftRef.current = saved.draft;
+        originalRef.current = saved.original;
+        cleanDraftRef.current = saved.draft;
+        setDocument(saved);
+        applyOptions(saved.draft);
+        applyPage(saved.page);
+        fieldErrorsRef.current = {};
+        setFieldErrors({});
+        setResetFields(value => value + 1);
+        const savedMessage = saved.warnings?.length ? tf('Settings saved. %s', saved.warnings.join(' ')) : t('Settings saved.');
+        setNotice(savedMessage);
+        pushToast(saved.warnings?.length ? 'info' : 'success', savedMessage);
+        setManagedSetupOpen(false);
+        setStatusNonce(value => value + 1);
+        if (saved.sign_in) setLoginProfile(saved.profile_id);
+        if (JSON.stringify(saved.page.path) !== JSON.stringify(currentPath)) {
+          navigate({ name: 'settings', path: saved.page.path });
+        }
+      } catch (failure) {
+        if (valid()) failureText = describe(failure);
+      } finally {
+        if (valid()) setBusy(false);
+      }
+    });
+    return failureText;
+  };
 
   const discard = () => {
     ++epochRef.current;
@@ -782,6 +882,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
         const savedMessage = saved.warnings?.length ? tf('Settings saved. %s', saved.warnings.join(' ')) : t('Settings saved.');
         setNotice(savedMessage);
         pushToast(saved.warnings?.length ? 'info' : 'success', savedMessage);
+        setStatusNonce(value => value + 1);
         if (JSON.stringify(saved.page.path) !== JSON.stringify(currentPath)) {
           navigate({ name: 'settings', path: saved.page.path });
         }
@@ -827,6 +928,16 @@ export default function SettingsView({ path }: SettingsViewProps) {
   const add = pageAdd(page);
   const breadcrumb = page.breadcrumb.length ? page.breadcrumb : [t('Settings')];
   const lastCrumb = breadcrumb.length - 1;
+  const profileStatus = (profileID: string): string | undefined => {
+    const status = profileStatuses?.[profileID];
+    return status ? profileStatusLabel(status) : undefined;
+  };
+  const detailProfileStatus = page.path.length === 2 && page.path[0] === 'profiles' ? profileStatus(page.path[1]) : undefined;
+  const detailLoginStatus = page.path.length === 2 && page.path[0] === 'profiles' ? profileStatuses?.[page.path[1]] : undefined;
+  const noInteractiveLogin =
+    detailLoginStatus && typeof detailLoginStatus === 'object' && 'NotRequired' in detailLoginStatus
+      ? detailLoginStatus.NotRequired
+      : null;
 
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-3 pb-6 sm:p-4">
@@ -862,6 +973,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
       </nav>
 
       {page.help && <p className="text-xs text-muted">{page.help}</p>}
+      {detailProfileStatus && <p className="text-xs text-muted">{tf('Sign-in status: %s', detailProfileStatus)}</p>}
 
       {page.notices?.length ? (
         <ul className="flex flex-col gap-1.5" aria-label={t('Notices')}>
@@ -891,6 +1003,11 @@ export default function SettingsView({ path }: SettingsViewProps) {
         <p role="status" className="flex items-start gap-1.5 rounded-lg bg-ok/10 p-2.5 text-sm text-ok">
           <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span className="min-w-0 whitespace-pre-line break-words">{notice}</span>
+        </p>
+      )}
+      {profileStatusError && (
+        <p role="alert" className="rounded-lg bg-danger/10 p-2.5 text-xs text-danger">
+          {tf('Could not read profile sign-in status: %s', profileStatusError)}
         </p>
       )}
       {warning && (
@@ -926,20 +1043,26 @@ export default function SettingsView({ path }: SettingsViewProps) {
 
       {actions.length > 0 && (
         <div className="flex flex-wrap gap-2">
-          {actions.map(action => (
-            <div key={action.id} className="min-w-0">
-            <button
-              type="button"
-              disabled={busy || pageLoading || Boolean(action.disabled_reason)}
-              title={action.disabled_reason}
-              onClick={() => void runEdit({ kind: 'action', id: action.id })}
-              className="h-10 rounded-lg border border-line px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50"
-            >
-              {action.label}
-            </button>
-            {action.disabled_reason && <p className="mt-1 max-w-xs break-words text-xs text-muted">{action.disabled_reason}</p>}
-            </div>
-          ))}
+          {actions.map(action => {
+            const disabledReason = action.disabled_reason
+              ?? (action.id === PROFILE_LOGIN_ACTION && noInteractiveLogin ? noInteractiveLogin : undefined);
+            return (
+              <div key={action.id} className="min-w-0">
+              <button
+                type="button"
+                disabled={busy || pageLoading || Boolean(disabledReason)}
+                title={disabledReason}
+                onClick={() => {
+                  if (!disabledReason) runAction(action);
+                }}
+                className="h-10 rounded-lg border border-line px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50"
+              >
+                {action.label}
+              </button>
+              {disabledReason && <p className="mt-1 max-w-xs break-words text-xs text-muted">{disabledReason}</p>}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -964,6 +1087,11 @@ export default function SettingsView({ path }: SettingsViewProps) {
                 onEdit={runEdit}
                 onNavigate={navigateTo}
                 onClearError={clearFieldError}
+                status={
+                  page.path.length === 1 && page.path[0] === 'profiles' && row.control === 'page' && row.path.length === 2
+                    ? profileStatus(row.path[1])
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -1046,6 +1174,21 @@ export default function SettingsView({ path }: SettingsViewProps) {
           </div>
         </footer>
       )}
+
+      {managedSetupOpen && page.managed_setup?.length ? (
+        <ManagedSetupDialog
+          options={page.managed_setup}
+          onClose={() => setManagedSetupOpen(false)}
+          onSubmit={submitManaged}
+        />
+      ) : null}
+      {loginProfile ? (
+        <ProfileLoginDialog
+          profileId={loginProfile}
+          onClose={() => setLoginProfile(null)}
+          onSignedIn={() => setStatusNonce(value => value + 1)}
+        />
+      ) : null}
     </section>
   );
 }

@@ -885,9 +885,12 @@ mj login --profile codex-work
 You can also sign in without leaving the dashboard: press `prefix+s` to open
 Settings, choose **Agent Profiles**, select a profile, and choose **Sign in**. Mjolnir
 hands the terminal to the same login flow and resumes the dashboard when it
-finishes. The Agent Profiles list shows each saved profile's status beside it —
-`signed in`, `signed out`, `credential expired`, or the API-key and no-login
-cases — so a signed-out profile is visible before a session fails. When Mjolnir
+finishes. The desktop app and the Web UI offer the same Agent Profiles controls:
+**Detect profiles**, **Set up managed**, and **Sign in**, with the login
+terminal drawn in the window. The Agent Profiles list shows each saved profile's
+status beside it — `signed in`, `signed out`, `credential expired`, or the
+API-key and no-login cases — so a signed-out profile is visible before a session
+fails. When Mjolnir
 cannot inspect a login, the row says why instead (for example, Claude Code's
 macOS Keychain item). `credential expired` means the harness recorded an
 access-token expiry that has passed;

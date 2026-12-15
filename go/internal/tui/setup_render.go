@@ -912,29 +912,7 @@ func splitPage(form *chat.Dialog[SetupControl], area uv.Rectangle, actions []cha
 }
 
 func managedHarnessDescription(kind core.HarnessKind) string {
-	switch kind {
-	case core.HarnessKindCodex:
-		return l10n.T("ChatGPT subscription or an OpenAI-compatible provider")
-	case core.HarnessKindClaude:
-		return l10n.T("Claude Pro, Max, Team, or an Anthropic API key")
-	case core.HarnessKindKimi:
-		return l10n.T("Kimi Code subscription")
-	case core.HarnessKindGrok:
-		return l10n.T("Grok Build subscription")
-	case core.HarnessKindMuse:
-		return l10n.T("Meta account through the muse-acp bridge; container use is supported")
-	case core.HarnessKindMuseNative:
-		return l10n.T("Meta account through Muse Code's own `muse acp` server; container use is supported")
-	case core.HarnessKindOpenCode:
-		return l10n.T("OpenCode provider login or an API key")
-	case core.HarnessKindDsh:
-		return l10n.T("DeepSeek API key")
-	case core.HarnessKindAntigravity:
-		return l10n.T("Google OAuth login")
-	case core.HarnessKindMcode:
-		return l10n.T("MiniMax API key")
-	}
-	panic("unknown harness kind " + string(kind))
+	return client.ManagedHarnessDescriptionIn(l10n.Current(), kind)
 }
 
 func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle, dialog *SetupDialog) {
