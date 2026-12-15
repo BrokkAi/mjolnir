@@ -383,6 +383,7 @@ mj prompt --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>]
 mj event --session <id> [--key <key>] [--wake] <text>
 mj clear-queue --session <id> [--command-id <id>] [--json]
 mj notices --session <id> [--json]
+mj trace --session <id> [--json]
 mj message --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>] [--json]
 mj wait --session <id> [--turn <turn-id>] [--timeout <seconds>] [--return-on-input] [--json]
 mj transcript --session <id> [--after-seq <seq>] [--limit <count>]
@@ -425,6 +426,10 @@ mj ui settings <path>=<value>... [--json]
 ```
 
 `mj sessions` affiche pour chaque session son ID, son STATE et son TITLE, puis une ligne en retrait avec sa cible, son hôte et son profil. L'hôte est la machine vers laquelle pointe actuellement la cible de la session. `--target <id>` ne liste que les sessions de cette cible, et `--host <name>` que les sessions de cette machine ; les deux utilisent les noms qu'affiche `mj hosts`. Une flotte d'instances EC2 apparaît comme un seul hôte : sélectionnez donc les sessions d'une flotte avec `--target`. Un nom que `mj hosts` ne liste pas échoue en indiquant les noms connus au lieu d'afficher une liste vide.
+
+`mj trace --session <id>` utilise l'ID complet de session fourni par `mj sessions` pour afficher une chronologie UTC finie des événements conservés dans la base de données, de la transcription (outils compris), des avis, des journaux de diagnostic locaux correspondants et du journal du worker local lorsqu'il est disponible. Les entrées de transcription apparaissent à leur heure de création avec leur état final ou le plus récent. Les journaux locaux du worker, y compris les anciens fichiers, sont lus tels quels, avec un enregistrement sans horodatage par ligne dans l'ordre du fichier. Ils apparaissent en premier, avec `-` en texte ou sans champ `time` en JSON. La commande lit l'instance locale sans démarrer le démon et ne récupère pas les journaux distants. La sortie texte donne un aperçu du contenu. `--json` émet un objet JSON par ligne avec le contenu complet des transcriptions conservées et `detail_error` pour les détails indisponibles. Les journaux partagés doivent commencer par `# mj-log-v2` et contenir les ID de session exacts fournis par leur rédacteur. La commande ignore les anciens fichiers partagés et affiche un avertissement sur la sortie d'erreur standard s'ils mentionnent l'ID demandé. Les résumés de perte des journaux partagés produisent aussi des avertissements sur la sortie d'erreur standard. La sortie peut contenir des informations privées. Examinez-la avant de la partager.
+
+Si le worker redémarre pendant la lecture, des lignes peuvent se répéter, manquer ou mêler les sorties de deux exécutions. Si `mj trace` détecte une rotation des journaux, la commande affiche un avertissement et omet les journaux du worker. Relancez la commande après le redémarrage pour actualiser la trace.
 
 `mj new --at <sha>` démarre l'espace de travail extrait à cet ID de commit
 complet dans le dépôt principal du bundle, avant le premier prompt. Il

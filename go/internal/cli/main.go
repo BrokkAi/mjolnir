@@ -740,6 +740,10 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	if parsed.instance != nil {
 		configureLanguage()
 	}
+	// A trace reads existing diagnostics without creating or pruning logs.
+	if _, ok := parsed.command.(commandTrace); ok {
+		return runLoggingPanics(parsed, nil, hooks)
+	}
 	if parsed.command == nil && !stdinAndStdoutAreTerminals() {
 		printNoninteractiveWelcome()
 		return nil
@@ -1169,6 +1173,8 @@ func commandName(parsed command) string {
 		return "wait"
 	case commandTranscript:
 		return "transcript"
+	case commandTrace:
+		return "trace"
 	case commandUsage:
 		return "usage"
 	case commandEvents:
@@ -1420,6 +1426,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return usage(ctx, parsed.args)
 	case commandTranscript:
 		return transcript(ctx, parsed.args)
+	case commandTrace:
+		return trace(parsed.args.session, parsed.args.json)
 	case commandDiff:
 		return diff(ctx, parsed.args)
 	case commandExport:

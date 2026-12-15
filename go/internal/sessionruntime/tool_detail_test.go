@@ -87,6 +87,13 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 		LastChangedAtMs:           100,
 		Body:                      body,
 	})
+	secondID := "terminal:second"
+	secondBody := core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{
+		TerminalID: "second", Output: core.NewPackedText(strings.Repeat("second output\n", 8192)),
+	})
+	projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
+		StableID: secondID, Position: 2, CreatedAtMs: 101, LastChangedAtMs: 101, Body: secondBody,
+	})
 	input := toolDetailCheckpointInput(t, &projection)
 	archivePath := func(frontier int) string {
 		return filepath.Join(sessionsDir, fmt.Sprintf("%s-%d-archive-%s.hel.zip", sessionID, frontier, strings.Repeat("1", 32)))
@@ -120,6 +127,11 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 	if got, want := lookup(), core.ToolCallDetailResult(core.ToolCallDetailResultFull{Body: body}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("detail = %#v, want %#v", got, want)
 	}
+	selected := map[string]struct{}{stableID: {}, secondID: {}, "missing": {}}
+	items, err := LoadCheckpointToolDetails(sessionsDir, sessionID, selected)
+	if err != nil || len(items) != 2 || !reflect.DeepEqual(items[stableID].Body, body) || !reflect.DeepEqual(items[secondID].Body, secondBody) {
+		t.Fatalf("checkpoint details = %#v, %v", items, err)
+	}
 	// A verified newer checkpoint is authoritative even when it only
 	// carries the compacted row itself.
 	projection.AppliedEventOrdinal = 3
@@ -137,6 +149,10 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 	})
 	if got := lookup(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("detail = %#v, want %#v", got, want)
+	}
+	items, err = LoadCheckpointToolDetails(sessionsDir, sessionID, selected)
+	if err != nil || len(items) != 1 || !reflect.DeepEqual(items[secondID].Body, secondBody) {
+		t.Fatalf("newest checkpoint details = %#v, %v", items, err)
 	}
 }
 
