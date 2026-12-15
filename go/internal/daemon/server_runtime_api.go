@@ -5087,6 +5087,11 @@ func historyProjectMatcher(project string, config core.Config) (func(string, str
 
 func usageProjectMatcher(project string, catalog core.ProjectCatalogView, bundles map[string]core.ProjectBundle) func(string, string, string) bool {
 	wanted := core.NormalizeProjectPath(project)
+	if core.IsManagedProjectCheckout(wanted) {
+		return func(_ string, dir, _ string) bool {
+			return core.NormalizeProjectPath(dir) == wanted
+		}
+	}
 	bare := !strings.Contains(wanted, "/")
 	matchesPath := func(path string) bool {
 		normalized := core.NormalizeProjectPath(path)

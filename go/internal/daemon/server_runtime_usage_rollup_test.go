@@ -120,3 +120,64 @@ func TestHistoryRetainedProjectMatcherAmbiguity(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageProjectMatcherCatalogedManagedCheckoutIsExact(t *testing.T) {
+	repo := "/host/repo"
+	clone := repo + "/.mj/clones/one"
+	sibling := repo + "/.mj/clones/two"
+	identity := core.RepositoryIdentityLocal{Root: repo}
+	catalog := core.ProjectCatalogView{
+		Locations: []core.ProjectLocation{
+			{Directory: clone, CheckoutRoot: clone, RepositoryRoot: repo, Identity: identity},
+			{Directory: sibling, CheckoutRoot: sibling, RepositoryRoot: repo, Identity: identity},
+			{Directory: repo, CheckoutRoot: repo, RepositoryRoot: repo, Identity: identity},
+		},
+		Projects: []core.SavedProject{
+			{BundleID: "one", Project: core.ProjectBundleSnapshot{Identities: map[string]core.RepositoryIdentity{"repo": identity}}},
+			{BundleID: "two", Project: core.ProjectBundleSnapshot{Identities: map[string]core.RepositoryIdentity{"repo": identity}}},
+		},
+	}
+	bundles := map[string]core.ProjectBundle{"alias": {Repositories: []core.ProjectRepository{{Local: &clone}}}}
+	match := usageProjectMatcher(clone, catalog, bundles)
+	for _, tc := range []struct {
+		dir, bundle string
+		want        bool
+	}{
+		{clone, "one", true}, {clone + "/", "alias", true}, {sibling, "two", false},
+		{sibling, "alias", false}, {"", "one", false}, {"", "alias", false}, {repo, "one", false},
+	} {
+		if got := match("", tc.dir, tc.bundle); got != tc.want {
+			t.Errorf("dir %q bundle %q: %v", tc.dir, tc.bundle, got)
+		}
+	}
+	root := usageProjectMatcher(repo, catalog, bundles)
+	if !root("", clone, "one") || !root("", sibling, "two") || !root("", "", "one") {
+		t.Fatal("repository query lost catalog identity expansion")
+	}
+
+	conn, err := store.OpenConnection(filepath.Join(t.TempDir(), "clone-alias.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = conn.Exec(`CREATE TABLE session_contexts(session_id TEXT,bundle_id TEXT);
+	CREATE TABLE project_session_aliases(session_id TEXT,bundle_id TEXT);
+	INSERT INTO session_contexts VALUES ('s','two');
+	INSERT INTO project_session_aliases VALUES ('s','alias')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyMatch, err := historyRetainedProjectMatcher(conn, match)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := historyMatch("s", sibling); ok {
+		t.Fatal("alias matched sibling checkout")
+	}
+	if _, ok := historyMatch("s", ""); ok {
+		t.Fatal("alias matched unknown checkout")
+	}
+	if _, ok := historyMatch("s", clone); !ok {
+		t.Fatal("alias missed exact checkout")
+	}
+}

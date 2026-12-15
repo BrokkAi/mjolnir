@@ -71,6 +71,20 @@ func ProjectBasename(raw string) string {
 	return name
 }
 
+func managedProjectParent(normalized string) (string, bool) {
+	i := strings.Index(normalized, "/.mj/clones/")
+	if i < 0 {
+		return "", false
+	}
+	return normalized[:i], true
+}
+
+// IsManagedProjectCheckout reports whether a project path names a managed checkout.
+func IsManagedProjectCheckout(path string) bool {
+	_, ok := managedProjectParent(NormalizeProjectPath(path))
+	return ok
+}
+
 // ProjectPathMatches compares a stored checkout with a project path or name.
 // Managed checkouts also match their parent project, but not sibling checkouts.
 func ProjectPathMatches(stored, query string) bool {
@@ -82,8 +96,8 @@ func ProjectPathMatches(stored, query string) bool {
 	if stored == query {
 		return true
 	}
-	if i := strings.Index(stored, "/.mj/clones/"); i >= 0 {
-		stored = stored[:i]
+	if parent, ok := managedProjectParent(stored); ok {
+		stored = parent
 	}
 	return stored == query || (!strings.Contains(query, "/") && ProjectBasename(stored) == query)
 }

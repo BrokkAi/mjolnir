@@ -545,9 +545,10 @@ mj new --workspace eval --bundle product --target builder \
   page with `--cursor`; `--role`, `--order`, `--limit`, `--context`, and
   `--max-chars` control matching and the bounded page. Times accept RFC3339 or
   UTC dates (`YYYY-MM-DD`). For both `history search` and `history actions`,
-  `--project` accepts an exact indexed checkout path or its repository root.
-  Use the host checkout path if multiple bundles share a container path such
-  as `/workspace/repo`.
+  `--project` follows the same rules as `mj usage`. A managed checkout path
+  such as `/host/repo/.mj/clones/abc` selects only sessions recorded at that
+  path. Use `/host/repo` to include its other managed checkouts. Use the host
+  path if multiple bundles share a container path such as `/workspace/repo`.
 - `mj history read` prints a page or slice of one session's messages. `--begin`
   is an inclusive start and `--end` an exclusive end; both use Python-style
   signed indices, so negative values count from the end (`--begin -1` selects
