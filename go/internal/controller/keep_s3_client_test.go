@@ -407,3 +407,64 @@ func TestKeepS3SDKPresignRefreshesInvalidatingProvider(t *testing.T) {
 		t.Fatalf("invalidations %d", provider.calls)
 	}
 }
+
+func TestKeepS3SDKRejectsEmptyControlResponses(t *testing.T) {
+	tests := []struct {
+		name string
+		root string
+		call func(*s3Client) error
+	}{
+		{"DeleteObjects", "<DeleteResult/>", func(c *s3Client) error { return c.DeleteObjects(t.Context(), "bucket", []string{"key"}) }},
+		{"ListObjectVersions", "<ListVersionsResult/>", func(c *s3Client) error { _, err := c.ListObjectVersions(t.Context(), "bucket", "prefix"); return err }},
+		{"ListObjectsV2", "<ListBucketResult/>", func(c *s3Client) error { _, err := c.ListObjectsV2(t.Context(), "bucket", "prefix"); return err }},
+		{"ListMultipartUploads", "<ListMultipartUploadsResult/>", func(c *s3Client) error { _, err := c.ListMultipartUploads(t.Context(), "bucket", "prefix"); return err }},
+		{"GetBucketVersioning", "<VersioningConfiguration/>", func(c *s3Client) error { _, err := c.GetBucketVersioning(t.Context(), "bucket"); return err }},
+		{"CompleteMultipartUpload", "<CompleteMultipartUploadResult/>", func(c *s3Client) error {
+			return c.CompleteMultipartUpload(t.Context(), "bucket", "key", "upload", []s3CompletedPart{{PartNumber: 1, ETag: `"etag"`}})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, body := range []struct {
+				name, value              string
+				unknownLength, wantError bool
+			}{
+				{"empty", "", false, true},
+				{"unknown_length_whitespace", " \n\t", true, true},
+				{"declaration_only", `<?xml version="1.0"?>`, false, true},
+				{"wrong_root", "<Other/>", false, true},
+				{"valid_empty_root", tc.root, false, false},
+				{"namespaced_result", strings.Replace(tc.root, "/>", ` xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`, 1), true, false},
+			} {
+				t.Run(body.name, func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/xml")
+						if body.unknownLength {
+							w.(http.Flusher).Flush()
+						}
+						_, _ = io.WriteString(w, body.value)
+					}))
+					defer srv.Close()
+					c := testS3Client(srv.URL)
+					err := tc.call(&c)
+					if (err != nil) != body.wantError {
+						t.Errorf("want error %t, got %v", body.wantError, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestKeepS3SDKPreservesEmbeddedError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code></Error>`)
+	}))
+	defer srv.Close()
+	c := testS3Client(srv.URL)
+	err := c.CompleteMultipartUpload(t.Context(), "bucket", "key", "upload", []s3CompletedPart{{PartNumber: 1, ETag: `"etag"`}})
+	var failure *s3Error
+	if !errors.As(err, &failure) || failure.Code != "AccessDenied" {
+		t.Fatalf("embedded S3 error lost: %v", err)
+	}
+}

@@ -79,6 +79,8 @@ type fakeKeepS3Server struct {
 	lifecycleRelease chan struct{}
 	list500          bool
 	delete500        bool
+	emptyDelete      bool
+	emptyList        bool
 	lastDelete       string
 	versionDenied    bool
 	versionsDenied   bool
@@ -444,6 +446,10 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 		}
 		f.serveMultipartList(w, bucket, query)
 	case r.Method == http.MethodGet && query.Get("list-type") == "2":
+		if f.emptyList {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if f.list500 {
 			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
 			return
@@ -451,6 +457,10 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 		f.serveObjectList(w, bucket, query)
 	case r.Method == http.MethodPost && query.Has("delete"):
 		f.lastDelete = string(body)
+		if f.emptyDelete {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if f.delete500 {
 			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
 			return
@@ -1247,6 +1257,42 @@ func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
 	}
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
 		t.Fatalf("retry: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3EmptySuccessRetainsCleanupRecord(t *testing.T) {
+	for _, operation := range []string{"delete", "list"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.fake.createBucket(f.bucket)
+			key := testKeepS3Key(f.session.ID+"/", []byte("retained"))
+			f.fake.putObject(f.bucket, key, []byte("retained"))
+			record := &store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true}
+			if err := store.SaveSessionKeepS3(record); err != nil {
+				t.Fatal(err)
+			}
+			f.fake.emptyDelete = operation == "delete"
+			f.fake.emptyList = operation == "list"
+			cleanupErr := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil)
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if cleanupErr == nil || err != nil || saved == nil {
+				t.Fatalf("empty %s: cleanup=%v record=%+v load=%v", operation, cleanupErr, saved, err)
+			}
+			if _, ok := f.fake.snapshotBucket(f.bucket).objects[key]; !ok {
+				t.Fatal("fixture unexpectedly deleted object")
+			}
+			f.fake.emptyDelete, f.fake.emptyList = false, false
+			if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			saved, err = store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+				t.Fatalf("retry: record=%+v error=%v objects=%v", saved, err, f.fake.snapshotBucket(f.bucket).objects)
+			}
+		})
 	}
 }
 

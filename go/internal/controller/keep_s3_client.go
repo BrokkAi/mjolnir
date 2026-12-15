@@ -1,9 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -15,7 +18,40 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	smithyxml "github.com/aws/smithy-go/encoding/xml"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
+
+// The SDK accepts EOF before the root as an empty result. For listings,
+// deletes and multipart completion that could discard durable recovery data.
+// Check the envelope, then replay the prefix for the SDK's own decoder.
+type s3ResultRoot string
+
+func (root s3ResultRoot) apply(o *s3.Options) {
+	o.Interceptors.AddBeforeDeserialization(root)
+}
+
+func (root s3ResultRoot) BeforeDeserialization(ctx context.Context, in *smithyhttp.InterceptorContext) error {
+	resp := in.Response
+	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	var prefix bytes.Buffer
+	start, err := smithyxml.FetchRootElement(xml.NewDecoder(io.TeeReader(resp.Body, &prefix)))
+	if err != nil || start.Name.Local != string(root) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errInvalidS3Result
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&prefix, resp.Body), resp.Body}
+	return nil
+}
+
+var errInvalidS3Result = errors.New("missing or invalid S3 result document")
 
 type s3Client struct {
 	Region, Endpoint, ExpectedOwner string
@@ -56,6 +92,9 @@ func safeS3Error(err error) error {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
+	}
+	if errors.Is(err, errInvalidS3Result) {
+		return errInvalidS3Result
 	}
 	e := &s3Error{}
 	_, response := awsServiceResponse(err, s3.ServiceID)
@@ -270,7 +309,7 @@ func (c *s3Client) CompleteMultipartUpload(ctx context.Context, bucket, key, id 
 	for _, p := range parts {
 		ps = append(ps, types.CompletedPart{PartNumber: aws.Int32(int32(p.PartNumber)), ETag: aws.String(p.ETag)})
 	}
-	_, err := c.client().CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String(key), UploadId: aws.String(id), ExpectedBucketOwner: c.owner(), MultipartUpload: &types.CompletedMultipartUpload{Parts: ps}})
+	_, err := c.client().CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String(key), UploadId: aws.String(id), ExpectedBucketOwner: c.owner(), MultipartUpload: &types.CompletedMultipartUpload{Parts: ps}}, s3ResultRoot("CompleteMultipartUploadResult").apply)
 	return safeS3Error(err)
 }
 func (c *s3Client) AbortMultipartUpload(ctx context.Context, bucket, key, id string) error {
@@ -282,7 +321,7 @@ func (c *s3Client) ListObjectsV2(ctx context.Context, bucket, prefix string) ([]
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix), ExpectedBucketOwner: c.owner()}
 	seen := map[string]bool{}
 	for {
-		out, err := c.client().ListObjectsV2(ctx, in)
+		out, err := c.client().ListObjectsV2(ctx, in, s3ResultRoot("ListBucketResult").apply)
 		if err != nil {
 			return nil, safeS3Error(err)
 		}
@@ -305,7 +344,7 @@ func (c *s3Client) ListMultipartUploads(ctx context.Context, bucket, prefix stri
 	in := &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(prefix), ExpectedBucketOwner: c.owner()}
 	seen := map[[2]string]bool{}
 	for {
-		out, err := c.client().ListMultipartUploads(ctx, in)
+		out, err := c.client().ListMultipartUploads(ctx, in, s3ResultRoot("ListMultipartUploadsResult").apply)
 		if err != nil {
 			return nil, safeS3Error(err)
 		}
@@ -325,7 +364,7 @@ func (c *s3Client) ListMultipartUploads(ctx context.Context, bucket, prefix stri
 	}
 }
 func (c *s3Client) GetBucketVersioning(ctx context.Context, bucket string) (string, error) {
-	out, err := c.client().GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(bucket), ExpectedBucketOwner: c.owner()})
+	out, err := c.client().GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(bucket), ExpectedBucketOwner: c.owner()}, s3ResultRoot("VersioningConfiguration").apply)
 	if err != nil {
 		return "", safeS3Error(err)
 	}
@@ -340,7 +379,7 @@ func (c *s3Client) ListObjectVersions(ctx context.Context, bucket, prefix string
 	in := &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: aws.String(prefix), ExpectedBucketOwner: c.owner()}
 	seen := map[[2]string]bool{}
 	for {
-		out, err := c.client().ListObjectVersions(ctx, in)
+		out, err := c.client().ListObjectVersions(ctx, in, s3ResultRoot("ListVersionsResult").apply)
 		if err != nil {
 			return nil, safeS3Error(err)
 		}
@@ -380,7 +419,7 @@ func (c *s3Client) DeleteObjectVersions(ctx context.Context, bucket string, vers
 			}
 			ids = append(ids, id)
 		}
-		out, err := c.client().DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: aws.String(bucket), ExpectedBucketOwner: c.owner(), Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}})
+		out, err := c.client().DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: aws.String(bucket), ExpectedBucketOwner: c.owner(), Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}}, s3ResultRoot("DeleteResult").apply)
 		if err != nil {
 			return safeS3Error(err)
 		}
