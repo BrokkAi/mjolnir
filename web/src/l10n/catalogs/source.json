@@ -4941,6 +4941,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Recommendation": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Reconnected.": {
       "in": [
         "desktop/src/terminal/main.ts"
