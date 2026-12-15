@@ -44,12 +44,26 @@ import (
 const moveSessionModule = "mj_daemon::controller_tests::move_session"
 
 func TestMoveProviderChangeIsRefusedBeforeEitherAdmission(t *testing.T) {
-	if !moveSessionIsolatedTestChild(t, "MJ_MOVE_PROVIDER_TRANSPORT_CHILD") {
+	if !moveSessionIsolatedOnEachPlacement(t, "MJ_MOVE_PROVIDER_TRANSPORT_CHILD") {
 		return
 	}
 	installIsolatedWriter(t)
 	ctx := t.Context()
-	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
+	var fixture controller.InPlaceFixture
+	switch currentFencedPlacement(t) {
+	case fencedOnLocalBare:
+		fixture = controller.TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
+	case fencedInContainer:
+		fixture = controller.TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindCodex, installStandInContainer(t))
+		// A container session records its workspace, not a raw project
+		// directory that another machine could not open.
+		workspace, err := core.NewContainerWorkspace(core.LatchRelaySession)
+		moveSessionMust(t, err)
+		session := fixture.Controller.State.Sessions.IndexMut(core.LatchRelaySession)
+		session.ContainerWorkspace = &workspace
+		session.ProjectDirectory = nil
+		moveSessionMust(t, store.SaveSession(session))
+	}
 	defer fixture.Drop()
 	moveSessionMust(t, fixture.Controller.Config.Save())
 	selection := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile).Selection
@@ -127,6 +141,25 @@ func moveSessionIsolatedTestChild(t *testing.T, marker string) bool {
 		Env(marker, "1").
 		IsolatedStore(t.TempDir()).
 		Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()))
+	return false
+}
+
+// moveSessionIsolatedOnEachPlacement is moveSessionIsolatedTestChild, once on
+// each placement this host runs (fencedPlacements): a Windows host refuses
+// Move for a local bare session, so there it runs only in the stand-in
+// container.
+func moveSessionIsolatedOnEachPlacement(t *testing.T, marker string) bool {
+	t.Helper()
+	if _, isChild := os.LookupEnv(marker); isChild {
+		return true
+	}
+	for _, placement := range fencedPlacements() {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(moveSessionModule, t.Name())).
+			Env(marker, "1").
+			Env(fencedPlacementKey, string(placement)).
+			IsolatedStore(t.TempDir()).
+			Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()))
+	}
 	return false
 }
 

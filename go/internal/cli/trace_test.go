@@ -18,6 +18,14 @@ import (
 )
 
 func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_TRACE_INTERLEAVES") {
+		return
+	}
+	// This process runs this test alone. With the fixtures on, the store
+	// closes a connection it read through instead of keeping it idle;
+	// Windows cannot remove a store that is still open with the test's
+	// directory.
+	core.EnableTestFixtures()
 	dir := t.TempDir()
 	layout := core.DataLayoutAt(dir)
 	for _, id := range []string{"session-1", "session-2"} {
@@ -88,6 +96,11 @@ func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
 }
 
 func TestWriteTraceTranslatesNoticeWords(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_TRACE_NOTICE_WORDS") {
+		return
+	}
+	// Alone in this process with the fixtures on, as in the test above.
+	core.EnableTestFixtures()
 	dir := t.TempDir()
 	path := core.DataLayoutAt(dir).Database()
 	session := store.CheckpointTestSession("notice-session")

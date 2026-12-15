@@ -1293,6 +1293,7 @@ func TestEc2KeepS3MoveFailureClearsRecord(t *testing.T) {
 }
 
 func TestEc2KeepS3DestroyFailureOrdering(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	for _, mode := range []struct {
 		name    string
 		cleanup destroyCleanup
@@ -1549,7 +1550,11 @@ func TestEc2KeepS3BatchesRenewCredentialsAndURLs(t *testing.T) {
 	if f.relay.scanCalls < 3 || f.relay.uploadCalls < 5 || f.credentialExports < 5 {
 		t.Fatalf("scans %d uploads %d exports %d", f.relay.scanCalls, f.relay.uploadCalls, f.credentialExports)
 	}
-	dest := filepath.Join(t.TempDir(), "keep")
+	// The fixture's host is POSIX, so the controller derives the stage
+	// directory beside the destination by POSIX rules; the stand-in worker
+	// below restores on this machine. Spell the destination with slashes, as
+	// a POSIX host would, so both sides read it the same on Windows.
+	dest := filepath.ToSlash(filepath.Join(t.TempDir(), "keep"))
 	restores := 0
 	ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, body []byte, _ core.CommandExecutor) error {
 		restores++
