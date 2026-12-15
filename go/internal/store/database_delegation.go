@@ -548,6 +548,7 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 // SubagentFinishReport is one finished child's report for
 // EnqueueSubagentReports, with the finish identity it tells.
 type SubagentFinishReport struct {
+	SuppressWake      bool
 	ObservedState     core.SessionState
 	ObservedUpdatedAt string
 	Identity          core.SubagentFinishIdentity
@@ -589,11 +590,11 @@ func unansweredKeysListedInReports(connection Queryer, parent, child string) (ma
 }
 
 // subagentFinishedEvent is the mailbox event that carries report under key.
-func subagentFinishedEvent(key string, report core.SubagentFinishedReport) (string, error) {
+func subagentFinishedEvent(key string, report core.SubagentFinishedReport, wake bool) (string, error) {
 	event := core.MailboxEvent{
 		Key:         key,
 		Source:      "mjolnir",
-		Wake:        true,
+		Wake:        wake,
 		CreatedAtMs: uint64(max(core.EpochMillis(), 0)),
 		Body:        core.MailboxEventBodySubagentFinished{Report: &report},
 	}
@@ -666,7 +667,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err != nil {
 				return false, err
 			}
-			event, err := subagentFinishedEvent(key, notice.Report)
+			event, err := subagentFinishedEvent(key, notice.Report, true)
 			if err != nil {
 				return false, err
 			}
@@ -828,7 +829,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				// local report must not claim any message delivery as told
 				// to the parent.
 				report.MessageDeliveries = []json.RawMessage{}
-				event, err := subagentFinishedEvent(key, report)
+				event, err := subagentFinishedEvent(key, report, true)
 				if err != nil {
 					return false, err
 				}
@@ -871,11 +872,12 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			case core.SettlementPlanSkip:
 				continue
 			}
-			event, err := subagentFinishedEvent(key, report)
+			wake := !finished.SuppressWake
+			event, err := subagentFinishedEvent(key, report, wake)
 			if err != nil {
 				return false, err
 			}
-			if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, false); err != nil {
+			if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, wake, false); err != nil {
 				return false, err
 			}
 			inserted = true
@@ -1078,7 +1080,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				// The old model may have seen this report before an
 				// acknowledgement was lost. Deliver it again rather than
 				// risk losing it on upgrade.
-				event, err := subagentFinishedEvent(key, report)
+				event, err := subagentFinishedEvent(key, report, true)
 				if err != nil {
 					return nil, err
 				}

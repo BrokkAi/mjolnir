@@ -2865,6 +2865,13 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			panic("ready report has a finish identity")
 		}
 		finished := store.SubagentFinishReport{Identity: *child.identity, Report: report}
+		// Interrupt All cancels parent and child concurrently. Keep the report
+		// for the next turn without letting the cancellation restart the parent.
+		// Unexpected interruptions still need the parent's attention.
+		if turn := child.progress.Answer; child.state == "interrupted" && turn != nil {
+			reason := turn.Outcome.Result().Reason
+			finished.SuppressWake = reason != nil && *reason == core.OutcomeReasonRequestedCancellation
+		}
 		if child.record != nil {
 			finished.ObservedState = child.record.State
 			finished.ObservedUpdatedAt = child.record.UpdatedAt
