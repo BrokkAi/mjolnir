@@ -166,10 +166,10 @@ func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *tes
 		repository := CommittedRepository(t)
 		config := ResumeCompatibilityConfig()
 		controller := ConfigOnlyController(config)
-		// A local Windows target offers managed clones like any other, but
-		// Milestone 4 keeps creating one opt-in until the default flips.
+		// A local Windows target offers and defaults to a managed clone for a
+		// primary checkout like any other controller.
 		offered := true
-		defaultCreate := !config.Targets["local-bare"].HostOS().IsWindows()
+		defaultCreate := true
 		root, err := core.EvalSymlinks(repository)
 		requireNoError(t, err)
 		result, err := controller.PreflightNewSession("", "local-bare", &root, core.ProcessExecutor{})

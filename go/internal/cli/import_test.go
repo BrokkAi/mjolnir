@@ -224,10 +224,10 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
-	// A local Windows target offers managed clones like any other; the
-	// default stays opt-in until Milestone 5.
+	// A local Windows target offers and defaults to a managed clone for a
+	// primary checkout like any other controller.
 	offered := true
-	defaultCreate := !config.Targets["local"].HostOS().IsWindows()
+	defaultCreate := true
 	choices := []bool{false}
 	if offered {
 		choices = append(choices, true)

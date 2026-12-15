@@ -222,6 +222,14 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	if _, ok := directCheckoutNotice(local, false); ok != local.HostOS().IsWindows() {
 		t.Fatalf("a local target on %s has a direct checkout notice: %v", runtime.GOOS, ok)
 	}
+	if local.HostOS().IsWindows() {
+		notice, ok := directCheckoutNotice(local, true)
+		if !ok || !strings.Contains(notice, "managed clone") || strings.Contains(notice, "runs directly") {
+			t.Fatalf("a local Windows clone notice = %q, %v", notice, ok)
+		}
+	} else if _, ok := directCheckoutNotice(local, true); ok {
+		t.Fatal("a local POSIX target has a checkout notice")
+	}
 	// The project is checked on the host, with Git run
 	// through the pinned helper with its environment set.
 	scripts := host.scriptsSnapshot()

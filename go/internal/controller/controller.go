@@ -1407,9 +1407,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		managedClone = true
 	}
 	if options.CreateManagedWorktree == nil && branch == nil && launchBase == nil && primaryCheckout {
-		// Milestone 4 keeps local Windows sessions in the selected checkout
-		// unless a clone is requested; Milestone 5 flips this default.
-		managedClone = !template.HostOS().IsWindows()
+		managedClone = true
 	}
 	if managedClone && !core.ManagedCloneSupported(template) {
 		managedClone = false
