@@ -783,6 +783,12 @@ func (k HarnessKind) ConfigureHomeEnvironmentForTarget(home string, targetOS Ssh
 	if k == HarnessKindAntigravity {
 		// The managed pin owns updates, including during login/discovery.
 		SetEnvironmentForTarget(environment, "AGY_CLI_DISABLE_AUTO_UPDATE", "true", targetOS)
+		// agy otherwise keeps its login in the OS keyring (Windows Credential
+		// Manager, macOS Keychain, or a Linux secret service) under one fixed
+		// target whatever --gemini-dir says. Mjolnir stages only the token
+		// file into session homes, and container and remote targets have no
+		// keyring, so login and sessions both use file storage.
+		SetEnvironmentForTarget(environment, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1", targetOS)
 	}
 	if k == HarnessKindKimi {
 		// Kimi treats a session lock recorded under another hostname, or

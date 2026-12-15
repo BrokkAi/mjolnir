@@ -206,6 +206,19 @@ export type PriorityEntry =
   | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
   | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
 
+/** The Activity feed shared by the web view and desktop navigation. */
+export function selectPriorityEntries(state: {
+  sessionsById: Record<string, SessionRow>;
+  decisionCards: readonly DecisionCard[];
+  acceptedDismissals: Record<string, AcceptedDismissal>;
+}) {
+  const rows = Object.values(state.sessionsById);
+  const rowMap = new Map(rows.map(row => [row.id, row]));
+  const visibleCards = visibleDecisionCards(state.decisionCards, rowMap);
+  const items = inboxItems(rows, state.acceptedDismissals);
+  return { rows, rowMap, visibleCards, items, entries: priorityEntries(items, visibleCards) };
+}
+
 /**
  * The unified Priority feed, newest first. Ties put Decision Cards before
  * notifications, then order by id, matching the Go TUI.
@@ -379,4 +392,12 @@ export function openRouteFor(row: SessionRow): 'conversation' | 'resume' {
   if (row.lifecycle === 'suspended') return 'resume';
   if (!row.capabilities.open && row.lifecycle !== 'live') return 'resume';
   return 'conversation';
+}
+
+/** The Activity card and desktop Send & Next open the same destination. */
+export function priorityDestination(row: SessionRow) {
+  if (openRouteFor(row) === 'resume' && row.workspace_id) {
+    return { name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' } as const;
+  }
+  return { name: 'conversation', sessionId: row.id, from: 'priority' } as const;
 }

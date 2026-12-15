@@ -578,6 +578,27 @@ export function installUiListeners(): () => void {
 let pendingDecisionGuards = 0;
 let removePendingDecisionListeners: (() => void) | null = null;
 
+/** Cancel a deferred navigation on fresh user input without consuming it. */
+export function listenForNavigationInput(cancel: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') return;
+    // Send & Next can still be held while the destination loads.
+    if (event.repeat && event.key === 'Enter') return;
+    cancel();
+  };
+  window.addEventListener('wheel', cancel, { capture: true, passive: true });
+  window.addEventListener('pointerdown', cancel, { capture: true, passive: true });
+  window.addEventListener('touchstart', cancel, { capture: true, passive: true });
+  window.addEventListener('keydown', onKeyDown, true);
+  return () => {
+    window.removeEventListener('wheel', cancel, true);
+    window.removeEventListener('pointerdown', cancel, true);
+    window.removeEventListener('touchstart', cancel, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+  };
+}
+
 function syncPendingDecisionListeners(): void {
   if (typeof window === 'undefined') return;
   const { route, priorityTab, pendingDecisionId } = useUiStore.getState();
@@ -587,21 +608,7 @@ function syncPendingDecisionListeners(): void {
     priorityTab === 'decisions' &&
     pendingDecisionId !== null;
   if (shouldListen && !removePendingDecisionListeners) {
-    const cancel = () => useUiStore.getState().setPendingDecisionId(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') return;
-      cancel();
-    };
-    window.addEventListener('wheel', cancel, { capture: true, passive: true });
-    window.addEventListener('pointerdown', cancel, { capture: true, passive: true });
-    window.addEventListener('touchstart', cancel, { capture: true, passive: true });
-    window.addEventListener('keydown', onKeyDown, true);
-    removePendingDecisionListeners = () => {
-      window.removeEventListener('wheel', cancel, true);
-      window.removeEventListener('pointerdown', cancel, true);
-      window.removeEventListener('touchstart', cancel, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
+    removePendingDecisionListeners = listenForNavigationInput(() => useUiStore.getState().setPendingDecisionId(null));
   } else if (!shouldListen && removePendingDecisionListeners) {
     removePendingDecisionListeners();
     removePendingDecisionListeners = null;

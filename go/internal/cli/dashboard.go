@@ -428,6 +428,10 @@ type dashboardContext struct {
 	sidebarSizePersistence *workspaceSettingPersistence[core.PaneSize]
 	layoutPersistence      *workspaceSettingPersistence[core.ConversationLayout]
 	knownWorkspaceLayouts  map[string]struct{}
+	// knownWorkspaces is the workspace-existence set from the last runtime
+	// feed update, including a hidden but still present default workspace.
+	// A workspace that leaves it was deleted and its composers are discarded.
+	knownWorkspaces map[string]struct{}
 	// workspaceLayouts is the conversation pane arrangement loaded for each
 	// workspace. M4 hands these to the terminal UI; until then they are
 	// only stored and saved.

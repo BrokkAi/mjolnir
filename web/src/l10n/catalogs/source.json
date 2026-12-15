@@ -2403,6 +2403,11 @@
         "desktop/electron/main.ts"
       ]
     },
+    "Cycle recent sessions in reverse": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
     "Daemon": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -2907,6 +2912,11 @@
         "desktop/src/app/Runtimes.tsx"
       ]
     },
+    "Finish or remove attachments before switching sessions.": {
+      "in": [
+        "desktop/src/app/sessionNavigation.ts"
+      ]
+    },
     "Finish the project and resource choices above.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2920,6 +2930,11 @@
     "Fix: %s": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Focus other conversation": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Folder path": {
@@ -3243,6 +3258,11 @@
     "In place: only the harness and profile are replaced. The environment and workspace stay.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "In the message box": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "In-flight %s in %s.": {
@@ -4089,6 +4109,11 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "No other sessions need you.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
     "No paths reported.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -4666,7 +4691,8 @@
     },
     "Profile (subscription)": {
       "in": [
-        "desktop/src/app/Conversation.tsx"
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/Sidebar.tsx"
       ]
     },
     "Profile default": {
@@ -5103,6 +5129,11 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
+    "Resize conversations": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Resource overrides": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -5502,6 +5533,12 @@
       "in": [
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Send & Next": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Send test": {
@@ -6161,6 +6198,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Switch to recent session": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
     "Switch…": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
@@ -6551,7 +6593,7 @@
     },
     "This notification cannot be dismissed.": {
       "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "This question is no longer waiting.": {

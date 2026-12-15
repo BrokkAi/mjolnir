@@ -580,7 +580,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		// `/proc`.
 		Placement: placement(),
 	}
-	workspaces, err := blockingTask(ctx, "daemon workspace load task panicked", store.ListWorkspaces)
+	workspaces, err := blockingTask(ctx, "daemon workspace load task panicked", store.ListWorkspacesListing)
 	if err != nil {
 		return err
 	}
@@ -606,7 +606,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	sessionGate := managerControl.SessionGate
 	// Worker upgrades share admission with foreground lifecycle operations.
 	workerUpgrades := WorkerUpgradeCoordinatorSpawn(managerControl, sessionGate)
-	state, startupActive := newRuntimeState(
+	state, startupActive := newRuntimeStateWithWorkspaceListing(
 		managerControl,
 		controller.Controller{Config: core.DeepClone(loaded.Config), State: loaded.State},
 		sessionGate,

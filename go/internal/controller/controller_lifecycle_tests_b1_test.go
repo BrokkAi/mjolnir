@@ -595,6 +595,10 @@ func TestReportRemovalFailureDoesNotFailChildDestroy(t *testing.T) {
 	childID := "0123456789abcdef0123456789abcdef"
 	controller := failedSubagentController(filepath.Join(directory, childID), childID)
 	reports := seedChildReports(t, &controller, childID, directory)
+	// A redirected report root makes the removal refuse without walking it.
+	outside := filepath.Join(directory, "reports-outside")
+	requireNoError(t, os.Rename(reports, outside))
+	requireNoError(t, core.InstallDirectoryLink(outside, reports))
 	PersistControllerFixture(&controller)
 	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
 		_, err := controller.forceDestroySessionWith(ctx, childID, reportRemovalFailureExecutor{}, BranchDispositionKeep, func(string) error { return nil })

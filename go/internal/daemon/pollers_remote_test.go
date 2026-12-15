@@ -1003,6 +1003,20 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 		if got, ok := state.NextReady(); !ok || got.WorkspaceNames["w"] != "renamed" {
 			t.Fatalf("a renamed workspace did not wake the surface: %v %v", got.WorkspaceNames, ok)
 		}
+
+		deletedDefault := renamed
+		deletedDefault.Revision = 4
+		deletedDefault.DefaultWorkspaceExists = true
+		publishRuntimeState(stateWatch, deletedDefault)
+		if got, ok := state.NextReady(); !ok || !got.DefaultWorkspaceExists {
+			t.Fatalf("a default workspace existence change did not wake the surface: %v %v", got.DefaultWorkspaceExists, ok)
+		}
+		deletedDefault.Revision = 5
+		deletedDefault.DefaultWorkspaceExists = false
+		publishRuntimeState(stateWatch, deletedDefault)
+		if got, ok := state.NextReady(); !ok || got.DefaultWorkspaceExists {
+			t.Fatalf("a deleted default workspace did not wake the surface: %v %v", got.DefaultWorkspaceExists, ok)
+		}
 	})
 }
 
