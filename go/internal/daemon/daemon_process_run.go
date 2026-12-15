@@ -632,7 +632,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			pricing, _, err := backend.usagePricingSnapshot()
 			return pricing, err
 		},
-		ProjectMatcher: func(projectQuery string) (func(string, string) bool, error) {
+		ProjectMatcher: func(projectQuery string) (sessionwiki.HistoryProjectMatcher, error) {
 			runtime := historyRuntime.Value()
 			if runtime == nil {
 				return nil, errors.New("daemon stopped")
@@ -654,33 +654,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				return nil, err
 			}
 			defer conn.Close()
-			rows, err := conn.Query(`SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id IS NOT NULL UNION SELECT session_id,bundle_id FROM project_session_aliases`)
-			if err != nil {
-				return nil, err
-			}
-			defer rows.Close()
-			bundles := map[string][]string{}
-			for rows.Next() {
-				var session, bundle string
-				if err := rows.Scan(&session, &bundle); err != nil {
-					return nil, err
-				}
-				bundles[session] = append(bundles[session], bundle)
-			}
-			if err := rows.Err(); err != nil {
-				return nil, err
-			}
-			return func(session, project string) bool {
-				if matcher(session, project, "") {
-					return true
-				}
-				for _, bundle := range bundles[session] {
-					if matcher(session, project, bundle) {
-						return true
-					}
-				}
-				return false
-			}, nil
+			return historyRetainedProjectMatcher(conn, matcher)
 		},
 	})
 	state.launchID = launchID
@@ -1696,4 +1670,45 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	epilogue.record(&outcome, "drain role assignment sync", errorResult(state.shutdownRoleSync(background)))
 	epilogue.finish()
 	return outcome.Err
+}
+
+func historyRetainedProjectMatcher(conn *store.Connection, matcher func(string, string, string) bool) (sessionwiki.HistoryProjectMatcher, error) {
+	rows, err := conn.Query(`SELECT c.session_id,c.bundle_id,a.bundle_id FROM session_contexts c LEFT JOIN project_session_aliases a ON a.session_id=c.session_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type projectBundles struct {
+		canonical string
+		aliases   []string
+	}
+	bundles := map[string]projectBundles{}
+	for rows.Next() {
+		var session, canonical string
+		var alias *string
+		if err := rows.Scan(&session, &canonical, &alias); err != nil {
+			return nil, err
+		}
+		entry := bundles[session]
+		entry.canonical = canonical
+		if alias != nil {
+			entry.aliases = append(entry.aliases, *alias)
+		}
+		bundles[session] = entry
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return func(session, project string) (string, bool) {
+		entry := bundles[session]
+		if matcher(session, project, entry.canonical) {
+			return entry.canonical, true
+		}
+		for _, alias := range entry.aliases {
+			if matcher(session, project, alias) {
+				return entry.canonical, true
+			}
+		}
+		return entry.canonical, false
+	}, nil
 }

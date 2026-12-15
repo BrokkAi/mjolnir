@@ -347,24 +347,7 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		t = t.UTC()
 		until = &t
 	}
-	var projectMatcher func(string, string) bool
-	if params.project != nil {
-		projectMatcher = func(_ string, project string) bool { return searchHistoryProjectMatch(project, *params.project) }
-		if visibility.historyDeps != nil && visibility.historyDeps.ProjectMatcher != nil {
-			projectMatcher, err = visibility.historyDeps.ProjectMatcher(*params.project)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
 	for id, meta := range files {
-		if params.project != nil {
-			match := projectMatcher(id, meta.row.Project)
-			if !match {
-				delete(files, id)
-				continue
-			}
-		}
 		var start, end time.Time
 		var hasStart, hasEnd bool
 		if meta.row.Started != nil {
@@ -451,6 +434,26 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		}
 		unresolved = append(unresolved, entry)
 	}
+	filter, err := historyProjectFilter(visibility.historyDeps, params.project)
+	if err != nil {
+		return nil, err
+	}
+	if filter != nil {
+		for id, meta := range files {
+			if visibility.isChildLenient(&meta.row) || (!global && !slices.Contains(scope, id)) {
+				continue
+			}
+			isCaller := global && callerSessionID != nil && id == *callerSessionID
+			matched, err := filter(id, meta.row.Project, !isCaller)
+			if err != nil {
+				return nil, err
+			}
+			if !matched {
+				delete(files, id)
+			}
+		}
+	}
+
 	fts, ok := compileFTSMatch(parsed.groups)
 	if !listing && !ok {
 		return nil, errors.New("search query contains no searchable terms")

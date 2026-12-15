@@ -35,6 +35,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-15 00:15Z) Native Codex imports preserve protected MCP identity across different event IDs. An explicit namespace or matching ID takes precedence. For equal arguments and tool names with conflicting server evidence, the summary omits both payloads and keeps the bare name. Tool result pairing stays in `FoldToolParts`.
 - [x] (2026-12-15 01:06Z) Round 6 kept credential masking best effort. Reused the command operand handler for quoted strings, flags and URL passwords, and recognized authorization fields in JSON. The index wait deadline now ends before history execution.
 - [x] (2026-12-15 01:17Z) Round 7 addressed protected MCP failure excerpts, ambiguous container paths for archived projects, reporting sessions omitted by project filters, and rejection of malformed rollup filters before running the query.
+- [x] (2026-12-15 01:28Z) Round 8 shared the container path ambiguity check across usage, history search and action queries. Malformed search cursors now return HTTP 400. Earlier pages keep their negative end bound so repeated backward reads stay adjacent across character and byte limits.
 
 ## Surprises & Discoveries
 

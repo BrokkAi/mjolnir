@@ -203,20 +203,23 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 			unresolved = append(unresolved, jsonvalue.Object{{Key: "input", Value: input}, {Key: "status", Value: "not_found"}})
 		}
 	}
-	var matcher func(string, string) bool
-	if q.Project != nil {
-		matcher = func(_ string, p string) bool { return searchHistoryProjectMatch(p, *q.Project) }
-		if deps != nil && deps.ProjectMatcher != nil {
-			matcher, err = deps.ProjectMatcher(*q.Project)
-			if err != nil {
-				return nil, err
-			}
-		}
+	filter, err := historyProjectFilter(deps, q.Project)
+	if err != nil {
+		return nil, err
 	}
 	scope := []string{}
 	for id, f := range files {
-		if visibility.isChildLenient(&f.row) || (!global && !selected[id]) || (global && caller != nil && id == *caller) || (matcher != nil && !matcher(id, f.row.Project)) {
+		if visibility.isChildLenient(&f.row) || (!global && !selected[id]) || (global && caller != nil && id == *caller) {
 			continue
+		}
+		if filter != nil {
+			matched, err := filter(id, f.row.Project, true)
+			if err != nil {
+				return nil, err
+			}
+			if !matched {
+				continue
+			}
 		}
 		scope = append(scope, id)
 	}

@@ -539,7 +539,9 @@ mj new --workspace eval --bundle product --target builder \
   session set, while `--session` can be repeated to scope a search. Results
   page with `--cursor`; `--role`, `--order`, `--limit`, `--context`, and
   `--max-chars` control matching and the bounded page. Times accept RFC3339 or
-  UTC dates (`YYYY-MM-DD`).
+  UTC dates (`YYYY-MM-DD`). For both `history search` and `history actions`,
+  use the host checkout path with `--project` if multiple bundles share a
+  container path such as `/workspace/repo`.
 - `mj history read` prints a page or slice of one session's messages. `--begin`
   is an inclusive start and `--end` an exclusive end; both use Python-style
   signed indices, so negative values count from the end (`--begin -1` selects

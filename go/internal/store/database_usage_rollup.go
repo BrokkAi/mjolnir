@@ -14,6 +14,25 @@ import (
 
 var ErrAmbiguousProjectPath = errors.New("ambiguous project path")
 
+// ProjectAmbiguity checks whether a container path matches different bundles.
+func ProjectAmbiguity(project string) func(string) error {
+	container := strings.HasPrefix(core.NormalizeProjectPath(project), "/workspace/")
+	first := ""
+	return func(bundle string) error {
+		if !container || bundle == "" {
+			return nil
+		}
+		if first == "" {
+			first = bundle
+			return nil
+		}
+		if first != bundle {
+			return fmt.Errorf("%w: %s", ErrAmbiguousProjectPath, l10n.T("project path identifies multiple bundles; choose a host checkout path"))
+		}
+		return nil
+	}
+}
+
 // WikiRootMeta is the retained metadata for a root no longer in sessions.
 type WikiRootMeta struct{ Title, Project string }
 
@@ -61,10 +80,11 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		return nil, err
 	}
 	report := &core.UsageRollupReport{Query: query, Totals: map[string]core.UsageCounterTotal{}, Valuation: *newValuation()}
-	var containerBundles map[string]bool
-	if query.Project != nil && strings.HasPrefix(core.NormalizeProjectPath(*query.Project), "/workspace/") {
-		containerBundles = map[string]bool{}
+	project := ""
+	if query.Project != nil {
+		project = *query.Project
 	}
+	ambiguity := ProjectAmbiguity(project)
 	err = func() error {
 		rows, err := tx.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,CAST(s.project_directory AS TEXT)
    FROM session_contexts c LEFT JOIN subagent_accounting a ON a.child_session_id=c.session_id
@@ -127,8 +147,8 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 					continue
 				}
 			}
-			if containerBundles != nil {
-				containerBundles[bundle] = true
+			if err := ambiguity(bundle); err != nil {
+				return err
 			}
 			roots[id] = root
 		}
@@ -136,9 +156,6 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}()
 	if err != nil {
 		return nil, err
-	}
-	if len(containerBundles) > 1 {
-		return nil, fmt.Errorf("%w: %s", ErrAmbiguousProjectPath, l10n.T("project path identifies multiple bundles; choose a host checkout path"))
 	}
 	owners := map[string]string{}
 	err = func() error {

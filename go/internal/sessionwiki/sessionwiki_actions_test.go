@@ -283,9 +283,9 @@ func TestHistoryActionsProjectAndUnavailable(t *testing.T) {
 	historyExec(t, db, `UPDATE files SET project='/work/demo/.mj/clones/abc' WHERE session_id='first'`)
 	project := "demo"
 	calls := 0
-	deps := &HistoryDeps{ProjectMatcher: func(p string) (func(string, string) bool, error) {
+	deps := &HistoryDeps{ProjectMatcher: func(p string) (HistoryProjectMatcher, error) {
 		calls++
-		return func(_ string, stored string) bool { return searchHistoryProjectMatch(stored, p) }, nil
+		return func(_ string, stored string) (string, bool) { return "", searchHistoryProjectMatch(stored, p) }, nil
 	}}
 	v, err := historyQueryInForDeps(db, historyTestRequest(core.HistoryQueryQueryActions{Project: &project, Limit: 5}), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, deps)
 	if err != nil {

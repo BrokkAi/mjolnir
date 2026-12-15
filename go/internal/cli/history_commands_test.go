@@ -183,7 +183,7 @@ func TestHistoryReadContinuationFlags(t *testing.T) {
 		want     string
 	}{
 		{"slice continuation", historyReadResponse{Next: map[string]int64{"slice_begin": 3, "slice_end": 8, "offset": 12}}, "--begin 3 --end 8 --offset 12 --role assistant --max-chars 100 --max-message-chars 25"},
-		{"earlier slice", historyReadResponse{Earlier: map[string]int64{"slice_begin": 0, "slice_end": 3}}, "--begin 0 --end 3 --role assistant --max-chars 100 --max-message-chars 25"},
+		{"earlier slice", historyReadResponse{Earlier: map[string]int64{"slice_begin": 0, "slice_end": -3}}, "--begin 0 --end -3 --role assistant --max-chars 100 --max-message-chars 25"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lines := historyCursorLines(&test.response, command)

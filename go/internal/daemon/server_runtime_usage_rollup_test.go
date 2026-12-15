@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -62,5 +63,45 @@ func TestUsageProjectMatcherMatchesCloneAndCatalogBasename(t *testing.T) {
 	guarded := usageProjectMatcher(workspace, core.ProjectCatalogView{}, map[string]core.ProjectBundle{"own": {Repositories: []core.ProjectRepository{{Local: &workspace}}}})
 	if !guarded("", "", "own") || guarded("", workspace, "other") {
 		t.Fatal("ambiguous container path matched unrelated bundle")
+	}
+}
+
+func TestHistoryRetainedProjectMatcherAmbiguity(t *testing.T) {
+	conn, err := store.OpenConnection(filepath.Join(t.TempDir(), "history-matcher.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = conn.Exec(`CREATE TABLE session_contexts(session_id TEXT, bundle_id TEXT);
+	CREATE TABLE project_session_aliases(session_id TEXT, bundle_id TEXT);
+	INSERT INTO session_contexts VALUES ('a','one'),('b','two'),('c','one');
+	INSERT INTO project_session_aliases VALUES ('a','alias-a'),('b','alias-b'),('c','alias-c')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, query string
+		alias       bool
+	}{
+		{"aliases", "/workspace/repo", true},
+		{"directory fallback", "/workspace/repo", false},
+		{"host path", "/host/repo", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			match, err := historyRetainedProjectMatcher(conn, func(_, dir, bundle string) bool {
+				if tc.alias {
+					return strings.HasPrefix(bundle, "alias-")
+				}
+				return dir == tc.query
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range []struct{ id, bundle string }{{"a", "one"}, {"c", "one"}, {"b", "two"}} {
+				if bundle, ok := match(entry.id, tc.query); !ok || bundle != entry.bundle {
+					t.Fatalf("%s: bundle %q matched %v", entry.id, bundle, ok)
+				}
+			}
+		})
 	}
 }

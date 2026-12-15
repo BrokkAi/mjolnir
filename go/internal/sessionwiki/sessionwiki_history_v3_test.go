@@ -2,6 +2,7 @@ package sessionwiki
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestHistorySliceTailOverflow(t *testing.T) {
 	if err = json.Unmarshal(encoded, &value); err != nil {
 		t.Fatal(err)
 	}
-	if len(value.Messages) != 1 || value.Messages[0].Text != "😀a" || value.Next["offset"] != 2 || value.Next["slice_begin"] != 1 || value.Earlier["slice_end"] != 1 {
+	if len(value.Messages) != 1 || value.Messages[0].Text != "😀a" || value.Next["offset"] != 2 || value.Next["slice_begin"] != 1 || value.Earlier["slice_end"] != -1 {
 		t.Fatalf("unexpected response %s", encoded)
 	}
 	_, err = historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &core.HistoryQueryReadSession{SliceBegin: &begin, MaxChars: 2, Offset: 1})
@@ -57,7 +58,7 @@ func TestHistorySliceTailOverflow(t *testing.T) {
 }
 
 func TestHistorySliceByteBudgetContinuation(t *testing.T) {
-	const count = 50000
+	const count = 100000
 	messages := make([]indexedMessage, count)
 	for i := range messages {
 		role, text := "user", ""
@@ -82,6 +83,7 @@ func TestHistorySliceByteBudgetContinuation(t *testing.T) {
 			query := core.HistoryQueryReadSession{Role: &role, MaxChars: 64000, SliceBegin: &begin}
 			seen := make([]bool, count/2)
 			pages := 0
+			lastBefore := count
 			for {
 				result, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{SessionID: "large"}, messages, &query)
 				if err != nil {
@@ -108,9 +110,10 @@ func TestHistorySliceByteBudgetContinuation(t *testing.T) {
 				if len(page.Messages) == 0 {
 					t.Fatal("empty page")
 				}
-				if tail && pages == 0 && page.Messages[len(page.Messages)-1].I != count-2 {
-					t.Fatal("tail did not pack from the right")
+				if tail && page.Messages[len(page.Messages)-1].I != lastBefore-2 {
+					t.Fatal("tail did not return the immediately preceding messages")
 				}
+				lastBefore = page.Messages[0].I
 				for _, message := range page.Messages {
 					if message.I%2 != 0 || message.I < 0 || message.I >= count || seen[message.I/2] {
 						t.Fatalf("duplicate or unexpected index %d", message.I)
@@ -127,7 +130,7 @@ func TestHistorySliceByteBudgetContinuation(t *testing.T) {
 				}
 				query.SliceBegin, query.SliceEnd = &cursor.Begin, &cursor.End
 			}
-			if pages < 2 {
+			if pages < 3 {
 				t.Fatal("fixture did not exercise byte pagination")
 			}
 			for i, found := range seen {
@@ -136,6 +139,61 @@ func TestHistorySliceByteBudgetContinuation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHistorySliceEarlierCursorCharacterBudget(t *testing.T) {
+	messages := make([]indexedMessage, 40)
+	for i := range messages {
+		role := "tool"
+		if i%2 == 0 {
+			role = "user"
+		}
+		messages[i] = indexedMessage{i: i, role: role, text: "a"}
+	}
+	begin := int64(-20)
+	role := "dialogue"
+	query := core.HistoryQueryReadSession{SliceBegin: &begin, Role: &role, MaxChars: 3}
+	wantLast, pages := 38, 0
+	for {
+		result, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Messages []struct{ I int } `json:"messages"`
+			Earlier  *struct {
+				Begin int64 `json:"slice_begin"`
+				End   int64 `json:"slice_end"`
+			} `json:"earlier"`
+		}
+		encoded, err := jsonvalue.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &response); err != nil {
+			t.Fatal(err)
+		}
+		if len(response.Messages) == 0 {
+			t.Fatal("empty page")
+		}
+		for i := len(response.Messages) - 1; i >= 0; i-- {
+			if response.Messages[i].I != wantLast {
+				t.Fatalf("got index %d, want %d", response.Messages[i].I, wantLast)
+			}
+			wantLast -= 2
+		}
+		pages++
+		if response.Earlier == nil {
+			break
+		}
+		if response.Earlier.End >= 0 {
+			t.Fatalf("earlier end must be negative: %+v", response.Earlier)
+		}
+		query.SliceBegin, query.SliceEnd = &response.Earlier.Begin, &response.Earlier.End
+	}
+	if pages < 3 || wantLast != -2 {
+		t.Fatalf("pages %d, next expected index %d", pages, wantLast)
 	}
 }
 
@@ -188,12 +246,12 @@ func TestHistoryProjectMatcherBuiltOnce(t *testing.T) {
 	p.project = &project
 	calls, matches := 0, 0
 	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
-	visibility.historyDeps = &HistoryDeps{ProjectMatcher: func(query string) (func(string, string) bool, error) {
+	visibility.historyDeps = &HistoryDeps{ProjectMatcher: func(query string) (HistoryProjectMatcher, error) {
 		calls++
 		if query != project {
 			t.Fatalf("project %q", query)
 		}
-		return func(_, _ string) bool { matches++; return true }, nil
+		return func(_, _ string) (string, bool) { matches++; return "", true }, nil
 	}}
 	_, err := searchHistoryExecute(db, &p, nil, visibility)
 	if err != nil {
@@ -427,5 +485,69 @@ func TestHistoryAggregateForeignMjolnirObservationDrilldown(t *testing.T) {
 	_, err = historyQueryIn(db, historyTestRequest(core.HistoryQueryQueryActions{ActionID: &encoded}))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHistoryProjectAmbiguityBeforePagination(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "first", "hello")
+	searchTestAdd(t, db, "second", "hello")
+	project := "/workspace/repo"
+	deps := &HistoryDeps{ProjectMatcher: func(project string) (HistoryProjectMatcher, error) {
+		return func(id, _ string) (string, bool) { return id, true }, nil
+	}}
+	for _, query := range []core.HistoryQuery{
+		core.HistoryQuerySearchHistory{Query: "hello", Project: &project, Limit: 1, MaxChars: core.TextDefault()},
+		core.HistoryQuerySearchHistory{Project: &project, Limit: 1, MaxChars: core.TextDefault()},
+		core.HistoryQueryQueryActions{Project: &project, Limit: 1},
+	} {
+		_, err := historyQueryInForDeps(db, historyTestRequest(query), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, deps)
+		if !errors.Is(err, store.ErrAmbiguousProjectPath) {
+			t.Fatalf("%T: %v", query, err)
+		}
+	}
+	// A scoped request must not let an out-of-scope session cause ambiguity.
+	ids := []string{"first"}
+	for _, query := range []core.HistoryQuery{
+		core.HistoryQuerySearchHistory{Query: "hello", Project: &project, SessionIDs: &ids, Limit: 1, MaxChars: core.TextDefault()},
+		core.HistoryQueryQueryActions{Project: &project, SessionIDs: &ids, Limit: 1},
+	} {
+		_, err := historyQueryInForDeps(db, historyTestRequest(query), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, deps)
+		if err != nil {
+			t.Fatalf("scoped %T: %v", query, err)
+		}
+	}
+}
+
+func TestHistoryProjectCallerOmission(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "caller", "needle")
+	searchTestAdd(t, db, "other", "needle")
+	project := "/workspace/repo"
+	caller := "caller"
+	for _, matchCaller := range []bool{false, true} {
+		deps := &HistoryDeps{ProjectMatcher: func(string) (HistoryProjectMatcher, error) {
+			return func(id, _ string) (string, bool) { return id, id != caller || matchCaller }, nil
+		}}
+		for _, query := range []string{"", "needle"} {
+			result, err := historyQueryInForDeps(db, historyTestRequest(core.HistoryQuerySearchHistory{Query: query, Project: &project, Limit: 1, MaxChars: core.TextDefault()}), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), &caller, deps)
+			if err != nil {
+				t.Fatalf("caller matches=%v query=%q: %v", matchCaller, query, err)
+			}
+			value := testJSONOf(t, result)
+			key := "self_omitted"
+			if query != "" {
+				key = "self_hits_omitted"
+			}
+			if matchCaller {
+				testJSONExpect(t, key, testJSONAt(value, key), `1`)
+			} else if query == "" {
+				testJSONExpect(t, key, testJSONAt(value, key), `0`)
+			} else if testJSONHas(value, key) {
+				t.Fatalf("unexpected %s: %#v", key, value)
+			}
+		}
 	}
 }

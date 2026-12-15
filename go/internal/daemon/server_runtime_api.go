@@ -5003,7 +5003,7 @@ func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) 
 	if strings.Contains(lower, "not found") || strings.Contains(lower, "not authorized") {
 		return nil, server.ApiFailureNotFound(message)
 	}
-	if strings.Contains(lower, "cursor") && (strings.Contains(lower, "invalid") || strings.Contains(lower, "stale") || strings.Contains(lower, "mismatched") || strings.Contains(lower, "changed")) ||
+	if strings.Contains(lower, "search_history cursor") || strings.Contains(lower, "actions cursor") ||
 		strings.Contains(lower, "invalid action_id") ||
 		strings.Contains(lower, "action_id no longer matches") ||
 		strings.Contains(lower, "offset cannot be combined") ||

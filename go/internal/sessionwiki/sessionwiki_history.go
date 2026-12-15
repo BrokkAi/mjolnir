@@ -36,11 +36,38 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// HistoryProjectMatcher returns the retained bundle and whether the session matches.
+type HistoryProjectMatcher func(session, project string) (string, bool)
+
+func historyProjectFilter(deps *HistoryDeps, project *string) (func(string, string, bool) (bool, error), error) {
+	if project == nil {
+		return nil, nil
+	}
+	match := HistoryProjectMatcher(func(_ string, path string) (string, bool) {
+		return "", searchHistoryProjectMatch(path, *project)
+	})
+	if deps != nil && deps.ProjectMatcher != nil {
+		var err error
+		match, err = deps.ProjectMatcher(*project)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ambiguity := store.ProjectAmbiguity(*project)
+	return func(session, path string, visible bool) (bool, error) {
+		bundle, matched := match(session, path)
+		if matched && visible {
+			return true, ambiguity(bundle)
+		}
+		return matched, nil
+	}, nil
+}
+
 // HistoryDeps are daemon-owned services used by history queries.
 type HistoryDeps struct {
 	WaitForIndex     func(context.Context) error
 	ToolDetailLoader func(context.Context, string, string) (core.ToolCallDetailResult, error)
-	ProjectMatcher   func(string) (func(string, string) bool, error)
+	ProjectMatcher   func(string) (HistoryProjectMatcher, error)
 	UsagePricing     func() (store.UsagePricingContext, error)
 }
 
@@ -1141,7 +1168,9 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 		}
 		slices.Reverse(page)
 		if first > lo && hi > lo {
-			earlier = cursor(lo, first)
+			// A negative end keeps continuation right-packed within the
+			// role-filtered slice, immediately before this page.
+			earlier = cursor(lo, first-len(matching))
 		}
 	} else {
 		for i := lo; i < hi; i++ {
