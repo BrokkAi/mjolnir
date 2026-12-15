@@ -53,7 +53,7 @@ Options:
       --subagent-subtle-harness <SUBAGENT_SUBTLE_HARNESS>
           Harness for the subtle sub-agent
       --subagent-oracle <SUBAGENT_ORACLE>
-          Override the configured oracle model for this session
+          Override the configured model for the Mjolnir oracle
       --subagent-oracle-effort <SUBAGENT_ORACLE_EFFORT>
           Oracle effort; requires --subagent-oracle
       --subagent-oracle-harness <SUBAGENT_ORACLE_HARNESS>

@@ -1071,16 +1071,13 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 			return choice, err
 		}
 		policy, selectedOracle, err := parseSubagentCommand(t, commandLine(command, []string{"--subagent-oracle", "advisor"}))
-		if err != nil || policy != nil || !reflect.DeepEqual(selectedOracle, &core.SubagentChoice{Model: "advisor"}) {
+		if err != nil || !reflect.DeepEqual(policy, &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}) || !reflect.DeepEqual(selectedOracle, &core.SubagentChoice{Model: "advisor"}) {
 			t.Errorf("%s oracle policy = %#v, oracle = %#v, error = %v", command, policy, selectedOracle, err)
 		}
 		if policy := mustPolicy("--orchestrators", "--subagent-oracle", "advisor"); policy == nil || !policy.OrchestratorsEnabled() {
 			t.Errorf("%s oracle and orchestrators: %#v", command, policy)
 		}
-		if policy := mustPolicy("--subagents", "native", "--subagent-oracle", "advisor"); !reflect.DeepEqual(policy, &core.SubagentPolicy{Mode: core.SubagentPolicyNative}) {
-			t.Errorf("%s native oracle policy: %#v", command, policy)
-		}
-		choice, err := oracle("--subagents", "native", "--subagent-oracle", "advisor", "--subagent-oracle-effort", "high")
+		choice, err := oracle("--subagents", "mjolnir", "--subagent-oracle", "advisor", "--subagent-oracle-effort", "high")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1090,6 +1087,7 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		for _, extra := range [][]string{
 			{"--subagent-oracle-effort", "high"},
 			{"--subagents", "none", "--subagent-oracle", "advisor"},
+			{"--subagents", "native", "--subagent-oracle", "advisor"},
 			{"--subagent-oracle", "advisor", "--subagent-oracle-effort", "adaptive"},
 		} {
 			if _, err := oracle(extra...); err == nil {

@@ -3650,11 +3650,6 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "--subagents none cannot be combined with an oracle override": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
     "--subnet is outside --zone": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -7425,7 +7420,7 @@
         "internal/client/settings_page.go"
       ]
     },
-    "Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents. The oracle (ask_oracle) is also disabled for this session.": {
+    "Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.": {
       "in": [
         "internal/daemon/daemon_create.go"
       ]
@@ -11987,7 +11982,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Override the configured oracle model for this session": {
+    "Override the configured model for the Mjolnir oracle": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -17151,11 +17146,6 @@
     "The oracle (ask_oracle) is also disabled for this session.": {
       "in": [
         "internal/daemon/daemon_create.go"
-      ]
-    },
-    "The oracle is disabled when sub-agent mode is none. Select Mjolnir or native sub-agents, or omit the oracle override.": {
-      "in": [
-        "internal/core/subagent.go"
       ]
     },
     "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {

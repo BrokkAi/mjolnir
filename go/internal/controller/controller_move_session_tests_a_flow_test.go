@@ -310,23 +310,6 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	}
 	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	choice := core.SubagentChoice{Model: "advisor"}
-	for _, retained := range []bool{false, true} {
-		session := controller.State.Sessions.GetMut(selection.SessionID)
-		if retained {
-			session.Subagents = &none
-		} else {
-			session.Subagents = nil
-		}
-		requested := selection
-		if !retained {
-			requested.Subagents = &none
-		}
-		requested.OracleChoice = &choice
-		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil)
-		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "omit the oracle override") {
-			t.Fatalf("retained=%t: expected oracle refusal, got %v", retained, err)
-		}
-	}
 	// A stored dormant choice is not an explicit override in this Move.
 	sessionRecord := controller.State.Sessions.GetMut(selection.SessionID)
 	sessionRecord.Subagents = &none
@@ -535,7 +518,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 
 	failed := SourceRecoveryOperation(&session)
 	failed.Selection.TargetTemplateID = &session.TargetTemplateID
-	// A retry must preserve a selection accepted before none disabled oracles.
+	// A retry keeps the saved oracle choice even when delegation is off.
 	failed.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 	failed.Phase = core.MovePhaseFailed

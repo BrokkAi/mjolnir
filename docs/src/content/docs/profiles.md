@@ -27,8 +27,9 @@ With only **Straightforward** configured, parents delegate bounded work and
 handle the more involved work themselves.
 
 **Oracle** is an optional read-only advisor. Choose its model separately in
-**Settings → Sub-agents**. Selecting **None** for delegation disables
-`ask_oracle` even when an oracle model is configured.
+**Settings → Sub-agents**. Only **Mjolnir** delegation enables `ask_oracle`,
+so you also need a **Straightforward** model. Both **Native** and **None**
+disable the oracle even when its model is configured.
 
 Every target uses the same Straightforward, Subtle, and Oracle choices. The
 separate choices for targets that run without approvals

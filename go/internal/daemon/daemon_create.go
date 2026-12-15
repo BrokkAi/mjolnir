@@ -96,8 +96,9 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				if profile, enabled := config.EnabledProfile(request.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
 					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 					placementNotices = append(placementNotices, l10n.Msg(
-						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents. The oracle (ask_oracle) is also disabled for this session.",
+						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
 						request.ProfileID, profile.Kind.DisplayName()))
+					placementNotices = append(placementNotices, l10n.Msg("The oracle (ask_oracle) is also disabled for this session."))
 				}
 			}
 		}
@@ -895,13 +896,8 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if !kind.SupportsDelegationTools() {
 			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
-		if policy.Mode == core.SubagentPolicyNone {
-			notice += " " + l10n.T("The oracle (ask_oracle) is also disabled for this session.")
-		}
+		notice += " " + l10n.T("The oracle (ask_oracle) is also disabled for this session.")
 		delegationNotice = &notice
-	}
-	if err := policy.ValidateOracleOverride(request.OracleChoice); err != nil {
-		return client.RegisteredSession{}, nil, nil, err
 	}
 	if request.ResourceAllocation != nil {
 		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {

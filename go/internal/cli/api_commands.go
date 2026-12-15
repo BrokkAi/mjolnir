@@ -1543,7 +1543,7 @@ func (args *subagentArgs) bind(meta *clapCommand) {
 	meta.option("subagent_subtle", "Override the configured model for subtle Mjolnir sub-agents", storeOptional(&args.subagentSubtle))
 	meta.option("subagent_subtle_effort", "Override subtle sub-agent effort (requires --subagent-subtle)", storeOptional(&args.subagentSubtleEffort))
 	meta.option("subagent_subtle_harness", "Harness for the subtle sub-agent", storeOptional(&args.subagentSubtleHarness), requires("subagent_subtle"))
-	meta.option("subagent_oracle", "Override the configured oracle model for this session", storeOptional(&args.subagentOracle))
+	meta.option("subagent_oracle", "Override the configured model for the Mjolnir oracle", storeOptional(&args.subagentOracle))
 	meta.option("subagent_oracle_effort", "Oracle effort; requires --subagent-oracle", storeOptional(&args.subagentOracleEffort), requires("subagent_oracle"))
 	meta.option("subagent_oracle_harness", "Harness for the oracle sub-agent", storeOptional(&args.subagentOracleHarness), requires("subagent_oracle"))
 	meta.option("subagent_model", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentModel), hidden())
@@ -1597,9 +1597,6 @@ func (args *subagentArgs) parse() (*core.SubagentPolicy, *core.SubagentChoice, e
 	if err != nil {
 		return nil, nil, err
 	}
-	if oracle != nil && !policy.AllowsOracle() {
-		return nil, nil, l10n.Errorf("--subagents none cannot be combined with an oracle override")
-	}
 	return policy, oracle, nil
 }
 
@@ -1622,7 +1619,7 @@ func (args *subagentArgs) policy() (*core.SubagentPolicy, error) {
 	if args.orchestrators && (is(args.subagents, "native") || is(args.subagents, "none")) {
 		return nil, l10n.Errorf("--orchestrators requires Mjolnir delegation (--subagents mjolnir)")
 	}
-	if args.subagentStraightforward != nil || args.subagentSubtle != nil || args.orchestrators && args.subagents == nil {
+	if args.subagentStraightforward != nil || args.subagentSubtle != nil || args.subagentOracle != nil || args.orchestrators && args.subagents == nil {
 		if args.subagents != nil && *args.subagents != "mjolnir" {
 			return nil, l10n.Errorf("per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents")
 		}

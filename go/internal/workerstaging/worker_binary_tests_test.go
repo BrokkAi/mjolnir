@@ -168,6 +168,7 @@ func TestEveryStagedGhApprovalFileIsCopiedByProfileStaging(t *testing.T) {
 
 func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) {
 	session := store.CheckpointTestSession("primary")
+	session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	choices := core.DefaultSubagentConfig()
 	effort := "high"
 	choice := core.SubagentChoice{Model: "strong", Effort: &effort}
@@ -186,14 +187,18 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 	if !OracleLaunchEnabled(&session, true, &choices) {
 		t.Fatal("the session's own choice did not enable the oracle")
 	}
-	session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-	if OracleLaunchEnabled(&session, true, &choices) {
-		t.Fatal("a session with delegation disabled got its own oracle")
-	}
-	session.OracleChoice = nil
-	choices.Oracle = []core.SubagentChoice{choice}
-	if OracleLaunchEnabled(&session, true, &choices) {
-		t.Fatal("a session with delegation disabled got the configured oracle")
+	for _, policy := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, {Mode: core.SubagentPolicyNone}} {
+		session.Subagents = policy
+		choices.Oracle = nil
+		session.OracleChoice = &choice
+		if OracleLaunchEnabled(&session, true, &choices) {
+			t.Fatalf("policy %v enabled the session's own oracle", policy)
+		}
+		session.OracleChoice = nil
+		choices.Oracle = []core.SubagentChoice{choice}
+		if OracleLaunchEnabled(&session, true, &choices) {
+			t.Fatalf("policy %v enabled the configured oracle", policy)
+		}
 	}
 }
 

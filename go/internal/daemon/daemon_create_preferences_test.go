@@ -207,14 +207,6 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
-		if c.effective.Mode == core.SubagentPolicyNone {
-			launch := request(c.profile, c.supplied, true)
-			launch.OracleChoice = &core.SubagentChoice{Model: "available-model"}
-			_, _, _, err := state.startCreateSessionInner(t.Context(), launch, NewLifecycleControl(), nil, createDefaultsInteractive, false, nil)
-			if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "omit the oracle override") {
-				t.Fatalf("%s explicit oracle with none: %v", c.profile, err)
-			}
-		}
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
@@ -246,8 +238,8 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 			if notice == nil || !strings.Contains(*notice, "mode "+c.fallback) || !strings.Contains(*notice, c.reason) {
 				t.Fatalf("%s notice: %v", c.profile, notice)
 			}
-			if c.fallback == "native" && strings.Contains(*notice, "ask_oracle") {
-				t.Fatalf("native fallback disabled oracle: %s", *notice)
+			if !strings.Contains(*notice, "oracle (ask_oracle) is also disabled") {
+				t.Fatalf("fallback did not report disabled oracle: %s", *notice)
 			}
 		} else if notice != nil {
 			t.Fatalf("unexpected notice: %s", *notice)
@@ -357,7 +349,7 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		requested, expected core.SubagentPolicyMode
 		notice, extraNotice string
 	}{
-		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", ""},
+		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", "oracle (ask_oracle) is also disabled"},
 		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", "oracle (ask_oracle) is also disabled"},
 		{"antigravity", "antigravity", core.SubagentPolicyMjolnir, core.SubagentPolicyNone, "Mjolnir delegation is unavailable", "oracle (ask_oracle) is also disabled"},
 	} {
@@ -409,9 +401,6 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		}
 		if len(pushed) != 1 || !strings.Contains(pushed[0], tc.notice) || (tc.extraNotice != "" && !strings.Contains(pushed[0], tc.extraNotice)) {
 			t.Fatalf("%s: notices = %q, expected one with %q and %q", tc.source, pushed, tc.notice, tc.extraNotice)
-		}
-		if tc.expected == core.SubagentPolicyNative && strings.Contains(pushed[0], "ask_oracle") {
-			t.Fatalf("native fallback disabled oracle: %q", pushed)
 		}
 		if tc.profile == "kimi" || tc.source == "antigravity" {
 			after, err := store.LoadState()

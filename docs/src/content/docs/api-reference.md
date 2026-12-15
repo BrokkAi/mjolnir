@@ -516,8 +516,8 @@ policies and child sessions remain readable. Per-profile defaults are ignored.
 `oracle_choice` (`{"model": "...", "effort": "..."}`) optionally overrides
 the session's read-only advisor on Create and Move. Workspace owners use
 `[subagents.oracle]` by default. On Move, omission retains the session's
-model override. A resolved policy of `none` disables the oracle and rejects
-an explicit `oracle_choice`, including when Move retains that policy.
+model override. Only `mjolnir` enables `ask_oracle`. In `native` or `none`
+mode, the saved model stays inactive until the session uses `mjolnir` again.
 
 `POST /api/v1/sessions/{session_id}/subagents` starts a child with `task_name`
 and `instructions`. Optional `task_type` is `straightforward` or `subtle`;

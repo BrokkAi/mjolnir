@@ -592,20 +592,18 @@ a notice and uses `native` where supported or `none` on Antigravity.
 An explicit `--subagents mjolnir` or `--orchestrators` requires Mjolnir
 delegation to be available. `mj move --subagents native|mjolnir|none` retains
 the recorded policy when omitted, including any session override.
-`--subagent-straightforward M` and `--subagent-subtle M` independently override
-their matching task type and imply Mjolnir. An unspecified type uses its global
-choice, so one override can be combined with one global choice. Each model and
+`--subagent-straightforward M`, `--subagent-subtle M`, and `--subagent-oracle M`
+each override one role and imply Mjolnir. On Create, an unspecified role uses
+its global choice. Each model and
 optional effort must be offered by an enabled profile. Each effort flag requires
 its matching model flag; `adaptive` and combining an override with `native` or
 `none` are rejected. Omitted effort uses the harness default. The retired
 `--subagent-model` and `--subagent-effort` flags fail with guidance to use the
-four per-type flags. `none` disables all delegation tools, including
-`ask_oracle`, even when an oracle model is configured.
+per-role flags.
 
-`--subagent-oracle M` overrides the oracle model separately from the worker
-roles. Both `native` and `mjolnir` allow the oracle. An explicit oracle model
-conflicts with `none`. The optional `--subagent-oracle-effort E` requires
-the model and rejects `adaptive`.
+Only Mjolnir delegation enables `ask_oracle`, so the oracle requires a
+Straightforward model. In `native` and `none` modes a saved oracle model
+stays inactive until Mjolnir delegation is selected again.
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
