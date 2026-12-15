@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -312,7 +311,84 @@ func TestContinuationQuotaRecoveryOffSettlesOracleOnlyWithoutMove(t *testing.T) 
 	continuationFinish(t, remote, cancel, task)
 }
 
-func TestContinuationQuotaRecoveryOffBeforeMoveStartRecordsFallback(t *testing.T) {
+func TestContinuationQuotaRecoveryReenabledReassessesAnswerOnly(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	kind := core.SubagentKindOracle
+	state, blocked := continuationOracleView(t, continuationOraclePlanOptions{
+		id: "one", childKind: &kind, resetAfterHours: 4, noDestination: true,
+	})
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		current := owner.controller()
+		config := current.Config
+		config.Jev.Enabled = false
+		owner.installController(controller.Controller{Config: config, State: current.State})
+		return struct{}{}
+	})
+	remote := continuationRemote(t)
+	env := continuationEnvironment(remote)
+	env.claim = func(id string) claim { return continuationClaim(state, id) }
+	env.profile = func(string) (string, bool) { return "source", true }
+	preparations := make(chan bool, 2)
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+	env.quota = func(ctx context.Context, id string, view client.ManagedSessionView, answerOnly bool) (plan, error) {
+		preparations <- answerOnly
+		if calls.Add(1) == 1 {
+			select {
+			case <-releaseFirst:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return prepare(ctx, state, id, &view, answerOnly)
+	}
+	cancellation, cancel := context.WithCancel(t.Context())
+	updates, task := spawnIn(env, *remote.Updates, cancellation)
+	if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case answerOnly := <-preparations:
+		if !answerOnly {
+			t.Fatal("first preparation was not answer-only")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no answer-only preparation")
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		current := owner.controller()
+		config := current.Config
+		config.Jev.Enabled = true
+		owner.installController(controller.Controller{Config: config, State: current.State})
+		return struct{}{}
+	})
+	close(releaseFirst)
+	select {
+	case answerOnly := <-preparations:
+		if answerOnly {
+			t.Fatal("re-enabled recovery was not reassessed with a full claim")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no reassessment after recovery was re-enabled")
+	}
+	request, ok := continuationRequest(t, remote, 3*time.Second)
+	if !ok {
+		t.Fatal("no fallback after reassessment")
+	}
+	submit := continuationSubmit(t, request, "reassessed fallback")
+	command, ok := submit.Command.(core.RelayCommandSetQuotaRecovery)
+	if !ok || command.Recovery == nil || strings.Contains(command.Recovery.Notice, " Automatic quota recovery is off.") {
+		t.Fatalf("command = %#v", submit.Command)
+	}
+	submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end isolated re-enable probe"}})
+	continuationReceive(t, &updates)
+	continuationFinish(t, remote, cancel, task)
+}
+
+func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
@@ -340,8 +416,7 @@ func TestContinuationQuotaRecoveryOffBeforeMoveStartRecordsFallback(t *testing.T
 	env.profile = func(string) (string, bool) { return "source", true }
 	env.startQuotaMove = func(_ context.Context, _ core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
 		work.Release()
-		t.Error("Move started after recovery was disabled")
-		return core.MoveOutcome{}, errors.New("unexpected Move")
+		return core.MoveOutcome{}, errAutomaticQuotaRecoveryDisabled
 	}
 	if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
 		t.Fatal(err)

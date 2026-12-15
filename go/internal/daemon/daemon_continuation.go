@@ -475,8 +475,19 @@ const (
 	claimBlocked
 )
 
-func (c claim) allows(answerOnly bool) bool {
-	return c == claimAllowed || answerOnly && c == claimAnswerOnly
+func claimForMode(answerOnly bool) claim {
+	if answerOnly {
+		return claimAnswerOnly
+	}
+	return claimAllowed
+}
+
+func (c claim) answers() bool {
+	return c == claimAllowed || c == claimAnswerOnly
+}
+
+func (c claim) modeChanged(answerOnly bool) bool {
+	return c.answers() && c != claimForMode(answerOnly)
 }
 
 func continuationClaim(state *RuntimeState, session string) claim {
@@ -861,7 +872,7 @@ func (s *continuationService) nextEpoch() uint64 {
 	return s.generation
 }
 
-func (s *continuationService) recheckAnswerOnly(id string, p *pending) {
+func (s *continuationService) recheckAfterClaimChange(id string, p *pending) {
 	delete(s.retryAfter, id)
 	completed := p.completed
 	s.admissionDeferred[id] = &completed
@@ -906,7 +917,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	}
 	if p := s.pending[id]; p != nil {
 		owner := env.claim(id)
-		sameFrontier := owner.allows(p.answerOnly) && view.Snapshot != nil &&
+		sameFrontier := owner == claimForMode(p.answerOnly) && view.Snapshot != nil &&
 			equalOptions(view.Snapshot.Operational.Get().Continuation.UserCommandID, &p.user) &&
 			equalOptions(view.Snapshot.Operational.Get().Continuation.CompletedCommandID, &p.completed) &&
 			equalOptions(optionalEvidenceOrdinal(&view), p.evidenceOrdinal)
@@ -925,8 +936,8 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 		delete(s.pending, id)
 		// A disconnected provider watch is deferred durable work,
 		// not a failed scheduling attempt.
-		if owner == claimAnswerOnly && !previous.answerOnly {
-			s.recheckAnswerOnly(id, previous)
+		if owner.modeChanged(previous.answerOnly) {
+			s.recheckAfterClaimChange(id, previous)
 		} else if _, waiting := previous.phase.(continuationPhaseWaitingQuota); waiting {
 			deferred := previous.completed
 			s.admissionDeferred[id] = &deferred
@@ -964,7 +975,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	// answer-only claim still decides what the reconciliation may plan.
 	owner := env.claim(id)
 	if !retryBlocked && (reconcile || newCompletion || admissionRetry || retryReady) &&
-		schedulingEligible(env, id, &view) && (reconcile || owner.allows(true)) {
+		schedulingEligible(env, id, &view) && (reconcile || owner.answers()) {
 		upgradeWork, err := s.gate.EnterUnlessDraining("quota assessment")
 		if err != nil {
 			failedQuotaAttempt(s.retryAfter, id, &view)
@@ -1086,9 +1097,22 @@ func (s *continuationService) handleSeedResult(result async.JoinResult[seedResul
 	}
 }
 
+func releaseMoveReservation(planned plan) {
+	if move, ok := planned.(planMove); ok && move.reservation != nil {
+		move.reservation.Release()
+	}
+}
+
+func releasePreparedMove(outcome outcome) {
+	if prepared, ok := outcome.(outcomeQuotaPrepared); ok {
+		releaseMoveReservation(prepared.value.Value)
+	}
+}
+
 func (s *continuationService) handleJobResult(result async.JoinResult[continuationJob]) {
 	env := &s.environment
 	if result.Err != nil {
+		releasePreparedMove(result.Value.outcome)
 		if errors.Is(result.Err, async.ErrAborted) {
 			return
 		}
@@ -1107,6 +1131,7 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 	id, epoch := result.Value.session, result.Value.epoch
 	p := s.pending[id]
 	if p == nil || p.generation != epoch {
+		releasePreparedMove(result.Value.outcome)
 		return
 	}
 	delete(s.pending, id)
@@ -1132,9 +1157,9 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 			return
 		}
 		owner := env.claim(id)
-		if owner != claimAllowed || !quotaSchedulable(&p.view) {
-			if owner == claimAnswerOnly && !p.answerOnly {
-				s.recheckAnswerOnly(id, p)
+		if owner != claimAllowed || owner != claimForMode(p.answerOnly) || !quotaSchedulable(&p.view) {
+			if owner.modeChanged(p.answerOnly) {
+				s.recheckAfterClaimChange(id, p)
 			} else {
 				failedQuotaAttempt(s.retryAfter, id, &p.view)
 			}
@@ -1197,7 +1222,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 			s.publish(id, p.view, false)
 			return false
 		case planPending:
-			if owner == claimAllowed {
+			if owner == claimAllowed && owner == claimForMode(p.answerOnly) {
 				// The turn is durable and will be reconsidered after a restart.
 				// Waiting for a provider must not hold daemon handoff admission.
 				p.release()
@@ -1214,9 +1239,9 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 				return true
 			}
 		case planWait, planMove:
-			allowed := owner == claimAllowed
-			if _, answering := planned.(planWait); answering {
-				allowed = owner.allows(p.answerOnly)
+			allowed := owner == claimForMode(p.answerOnly)
+			if _, moving := planned.(planMove); moving {
+				allowed = allowed && owner == claimAllowed
 			}
 			if allowed && quotaSchedulable(&p.view) {
 				session := id
@@ -1239,8 +1264,9 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 			}
 		}
 	}
-	if result.Err == nil && owner == claimAnswerOnly && !p.answerOnly {
-		s.recheckAnswerOnly(id, p)
+	releaseMoveReservation(result.Value)
+	if result.Err == nil && owner.modeChanged(p.answerOnly) {
+		s.recheckAfterClaimChange(id, p)
 	} else {
 		slog.Warn("quota recovery could not be scheduled", "session_id", id, "result", describePlanResult(result))
 		failedQuotaAttempt(s.retryAfter, id, &p.view)
@@ -1272,7 +1298,7 @@ func (s *continuationService) handleTick() {
 				continue
 			}
 			if schedulingEligible(env, id, &view) &&
-				(unanswered(env, id) || env.claim(id).allows(true)) {
+				(unanswered(env, id) || env.claim(id).answers()) {
 				s.rechecks[id] = struct{}{}
 			}
 		}
@@ -1289,7 +1315,7 @@ func (s *continuationService) handleTick() {
 				continue
 			}
 			if schedulingEligible(env, id, &view) &&
-				(unanswered(env, id) || env.claim(id).allows(true)) {
+				(unanswered(env, id) || env.claim(id).answers()) {
 				s.rechecks[id] = struct{}{}
 			}
 		}
@@ -1315,15 +1341,15 @@ func (s *continuationService) handleTick() {
 		p := s.pending[id]
 		_, submitting := p.phase.(continuationPhaseSubmitting)
 		owner := env.claim(id)
-		if !owner.allows(p.answerOnly) && !submitting {
+		if owner != claimForMode(p.answerOnly) && !submitting {
 			invalid[id] = owner
 		}
 	}
 	for _, id := range sortedKeys(invalid) {
 		p := s.pending[id]
 		delete(s.pending, id)
-		if invalid[id] == claimAnswerOnly && !p.answerOnly {
-			s.recheckAnswerOnly(id, p)
+		if invalid[id].modeChanged(p.answerOnly) {
+			s.recheckAfterClaimChange(id, p)
 		} else if _, waiting := p.phase.(continuationPhaseWaitingQuota); waiting {
 			completed := p.completed
 			s.admissionDeferred[id] = &completed

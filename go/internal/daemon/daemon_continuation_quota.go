@@ -811,7 +811,7 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 		if c.QuotaRecovery != nil && c.QuotaRecovery.CompletedCommandID == recovery.CompletedCommandID {
 			return &current, nil
 		}
-		if !(env.claim(id).allows(true) && sameWaitFrontier(env, id, view, &current, recovery)) {
+		if !(env.claim(id).answers() && sameWaitFrontier(env, id, view, &current, recovery)) {
 			return nil, errors.New("quota evidence changed during refresh")
 		}
 		commandID, ok := waitCommandID(view)
@@ -921,14 +921,6 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			reservation.Release()
 			return nil, errors.New("missing quota admission")
 		}
-		if owner := env.claim(id); owner != claimAllowed {
-			reservation.Release()
-			if owner == claimAnswerOnly {
-				answerWithRecoveryOff(&fallback, planned.childKind)
-				return wait(ctx, env, id, &view, &fallback)
-			}
-			return nil, errors.New("quota Move no longer allowed")
-		}
 		handedOver = true
 		result, moveErr := env.startQuotaMove(ctx, *planned.request, reason, continuation, work)
 		var recovery *string
@@ -951,20 +943,31 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			failure = moveErr
 		}
 		reservation.Release()
-		slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
-		words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
-		if recovery != nil {
-			// The Move's own recovery advice is an English sentence.
-			words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
-		}
-		// text is the English the stored fallback notice keeps.
-		text := words.English()
-		if env.childSwitchRuntime != nil {
-			env.childSwitchRuntime.pushNoticeMsg(id, words)
-		}
-		appendBounded(&fallback.Notice, " "+text)
-		if planned.childKind != nil {
-			appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+		if errors.Is(moveErr, errAutomaticQuotaRecoveryDisabled) {
+			// Recovery was turned off before Move admission: an expected
+			// outcome, answered without a retry.
+			fallback.RetryAtMs = nil
+			if planned.childKind != nil {
+				answerWithRecoveryOff(&fallback, planned.childKind)
+			} else {
+				appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+			}
+		} else {
+			slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
+			words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
+			if recovery != nil {
+				// The Move's own recovery advice is an English sentence.
+				words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
+			}
+			// text is the English the stored fallback notice keeps.
+			text := words.English()
+			if env.childSwitchRuntime != nil {
+				env.childSwitchRuntime.pushNoticeMsg(id, words)
+			}
+			appendBounded(&fallback.Notice, " "+text)
+			if planned.childKind != nil {
+				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+			}
 		}
 		waited, waitErr := func() (*client.ManagedSessionView, error) {
 			admission, err := gate.EnterUnlessDraining("quota Wait")
