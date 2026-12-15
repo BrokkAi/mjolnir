@@ -44,6 +44,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 - [x] A bare terminal 503 can mean the worker never acknowledged input. The proxy and terminal must not replay bytes in this case. Only an explicit refusal, such as the marked upgrade response, permits retry.
 
+- [x] Tied each terminal input and resize to its stream attachment. In Electron with a fake daemon, a held request used to block all typing after resume. After the fix, a new resize and keystroke reached the same shell even while the original response remained open. The test also verified one warning, no replay and no delivery of the unfinished paste.
+
 ## Surprises & Discoveries
 
 On unmodified master, one Chromium fetch delivered the same terminal input twice when the daemon dropped a response on a reused socket. This reproduces without sleep or reattachment and is tracked separately in #2146. The desktop proxy does not itself replay uncertain terminal writes.

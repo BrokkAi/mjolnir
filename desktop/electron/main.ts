@@ -408,6 +408,7 @@ function createWindow(): void {
   rendererReady = false;
   let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
   let crashPromptOpen = false;
+  let replacingHungRenderer = false;
   let unresponsiveTimer: ReturnType<typeof setTimeout> | undefined;
   let hang: AbortController | undefined;
   const cancelHang = () => {
@@ -462,6 +463,13 @@ function createWindow(): void {
     rendererReady = false;
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     cancelHang();
+    // A user-requested replacement has one reload owner and does not count
+    // against the automatic crash recovery budget.
+    if (replacingHungRenderer) {
+      replacingHungRenderer = false;
+      reloadRenderer();
+      return;
+    }
     const decision = crashRecovery.record(details.reason);
     if (decision.action === 'ignore') return;
     console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
@@ -493,7 +501,10 @@ function createWindow(): void {
       void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0, signal: controller.signal }).then(({ response }) => {
         if (hang !== controller || controller.signal.aborted) return;
         hang = undefined;
-        if (response === 1) reloadRenderer();
+        if (response === 1 && !quitting && !created.isDestroyed() && window === created) {
+          replacingHungRenderer = true;
+          created.webContents.forcefullyCrashRenderer();
+        }
       }).catch((error: unknown) => {
         if (hang === controller) hang = undefined;
         if (!controller.signal.aborted) console.warn('Could not show unresponsive window prompt:', error);

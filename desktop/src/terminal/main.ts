@@ -143,7 +143,7 @@ function decode(base64: string): Uint8Array {
 
 /** Send what was typed and the newest size in order, retaining work across attachments. */
 function pump(): void {
-  if (sending || phase !== 'attached' || !attempt || !shell) return;
+  if (sending || phase !== 'attached' || !attempt || attempt.signal.aborted || !shell) return;
   const owner = attempt;
   const ownerShell = shell;
   sending = true;
@@ -160,7 +160,7 @@ function discardUncertainInput(ownerShell: Shell, queuedAfterAttempt: number[]):
 }
 
 async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<void> {
-  while (attempt === owner && phase === 'attached' && shell === ownerShell && (resized || typed.length > 0)) {
+  while (!owner.signal.aborted && attempt === owner && phase === 'attached' && shell === ownerShell && (resized || typed.length > 0)) {
     const sizing = resized;
     const requestQueue = typed;
     const requestResizeVersion = resizeVersion;
@@ -172,7 +172,7 @@ async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<v
     const queuedAfterAttempt = typed;
     let response: Response;
     try {
-      response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input });
+      response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input, signal: owner.signal });
       await response.arrayBuffer().catch(() => undefined);
     } catch {
       if (!sizing) discardUncertainInput(ownerShell, queuedAfterAttempt);
@@ -235,6 +235,9 @@ function attach(): void {
   attempt = controller;
   fit.fit();
   void attachAttempt(controller).finally(() => {
+    // Retire this attachment's stream and any input request that still uses it,
+    // including when it has already stopped being the current attempt.
+    controller.abort();
     if (attempt !== controller) return;
     if (reconnectRequested && phase !== 'ended' && !disposed) {
       reconnectRequested = false;
@@ -347,6 +350,7 @@ async function end(): Promise<void> {
   attempt = null;
   phase = 'ended';
   shell = null;
+  typed = [];
   if (ending) {
     try {
       const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ending.id)}`, { method: 'DELETE' });
