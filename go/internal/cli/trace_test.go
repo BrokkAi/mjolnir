@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -82,5 +84,38 @@ func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
 		var output bytes.Buffer
 		check(t, writeTrace(&output, dir, "session-1", format.json))
 		core.AssertGolden(t, "testdata", format.name, output.String())
+	}
+}
+
+func TestWriteTraceTranslatesNoticeWords(t *testing.T) {
+	dir := t.TempDir()
+	path := core.DataLayoutAt(dir).Database()
+	session := store.CheckpointTestSession("notice-session")
+	check(t, store.SaveSessionTo(path, &session))
+	db, err := store.OpenConnection(path)
+	check(t, err)
+	words := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	encoded, err := json.Marshal(words)
+	check(t, err)
+	_, err = db.Exec(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms, words) VALUES
+		('translated', 'notice-session', ?1, 1, ?2),
+		('missing', 'notice-session', 'English without words', 2, NULL),
+		('invalid', 'notice-session', 'English with invalid words', 3, 'not json')`, words.English(), string(encoded))
+	check(t, err)
+	check(t, db.Close())
+	previous := l10n.Active()
+	l10n.Configure("fr")
+	t.Cleanup(func() { l10n.Configure(string(previous)) })
+	var text bytes.Buffer
+	check(t, writeTrace(&text, dir, "notice-session", false))
+	for _, want := range []string{"translated Échec de la relecture : the reviewer stopped", "missing English without words", "invalid English with invalid words"} {
+		if !strings.Contains(text.String(), want) {
+			t.Fatalf("text output missing %q: %s", want, text.String())
+		}
+	}
+	var output bytes.Buffer
+	check(t, writeTrace(&output, dir, "notice-session", true))
+	if !strings.Contains(output.String(), `"text":"Review failed: the reviewer stopped"`) || strings.Contains(output.String(), `"words"`) || strings.Contains(output.String(), "Échec de la relecture") {
+		t.Fatalf("JSON did not preserve English notice: %s", output.String())
 	}
 }

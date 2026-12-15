@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SessionTrace is the retained, session-specific data visible in one store snapshot.
@@ -25,9 +26,10 @@ type TraceItem struct {
 
 // TraceNotice is a notice awaiting delivery to the session.
 type TraceNotice struct {
-	CreatedAtMs int64  `json:"created_at_ms"`
-	CommandID   string `json:"command_id"`
-	Text        string `json:"text"`
+	CreatedAtMs int64         `json:"created_at_ms"`
+	CommandID   string        `json:"command_id"`
+	Text        string        `json:"text"`
+	Words       *l10n.Message `json:"-"`
 }
 
 // LoadSessionTrace reads retained events and transcript rows without modifying the store.
@@ -91,10 +93,12 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 		return SessionTrace{}, err
 	}
 
-	trace.Notices, err = valuesQueryMap(tx, `SELECT created_at_ms, command_id, text
+	trace.Notices, err = valuesQueryMap(tx, `SELECT created_at_ms, command_id, text, words
 		FROM session_notices WHERE session_id = ?1 ORDER BY created_at_ms, rowid`, []any{sessionID}, func(rows *sql.Rows) (TraceNotice, error) {
 		var notice TraceNotice
-		err := rows.Scan(&notice.CreatedAtMs, &notice.CommandID, &notice.Text)
+		var words sql.NullString
+		err := rows.Scan(&notice.CreatedAtMs, &notice.CommandID, &notice.Text, &words)
+		notice.Words = decodeSessionNoticeWords(words)
 		return notice, err
 	})
 	if err != nil {

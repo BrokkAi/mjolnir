@@ -135,7 +135,11 @@ func (r traceRecord) writeText(out io.Writer) error {
 			text += fmt.Sprintf(" (+%dms)", v.LastChangedAtMs-v.CreatedAtMs)
 		}
 	case *store.TraceNotice:
-		text = v.CommandID + " " + v.Text
+		notice := v.Text
+		if v.Words != nil {
+			notice = v.Words.In(l10n.Current())
+		}
+		text = v.CommandID + " " + notice
 	case *traceLog:
 		text = fmt.Sprintf("%s:%d %s", v.File, v.Line, v.Text)
 	}

@@ -15702,6 +15702,11 @@
         "internal/cli/trace_logs.go"
       ]
     },
+    "Skipped worker logs because the worker restarted during the trace.": {
+      "in": [
+        "internal/cli/trace_logs.go"
+      ]
+    },
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
       "in": [
         "internal/setup/doctor.go"

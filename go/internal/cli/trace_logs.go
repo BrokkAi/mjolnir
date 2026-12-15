@@ -74,8 +74,31 @@ func traceLogs(dataDir, sessionID string) ([]traceLog, error) {
 	if err := readDir(layout.LogsDir(), false); err != nil {
 		return nil, err
 	}
-	if err := readDir(layout.WorkerRoot(sessionID), true); err != nil {
+	workerRoot := layout.WorkerRoot(sessionID)
+	previousPath := filepath.Join(workerRoot, "worker.previous.log")
+	// A fresh Unix worker replaces the previous log before truncating its log.
+	previousLog := func() (os.FileInfo, error) {
+		info, err := os.Lstat(previousPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return info, err
+	}
+	previous, err := previousLog()
+	if err != nil {
 		return nil, err
+	}
+	workerStart := len(logs)
+	if err := readDir(workerRoot, true); err != nil {
+		return nil, err
+	}
+	after, err := previousLog()
+	if err != nil {
+		return nil, err
+	}
+	if (previous == nil) != (after == nil) || (previous != nil && after != nil && !os.SameFile(previous, after)) {
+		logs = logs[:workerStart]
+		_, _ = fmt.Fprintln(os.Stderr, l10n.T("Skipped worker logs because the worker restarted during the trace."))
 	}
 	return logs, nil
 }
