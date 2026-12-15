@@ -127,7 +127,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 					continue
 				}
 			}
-			if containerBundles != nil && core.NormalizeProjectPath(dir) == core.NormalizeProjectPath(*query.Project) {
+			if containerBundles != nil {
 				containerBundles[bundle] = true
 			}
 			roots[id] = root

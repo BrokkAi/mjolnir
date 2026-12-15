@@ -356,3 +356,44 @@ func TestUsageRollupPricesHistoricalModelIdentity(t *testing.T) {
 		t.Fatalf("rollup model groups: %+v", report.ByModel)
 	}
 }
+
+func TestUsageRollupContainerAmbiguityIncludesArchivedBundleAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archived-projects.sqlite")
+	for _, id := range []string{"alpha", "beta"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+		turn := usageCompleted(t, "one", 2, 20)
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{
+			{ActiveTurn: usageActiveTurn("one", 1)},
+			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
+		})
+		usageMust(t, deleteSessionFrom(path, id))
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id=session_id`)
+	usageMust(t, err)
+	_, err = conn.Exec(`INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) VALUES ('alpha','alias-alpha'),('beta','alias-beta')`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	container := "/workspace/repo"
+	matcher := func(_ string, dir, bundle string) bool {
+		return dir == "" && (bundle == "alias-alpha" || bundle == "alias-beta")
+	}
+	_, err = loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, matcher, nil)
+	if !errors.Is(err, ErrAmbiguousProjectPath) {
+		t.Fatalf("different retained bundles: %v", err)
+	}
+
+	// Renamed aliases for one underlying project must still combine.
+	conn, err = open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id='same-project'`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, matcher, nil)
+	usageMust(t, err)
+	if report.SessionCount != 2 || report.DestroyedSessionCount != 2 {
+		t.Fatalf("same retained bundle: %+v", report)
+	}
+}

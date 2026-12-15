@@ -1003,9 +1003,17 @@ func TestUsageRollupRejectsInvalidParameters(t *testing.T) {
 		t.Fatalf("ambiguous project: %d: %s", response.Code, response.Body.String())
 	}
 	backend.rollupError = nil
-	for _, query := range []string{"top=-1", "top=abc", "since=bad", "until=bad", "since=2026-12-20&until=2026-12-10", "details=maybe", "active_only=maybe", "top=1&top=2", "other=1"} {
+	accepted := len(backend.rollupQueries.All())
+	for _, query := range []string{
+		"top=-1", "top=abc", "since=bad", "until=bad", "since=2026-12-20&until=2026-12-10",
+		"details=maybe", "active_only=maybe", "top=1&top=2", "other=1",
+		"project=%zz&details=true", "profile=foo%2", "project=a;b",
+	} {
 		if response := getWith(app, "/api/v1/usage/rollup?"+query, apiBearer); response.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d: %s", query, response.Code, response.Body.String())
 		}
+	}
+	if len(backend.rollupQueries.All()) != accepted {
+		t.Fatal("invalid usage filters reached the backend")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -678,7 +679,10 @@ func guardianStats(ctx context.Context, state *serverState, r *http.Request) (*R
 }
 
 func usageRollup(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	values := r.URL.Query()
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, ApiFailureBadRequest(err.Error())
+	}
 	query := core.UsageRollupQuery{Top: 5}
 	for key, entries := range values {
 		if len(entries) != 1 {
