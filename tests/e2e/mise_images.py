@@ -112,8 +112,9 @@ class Images(Lab):
         return process, log_path
 
     def record(self, session):
-        return self.daemon_request({"action": "session_record",
-                                    "arguments": {"session_id": session}})["value"]
+        record = self.session_record(session)
+        assert record is not None, session
+        return record
 
     def run_acceptance(self):
         self.prepare()
