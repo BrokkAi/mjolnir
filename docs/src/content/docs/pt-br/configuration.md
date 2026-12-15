@@ -749,7 +749,7 @@ incluindo localhost, SSH e EC2, resolvem um ambiente de execução exato, na
 versão fixada, a partir do cache gerenciado deles. O Mjolnir gerencia o
 `@brokkai/dsh-acp@0.8.4` ali e o inclui nas imagens de sessão; um `dsh-acp`
 compatível no `PATH` do destino pode ser reutilizado. O DSH precisa do Node.js
-24.9 ou mais recente, e o Mjolnir fornece um Node.js 24.22.1 gerenciado quando
+24.9 ou mais recente, e o Mjolnir fornece um Node.js 24.24.0 gerenciado quando
 necessário.
 Os contêineres usam o ambiente de execução fornecido pela imagem ou a
 alternativa documentada do instalador. O comando `mj login` invoca o comando

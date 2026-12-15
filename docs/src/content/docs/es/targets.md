@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar los destinos de ejecución locales, de contenedor, SSH y AWS, y elegir el modelo adecuado de aislamiento, proyecto, recursos y ciclo de vida.
-sourceHash: "33ab8f4a008f"
+sourceHash: "b507a54ba503"
 ---
 
 Un entorno de ejecución es una plantilla de ejecución con nombre en
@@ -125,9 +125,9 @@ eliminación de contenedores.
 | --- | --- | --- | --- | --- | --- | --- |
 | `bare` | `local` (máquina controladora Linux o macOS) | ninguno | Directorio local existente, opcionalmente un clon de Git aislado | no | los del host | La máquina y el directorio elegido por el usuario persisten; un clon gestionado se archiva y se retira al suspender. |
 | `bare` | una máquina `ssh` (host Linux remoto con nombre) | ninguno más allá del host o la cuenta | Directorio Git remoto existente, opcionalmente un clon aislado | no | los del host | El host y el directorio elegido por el usuario persisten; el clon gestionado y las áreas de preparación se retiran al suspender. |
-| `podman` | `local` (Linux o WSL2) | contenedor sin root | Bundle | montajes de copia en escritura o de solo lectura | CPU y memoria | El contenedor y el almacenamiento del espacio de trabajo se eliminan tras una detención verificada. |
+| `podman` | `local` (Linux, WSL2 o Windows nativo con una máquina Podman) | contenedor sin root | Bundle | montajes de copia en escritura o de solo lectura | CPU y memoria | El contenedor y el almacenamiento del espacio de trabajo se eliminan tras una detención verificada. |
 | `podman` | una máquina `ssh` Linux | contenedor sin root | Bundle | montajes de copia en escritura o de solo lectura en el host remoto | CPU y memoria | El contenedor remoto y el almacenamiento del espacio de trabajo se eliminan tras una detención verificada. |
-| `docker` | `local` con un daemon de Docker para Linux (incluida una VM en macOS), o una máquina `ssh` | contenedor de Docker | Bundle | vistas OverlayFS de copia en escritura o de solo lectura | CPU y memoria | El contenedor y el volumen gestionado del espacio de trabajo se eliminan tras una detención verificada. |
+| `docker` | `local` con un daemon de Docker para Linux (incluida una VM en macOS, o Docker Desktop en Windows nativo), o una máquina `ssh` | contenedor de Docker | Bundle | vistas OverlayFS de copia en escritura o de solo lectura | CPU y memoria | El contenedor y el volumen gestionado del espacio de trabajo se eliminan tras una detención verificada. |
 | `apple-container` | `local` (macOS 26+ con Apple silicon) | VM de Apple container | Bundle | montajes de solo lectura | CPU y memoria | El contenedor se elimina tras una detención verificada. |
 | `apple-container` | una máquina `ssh` (macOS 26+ con Apple silicon) | VM de Apple container en el Mac remoto | Bundle | montajes de solo lectura en el host remoto | CPU y memoria | El contenedor remoto se elimina tras una detención verificada. |
 
@@ -288,7 +288,7 @@ reutilizan, en la caché del usuario remoto, la versión exacta del harness fija
 por Mjolnir; también se puede reutilizar un `dsh-acp` compatible que ya esté en
 el `PATH`. Los harness basados en Node reutilizan un entorno de ejecución de
 Node.js compatible del host; DSH requiere Node.js 24.9 o posterior, y Mjolnir
-proporciona un Node.js 24.22.1 gestionado cuando hace falta. Kimi, Grok, Muse y
+proporciona un Node.js 24.24.0 gestionado cuando hace falta. Kimi, Grok, Muse y
 OpenCode se instalan a partir de artefactos con suma de comprobación verificada
 que descarga Mjolnir; no requieren `curl`, `tar` ni un instalador del proveedor
 basado en shell. Mjolnir nunca usa sudo para agregar estos requisitos previos ni
@@ -323,11 +323,12 @@ destino para su plataforma. Consulta [Destinos de contenedor](/es/containers/) e
 kind = "podman"
 ```
 
-Podman sin root 4.0 o posterior se ejecuta en Linux o WSL2. Es el único entorno de ejecución con almacenamiento del espacio de trabajo configurable:
+Podman sin root 4.0 o posterior se ejecuta en Linux o WSL2, y en Windows nativo mediante una máquina Podman. Es el único entorno de ejecución con almacenamiento del espacio de trabajo configurable:
 un volumen con nombre de forma predeterminada, la capa del contenedor o una ruta
 del host gestionada mediante un programa auxiliar que proporciona el operador.
-No se admiten una máquina con root ni una conexión remota configurada
-manualmente. Consulta [Podman](/es/podman/).
+No se admiten Podman con root ni una conexión remota configurada
+manualmente; en Windows, Mjolnir usa por sí mismo la conexión sin root de la
+máquina. Consulta [Podman](/es/podman/).
 
 ### Docker
 

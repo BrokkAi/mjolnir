@@ -753,7 +753,7 @@ bare, y compris localhost, SSH et EC2, résolvent un harness à la version exact
 épinglée à partir de leur cache géré. Mjolnir y gère `@brokkai/dsh-acp@0.8.4` et
 l'intègre dans les images de session ; un `dsh-acp` compatible présent dans le
 `PATH` de la cible peut être réutilisé. DSH a besoin de Node.js 24.9 ou d'une
-version plus récente, et Mjolnir fournit un Node.js 24.22.1 géré si nécessaire.
+version plus récente, et Mjolnir fournit un Node.js 24.24.0 géré si nécessaire.
 Les conteneurs utilisent le harness fourni par leur image ou le repli
 d'installation documenté. La commande `mj login` invoque depuis `PATH` la
 commande canonique du harness côté contrôleur.

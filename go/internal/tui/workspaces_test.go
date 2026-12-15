@@ -644,7 +644,11 @@ func TestARenameOpenedByShortcutReturnsToTheDashboardWhenItLands(t *testing.T) {
 		t.Fatal("Enter renames")
 	}
 
-	if !dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{workspacesEntry("a", "Renamed")}, nil, false).Foreground {
+	if !dashboard.FinishWorkspaceMutation(generation, WorkspaceMutationResult{
+		Kind:        WorkspaceMutationRename,
+		WorkspaceID: "a",
+		Name:        "Renamed",
+	}).Foreground {
 		t.Fatal("the result belongs to the visible manager")
 	}
 
@@ -671,10 +675,69 @@ func TestACloseOpenedByShortcutReturnsToTheDashboardWhenItFinishes(t *testing.T)
 		t.Fatal("Enter deletes")
 	}
 
-	dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{workspacesEntry("b", "Other")}, nil, false)
+	dashboard.FinishWorkspaceMutation(generation, WorkspaceMutationResult{
+		Kind:        WorkspaceMutationClose,
+		WorkspaceID: "a",
+	})
 
 	if _, ok := dashboard.mode.(ModeDashboard); !ok {
 		t.Fatalf("mode %T", dashboard.mode)
+	}
+}
+
+func TestConfirmedWorkspaceMutationsUpdateLocallyAndSupersedeRefresh(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.SetActiveWorkspace(workspacesStringPtr("a"))
+	generation := workspacesLoadGeneration(t, dashboard.BeginWorkspaceManager())
+	alpha := workspacesEntry("a", "Alpha")
+	alpha.Drafts = []WorkspaceDraftEntry{workspacesDraft()}
+	dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{alpha, workspacesEntry("b", "Beta")}, nil, false)
+	manager := workspacesManagerOf(t, dashboard)
+	manager.view = WorkspaceManagerViewDrafts{WorkspaceID: "a"}
+	if action := dashboard.workspaceManagerMutation(WorkspaceMutationDiscardAll); action != DashboardAction(DashboardActionDiscardWorkspaceDrafts{Generation: generation, WorkspaceID: "a"}) {
+		t.Fatalf("discard action = %s", combinedActionDebug(action))
+	}
+	if !dashboard.FinishWorkspaceMutation(generation, WorkspaceMutationResult{Kind: WorkspaceMutationDiscardAll, WorkspaceID: "a"}).Foreground {
+		t.Fatal("discard confirmation was ignored")
+	}
+	if manager.busy != nil {
+		t.Fatalf("manager still busy: %v", *manager.busy)
+	}
+	if entry := manager.selectedEntry(); entry == nil || entry.Workspace.ID != "a" || len(entry.Drafts) != 0 {
+		t.Fatalf("discard not applied locally: %+v", manager.entries)
+	}
+	revision := dashboard.WorkspaceManagementRevision()
+	if !dashboard.WorkspaceManagementAcceptsRefresh(generation, revision) {
+		t.Fatal("the current snapshot should accept its refresh")
+	}
+	manager.view = WorkspaceManagerViewRename{WorkspaceID: "a"}
+	if action := dashboard.workspaceManagerMutation(WorkspaceMutationRename); action == DashboardAction(DashboardActionNone{}) {
+		t.Fatal("rename did not start")
+	}
+	if dashboard.WorkspaceManagementAcceptsRefresh(generation, revision) {
+		t.Fatal("a refresh from before a new mutation must be refused")
+	}
+	if !dashboard.FinishWorkspaceMutation(generation, WorkspaceMutationResult{Kind: WorkspaceMutationRename, WorkspaceID: "a", Name: "Renamed"}).Foreground {
+		t.Fatal("rename confirmation was ignored")
+	}
+	if _, list := manager.view.(WorkspaceManagerViewList); !list {
+		t.Fatalf("rename did not return to the list: %#v", manager.view)
+	}
+	if entry := manager.selectedEntry(); entry == nil || entry.Workspace.ID != "a" || entry.Workspace.Name != "Renamed" {
+		t.Fatalf("rename not applied locally: %+v", manager.entries)
+	}
+
+	manager.view = WorkspaceManagerViewCreate{}
+	manager.name = chat.TextInputFromValue("Created")
+	if action := dashboard.workspaceManagerMutation(WorkspaceMutationCreate); action == DashboardAction(DashboardActionNone{}) {
+		t.Fatal("create did not start")
+	}
+	created := core.WorkspaceRecord{ID: "c", Name: "Created"}
+	if !dashboard.FinishWorkspaceMutation(generation, WorkspaceMutationResult{Kind: WorkspaceMutationCreate, Created: &created, WorkspaceID: "c"}).Foreground {
+		t.Fatal("create confirmation was ignored")
+	}
+	if len(manager.entries) != 3 || manager.entries[0].Workspace.ID != "b" || manager.entries[1].Workspace.ID != "c" || manager.entries[2].Workspace.ID != "a" {
+		t.Fatalf("create not added in order: %+v", manager.entries)
 	}
 }
 

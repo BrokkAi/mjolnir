@@ -517,7 +517,7 @@ type ReviewerLaunch struct {
 }
 
 func reviewerStagesProfile(harness core.HarnessKind) bool {
-	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi
+	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode
 }
 
 // reviewerLaunch is the session's launch, narrowed for a reviewer. A
@@ -596,9 +596,6 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 	reviewerRemoveSessionEnvironment(environment)
 	switch harness {
 	case core.HarnessKindOpenCode:
-		if !reviewerStagesProfile(harness) {
-			return nil, errors.New("an OpenCode reviewer needs a Unix worker")
-		}
 		return opencodeReviewerEnvironment(environment)
 	case core.HarnessKindCodex:
 		config := jsonvalue.Object{}

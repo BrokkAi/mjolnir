@@ -5,7 +5,9 @@
 package sessionwiki
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,6 +181,25 @@ func assertIDs(t testing.TB, got []string, want ...string) {
 	}
 }
 
+func TestQueryRowsStopsWhenItsContextIsCancelled(t *testing.T) {
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	defer skipWhileQueryDependenciesUnported(t)
+	TagsTestingIndexRow(t, connection, "listed", mjolnirTool)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := QueryRows(ctx, "listed", 10, sessionMembership(nil), nil, nil, true, false, false, "", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("QueryRows with a cancelled context = %v, want context.Canceled", err)
+	}
+	visibility := newQueryVisibilityContext(ctx, &topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	if _, err := queryRowsFrom(ctx, connection, "", 10, sessionMembership(nil), true, false, visibility); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queryRowsFrom with a cancelled context = %v, want context.Canceled", err)
+	}
+	if _, err := queryRowsTabbedFrom(ctx, connection, "", 10, nil, nil, false, false, client.WikiSearchTabSuspended, visibility, sessionMembership(nil)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queryRowsTabbedFrom with a cancelled context = %v, want context.Canceled", err)
+	}
+}
+
 func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t *testing.T) {
 	TagsTestingLock(t)
 	connection := TagsTestingIsolatedIndex(t)
@@ -190,14 +211,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, sessionMembership(nil), true, false, visibility)
+	rows, err := queryRowsFrom(t.Context(), connection, "", 10, sessionMembership(nil), true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, sessionMembership(nil), true, false, visibility)
+	_, err = queryRowsFrom(t.Context(), connection, "listed", 10, sessionMembership(nil), true, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -982,7 +1003,7 @@ func TestRoleFilterKeepsAFullPageAfterMoreThan200ToolOnlyHits(t *testing.T) {
 	}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&topLevelSnapshot{}, cache)
-	rows, err := queryRowsFrom(connection, query, 200, sessionMembership(nil), false, false, visibility)
+	rows, err := queryRowsFrom(t.Context(), connection, query, 200, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatalf("search a full conversational page: %v", err)
 	}
@@ -1008,7 +1029,7 @@ func TestRoleFilterKeepsAFullPageAfterMoreThan200ToolOnlyHits(t *testing.T) {
 	if _, err := connection.Exec("DELETE FROM files WHERE session_id = 'conversation-199'"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = queryRowsFrom(connection, query, 200, sessionMembership(nil), false, false, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, query, 200, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1117,7 +1138,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 				recent bool
 				want   string
 			}{{false, tc.rankedWant}, {true, tc.recentWant}} {
-				rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, false, order.recent, tc.tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+				rows, err := queryRowsTabbedFrom(t.Context(), connection, "restic", 1, live, active, false, order.recent, tc.tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1131,14 +1152,14 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		})
 	}
 	for _, recent := range []bool{false, true} {
-		importRows, err := queryRowsTabbedFrom(connection, "archiveduniqueterm", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		importRows, err := queryRowsTabbedFrom(t.Context(), connection, "archiveduniqueterm", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(importRows) != 1 || importRows[0].ID != "archived-import-copy" {
 			t.Fatalf("recent=%v archived-only Import search = %+v", recent, importRows)
 		}
-		copies, err := queryRowsTabbedFrom(connection, "copied", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		copies, err := queryRowsTabbedFrom(t.Context(), connection, "copied", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1146,7 +1167,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 			t.Fatalf("recent=%v: importable archived copy appeared: %+v", recent, copies)
 		}
 		for query, want := range map[string]string{"different harness": "archived-other-harness", "owned archive": "archived-owned-copy"} {
-			rows, err := queryRowsTabbedFrom(connection, query, 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+			rows, err := queryRowsTabbedFrom(t.Context(), connection, query, 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1156,7 +1177,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 	}
 	for _, recent := range []bool{false, true} {
-		rows, err := queryRowsTabbedFrom(connection, "équipe", 1, live, active, false, recent, client.WikiSearchTabSuspended, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "équipe", 1, live, active, false, recent, client.WikiSearchTabSuspended, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1165,7 +1186,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 	}
 
-	rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, true, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+	rows, err := queryRowsTabbedFrom(t.Context(), connection, "restic", 1, live, active, true, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1174,7 +1195,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	}
 
 	index("opencode-hit", "opencode", "/data/opencode.db\x1fses_testNative123", "main", "unique open code", "", "2027-01-01T00:00:00Z", false)
-	openRows, err := queryRowsTabbedFrom(connection, "unique open code", 1, live, active, false, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+	openRows, err := queryRowsTabbedFrom(t.Context(), connection, "unique open code", 1, live, active, false, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1182,14 +1203,14 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		t.Fatalf("OpenCode result: %+v", openRows)
 	}
 	for _, recent := range []bool{false, true} {
-		byID, err := queryRowsTabbedFrom(connection, "SES_TEST", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		byID, err := queryRowsTabbedFrom(t.Context(), connection, "SES_TEST", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(byID) != 1 || byID[0].ID != "opencode-hit" {
 			t.Fatalf("recent=%v OpenCode ID search = %+v", recent, byID)
 		}
-		cross, err := queryRowsTabbedFrom(connection, "cross harness", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		cross, err := queryRowsTabbedFrom(t.Context(), connection, "cross harness", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1208,14 +1229,14 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, recent := range []bool{false, true} {
-		copies, err := queryRowsTabbedFrom(connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		copies, err := queryRowsTabbedFrom(t.Context(), connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(copies) != 1 || (copies[0].ID != "copy-old" && copies[0].ID != "copy-new" && copies[0].ID != "copy-archived") {
 			t.Fatalf("recent=%v copies = %+v, want the session once", recent, copies)
 		}
-		older, err := queryRowsTabbedFrom(connection, "earlier", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		older, err := queryRowsTabbedFrom(t.Context(), connection, "earlier", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1225,7 +1246,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	}
 	index("copy-other", "codex", "/native/0a000000-0000-4000-8000-000000000012.jsonl", "main", "copy", "duplicated copy", "2026-01-01T00:00:00Z", false)
 	for _, recent := range []bool{false, true} {
-		copies, err := queryRowsTabbedFrom(connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		copies, err := queryRowsTabbedFrom(t.Context(), connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1245,7 +1266,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	importable[store.NativeConversationKey{Harness: core.HarnessKindDsh, NativeSessionID: "Literal-DSH-ID"}] = struct{}{}
 	importable[store.NativeConversationKey{Harness: core.HarnessKindCodex, NativeSessionID: "CROSS-HARNESS-ID"}] = struct{}{}
 	for _, tc := range []struct{ query, want string }{{"literal-dsh", "dsh-stored"}, {"cross-harness", "codex-cross-child"}} {
-		rows, err := queryRowsTabbedFrom(connection, tc.query, 1, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, tc.query, 1, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil || len(rows) != 1 || rows[0].ID != tc.want {
 			t.Fatalf("stored ID %q: %+v, %v", tc.query, rows, err)
 		}
@@ -1264,7 +1285,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		tab   client.WikiSearchTab
 		want  string
 	}{{"muse membership token", client.WikiSearchTabImport, "muse-stored"}, {"unlistedmembershipword", client.WikiSearchTabArchived, "unlisted-retained"}, {"unlistedmembershipword", client.WikiSearchTabImport, ""}} {
-		rows, err := queryRowsTabbedFrom(connection, tc.query, 1, live, active, false, false, tc.tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, tc.query, 1, live, active, false, false, tc.tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil || tc.want == "" && len(rows) != 0 || tc.want != "" && (len(rows) != 1 || rows[0].ID != tc.want) {
 			t.Fatalf("membership %q tab %s: %+v, %v", tc.query, tc.tab, rows, err)
 		}
@@ -1274,7 +1295,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("scan-only-copy", "codex", "/retained/20000000-0000-4000-8000-000000000001.jsonl", "main", "retained", "scanonlycopyword", "2026-01-01T00:00:00Z", true)
 	importable[store.NativeConversationKey{Harness: core.HarnessKindCodex, NativeSessionID: "20000000-0000-4000-8000-000000000001"}] = struct{}{}
 	for _, tab := range []client.WikiSearchTab{client.WikiSearchTabImport, client.WikiSearchTabArchived} {
-		rows, err := queryRowsTabbedFrom(connection, "scanonlycopyword", 1, live, active, false, false, tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "scanonlycopyword", 1, live, active, false, false, tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil || tab == client.WikiSearchTabImport && (len(rows) != 1 || rows[0].ID != "scan-only-copy") || tab == client.WikiSearchTabArchived && len(rows) != 0 {
 			t.Fatalf("scan-only copy on %s: %+v %v", tab, rows, err)
 		}
@@ -1284,7 +1305,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "the ID abcdef1234567890 appears here", "2026-01-01T00:00:00Z", true)
 	index("mentions-id", "codex", "/native/mentions.jsonl", "main", "mention", "abcdef1234567890", "2026-12-01T00:00:00Z", true)
 	for _, recent := range []bool{false, true} {
-		rows, err := queryRowsTabbedFrom(connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1544,24 +1565,24 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	rows, err := queryRowsFrom(connection, "quokka", 10, sessionMembership(nil), false, false, visibility)
+	rows, err := queryRowsFrom(t.Context(), connection, "quokka", 10, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "quokka", 10, sessionMembership(nil), false, true, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, "quokka", 10, sessionMembership(nil), false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
 	// Both fixture sessions are titled "an indexed session", which no
 	// message says: a title match alone lists them, but not with the filter.
-	rows, err = queryRowsFrom(connection, "indexed", 10, sessionMembership(nil), false, false, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, "indexed", 10, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "indexed", 10, sessionMembership(nil), false, true, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, "indexed", 10, sessionMembership(nil), false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}

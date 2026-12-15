@@ -30,12 +30,16 @@ import (
 )
 
 // The notice a new session on template gets about the checkout it runs in:
-// the Windows one, or none.
-func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
-	if template.HostOS().IsWindows() {
-		return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+// the Windows one, or none. managedClone says whether this session will run in
+// a managed clone rather than the selected checkout.
+func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (string, bool) {
+	if !template.HostOS().IsWindows() {
+		return "", false
 	}
-	return "", false
+	if managedClone && core.IsBareProjectTarget(template) {
+		return l10n.T("This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+	}
+	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
 // The persisted checkout intent; materialization may run alongside worker setup.
@@ -133,11 +137,7 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if !core.IsBareProjectTarget(template) {
 		return core.ManagedWorktreeOptions{}, nil
 	}
-	if template.HostOS().IsWindows() {
-		// The only checkout a Windows session has is the selected one
-		// (#1791), so none is offered or chosen by default. The caller
-		// has validated the project through the Windows commands, and the
-		// POSIX inspection below could not run there.
+	if !core.ManagedCloneSupported(template) {
 		return core.ManagedWorktreeOptions{}, nil
 	}
 	target, err := client.ManagedWorktreeTarget(template)
@@ -157,9 +157,15 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if err != nil {
 		return core.ManagedWorktreeOptions{}, err
 	}
+	defaultCreate := inspection.primaryCheckout
+	if template.HostOS().IsWindows() {
+		// Milestone 4 offers local Windows clones without making them the
+		// default; Milestone 5 flips this to inspection.primaryCheckout.
+		defaultCreate = false
+	}
 	return core.ManagedWorktreeOptions{
 		Available:     true,
-		DefaultCreate: inspection.primaryCheckout,
+		DefaultCreate: defaultCreate,
 	}, nil
 }
 
@@ -439,16 +445,26 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if !ok {
 		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
 	}
-	if template.HostOS().IsWindows() {
-		// The only checkout a Windows session has is the selected one.
+	if !core.ManagedCloneSupported(template) {
+		// A Windows host reached over SSH has only the selected checkout.
 		if session.CreateManagedWorktree != nil && *session.CreateManagedWorktree {
 			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
-				"a managed clone is not yet supported on Windows targets (#1791)")
+				"a Windows host reached over SSH cannot have a managed clone yet (#1791)")
 		}
 		if session.LaunchBranch != nil || session.LaunchBase != nil {
 			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
-				"`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)")
+				"`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)")
 		}
+		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		return preparedManagedCheckout{}, false, nil
+	}
+	if template.HostOS().IsWindows() &&
+		(session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree) &&
+		session.LaunchBranch == nil && session.LaunchBase == nil {
+		// Milestone 4 makes local Windows clones opt-in; Milestone 5 removes
+		// this direct-checkout default gate.
 		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
@@ -2457,7 +2473,7 @@ func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktre
 // of `.mj/clones/` belongs. A checkout built elsewhere (an export's scratch
 // directory) must leave the user's repository configuration alone.
 func managedCheckoutIsInsideSource(checkout *core.ManagedWorktree) bool {
-	return core.PathStartsWith(checkout.WorktreeRoot, checkout.SourceRepository)
+	return core.ManagedCheckoutPathStartsWith(checkout.Target, checkout.WorktreeRoot, checkout.SourceRepository)
 }
 
 func ensureManagedWorktreeExcluded(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, kind core.ManagedCheckoutKind) error {
@@ -2630,13 +2646,7 @@ func createManagedWorktree(executor core.CommandExecutor, worktree *core.Managed
 	if !ok {
 		return errors.New("managed worktree root has no parent")
 	}
-	mkdir := targets.ManagedTargetCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		"mkdir",
-		[]string{"-p", parent},
-	).WithPurpose("create managed worktree directory")
-	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+	if err := targets.MakeDirectoryOnManagedTarget(executor, worktree.Target, parent, "create managed worktree directory"); err != nil {
 		return err
 	}
 	base := "HEAD"
@@ -2849,13 +2859,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	if occupied {
 		return nil, fmt.Errorf("managed clone path is already occupied: %s", checkout.WorktreeRoot)
 	}
-	mkdir := targets.ManagedTargetCommand(
-		core.SshTrafficClassControl,
-		checkout.Target,
-		"mkdir",
-		[]string{"-p", parent},
-	).WithPurpose("create managed clone parent")
-	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+	if err := targets.MakeDirectoryOnManagedTarget(executor, checkout.Target, parent, "create managed clone parent"); err != nil {
 		return nil, err
 	}
 	published := false
@@ -3026,13 +3030,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		} else {
 			notices = []string{}
 		}
-		publish := targets.ManagedTargetCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			"mv",
-			[]string{"--", staging, checkout.WorktreeRoot},
-		).WithPurpose("publish managed clone checkout")
-		if _, err := targets.ExecuteChecked(executor, publish); err != nil {
+		if err := targets.RenameOnManagedTarget(executor, checkout.Target, staging, checkout.WorktreeRoot, "publish managed clone checkout"); err != nil {
 			return nil, err
 		}
 		published = true
@@ -3049,20 +3047,8 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		cleanup = checkout.WorktreeRoot
 	}
 	if createErr != nil {
-		cleanupExists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, cleanup)
-		if err != nil {
+		if _, err := targets.RemoveTreeOnManagedTarget(executor, checkout.Target, cleanup, "remove failed managed clone staging directory"); err != nil {
 			return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
-		}
-		if cleanupExists {
-			remove := targets.ManagedTargetCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				"rm",
-				[]string{"-rf", "--", cleanup},
-			).WithPurpose("remove failed managed clone staging directory")
-			if _, err := targets.ExecuteChecked(executor, remove); err != nil {
-				return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
-			}
 		}
 		return nil, createErr
 	}
@@ -3203,28 +3189,6 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	return nil
 }
 
-// removeDirectoryIfEmpty is Rust's `std::fs::remove_dir`, which leaves a
-// missing directory and a directory with something in it alone, and refuses
-// anything that is not a directory (`os.Remove` would delete a file).
-func removeDirectoryIfEmpty(directory string) error {
-	info, err := os.Lstat(directory)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return &os.PathError{Op: "remove", Path: directory, Err: errNotADirectory}
-	}
-	if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
-		return err
-	}
-	return nil
-}
-
-var errNotADirectory = errors.New("not a directory")
-
 func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
 	listCommand := managedGitCommand(
 		core.SshTrafficClassControl,
@@ -3300,13 +3264,7 @@ func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.
 		if err != nil {
 			return err
 		}
-		copyCommand := targets.ManagedTargetCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			"cp",
-			[]string{"--", sourceExclude, cloneExclude},
-		).WithPurpose("preserve source Git exclusions")
-		if _, err := targets.ExecuteChecked(executor, copyCommand); err != nil {
+		if err := targets.CopyFileOnManagedTarget(executor, checkout.Target, sourceExclude, cloneExclude, "preserve source Git exclusions"); err != nil {
 			return err
 		}
 	}
@@ -3462,13 +3420,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	if occupied {
 		return nil, fmt.Errorf("managed clone path is already occupied: %s", checkout.WorktreeRoot)
 	}
-	mkdir := targets.ManagedTargetCommand(
-		core.SshTrafficClassControl,
-		checkout.Target,
-		"mkdir",
-		[]string{"-p", parent},
-	).WithPurpose("create managed clone parent")
-	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+	if err := targets.MakeDirectoryOnManagedTarget(executor, checkout.Target, parent, "create managed clone parent"); err != nil {
 		return nil, err
 	}
 
@@ -3619,13 +3571,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		if err != nil {
 			return nil, err
 		}
-		publish := targets.ManagedTargetCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			"mv",
-			[]string{staging, checkout.WorktreeRoot},
-		).WithPurpose("publish resumed legacy managed clone")
-		if _, err := targets.ExecuteChecked(executor, publish); err != nil {
+		if err := targets.RenameOnManagedTarget(executor, checkout.Target, staging, checkout.WorktreeRoot, "publish resumed legacy managed clone"); err != nil {
 			return nil, err
 		}
 		movedToDestination = true
@@ -3653,13 +3599,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		if movedToDestination {
 			cleanupPath = checkout.WorktreeRoot
 		}
-		remove := targets.ManagedTargetCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			"rm",
-			[]string{"-rf", cleanupPath},
-		).WithPurpose("remove failed legacy managed clone")
-		if _, err := executor.Execute(&remove); err != nil {
+		if _, err := targets.RemoveTreeOnManagedTarget(executor, checkout.Target, cleanupPath, "remove failed legacy managed clone"); err != nil {
 			return nil, fmt.Errorf("%w (removing the failed legacy managed clone also failed: %v)", createErr, err)
 		}
 		return nil, createErr
@@ -3743,13 +3683,7 @@ func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.Manage
 	if !ok {
 		return false, errors.New("managed worktree root has no parent")
 	}
-	mkdir := targets.ManagedTargetCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		"mkdir",
-		[]string{"-p", parent},
-	).WithPurpose("recreate managed worktree directory")
-	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+	if err := targets.MakeDirectoryOnManagedTarget(executor, worktree.Target, parent, "recreate managed worktree directory"); err != nil {
 		return false, err
 	}
 	add := managedGitCommand(
@@ -3985,32 +3919,12 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 		release.Run(executor)
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		// Unlinking files requires write permission on their parent.
-		// A stopped clone can contain owner-read-only directories. Make
-		// those directories writable, without following symlinks or
-		// changing file modes, before removing the owned tree.
-		removeCloneDir := func(directory string) (bool, error) {
-			exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, directory)
-			if err != nil || !exists {
-				return false, err
-			}
-			command := targets.ManagedTargetCommand(
-				core.SshTrafficClassControl,
-				worktree.Target,
-				"sh",
-				[]string{"-c", removeManagedWorktreeCheckoutRemoveClone, "mj-remove-clone", directory},
-			).WithPurpose("remove managed clone after its worker stopped")
-			if _, err := targets.ExecuteChecked(executor, command); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
 		if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
-			if _, err := removeCloneDir(managedCloneMoveKeepStage(worktree)); err != nil {
+			if _, err := targets.RemoveTreeOnManagedTarget(executor, worktree.Target, managedCloneMoveKeepStage(worktree), "remove managed clone after its worker stopped"); err != nil {
 				return false, err
 			}
 		}
-		removed, err := removeCloneDir(worktree.WorktreeRoot)
+		removed, err := targets.RemoveTreeOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot, "remove managed clone after its worker stopped")
 		if err != nil {
 			return false, err
 		}
@@ -4049,13 +3963,6 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 	}
 	return true, nil
 }
-
-// Nested in `remove_managed_worktree_checkout` in Rust.
-const removeManagedWorktreeCheckoutRemoveClone = `
-owner=$(id -u) || exit
-find -P "$1" -type d -user "$owner" ! -perm -0200 -exec chmod -- u+w {} + &&
-    exec rm -rf -- "$1"
-`
 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
 // symlinked parents (such as `/var` vs `/private/var`) compare equal.
@@ -4371,25 +4278,5 @@ func removeEmptyManagedWorktreeDirectories(executor core.CommandExecutor, worktr
 		kind = "clones"
 	}
 	worktrees := core.Join(hel, kind)
-	switch worktree.Target.(type) {
-	case core.ManagedWorktreeTargetLocal:
-		for _, directory := range []string{worktrees, hel} {
-			if err := removeDirectoryIfEmpty(directory); err != nil {
-				return err
-			}
-		}
-	default:
-		command := targets.ManagedTargetCommand(
-			core.SshTrafficClassControl,
-			worktree.Target,
-			"rmdir",
-			[]string{"--", worktrees, hel},
-		).WithPurpose("remove empty managed worktree directories")
-		// A directory that still holds something fails `rmdir`, which is the
-		// answer; only a command that cannot run is an error.
-		if _, err := executor.Execute(&command); err != nil {
-			return err
-		}
-	}
-	return nil
+	return targets.RemoveEmptyDirectoriesOnManagedTarget(executor, worktree.Target, worktrees, hel)
 }

@@ -1,7 +1,7 @@
 ---
 title: Instalar Mjolnir
 description: Instalar el controlador de Mjolnir 2 y sus workers incluidos en Linux, macOS, WSL2 o Windows nativo.
-sourceHash: "37dd05573664"
+sourceHash: "e0ded980c920"
 ---
 
 El controlador de Mjolnir se ejecuta en Linux y macOS. En Windows, usa una distribución de Linux en WSL2; también se publica una compilación nativa para Windows como versión preliminar (consulta [Windows nativo](#windows-nativo-versión-preliminar)).
@@ -80,8 +80,11 @@ El instalador requiere el archivo SHA-256 adjunto de la versión e instala en
 archivos instalados, incluido un `mj.exe` en ejecución.
 
 El conjunto de binarios de la versión preliminar solo incluye workers de sesión de Linux, así que las sesiones se ejecutan en
-destinos de contenedor o SSH. Las sesiones bare locales no están disponibles. Los contenedores
-a través del motor Linux de Docker Desktop aún no se han verificado de extremo a extremo.
+destinos de contenedor o SSH. Las sesiones bare locales no están disponibles. El destino
+`podman` integrado funciona con una máquina Podman, por ejemplo desde Podman Desktop;
+consulta [Windows nativo](/es/podman/#windows-nativo). El destino `docker` integrado funciona
+con el motor Linux de Docker Desktop; consulta
+[Windows nativo](/es/docker/#windows-nativo).
 
 ## Homebrew
 
@@ -106,6 +109,8 @@ Un `mj` de una versión de Rust (v3.1.0 o anterior) llega a la compilación de G
 Cuando `mj` encuentra el daemon ejecutando una compilación distinta, solo lo reemplaza si su propia compilación es más reciente: una versión posterior o, dentro de una misma versión, una compilación de un commit posterior o, del mismo commit, aquella cuyo ejecutable se instaló en último lugar. Un `mj` más antiguo, como una copia obsoleta que aparece antes en el `PATH`, usa el daemon más reciente y lo indica. Cuando `mj` no puede saber qué compilación es más reciente, también conserva el daemon en ejecución y lo indica; entonces `mj daemon restart` lo reemplaza.
 
 La comprobación contacta con el propio punto de acceso del canal —GitHub Releases, el registro de npm o el tap de Homebrew en GitHub— y se omite por completo en los comandos no interactivos, en las compilaciones de desarrollo o cuando `MJOLNIR_NO_UPDATE_CHECK` está definida. Define esa variable para desactivar por completo las comprobaciones automáticas de actualizaciones.
+
+`mj update` hace la misma actualización sin preguntar, para un script u otro programa: instala la versión más reciente según tu método de instalación y termina, sin reiniciar nada. El siguiente comando `mj` que se conecte reemplaza el daemon en ejecución. En una ejecución con `npx` imprime el comando que hay que ejecutar, y en una compilación de desarrollo no cambia nada. `mj update --json` imprime un solo objeto JSON en lugar de una frase: `outcome` (`up_to_date`, `updated`, `manual` o `development_build`), `current` y, cuando hay una versión más reciente, `latest` y, para `manual`, el `command`. La [aplicación de escritorio](/es/desktop/) lo ejecuta cada hora, de modo que un `mj` que solo se usa a través de la aplicación se mantiene al día. Como lo pides por su nombre, `mj update` se ejecuta incluso cuando `MJOLNIR_NO_UPDATE_CHECK` está definida.
 
 ## npm o npx
 
@@ -175,9 +180,11 @@ mj doctor
 Mjolnir ejecuta un agente de código y puede instalar su propia copia fijada cuando inicias
 sesión. Elige **Configurar un agente gestionado** en la pantalla de bienvenida o en Configuración →
 Perfiles de agente; Mjolnir crea el perfil y abre el inicio de sesión. Si ya
-tienes un agente instalado y con la sesión iniciada, **Detectar perfiles** lo encuentra. DSH no necesita
-iniciar sesión en Mjolnir: usa la clave de API guardada en DSH, o `DEEPSEEK_API_KEY`
-exportada antes de iniciar `mj`, y la detección lo ofrece. Luego ve a un directorio de proyecto y ejecuta `mj`:
+tienes un agente instalado y con la sesión iniciada, **Detectar perfiles** lo encuentra. DSH y
+MiniMax Code no necesitan iniciar sesión en Mjolnir, así que cada uno necesita su clave de API:
+`DEEPSEEK_API_KEY` o `MINIMAX_API_KEY`. Expórtala antes de iniciar `mj`, o déjala sin
+definir y la configuración gestionada te pide la clave y la guarda en `secrets.toml`,
+junto a `config.toml`. Luego ve a un directorio de proyecto y ejecuta `mj`:
 
 ```sh
 cd path/to/your/repository

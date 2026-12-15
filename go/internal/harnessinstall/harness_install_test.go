@@ -203,7 +203,7 @@ func harnessTestNodeProbeScript(version, executable string) string {
 func harnessTestFakeNodeTools(t *testing.T, root, installs string) map[string]string {
 	t.Helper()
 	bin := filepath.Join(root, "bin")
-	harnessTestExecutable(t, filepath.Join(bin, "node"), harnessTestNodeProbeScript("24.22.1", filepath.Join(bin, "node")))
+	harnessTestExecutable(t, filepath.Join(bin, "node"), harnessTestNodeProbeScript(core.NodeVersion, filepath.Join(bin, "node")))
 	harnessTestExecutable(t, filepath.Join(bin, "npx"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n")
 	codex, claude := core.Pin(core.HarnessKindCodex), core.Pin(core.HarnessKindClaude)
 	harnessTestExecutable(t, filepath.Join(bin, "npm"), fmt.Sprintf(`#!/bin/sh
@@ -1397,7 +1397,7 @@ func TestSystemNodeProbeDoesNotUseAProjectDependentShim(t *testing.T) {
 		t.Fatal(err)
 	}
 	harnessTestExecutable(t, filepath.Join(tools, "node"),
-		fmt.Sprintf("#!/bin/sh\n[ \"$PWD\" = '%s' ] || exit 1\necho v24.22.1\n", cwd))
+		fmt.Sprintf("#!/bin/sh\n[ \"$PWD\" = '%s' ] || exit 1\necho v%s\n", cwd, core.NodeVersion))
 	if systemNodeIsCompatible(context.Background(), environment, core.HarnessNodeMinimumVersion(core.HarnessKindDsh)) {
 		t.Fatal("a Node.js that answers only in the project directory was taken as the system runtime")
 	}
@@ -3717,7 +3717,7 @@ func TestNodeShimSelectsRealInterpreterForNpmInstall(t *testing.T) {
 	}
 	realNode := filepath.Join(realDir, "node")
 	log := filepath.Join(root, "runs")
-	body, err := json.Marshal(map[string]string{"version": "v24.22.1", "execPath": realNode})
+	body, err := json.Marshal(map[string]string{"version": "v" + core.NodeVersion, "execPath": realNode})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1263,6 +1263,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Agent": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
     "Agents": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -1625,7 +1630,9 @@
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx",
         "web/src/features/lifecycle/SuspendDialog.tsx",
-        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx",
+        "web/src/features/settings/ManagedSetupDialog.tsx",
+        "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
     "Cancel checkpoint": {
@@ -1820,6 +1827,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
     "Choose an option and confirm. Cancel stops the turn.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
@@ -1861,7 +1873,8 @@
         "desktop/src/app/Pages.tsx",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
-        "web/src/features/lifecycle/SessionActionModal.tsx"
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
     "Close Window": {
@@ -1974,6 +1987,11 @@
     "Connecting to %s…": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Connecting to the daemon…": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
     "Connection connecting": {
@@ -2277,6 +2295,11 @@
     "Could not reach the local daemon: %s": {
       "in": [
         "desktop/electron/connections.ts"
+      ]
+    },
+    "Could not read profile sign-in status: %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Could not read the Git identity: %s": {
@@ -2714,6 +2737,16 @@
     "Ending AFK…": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Enter %s to save it.": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
+    "Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
     "Enter a Git URL, GitHub owner/repository, or a checkout path.": {
@@ -3591,9 +3624,19 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Login exited with code %d.": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
     "Looking for Mjolnir on this computer…": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Looking for installed agents…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "MJ_BIN is set to %s, which is not an executable file.": {
@@ -5372,9 +5415,15 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Save key": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
     "Saving…": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
     "Search": {
@@ -5588,6 +5637,21 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Set up": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
+    "Set up a managed agent": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
+    "Set up and sign in": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
@@ -5717,10 +5781,35 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "Sign in for %s": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
+    "Sign in on the daemon. Browser localhost callbacks may need that computer.": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
+    "Sign in · %s": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
     "Sign out": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Sign-in status: %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Signed in. Close this window to return to Settings.": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
     "Signing in…": {
@@ -6359,6 +6448,16 @@
     "The shell exited.": {
       "in": [
         "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The sign-in terminal could not be opened.": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
+      ]
+    },
+    "The sign-in terminal ended before sign-in finished.": {
+      "in": [
+        "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
     "The source is unavailable. The move recovers its saved data without starting the old harness.": {
@@ -7044,6 +7143,11 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account.": {
+      "in": [
+        "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
     "Where sessions run": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
@@ -7188,6 +7292,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "credential expired": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "deleted": {
       "in": [
         "desktop/src/app/DiffView.tsx"
@@ -7323,6 +7432,16 @@
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "signed in": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "signed out": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "since %s": {

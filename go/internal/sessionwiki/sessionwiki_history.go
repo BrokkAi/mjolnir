@@ -137,6 +137,22 @@ func (q historyContextQueryer) Prepare(query string) (*sql.Stmt, error) {
 	return q.transaction.PrepareContext(q.ctx, query)
 }
 
+func (q historyContextQueryer) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	return q.transaction.ExecContext(q.ctx, query, args...)
+}
+
+func (q historyContextQueryer) QueryContext(_ context.Context, query string, args ...any) (*sql.Rows, error) {
+	return q.transaction.QueryContext(q.ctx, query, args...)
+}
+
+func (q historyContextQueryer) QueryRowContext(_ context.Context, query string, args ...any) *sql.Row {
+	return q.transaction.QueryRowContext(q.ctx, query, args...)
+}
+
+func (q historyContextQueryer) PrepareContext(_ context.Context, query string) (*sql.Stmt, error) {
+	return q.transaction.PrepareContext(q.ctx, query)
+}
+
 // historyRunBounded is Rust's `run_bounded`: run work as blocking work under
 // one of permits. The deadline starts once the permit is held, so time spent
 // queueing never shortens the query. The work owns the permit and returns it
@@ -614,7 +630,7 @@ func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibilit
 		}, callerSessionID, visibility)
 	case core.HistoryQuerySearchSessions:
 		count := historyLimit(historyInt(query.Limit))
-		rows, err := queryRowsFrom(conn, query.Query, count, func(string) bool { return false }, true, false, visibility)
+		rows, err := queryRowsFrom(visibility.ctx, conn, query.Query, count, func(string) bool { return false }, true, false, visibility)
 		if err != nil {
 			return nil, err
 		}

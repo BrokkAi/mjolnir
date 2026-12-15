@@ -114,7 +114,7 @@ command exercises container creation and removal.
 | `bare` | an `ssh` machine (named remote Linux host) | none beyond host/account | Existing remote Git directory, optionally an isolated clone | no | host-owned | Host and user-selected directory persist; the managed clone and staging areas are retired on suspend. |
 | `podman` | `local` (Linux, WSL2, or native Windows with a Podman machine) | rootless container | Bundle | copy-on-write or read-only mounts | CPU and memory | Container and workspace storage are removed after verified stop. |
 | `podman` | a Linux `ssh` machine | rootless container | Bundle | remote-host copy-on-write or read-only mounts | CPU and memory | Remote container and workspace storage are removed after verified stop. |
-| `docker` | `local` with a Linux Docker daemon (including a VM on macOS), or an `ssh` machine | Docker container | Bundle | copy-on-write or read-only OverlayFS views | CPU and memory | Container and managed workspace volume are removed after verified stop. |
+| `docker` | `local` with a Linux Docker daemon (including a VM on macOS, or Docker Desktop on native Windows), or an `ssh` machine | Docker container | Bundle | copy-on-write or read-only OverlayFS views | CPU and memory | Container and managed workspace volume are removed after verified stop. |
 | `apple-container` | `local` (Apple-silicon macOS 26+) | Apple container VM | Bundle | read-only mounts | CPU and memory | Container is removed after verified stop. |
 | `apple-container` | an `ssh` machine (Apple-silicon macOS 26+) | Apple container VM on the remote Mac | Bundle | remote-host read-only mounts | CPU and memory | Remote container is removed after verified stop. |
 
@@ -259,7 +259,7 @@ The host does not need a preinstalled harness bridge. Workers install and reuse
 the exact harness version pinned by Mjolnir in the remote user's cache; a
 compatible `dsh-acp` already on `PATH` may also be reused. Node-based harnesses
 reuse a compatible Node.js runtime from the host; DSH requires Node.js 24.9 or
-newer, and Mjolnir supplies managed Node.js 24.22.1 when needed. Kimi, Grok,
+newer, and Mjolnir supplies managed Node.js 24.24.0 when needed. Kimi, Grok,
 Muse, and OpenCode install from checksum-verified artifacts downloaded by
 Mjolnir; they do not require `curl`, `tar`, or a shell-based vendor installer.
 Mjolnir never uses sudo to add these prerequisites or falls back to another

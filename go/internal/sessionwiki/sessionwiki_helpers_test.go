@@ -5,6 +5,8 @@
 package sessionwiki
 
 import (
+	"context"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 )
@@ -29,6 +31,7 @@ func queryRowsWithSnapshotForTest(query string, limit int, includeToolMatches bo
 	}
 	defer connection.Close()
 	return queryRowsFrom(
+		context.Background(),
 		connection,
 		query,
 		limit,

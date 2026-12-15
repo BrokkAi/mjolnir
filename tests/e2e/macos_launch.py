@@ -22,7 +22,7 @@ import subprocess
 import time
 import urllib.request
 
-from reliability_lab import daemon_request
+from reliability_lab import web_viewer_access
 
 
 class Lab:
@@ -154,7 +154,7 @@ kind = "bare"
 
     def viewer_logout(self):
         access = self.until(
-            lambda: daemon_request(self.data, {"action": "web_viewer_access"})["value"],
+            lambda: web_viewer_access(self.data),
             lambda value: isinstance(value, dict) and "Ready" in value, "viewer readiness",
         )["Ready"]
         base = access["viewer_url"].rstrip("/")

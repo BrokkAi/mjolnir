@@ -500,6 +500,25 @@ func TestEveryResponseCarriesTheSecurityHeaders(t *testing.T) {
 			t.Fatalf("%s leaks a referrer: %q", path, got)
 		}
 	}
+	for _, path := range []string{"/login-terminal", "/login-terminal.html"} {
+		app := newPlainViewerApp(t)
+		response := request(app.handler, http.MethodGet, path, nil, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, response.Code)
+		}
+		policy := response.Header().Get("Content-Security-Policy")
+		if !strings.HasPrefix(policy, "default-src 'none';") ||
+			!strings.Contains(policy, "script-src 'self';") ||
+			!strings.Contains(policy, "style-src 'self' 'unsafe-inline'") ||
+			!strings.Contains(policy, "base-uri 'none'") ||
+			!strings.Contains(policy, "form-action 'none'") ||
+			!strings.Contains(policy, "frame-ancestors 'self'") {
+			t.Fatalf("%s has the wrong policy for its terminal frame: %s", path, policy)
+		}
+		if response.Header().Get("X-Content-Type-Options") != "nosniff" || response.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("%s lacks the security headers", path)
+		}
+	}
 }
 
 // The policy forbids inline script and style, so the page must contain
@@ -519,6 +538,15 @@ func TestThePageCarriesNoInlineScriptOrStyle(t *testing.T) {
 		}
 		if !strings.Contains(page, `href="/icon.svg"`) {
 			t.Fatalf("%s names no icon, so browsers fall back to /favicon.ico", path)
+		}
+	}
+	for _, path := range []string{"/login-terminal", "/login-terminal.html"} {
+		page := fetchText(t, app.handler, path)
+		if strings.Contains(page, "<script>") || strings.Contains(page, "<style>") {
+			t.Fatalf("%s inlines script or style", path)
+		}
+		if !strings.Contains(page, `src="/assets/`) {
+			t.Fatalf("%s does not load its script as a hashed asset", path)
 		}
 	}
 }
@@ -558,7 +586,7 @@ func TestShellAssetsRevalidateWithStrongContentEtags(t *testing.T) {
 	type expectation struct{ path, cacheControl string }
 	var expectations []expectation
 	for _, path := range []string{
-		"/", "/login", "/push-sync.js", "/manifest.webmanifest", "/icon.svg",
+		"/", "/login", "/login-terminal", "/login-terminal.html", "/push-sync.js", "/manifest.webmanifest", "/icon.svg",
 		"/icon-192.png", "/icon-512.png", "/maskable-512.png", "/apple-touch-icon.png",
 	} {
 		expectations = append(expectations, expectation{path, "no-cache"})
@@ -577,7 +605,7 @@ func TestShellAssetsRevalidateWithStrongContentEtags(t *testing.T) {
 		if got := response.Header().Get("Cache-Control"); got != expected.cacheControl {
 			t.Fatalf("%s has the wrong cache contract: %q, want %q", path, got, expected.cacheControl)
 		}
-		if (path == "/" || path == "/login") && response.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+		if (path == "/" || path == "/login" || path == "/login-terminal" || path == "/login-terminal.html") && response.Header().Get("Content-Type") != "text/html; charset=utf-8" {
 			t.Fatalf("%s: content type = %q", path, response.Header().Get("Content-Type"))
 		}
 		if strings.HasSuffix(path, ".js") && response.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {

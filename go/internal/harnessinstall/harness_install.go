@@ -1175,6 +1175,8 @@ func windowsManagedProvider(install string, harness core.HarnessKind) string {
 		return filepath.Join(install, "bin", "kimi.exe")
 	case core.HarnessKindGrok:
 		return filepath.Join(install, "bin", "grok.exe")
+	case core.HarnessKindOpenCode:
+		return filepath.Join(install, "opencode.exe")
 	default:
 		return ""
 	}
@@ -1265,7 +1267,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 			return nil, err
 		}
 		command, args = node, entrypoint.Argv(script, bridgeArgs...)
-	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative):
+	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode):
 		command = cliEntrypoint
 		var err error
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
@@ -1294,7 +1296,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		}
 	}
 	entrypoint := filepath.Join(install, selected.Entrypoint)
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative) {
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode) {
 		entrypoint = cliEntrypoint
 	}
 	return &ManagedHarness{
@@ -1889,7 +1891,7 @@ func installMuseArtifact(ctx context.Context, staging string, artifact RuntimeAr
 // installOpencode installs the pinned OpenCode release from the per-platform
 // npm package its official installer downloads. OpenCode 2 publishes no other
 // archive: each `@opencode/cli-<target>` tarball holds the executable at
-// `package/bin/opencode`.
+// `package/bin/opencode` (`package/bin/opencode.exe` on Windows).
 func installOpencode(ctx context.Context, staging string, environment map[string]string) error {
 	metadata, err := runtimeManifest("opencode")
 	if err != nil {
@@ -1906,10 +1908,14 @@ func installOpencode(ctx context.Context, staging string, environment map[string
 	if err := downloadVerifiedAsync(ctx, artifact.URL, archive, artifact.Sha256, environment); err != nil {
 		return err
 	}
-	entrypoint := filepath.Join(staging, "opencode")
+	entrypointName := "opencode"
+	if runtime.GOOS == "windows" {
+		entrypointName += ".exe"
+	}
+	entrypoint := filepath.Join(staging, entrypointName)
 	cancellation := core.PreparationCancellation(ctx)
 	extracted, err := core.SpawnBlockingIn(ctx, func() error {
-		return extractArchiveFile(cancellation, archive, "package/bin/opencode", entrypoint)
+		return extractArchiveFile(cancellation, archive, "package/bin/"+entrypointName, entrypoint)
 	}).Join(ctx)
 	if err != nil {
 		return fmt.Errorf("OpenCode extraction task failed: %w", err)
@@ -3595,7 +3601,7 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 		}
 		return nil
 	}
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative) {
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode) {
 		provider := windowsManagedProvider(path, harness)
 		if !EntrypointIsExecutable(provider) {
 			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)

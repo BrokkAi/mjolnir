@@ -30,7 +30,7 @@
     "highlight.js": "^11.11.1",
     "lowlight": "^3.3.0",
     "lucide-react": "^0.511.0",
-    "playwright": "^1.62.1",
+    "playwright": "^1.66.0",
     "qrcode-generator": "^2.0.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

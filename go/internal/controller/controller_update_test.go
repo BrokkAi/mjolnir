@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func fakeUpdateExecutable(t *testing.T, path string) string {
@@ -372,7 +373,7 @@ rm "$MJ_UPDATE_RESTART_FIXTURE/retired/bin/mj"
 	paths := []string{managerBin}
 	paths = append(paths, filepath.SplitList(os.Getenv("PATH"))...)
 	child := exec.Command(executable, "-test.run=^TestNpmUpgradeRestartsAfterTheRunningPackageIsRemoved$", "-test.v")
-	child.Env = append(os.Environ(), fixtureEnv+"="+root, "PATH="+strings.Join(paths, string(os.PathListSeparator)))
+	child.Env = append(os.Environ(), targets.IsolatedTestChildEnv+"=1", fixtureEnv+"="+root, "PATH="+strings.Join(paths, string(os.PathListSeparator)))
 	output, err = core.RunWithInput(child, nil)
 	requireNoError(t, err)
 	if !output.Status.Success() {
