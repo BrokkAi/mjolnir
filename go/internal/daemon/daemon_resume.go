@@ -835,18 +835,13 @@ func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID
 	return r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
 }
 
-// Configuration removal does not prove physical loss. A retired parked
-// child keeps its placement and recovery copy even after host name reuse.
-// Spot fencing clears the target, so its suppression is delivery-only.
+// Configuration removal does not prove physical loss.
 func shouldKeepLostSession(loaded *controller.Controller, sessionID string) (bool, error) {
-	removed := func(id string) bool {
-		session := loaded.State.Sessions.GetShared(id)
-		return session != nil && controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config)
-	}
-	if removed(sessionID) {
+	session := loaded.State.Sessions.GetShared(sessionID)
+	if session != nil && controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
 		return true, nil
 	}
-	return store.ParkedHostLossBlocksDiscard(sessionID, removed)
+	return store.LostSessionBlocksDiscard(sessionID)
 }
 
 // Discard a lost session only when its target is gone.
@@ -890,7 +885,7 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		if keep, err := shouldKeepLostSession(&loaded, sessionID); err != nil {
 			return ownedClone{}, err
 		} else if keep {
-			return ownedClone{}, errors.New("host removed from configuration; keeping lost session")
+			return ownedClone{}, errors.New("lost session or its children must be retained")
 		}
 		checkoutRecord, err := loaded.State.Checkout(sessionID)
 		if err != nil {
@@ -1119,28 +1114,9 @@ func (r *RuntimeState) archiveStoppedSession(ctx context.Context, sessionID stri
 
 // Answers with the managed checkout the teardown kept, if it kept one.
 func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID string, kind lifecycleKind, branch controller.BranchDisposition, checkout controller.CheckoutDisposition, loss *controller.ConfirmedTargetLoss) (string, bool, error) {
-	// Preserve the root conversation before tearing down its children.
-	// Children are intentionally excluded from SessionWiki.
+	// Automatic cleanup never destroys descendants. Each lost child must
+	// pass its own discard checks, even if host removal races this teardown.
 	r.indexBeforeDestroy(ctx, sessionID)
-	if kind != lifecycleKindArchiveStopped {
-		children, err := blocking(ctx, func() ([]string, error) {
-			relations, err := store.ListSubagents(sessionID)
-			if err != nil {
-				return nil, err
-			}
-			ids := make([]string, 0, len(relations))
-			for _, child := range relations {
-				ids = append(ids, child.ChildSessionID)
-			}
-			return ids, nil
-		})
-		if err != nil {
-			return "", false, err
-		}
-		if err := r.stopSubagents(ctx, children, lifecycleKindStopSubagent, nil); err != nil {
-			return "", false, err
-		}
-	}
 	exists, err := blocking(ctx, func() (bool, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -1181,7 +1157,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				if keep, err := shouldKeepLostSession(&loaded, sessionID); err != nil {
 					return nil, err
 				} else if keep {
-					return nil, errors.New("host removed from configuration; keeping lost session")
+					return nil, errors.New("lost session or its children must be retained")
 				}
 			}
 			if loss != nil {

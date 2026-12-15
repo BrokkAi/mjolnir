@@ -2791,15 +2791,16 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	if got := state.removedHostObservations(); len(got) != 0 {
 		t.Fatalf("renamed host queued for retirement: %v", got)
 	}
-	configure("")
-	resumeMust(t, state.ReloadController(t.Context()))
-	// A lost parent's startup cleanup can run before the watcher, and
-	// again on a later startup after the machine name has been reused.
+	// Even before removal the loss of the parent alone must never admit
+	// cascading teardown of the children.
 	marked, changed, err := store.MarkSessionTargetMissing(parent.ID, "gone", "2026-12-15T00:00:00Z")
 	resumeMust(t, err)
 	if !changed || marked != core.SessionStateLost {
 		t.Fatalf("parent = %s, changed %t", marked, changed)
 	}
+	state.discardLostSession(t.Context(), parent.ID)
+	configure("")
+	resumeMust(t, state.ReloadController(t.Context()))
 	state.discardLostSession(t.Context(), parent.ID)
 	move := retainedStartupTestMove(&owner)
 	resumeMust(t, store.SaveMoveOperation(&move))

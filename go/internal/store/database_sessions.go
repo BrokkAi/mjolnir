@@ -3279,39 +3279,20 @@ func suppressParkedHostLossWith(tx *Transaction, id, detail string) error {
 	return pruneChildMailboxAfterStateWith(tx, &core.SessionRecord{ID: id, State: core.SessionStateLost})
 }
 
-// ParkedHostLossBlocksDiscard checks the whole tree because automatic
-// discard stops the children before deleting their parent. A targetless
-// Spot-fenced child only suppresses delivery. A still-parked child can be
-// awaiting the first removed-host sweep.
-func ParkedHostLossBlocksDiscard(root string, placementRemoved func(string) bool) (bool, error) {
+// LostSessionBlocksDiscard keeps parents while any child survives and
+// parked children retired by the removed-host watcher. Spot fencing clears
+// the target, so its suppression only affects finish delivery.
+func LostSessionBlocksDiscard(id string) (bool, error) {
 	tx, closeSnapshot, err := openReadSnapshot(DatabasePath())
 	if err != nil {
 		return false, err
 	}
 	defer closeSnapshot()
-	rows, err := tx.Query(`WITH RECURSIVE tree(id) AS (
-		SELECT ?1 UNION SELECT a.child_session_id FROM subagent_sessions a JOIN tree t ON a.parent_session_id=t.id
-	)
-	SELECT t.id, a.parked_host_loss_suppressed FROM tree t
-	JOIN subagent_sessions a ON a.child_session_id=t.id
-	JOIN session_targets p ON p.session_id=t.id
-	JOIN sessions s ON s.session_id=t.id
-	WHERE a.parked_host_loss_suppressed=1 OR s.state='parked'`, root)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var suppressed bool
-		if err := rows.Scan(&id, &suppressed); err != nil {
-			return false, err
-		}
-		if suppressed || placementRemoved(id) {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	var keep bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE parent_session_id=?1)
+		OR EXISTS(SELECT 1 FROM subagent_sessions a JOIN session_targets t ON t.session_id=a.child_session_id
+			WHERE a.child_session_id=?1 AND a.parked_host_loss_suppressed=1)`, id).Scan(&keep)
+	return keep, err
 }
 
 // updateOneSession runs an UPDATE that must change exactly one session.

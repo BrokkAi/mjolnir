@@ -17,10 +17,11 @@ After this change, removing a remote host from `config.toml` causes the daemon's
 - [x] (2026-12-15 18:05Z) Added store and daemon regressions. Focused tests, logfmt tests and module-wide lint passed.
 - [x] (2026-12-15 18:09Z) Cross-platform vet and targeted race tests passed. Review identified repeated work while a parked session waits for Move recovery. Added a committed Move check at selection and verified that deleting the Move alone resumes observation.
 - [x] (2026-12-15 18:16Z) Verified that automatic cleanup of a lost parent preserves its children before and after retirement, including after machine name reuse.
+- [x] (2026-12-15 18:20Z) Removed automatic cascading destruction. Startup considers lost children first and retains any parent with surviving children.
 
 ## Surprises & Discoveries
 
-- Automatic discard calls `stopSubagents` before the parent's final teardown check. The store now walks the logical subtree in one read snapshot before any probe. A child waiting on the watcher or already retired protects the whole tree. Explicit destroy is unchanged.
+- Automatic discard previously called `stopSubagents` before the parent’s final teardown check. A host could disappear while the daemon probed the parent’s clone. Removing the cascade allows each child to pass its own retention checks. Explicit destroy is unchanged.
 
 - Windows preparation starts before lifecycle admission in `startSuspendSessionOriginEpisode`. The sweeper rechecks eligibility there as well as after admission. The final check holds the same configuration lock as the watcher until the idle intent commits.
 
@@ -28,7 +29,7 @@ After this change, removing a remote host from `config.toml` causes the daemon's
   Evidence: `RuntimeState.removedHostObservations` in `go/internal/daemon/daemon_snapshot.go` (lines 57-76) runs on startup and every config refresh via `enqueueRemovedHosts` in `go/internal/daemon/daemon_process_refresher.go` (lines 130-132, 435). It uses `controller.PlacementNoLongerConfigured`, rechecks `controller.RemovedPlacementLoss` under `core.ConfigLoadLocked`, and transitions `running` and `disconnected` sessions while skipping `parked`.
 
 - Observation: Every subsequent daemon startup sweeps all `SessionStateLost` rows through `discardLostSession`, which skips a row only while `PlacementNoLongerConfigured` stays true.
-  Evidence: `tombstoneSessionIDs` (`go/internal/daemon/daemon_process.go`, lines 487-495) feeds every `lost` session to `discardLostSession` (`go/internal/daemon/daemon_resume.go`, lines 847-928). If a user recreates a machine with the same `MachineID` or SSH host later, `PlacementNoLongerConfigured` becomes false and the next startup would probe owned clones over SSH and call `tearDownStoppedSession`, potentially deleting records, checkpoints, and mirrors or spamming per-row failure notices. Because config-retired parked rows set `subagent_sessions.parked_host_loss_suppressed = 1` while retaining `Target != nil` (whereas Spot-fenced parked rows clear `Target = nil`), guarding `discardLostSession` and `lifecycleKindDestroyStopped` on `session.Target != nil && store.ParkedHostLossBlocksDiscard(session.ID)` closes this deletion trap without altering Spot fencing or explicit `mj destroy`.
+  Evidence: `tombstoneSessionIDs` (`go/internal/daemon/daemon_process.go`, lines 487-495) feeds every `lost` session to `discardLostSession` (`go/internal/daemon/daemon_resume.go`, lines 847-928). If a user recreates a machine with the same `MachineID` or SSH host later, `PlacementNoLongerConfigured` becomes false and the next startup would probe owned clones over SSH and call `tearDownStoppedSession`, potentially deleting records, checkpoints, and mirrors or spamming per-row failure notices. Because config-retired parked rows set `subagent_sessions.parked_host_loss_suppressed = 1` while retaining `Target != nil` (whereas Spot-fenced parked rows clear `Target = nil`), guarding `discardLostSession` and `lifecycleKindDestroyStopped` on `store.LostSessionBlocksDiscard(session.ID)` closes this deletion trap without altering Spot fencing or explicit `mj destroy`.
 
 - Observation: Transitioning a parked child to `lost` without dismissing its recorded failure turns it into a Failed-attention session (`NeedsPerson = true`), creating TUI failure cards and pulling it into the browser feed.
   Evidence: `core.FailureIdentityOf` (`go/internal/core/attention.go`, lines 236-243) flags every `lost` record; `daemon_attention.go` (lines 709-722) maps undismissed failures to `SessionAttentionFailed` and dismissed inactive records to `SessionAttentionInactive`; `tui/notifications_pane.go` (lines 835-848) creates Priority failure cards for unmuted Failed sessions, and `server/server_viewer_wire.go` (lines 139-186) includes `Failed + NeedsPerson` rows in the browser feed. Writing `dismissed_failure_json` with the post-trigger `failure_generation` inside the same SQL transaction (after the `clear_dismissed_failure` trigger in `baseline.sql` lines 881-886 runs on `UPDATE OF state, last_error`) makes retired parked children immediately `SessionAttentionInactive`, with zero cards and zero browser-feed inclusion. Note that `wiretypes/runtime_feed.go` (line 443) still includes unarchived `lost` children in the TUI wire projection as inactive rows until manually destroyed.
@@ -46,6 +47,8 @@ After this change, removing a remote host from `config.toml` causes the daemon's
   Evidence: `go/internal/cli/api_commands.go` (lines 3372-3395), `go/internal/daemon/daemon_resume.go` (lines 1435-1562), and `go/internal/controller/controller_environment.go` (lines 568-601). Also, `PlacementNoLongerConfigured` returns false if `session.MachineID == nil` (`controller_environment.go`, line 923), so any legacy historical rows with nil `machine_id` must be verified during manual cleanup.
 
 ## Decision Log
+
+- On 2026-12-15 review identified a race between the last subtree inspection and child destruction. Automatic discard now acts on leaves only. Startup visits lost children before parents so a fully disposable tree can still be collected in one pass. A parent with a surviving child stays until a later eligible sweep or explicit Destroy.
 
 - On 2026-12-15 the implementation used a single optional extra source state in the shared transaction. Only the removed-host watcher adds parked, only explicit resumption adds error, and the two permissions cannot be combined. The existing database writer connection owns the transaction.
 
@@ -67,7 +70,7 @@ After this change, removing a remote host from `config.toml` causes the daemon's
 
 ## Outcomes & Retrospective
 
-The isolated daemon test exercised a shared SSH Podman environment. The parked owner and borrower became inactive without notices, and startup cleanup preserved their records and published mirror after machine name reuse. The store tests verified dismissal, finish suppression, oracle settlement and Move deferral. Existing sessions were left untouched. Verify the impact on live retry logs after deployment before closing #2097.
+The isolated daemon test exercised a shared SSH Podman environment. The parked owner and borrower became inactive without notices, and startup cleanup preserved their records and published mirror after machine name reuse. The store tests verified dismissal, finish suppression, oracle settlement and Move deferral. The full store and logfmt suites passed. The daemon suite exposed an unrelated AWS helper fixture failure, reproduced on unchanged master. Sharing the test fixture with the daemon binary fixed the failing test. Existing live sessions were left untouched. Verify the impact on live retry logs after deployment before closing #2097.
 
 ## Context and Orientation
 
@@ -87,7 +90,7 @@ On every daemon startup, `tombstoneSessionIDs` (`go/internal/daemon/daemon_proce
 
 In `go/internal/store/database_sessions.go`, route the existing missing-target entry points and `MarkRemovedHostSessionMissingIfCurrent` through `submitTargetMissing`. In `markSessionTargetMissingWith`, check the observed revision and eligible states under an immediate transaction. Defer container upgrades and unresolved Moves. Running and disconnected sessions with recovery copies still become errors. A parked child always becomes lost and keeps its placement and recovery copies.
 
-Call `suppressParkedHostLossWith` before commit to set the existing suppression flag, dismiss the failure using the post-trigger generation via `dismissRecordedFailureWith`, and prune child mailbox state. Keep recipient settlement and API event recording. Expose the suppression flag via `ParkedHostLossBlocksDiscard`.
+Call `suppressParkedHostLossWith` before commit to set the existing suppression flag, dismiss the failure using the post-trigger generation via `dismissRecordedFailureWith`, and prune child mailbox state. Keep recipient settlement and API event recording. Use `LostSessionBlocksDiscard` to check whether a session has children or retains both its suppression flag and a target.
 
 ### 2. Host observation and startup cleanup
 
@@ -157,7 +160,7 @@ No new packages, CLI commands, RPC endpoints, database migrations, or external d
 In `go/internal/store/database_sessions.go`:
 
     func MarkRemovedHostSessionMissingIfCurrent(sessionID string, detail string, updatedAt string, observedUpdatedAt string) (core.SessionState, bool, error)
-    func ParkedHostLossBlocksDiscard(root string, placementRemoved func(string) bool) (bool, error)
+    func LostSessionBlocksDiscard(id string) (bool, error)
 
 In `go/internal/daemon/daemon_resume.go`:
 

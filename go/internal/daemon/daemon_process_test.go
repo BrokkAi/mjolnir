@@ -312,10 +312,11 @@ func TestStartupSelectsEveryRecordThatIsOnlyATombstone(t *testing.T) {
 	} {
 		state.Sessions.Insert(session.ID, session)
 	}
+	state.Subagents.Insert("lost", core.SubagentMetadata{ChildSessionID: "lost", ParentSessionID: "data-loss"})
 	loaded := controller.Controller{Config: core.DefaultConfig(), State: state}
 
 	got := tombstoneSessionIDs(&loaded)
-	want := []string{"data-loss", "lost"}
+	want := []string{"lost", "data-loss"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("tombstones = %v, want %v", got, want)
 	}

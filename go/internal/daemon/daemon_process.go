@@ -481,17 +481,40 @@ func logStartupPhase(phase string, started time.Time) {
 	}
 }
 
-// Sessions whose record is nothing but a tombstone: they ended without a
-// target and without a checkpoint, so the record offers no action but its own
+// Startup candidates for automatic discard. The discard path checks for
+// surviving children and retained placements before allowing any
 // removal. `DestroyedWithDataLoss` only ever comes from an older build.
 func tombstoneSessionIDs(controllerArg *controller.Controller) []string {
+	// Visit lost children first so their parents can be discarded on the
+	// same startup without ever cascading destruction to a surviving child.
+	state := &controllerArg.State
 	var ids []string
-	for session := range controllerArg.State.Sessions.Values() {
+	children := make(map[string][]string)
+	for session := range state.Sessions.Values() {
 		if session.State == core.SessionStateLost || session.State == core.SessionStateDestroyedWithDataLoss {
 			ids = append(ids, session.ID)
+			if relation := state.Subagents.GetShared(session.ID); relation != nil {
+				children[relation.ParentSessionID] = append(children[relation.ParentSessionID], session.ID)
+			}
 		}
 	}
-	return ids
+	var ordered []string
+	visited := make(map[string]bool)
+	var visit func(string)
+	visit = func(id string) {
+		if visited[id] {
+			return
+		}
+		visited[id] = true
+		for _, child := range children[id] {
+			visit(child)
+		}
+		ordered = append(ordered, id)
+	}
+	for _, id := range ids {
+		visit(id)
+	}
+	return ordered
 }
 
 func reconcileTurnSelections(ctx context.Context, cancellation context.Context) {
