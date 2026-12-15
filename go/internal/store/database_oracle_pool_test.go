@@ -83,8 +83,9 @@ func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
 		firstQuiet, lastQuiet bool
 		wantWake              bool
 	}{
-		{"first quiet", true, false, false},
-		{"last quiet", false, true, false},
+		{"first quiet", true, false, true},
+		{"last quiet", false, true, true},
+		{"both quiet", true, true, false},
 		{"neither quiet", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,7 +191,19 @@ func TestOraclePoolLateInterruptAllJoinBeforeAggregate(t *testing.T) {
 			if tc.join != "after" {
 				delegationMust(t, DeleteSession(childID))
 			}
-			delegationMust(t, SettleOraclePoolMember(round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "second answer"}))
+			_, err = submitDatabaseWrite("test quiet pool settlement", func(connection *Connection) (unitResult, error) {
+				tx, err := connection.BeginWith(TransactionImmediate)
+				if err != nil {
+					return unitResult{}, err
+				}
+				defer tx.Rollback()
+				_, _, err = settleOraclePoolMemberWith(tx, round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "interrupted"}, poolInterrupt{Quiet: true})
+				if err != nil {
+					return unitResult{}, err
+				}
+				return unitResult{}, tx.Commit()
+			})
+			delegationMust(t, err)
 			if tc.join == "after" {
 				if err := join(cancelID); err == nil {
 					t.Fatal("interrupt after aggregate unexpectedly accepted")

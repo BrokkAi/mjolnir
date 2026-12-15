@@ -114,6 +114,9 @@ func cancelsCapacityRetry(command RelayCommand) bool {
 	}
 }
 
+// InterruptAllPrefix identifies the operator's tree-wide cancellation.
+const InterruptAllPrefix = "interrupt-all"
+
 // FinalizeSteeringAndCancelling resolves a steering hold whose queued prompt
 // is gone, and drops a cancellation whose target is no longer running.
 func (s *RelaySnapshot) FinalizeSteeringAndCancelling() {
@@ -166,6 +169,14 @@ func (s *RelaySnapshot) FinalizeSteeringAndCancelling() {
 	if target := snapshot.CancellingHarnessTurn; target != nil {
 		if turn := snapshot.AutonomousHarnessTurn(); turn == nil || turn.FirstOrdinal != target.FirstOrdinal {
 			snapshot.CancellingHarnessTurn = nil
+		}
+	}
+	// The cancel acknowledgement and the end of the turn can arrive in
+	// either order. Only mail received while the interruption is in progress
+	// should lose its wake.
+	if id := snapshot.InterruptAllID; id != "" && snapshot.CancellingPromptID == nil && snapshot.CancellingHarnessTurn == nil {
+		if receipt, ok := snapshot.HandledCommands[id]; !ok || receipt.TerminalOrdinal != nil {
+			snapshot.InterruptAllID = ""
 		}
 	}
 }
@@ -786,6 +797,13 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	}
 	snapshot.HandledCommands[commandID] = HandledRelayCommand{AcceptedOrdinal: ordinal}
 	snapshot.Dispatches[commandID] = RelayDispatchRecord{Command: command, State: RelayDispatchStateQueued}
+	if strings.HasPrefix(commandID, InterruptAllPrefix+"-") {
+		switch command.(type) {
+		case RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandCancelTurnTarget:
+			snapshot.InterruptAllID = commandID
+		default:
+		}
+	}
 	// Prompts and configuration changes share one FIFO queue so they reach
 	// the agent in the order the user submitted them.
 	if RelayCommandIsQueueEntry(command) {

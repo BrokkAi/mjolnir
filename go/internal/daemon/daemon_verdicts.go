@@ -1072,7 +1072,11 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wire
 		command = turn
 	}
 	key := interruptTargetKeyFromProjection(view, live, command)
-	commandID, err := core.NewCommandID("interrupt-turn")
+	prefix := "interrupt-turn"
+	if interruptAllRoot != "" {
+		prefix = core.InterruptAllPrefix
+	}
+	commandID, err := core.NewCommandID(prefix)
 	if err != nil {
 		return err
 	}

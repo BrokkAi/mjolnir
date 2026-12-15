@@ -313,7 +313,7 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 		return owner, false, nil
 	}
 	var outcomes []core.OraclePoolOutcome
-	wake := true
+	wake := false
 	for _, member := range round.Members {
 		if member.OutcomeJSON == nil {
 			return owner, false, nil
@@ -324,7 +324,7 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 		}
 		item.Choice = member.Choice
 		outcomes = append(outcomes, item.OraclePoolOutcome)
-		wake = wake && !item.Quiet
+		wake = wake || !item.Quiet
 	}
 	if len(round.Members) == 0 {
 		return "", false, errors.New("oracle pool round has no members")

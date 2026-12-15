@@ -2104,6 +2104,8 @@ type RelaySnapshot struct {
 	TurnCompletion *TurnCompletion    `json:"turn_completion,omitempty"`
 	Continuation   ContinuationState  `json:"continuation"`
 	Steering       *SteeringOperation `json:"steering,omitempty"`
+	// Mail arriving during this Interrupt All waits for the next turn.
+	InterruptAllID string `json:"interrupt_all_id,omitempty"`
 	// Receiver of each accepted legacy Cancel, retained until that command
 	// settles.
 	CancelSteerReceivers map[string]string      `json:"cancel_steer_receivers,omitempty"`
