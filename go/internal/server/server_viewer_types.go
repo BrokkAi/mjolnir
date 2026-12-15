@@ -1177,10 +1177,9 @@ type ViewerProfile struct {
 // ViewerQuotaWindow is one usage window a harness reports, such as a weekly or
 // five-hour limit.
 //
-// PercentUsed is the figure a person acts on, so it travels as a number rather
-// than inside a sentence. The controller computes headroom; this is its
-// complement, because a bar fills as a limit is consumed. Rust:
-// deny_unknown_fields.
+// PercentUsed is the complement of the provider's remaining headroom. Quota
+// bars show remaining headroom, so viewers convert it back to what is left.
+// Rust: deny_unknown_fields.
 type ViewerQuotaWindow struct {
 	Label string `json:"label"`
 	// Pool is the independent model pool, displayed as a separate row for the

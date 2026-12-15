@@ -995,16 +995,6 @@
         "web/src/features/new-session/PathInput.tsx"
       ]
     },
-    "%s usage": {
-      "in": [
-        "web/src/features/quota/QuotaView.tsx"
-      ]
-    },
-    "%s used": {
-      "in": [
-        "web/src/features/quota/QuotaView.tsx"
-      ]
-    },
     "%s via %s": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1051,7 +1041,7 @@
         "web/src/features/conversation/ToolCard.tsx"
       ]
     },
-    "%s: %d%% used": {
+    "%s: %d%% remaining": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]

@@ -208,7 +208,10 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 	}
 	answer("hello again after a daemon restart")
 
-	succeed("suspend", "--session", session, "--json")
+	// The stand-in Kimi harness writes no Kimi task journal, so its provider
+	// background-task inventory stays unsynchronized; --interrupt lets the
+	// suspend proceed without waiting for an inventory that will never arrive.
+	succeed("suspend", "--session", session, "--interrupt", "--json")
 	waitUntilState("after suspend", false, true)
 	if _, err := os.Lstat(cloneRoot); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the suspended clone still exists: %v", err)
