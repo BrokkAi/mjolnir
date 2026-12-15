@@ -19,7 +19,7 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 ## Progress
 
 - [x] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.
-- [ ] Milestone 2: one background pass in `sessionwiki` fills `native_id` from the importer (`mjimport.NativeSessionIDFromPath`) for new, changed and pre-existing rows; drop `import_listing`. Unblocked 2026-12-15 by the picker-owned membership decision.
+- [x] Milestone 2: one background pass in `sessionwiki` fills `native_id` from the importer (`mjimport.NativeSessionIDFromPath`) for new, changed and pre-existing rows; drop `import_listing`. Unblocked 2026-12-15 by the picker-owned membership decision.
 - [ ] Milestone 3: search, the Import join and the other consumers read the stored ID; harness-qualified child identity.
 - [ ] Milestone 4: the dashboard sends its Import list's `(harness, native ID)` pairs with Import and Archived tab searches; the daemon admits Import rows only from that set.
 - [ ] Milestone 5: end-to-end check in an isolated instance, measurements, issue closed.
@@ -158,6 +158,8 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 
 ## Artifacts and Notes
+
+Milestone 2: `scripts/go-dev build ./...`, full `brokksessionwiki` and `sessionwiki` tests, Linux/macOS/Windows vet, Go 1.27 gofmt, and golangci-lint passed. The focused sync test covers literal IDs, a missing source and retry. The backfill uses a deferred SQLite snapshot per source so a concurrent index write makes its attempted snapshot upgrade fail instead of storing an old decision. An unused helper found by lint was removed and lint passed on rerun.
 
 Milestone 1: `scripts/go-dev build ./...`, the full `brokksessionwiki` and `sessionwiki` suites, Linux/macOS/Windows vet, the Go 1.27 `gofmt -l internal`, and the listed golangci-lint packages passed. The focused schema repair and append/rewrite tests also passed.
 

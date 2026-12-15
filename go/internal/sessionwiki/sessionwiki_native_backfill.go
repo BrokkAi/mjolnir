@@ -2,9 +2,9 @@ package sessionwiki
 
 import (
 	"context"
-	"io"
+	"database/sql"
+	"errors"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -17,8 +17,7 @@ type nativeBackfillRow struct {
 	path, tool string
 }
 
-// backfillNativeIDs reads the candidates before writing, so no source read
-// holds a SQLite transaction. REPLACE gives a rewritten files row a new rowid.
+// backfillNativeIDs processes one snapshot and write transaction per row.
 func backfillNativeIDs(ctx context.Context, conn *store.Connection) error {
 	started := time.Now()
 	rows, err := conn.Query(`SELECT rowid, path, tool FROM files WHERE archived_at IS NULL AND native_id IS NULL`)
@@ -44,41 +43,13 @@ func backfillNativeIDs(ctx context.Context, conn *store.Connection) error {
 		if ctx.Err() != nil || core.UpgradeIsDraining() {
 			return nil
 		}
-		harness, ok := harnessForTool(row.tool)
-		if !ok {
-			continue
-		}
-		// The importer may fall back to a filename when a source cannot be
-		// opened. Do not persist that guess until the source is readable.
-		source, err := os.Open(mjimport.NativeSourceFile(harness, row.path))
-		if err != nil {
-			continue
-		}
-		info, err := source.Stat()
-		if err == nil && !info.IsDir() {
-			var b [1]byte
-			_, err = source.Read(b[:])
-			if err == io.EOF {
-				err = nil
-			}
-		}
-		source.Close()
-		if err != nil {
-			continue
-		}
-		id, ok := mjimport.NativeSessionIDFromPath(harness, row.path)
-		if !ok || id == "" {
-			continue
-		}
-		result, err := conn.Exec(`UPDATE files SET native_id = ? WHERE rowid = ? AND path = ? AND tool = ? AND archived_at IS NULL AND native_id IS NULL`, id, row.rowid, row.path, row.tool)
+		worked, err := backfillNativeID(conn, row)
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
+		if worked {
+			updated++
 		}
-		updated += int(n)
 	}
 	level := slog.LevelDebug
 	if updated > 0 {
@@ -86,4 +57,38 @@ func backfillNativeIDs(ctx context.Context, conn *store.Connection) error {
 	}
 	slog.Log(context.Background(), level, "SessionWiki native identity backfill finished", "count", updated, "duration_ms", time.Since(started).Milliseconds())
 	return nil
+}
+
+// A deferred snapshot prevents an identity computed from an old row from
+// being written after a sync replaces it: SQLite refuses the snapshot upgrade
+// if a writer committed in between. It holds no writer lock while reading.
+func backfillNativeID(conn *store.Connection, row nativeBackfillRow) (bool, error) {
+	harness, ok := harnessForTool(row.tool)
+	if !ok {
+		return false, nil
+	}
+	tx, err := conn.BeginWith(store.TransactionDeferred)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var current int64
+	err = tx.QueryRow(`SELECT rowid FROM files WHERE rowid = ? AND path = ? AND tool = ? AND archived_at IS NULL AND native_id IS NULL`, row.rowid, row.path, row.tool).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(harness, row.path)
+	if !ok || !definitive || id == "" {
+		return false, nil
+	}
+	if _, err := tx.Exec(`UPDATE files SET native_id = ? WHERE rowid = ?`, id, current); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }

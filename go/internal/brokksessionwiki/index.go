@@ -518,7 +518,7 @@ func SetToolOutputMode(conn *store.Connection, mode ToolOutputMode) (bool, error
 			// Negative change tokens cannot match filesystem metadata or
 			// shared-store tokens, and sync treats them as forced work even
 			// for a bounded recent-session refresh.
-			if _, err := conn.Exec("UPDATE files SET mtime = -1, size = -1, native_id = NULL, import_listing = NULL WHERE archived_at IS NULL"); err != nil {
+			if _, err := conn.Exec("UPDATE files SET mtime = -1, size = -1, native_id = NULL WHERE archived_at IS NULL"); err != nil {
 				return false, err
 			}
 		case ToolOutputModeSummary:
@@ -653,8 +653,7 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
             -- It describes the leading message rows written in the same
             -- transaction as this row, and is NULL on every other write path.
             resume     BLOB,
-            native_id TEXT,
-            import_listing TEXT
+            native_id TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_files_session ON files(session_id);
         -- Plain transcript rows + external-content FTS. Deleting a session is
@@ -740,7 +739,7 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
 			return err
 		}
 	}
-	for _, column := range []string{"native_id", "import_listing"} {
+	for _, column := range []string{"native_id"} {
 		has, err := filesHasColumn(conn, column)
 		if err != nil {
 			return err
@@ -803,7 +802,7 @@ func cacheSchemaNeedsWork(conn store.Queryer) (bool, error) {
 	if !hasResume {
 		return true, nil
 	}
-	for _, column := range []string{"native_id", "import_listing"} {
+	for _, column := range []string{"native_id"} {
 		has, err := filesHasColumn(conn, column)
 		if err != nil || !has {
 			return !has, err
@@ -820,7 +819,7 @@ func filesHasColumn(conn store.Queryer, column string) (bool, error) {
 // until the indexer's same-version repair has added the new columns.
 func FilesIdentityColumns(conn store.Queryer, prefix string) (string, error) {
 	columns := make([]string, 0, 2)
-	for _, column := range []string{"native_id", "import_listing"} {
+	for _, column := range []string{"native_id"} {
 		has, err := filesHasColumn(conn, column)
 		if err != nil {
 			return "", err
@@ -1311,7 +1310,7 @@ func reparseCodexForMCPErrors(conn store.Queryer) error {
 		return nil
 	}
 	return applyWithoutWaiting(conn, key, reader, []fixupUpdate{{
-		sql: "UPDATE files SET mtime = -1, size = -1, native_id = NULL, import_listing = NULL WHERE tool = 'codex' AND archived_at IS NULL",
+		sql: "UPDATE files SET mtime = -1, size = -1, native_id = NULL WHERE tool = 'codex' AND archived_at IS NULL",
 	}})
 }
 
@@ -1340,7 +1339,7 @@ func reparseEnvelopeErrorSnippets(conn store.Queryer) error {
 		return nil
 	}
 	return applyWithoutWaiting(conn, key, revision, []fixupUpdate{{
-		sql: `UPDATE files SET mtime = -1, size = -1, native_id = NULL, import_listing = NULL
+		sql: `UPDATE files SET mtime = -1, size = -1, native_id = NULL
              WHERE archived_at IS NULL AND EXISTS (
                SELECT 1 FROM messages
                WHERE session_id = files.session_id
@@ -1389,7 +1388,7 @@ func reparseAfterReaderFixes(conn store.Queryer) error {
 	if !anyStale {
 		return nil
 	}
-	mark := "UPDATE files SET mtime = -1, size = -1, native_id = NULL, import_listing = NULL WHERE " + filter
+	mark := "UPDATE files SET mtime = -1, size = -1, native_id = NULL WHERE " + filter
 	return applyWithoutWaiting(conn, "reader_fixes_marked", Reader, []fixupUpdate{{sql: mark}})
 }
 
@@ -1415,7 +1414,7 @@ func reparseLargeWindowedSessions(conn store.Queryer) error {
 		return nil
 	}
 	return applyWithoutWaiting(conn, key, reader, []fixupUpdate{{
-		sql: `UPDATE files SET mtime = -1, size = -1, native_id = NULL, import_listing = NULL
+		sql: `UPDATE files SET mtime = -1, size = -1, native_id = NULL
              WHERE tool IN ('claude-code', 'codex') AND title LIKE '[large]%'
                AND archived_at IS NULL`,
 	}})

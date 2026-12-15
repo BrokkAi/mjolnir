@@ -781,9 +781,9 @@ func searchHistoryFiles(conn store.Queryer) (map[string]*searchHistoryFileMeta, 
 		var started, ended, indexedAt sql.NullString
 		var scanErr error
 		if supported {
-			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &indexedAt, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing)
+			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &indexedAt, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID)
 		} else {
-			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing)
+			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID)
 		}
 		if scanErr != nil {
 			return nil, scanErr

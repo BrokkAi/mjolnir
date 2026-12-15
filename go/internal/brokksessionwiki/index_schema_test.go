@@ -633,7 +633,7 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
                  '2026-06-10T10:00:00+00:00','2026-06-10T11:00:00+00:00',3,'main',1);
         PRAGMA user_version = 10`)
 	oldRows, err := Recent(raw, 10, nil, nil, nil, true)
-	if err != nil || len(oldRows) != 1 || oldRows[0].NativeID != nil || oldRows[0].ImportListing != nil {
+	if err != nil || len(oldRows) != 1 || oldRows[0].NativeID != nil {
 		t.Fatalf("read old cache before repair: %+v, %v", oldRows, err)
 	}
 	if err := raw.Close(); err != nil {
@@ -655,12 +655,12 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
 	if indexedAt != nil {
 		t.Fatalf("pre-existing row indexed_at = %q, want NULL (unknown)", *indexedAt)
 	}
-	var nativeID, listing *string
-	if err := conn.QueryRow("SELECT native_id, import_listing FROM files WHERE session_id = 'sx'").Scan(&nativeID, &listing); err != nil {
+	var nativeID *string
+	if err := conn.QueryRow("SELECT native_id FROM files WHERE session_id = 'sx'").Scan(&nativeID); err != nil {
 		t.Fatal(err)
 	}
-	if nativeID != nil || listing != nil {
-		t.Fatalf("pre-existing identity and listing = %v, %v; want unknown", nativeID, listing)
+	if nativeID != nil {
+		t.Fatalf("pre-existing identity = %v; want unknown", nativeID)
 	}
 	title, err := queryString(conn, "SELECT title FROM files WHERE session_id = 'sx'")
 	if err != nil {

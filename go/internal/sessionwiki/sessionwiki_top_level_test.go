@@ -565,7 +565,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 			close(started)
 			<-release
 		}
-		owner.warmChildren(ctx)
+		owner.postSyncWork(ctx)
 		warmed <- struct{}{}
 	})
 	wiki := WikiIndexer{inner: owner}
@@ -583,6 +583,26 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, archived_at) VALUES (?, 'claude-code', ?, '', '', 2, 11, 0, '2099-01-01')`, retainedPath, retainedPath); err != nil {
 		t.Fatal(err)
 	}
+	root := t.TempDir()
+	fixtures := []struct{ tool, path, body, want string }{
+		{"dsh", filepath.Join(root, "dsh", "name.json"), `{"id":"Dsh-Real"}`, "Dsh-Real"},
+		{"muse", filepath.Join(root, "other", "session.jsonl"), `{"schema_version":1,"stream":{"kind":"session","id":"Muse-Real"},"payload_type":"runtime.session.metadata","payload_schema_version":1,"payload":{"record":{}}}` + "\n", "Muse-Real"},
+		{"opencode", filepath.Join(root, "name.json"), `{"id":"ses_real"}`, "ses_real"},
+		{"codex", filepath.Join(root, "rollout-019a0000-0000-7000-8000-000000000001.jsonl"), `{"type":"session_meta","payload":{"id":"CODEX-Real"}}` + "\n", "CODEX-Real"},
+		{"opencode", filepath.Join(root, "opencode.db") + "\x1fses_db", "", "ses_db"},
+	}
+	for _, f := range fixtures {
+		if f.body != "" {
+			topLevelTestWrite(t, f.path, f.body)
+		}
+		if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, ?, ?, '', '', 1, 10, 0)`, f.path, f.tool, f.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := filepath.Join(root, "missing.json")
+	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'dsh', ?, '', '', 1, 10, 0)`, missing, missing); err != nil {
+		t.Fatal(err)
+	}
 	close(release)
 	for range 2 {
 		select {
@@ -590,6 +610,23 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+	for _, f := range fixtures {
+		var got *string
+		if err := connection.QueryRow(`SELECT native_id FROM files WHERE path = ?`, f.path).Scan(&got); err != nil || got == nil || *got != f.want {
+			t.Fatalf("native id for %s = %v, %v; want %s", f.path, got, err, f.want)
+		}
+	}
+	var missingID *string
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path = ?`, missing).Scan(&missingID); err != nil || missingID != nil {
+		t.Fatalf("missing source = %v, %v", missingID, err)
+	}
+	topLevelTestWrite(t, missing, `{"id":"now-readable"}`)
+	if err := backfillNativeIDs(ctx, connection); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path = ?`, missing).Scan(&missingID); err != nil || missingID == nil || *missingID != "now-readable" {
+		t.Fatalf("retried source = %v, %v", missingID, err)
 	}
 	tabChildMemo.Lock()
 	retained, found := tabChildMemo.entries[tabChildKey{retainedPath, retainedPath}]

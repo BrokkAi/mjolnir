@@ -81,8 +81,8 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
-		  reader, indexed_at, resume, native_id, import_listing)
-		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,NULL,NULL)`,
+		  reader, indexed_at, resume, native_id)
+		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,NULL)`,
 		key,
 		mtime,
 		size,

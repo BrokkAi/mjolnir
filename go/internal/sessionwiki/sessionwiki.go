@@ -1495,11 +1495,11 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	}
 }
 
-// RunWarm runs restartable read-only work without upgrade admission. The
+// RunWarm runs restartable index maintenance without upgrade admission. The
 // daemon cancels it on shutdown and queued requests coalesce.
 func (w WikiIndexer) RunWarm(ctx context.Context) {
 	if w.inner.warmNotify != nil {
-		w.inner.runWarm(ctx, w.inner.warmChildren)
+		w.inner.runWarm(ctx, w.inner.postSyncWork)
 	}
 }
 
@@ -1513,6 +1513,25 @@ func (i *indexer) runWarm(ctx context.Context, pass func(context.Context)) {
 				pass(ctx)
 			}
 		}
+	}
+}
+
+func (i *indexer) postSyncWork(ctx context.Context) {
+	i.warmChildren(ctx)
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
+		return
+	}
+	path, ok := brokksessionwiki.ExistingDBPath()
+	if !ok {
+		return
+	}
+	connection, err := store.OpenConnectionReadWrite(path)
+	if err == nil {
+		defer connection.Close()
+		err = backfillNativeIDs(ctx, connection)
+	}
+	if err != nil {
+		slog.Debug("SessionWiki native identity backfill failed; the next sync tries again", "error", err)
 	}
 }
 
@@ -2924,7 +2943,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	for rows.Next() {
 		var candidate searchCandidate
 		row := &candidate.row
-		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing); err != nil {
+		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID); err != nil {
 			return nil, err
 		}
 		if _, duplicate := seen[row.SessionID]; duplicate {
@@ -3136,7 +3155,7 @@ func namedLike(conn store.Queryer, query string, needed int, found map[string]st
 	var named []brokksessionwiki.SessionRow
 	for result.Next() {
 		var row brokksessionwiki.SessionRow
-		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing); err != nil {
+		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID); err != nil {
 			return nil, fmt.Errorf("read SessionWiki metadata: %w", err)
 		}
 		if !strings.Contains(strToLowercase(row.Title), needle) && !strings.Contains(strToLowercase(row.Project), needle) {

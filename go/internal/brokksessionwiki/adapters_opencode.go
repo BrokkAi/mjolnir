@@ -77,10 +77,14 @@ type ocActivity struct {
 func OpenCodeDefault() *OpenCode { return &OpenCode{} }
 
 func (a *OpenCode) NativeID(key string) (string, bool) {
+	id, ok, _ := a.NativeIDDefinitive(key)
+	return id, ok
+}
+func (a *OpenCode) NativeIDDefinitive(key string) (string, bool, bool) {
 	if _, id, found := strings.Cut(key, ocKeySep); found {
-		return id, id != ""
+		return id, id != "", true
 	}
-	return jsonFileID(key)
+	return jsonFileIDDefinitive(key)
 }
 
 func (a *OpenCode) Name() string { return "opencode" }

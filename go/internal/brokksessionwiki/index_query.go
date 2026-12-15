@@ -23,13 +23,12 @@ type SessionRow struct {
 	Tool      string
 	// Path is the native session file path (or store key). It is never
 	// serialized as is; JSON carries only its NativeIDOf as `native_id`.
-	Path          string
-	NativeID      *string
-	ImportListing *string
-	Project       string
-	Title         string
-	Started       *string
-	Ended         *string
+	Path     string
+	NativeID *string
+	Project  string
+	Title    string
+	Started  *string
+	Ended    *string
 	// LastActive is when the session last had a message; nil where it was
 	// not read (and then left out of JSON).
 	LastActive *string
@@ -202,7 +201,7 @@ type rowScanner interface {
 func scanListRow(r rowScanner) (SessionRow, error) {
 	var row SessionRow
 	err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
-		&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.NativeID, &row.ImportListing)
+		&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.NativeID)
 	return row, err
 }
 
@@ -211,7 +210,7 @@ func scanListRow(r rowScanner) (SessionRow, error) {
 func scanResolveRow(r rowScanner) (SessionRow, error) {
 	var row SessionRow
 	err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended,
-		&row.MsgCount, &row.Kind, &row.Summary, &row.Tags, &row.Archived, &row.NativeID, &row.ImportListing)
+		&row.MsgCount, &row.Kind, &row.Summary, &row.Tags, &row.Archived, &row.NativeID)
 	return row, err
 }
 
@@ -272,7 +271,7 @@ func Recent(conn store.Queryer, limit int, tool, project, tag *string, includeSu
 	out, err := queryRows(conn, query, args, func(r rowScanner) (SessionRow, error) {
 		var row SessionRow
 		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended,
-			&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.LastActive, &row.NativeID, &row.ImportListing)
+			&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.LastActive, &row.NativeID)
 		return row, err
 	})
 	if err != nil {
@@ -509,7 +508,7 @@ func searchFTSTerms(conn store.Queryer, terms, ftsTerms []searchTerm, trigram bo
 		var best any
 		row := &hit.Row
 		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
-			&row.MsgCount, &row.Kind, &hit.Role, &hit.Snippet, &best, &row.Archived, &row.NativeID, &row.ImportListing)
+			&row.MsgCount, &row.Kind, &hit.Role, &hit.Snippet, &best, &row.Archived, &row.NativeID)
 		return hit, err
 	})
 	if err != nil {
@@ -582,7 +581,7 @@ func searchLikeTerms(conn store.Queryer, terms []searchTerm, limit int, filters 
 		var text string
 		row := &hit.Row
 		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
-			&row.MsgCount, &row.Kind, &hit.Role, &text, &row.Archived, &row.NativeID, &row.ImportListing)
+			&row.MsgCount, &row.Kind, &hit.Role, &text, &row.Archived, &row.NativeID)
 		hit.Snippet = snippetAround(text, terms)
 		return hit, err
 	})

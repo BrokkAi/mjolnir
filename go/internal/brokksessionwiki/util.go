@@ -472,11 +472,11 @@ func LineReader(path string) (*LineSource, error) {
 
 // findInJSONLHeader inspects complete JSONL records within a bounded decoded
 // header and returns what the first record find accepts yields.
-func findInJSONLHeader[T any](path string, find func(value any) (T, bool)) (T, bool) {
+func findInJSONLHeaderDefinitive[T any](path string, find func(value any) (T, bool)) (T, bool, bool) {
 	var none T
 	source, err := LineReader(path)
 	if err != nil {
-		return none, false
+		return none, false, false
 	}
 	defer source.Close() //nolint:errcheck // read-only handle
 	reader := bufio.NewReader(io.LimitReader(source, 256*1024))
@@ -485,12 +485,12 @@ func findInJSONLHeader[T any](path string, find func(value any) (T, bool)) (T, b
 		if len(line) > 0 {
 			if value, parseErr := jsonvalue.Parse(line); parseErr == nil {
 				if found, ok := find(value); ok {
-					return found, true
+					return found, true, true
 				}
 			}
 		}
 		if err != nil {
-			return none, false
+			return none, false, err == io.EOF
 		}
 	}
 }

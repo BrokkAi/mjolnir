@@ -450,15 +450,28 @@ func directoryName(path string) (string, bool) {
 
 // jsonFileID is the `id` of a JSON file when it has a non-blank one, else the
 // file's stem.
-func jsonFileID(path string) (string, bool) {
-	if text, err := ReadToStringCapped(path); err == nil {
+func jsonFileIDDefinitive(path string) (string, bool, bool) {
+	text, err := ReadToStringCapped(path)
+	if err == nil {
 		if value, ok := jsParse(text); ok {
 			if id, ok := jsNonblank(jsIndex(value, "id")); ok {
-				return id, true
+				return id, true, true
 			}
 		}
 	}
-	return filenameStem(path)
+	id, ok := filenameStem(path)
+	return id, ok, err == nil
+}
+
+// NativeIDDefinitive reports whether an adapter's result survived source reads.
+func NativeIDDefinitive(adapter Adapter, key string) (string, bool, bool) {
+	if a, ok := adapter.(interface {
+		NativeIDDefinitive(string) (string, bool, bool)
+	}); ok {
+		return a.NativeIDDefinitive(key)
+	}
+	id, ok := adapter.NativeID(key)
+	return id, ok, true
 }
 
 // nestedJSONL enumerates regular JSONL files in a deterministic order,

@@ -90,14 +90,14 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
 		var mtime, size int64
-		var nativeID, listing *string
-		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size, &nativeID, &listing); err != nil {
+		var nativeID *string
+		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size, &nativeID); err != nil {
 			return tabSearchFilter{}, err
 		}
 		if _, nativeID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
 			nativeIDs[sessionID] = core.ASCIILowercase(nativeID)
 		}
-		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived, NativeID: nativeID, ImportListing: listing}
+		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived, NativeID: nativeID}
 		childChecked, child := false, false
 		isChild := func() bool {
 			if !childChecked {
@@ -533,7 +533,7 @@ func readTabCandidates(conn store.Queryer, statement string, args []any, limit i
 		var messageID sql.NullInt64
 		var candidate searchCandidate
 		row := &candidate.row
-		if err := rows.Scan(&messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing); err != nil {
+		if err := rows.Scan(&messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID); err != nil {
 			return nil, err
 		}
 		candidate.messageID = messageID.Int64
