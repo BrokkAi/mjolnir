@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 type members = core.SnapshotMap[string, struct{}]
@@ -22,8 +23,9 @@ func (r *runtimeStateOwner) activeRecords() iter.Seq[*core.SessionRecord] {
 }
 
 type indexedRecords struct {
-	state   core.StateState
-	indexes recordIndexes
+	state     core.StateState
+	indexes   recordIndexes
+	committed *store.CommittedState
 }
 
 func (s indexedRecords) records(selected members) iter.Seq[*core.SessionRecord] {
@@ -38,17 +40,12 @@ func (s indexedRecords) records(selected members) iter.Seq[*core.SessionRecord] 
 
 // indexedState captures the records and indexes from one owner view.
 func (r *RuntimeState) indexedState() (indexedRecords, error) {
-	type snapshot struct {
-		indexedRecords
-		err error
-	}
-	value := withOwner(r, func(owner *runtimeStateOwner) snapshot {
+	return withOwner2(r, func(owner *runtimeStateOwner) (indexedRecords, error) {
 		if err := owner.ensureAvailable(); err != nil {
-			return snapshot{err: err}
+			return indexedRecords{}, err
 		}
-		return snapshot{indexedRecords: indexedRecords{state: owner.controller().State, indexes: owner.indexes}}
+		return indexedRecords{state: owner.controller().State, indexes: owner.indexes, committed: owner.committed()}, nil
 	})
-	return value.indexedRecords, value.err
 }
 
 // Rust derives: Clone, Default
