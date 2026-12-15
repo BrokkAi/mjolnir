@@ -3,11 +3,10 @@ import {
   failureActivityId,
   filterAcceptedActivity,
   isFailedSession,
-  notificationsIgnored,
   projectActivity,
   retainActivity,
-  sessionTimestamp,
   type ActivityEntry,
+  type ActivityQueue,
   type ActivityFailureEpisode,
 } from '../features/notifications/notificationsLogic';
 import { visibleLaunchFailures } from './selectors';
@@ -27,14 +26,14 @@ export function useTrackedActivity(): ActivityEntry[] | null {
   return useActivityState(state => state.entries);
 }
 
-/** Current retained Activity in chronological order. */
+/** Current retained Activity in observed FIFO order. */
 export function getPriorityActivityEntries(): readonly ActivityEntry[] {
   const tracked = useActivityState.getState().entries;
   if (tracked) return tracked;
   const state = useSessionStore.getState();
   const failures = visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds);
   const published = projectActivity(Object.values(state.sessionsById), state.decisionCards, failures);
-  return filterAcceptedActivity(retainActivity(published, new Set()).entries, state.acceptedDismissals);
+  return filterAcceptedActivity(retainActivity(published).entries, state.acceptedDismissals);
 }
 
 /** Called by the displayed Activity view, including when it unmounts. */
@@ -46,18 +45,16 @@ export function setActivityViewing(value: boolean): void {
 /** Own the feed, its discarded IDs, and the identities last viewed here. */
 export function installActivitySinceViewed(): () => void {
   let seen = new Set<string>();
-  let discarded = new Set<string>();
+  let queue: ActivityQueue | undefined;
   let episodes = new Map<string, ActivityFailureEpisode>();
   let nextOccurrence = 0;
-  let initialized = false;
   const update = () => {
     const session = useSessionStore.getState();
     if (session.auth === 'signed_out') {
       seen = new Set();
-      discarded = new Set();
+      queue = undefined;
       episodes = new Map();
       nextOccurrence = 0;
-      initialized = false;
       useActivityState.setState({ count: 0, entries: null });
       return;
     }
@@ -68,27 +65,24 @@ export function installActivitySinceViewed(): () => void {
     const rows = Object.values(session.sessionsById);
     const next = new Map<string, ActivityFailureEpisode>();
     for (const row of rows) {
-      if (!isFailedSession(row) || notificationsIgnored(row)) continue;
+      if (!isFailedSession(row)) continue;
       const dismissal = row.notification_dismissal;
       const generation = dismissal && 'failure' in dismissal ? dismissal.failure.generation : undefined;
       const previous = episodes.get(row.id);
       if (previous && previous.attention === row.attention && previous.generation === generation) {
         next.set(row.id, previous);
       } else {
-        const occurrence = initialized ? ++nextOccurrence : 0;
+        const occurrence = queue ? ++nextOccurrence : 0;
         next.set(row.id, {
           id: failureActivityId(row, occurrence), attention: row.attention, generation,
-          timestampMs: sessionTimestamp(row),
         });
       }
     }
-    initialized = true;
     episodes = next;
     const failures = visibleLaunchFailures(session.meta.launch_failures, session.dismissedLaunchFailureIds);
     const published = projectActivity(rows, session.decisionCards, failures, episodes);
-    const retained = retainActivity(published, discarded);
-    discarded = retained.discarded;
-    const entries = filterAcceptedActivity(retained.entries, session.acceptedDismissals);
+    queue = retainActivity(published, queue);
+    const entries = filterAcceptedActivity(queue.entries, session.acceptedDismissals);
     const ids = new Set(entries.map(entry => entry.id));
     if (viewing && document.visibilityState === 'visible') seen = ids;
     let count = 0;

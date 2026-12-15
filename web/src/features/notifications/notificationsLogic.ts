@@ -27,14 +27,6 @@ export interface AcceptedDismissal {
   card: boolean;
 }
 
-const BADGE_RANK: Record<InboxBadge, number> = {
-  needs_input: 0,
-  important: 1,
-  failed: 2,
-  unreachable: 2,
-  attention: 3,
-};
-
 function isFailedAttention(attention: SessionAttention | undefined): boolean {
   return attention === 'failed' || attention === 'unreachable';
 }
@@ -148,10 +140,7 @@ export function badgeTone(badge: InboxBadge): string {
   }
 }
 
-/**
- * Every session needing attention, newest first, with priority breaking ties.
- * Ignored and already-dismissed notifications do not appear.
- */
+/** Sessions needing attention, excluding ignored and dismissed notifications. */
 export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, AcceptedDismissal> = {}): InboxItem[] {
   const items: InboxItem[] = [];
   for (const row of rows) {
@@ -177,13 +166,7 @@ export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, 
         : sessionTimestamp(row),
     });
   }
-  return items.sort(
-    (left, right) =>
-      right.timestamp - left.timestamp ||
-      BADGE_RANK[left.badge] - BADGE_RANK[right.badge] ||
-      String(left.row.title || '').localeCompare(String(right.row.title || '')) ||
-      left.row.id.localeCompare(right.row.id),
-  );
+  return items;
 }
 
 /** Open Decision Cards whose session exists and is not muted; review check-ins ignore muting. */
@@ -198,7 +181,7 @@ export function visibleDecisionCards(
   });
 }
 
-/** A chronological projection shared by Activity and its attention badge. */
+/** A single event in the dashboard's Activity queue. */
 export type ActivityEntry =
   | { kind: 'decision'; id: string; timestampMs: number; sessionId: string; card: DecisionCard }
   | {
@@ -222,7 +205,6 @@ export interface ActivityFailureEpisode {
   id: string;
   attention: SessionAttention | undefined;
   generation: number | undefined;
-  timestampMs: number;
 }
 
 export function failureActivityId(row: SessionRow, occurrence: number): string {
@@ -271,11 +253,11 @@ export function projectActivity(
       const id = failed
         ? episode?.id ?? failureActivityId(row, 0)
         : `notification:${row.id}`;
-      const timestamp = failed ? episode?.timestampMs ?? sessionTimestamp(row) : item.timestamp;
+      const timestamp = failed ? sessionTimestamp(row) : item.timestamp;
       result.push({
         kind: 'notification', id, timestampMs: timestamp, sessionId: row.id,
         item: failed
-          ? { ...item, timestamp, badge: row.attention === 'unreachable' ? 'unreachable' : 'failed' }
+          ? { ...item, timestamp: 0, badge: row.attention === 'unreachable' ? 'unreachable' : 'failed' }
           : item,
         part: 'fallback',
       });
@@ -287,7 +269,7 @@ export function projectActivity(
       timestampMs: failure.created_at_ms ?? 0, sessionId: failure.session_id ?? null, failure,
     });
   }
-  return result.sort(compareActivity);
+  return result;
 }
 
 /** A failure alongside a card is a distinct event, not part of its dismissal. */
@@ -306,20 +288,39 @@ export function filterAcceptedActivity(entries: readonly ActivityEntry[], accept
   });
 }
 
-/** Keep the newest thousand; remember only discarded IDs still being published. */
-export function retainActivity(
-  published: readonly ActivityEntry[],
-  discarded: ReadonlySet<string>,
-): { entries: ActivityEntry[]; discarded: Set<string> } {
-  const nextDiscarded = new Set<string>();
-  const available: ActivityEntry[] = [];
-  for (const entry of published) {
-    if (discarded.has(entry.id)) nextDiscarded.add(entry.id);
-    else available.push(entry);
+export interface ActivityQueue {
+  entries: ActivityEntry[];
+  discarded: Set<string>;
+}
+
+/** Refresh retained payloads in place and append newly observed events. */
+export function retainActivity(published: readonly ActivityEntry[], previous?: ActivityQueue): ActivityQueue {
+  const byId = new Map(published.map(entry => [entry.id, entry]));
+  const entries: ActivityEntry[] = [];
+  const discarded = new Set<string>();
+  if (previous) {
+    for (const old of previous.entries) {
+      const fresh = byId.get(old.id);
+      if (fresh) entries.push(fresh);
+      byId.delete(old.id);
+    }
+    for (const id of previous.discarded) {
+      if (byId.delete(id)) discarded.add(id);
+    }
   }
-  const overflow = Math.max(0, available.length - 1000);
-  for (let i = 0; i < overflow; i++) nextDiscarded.add(available[i].id);
-  return { entries: available.slice(overflow), discarded: nextDiscarded };
+  const arrivals = Array.from(byId.values());
+  arrivals.sort((a, b) =>
+    (previous ? Number(isFailureActivity(a)) - Number(isFailureActivity(b)) : 0) || compareActivity(a, b),
+  );
+  entries.push(...arrivals);
+  const overflow = Math.max(0, entries.length - 1000);
+  for (let i = 0; i < overflow; i++) discarded.add(entries[i].id);
+  return { entries: entries.slice(overflow), discarded };
+}
+
+function isFailureActivity(entry: ActivityEntry): boolean {
+  return entry.kind === 'launch' ||
+    (entry.kind === 'notification' && entry.part === 'fallback' && isFailedSession(entry.item.row));
 }
 
 export function activityEntries(
@@ -327,7 +328,7 @@ export function activityEntries(
   cards: readonly DecisionCard[],
   failures: readonly ViewerLaunchFailure[],
 ): ActivityEntry[] {
-  return retainActivity(projectActivity(rows, cards, failures), new Set()).entries;
+  return retainActivity(projectActivity(rows, cards, failures)).entries;
 }
 
 /** One thing the Decisions tab asks the person to answer, newest first. */

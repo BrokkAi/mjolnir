@@ -1,7 +1,5 @@
-// Priority: Decision Cards, live vanilla elicitations, and every session
-// that needs the person in one oldest-first feed, with AFK and this
-// device's push controls in the header. Decisions
-// groups the cards and elicitations by session.
+// Activity shows events in arrival order. Decisions groups the open cards
+// and elicitations by session. The header holds AFK and push controls.
 // The shell reports activity for auto-AFK; `operatorPresence` owns the AFK
 // request so this button and the desktop app's controls agree.
 
@@ -109,9 +107,9 @@ function continuationName(main: HTMLElement): string | null {
 /**
  * Keep the person's place across leaving Priority and coming Back. The view
  * owns this, not the route, so it covers `#priority`, the `#notifications`
- * alias and the implicit default route alike. The place is the entry they last
- * touched (or else the topmost one in view) and its offset, not a pixel count:
- * entries that arrived or resolved meanwhile would otherwise move it away.
+ * alias and the implicit default route alike. Following Activity returns to
+ * the latest arrival. When reading older events, save the touched or topmost
+ * entry and its offset so other arrivals and removals don't shift it.
  * Each tab keeps its own place, so switching tabs restores the other one.
  * Listeners go on unmount, before the next screen resets the scrollport.
  */
@@ -196,8 +194,7 @@ function useRememberedScroll(
       const anchor = touched && anchorOf(touched, main);
       if (!anchor) return;
       const disclosure = source?.closest('summary, button[aria-expanded]');
-      const control = source?.closest('button, a, input, select, textarea, summary');
-      if (tab === 'activity' && following && !control) return;
+      if (tab === 'activity' && following && !disclosure) return;
       const state = useUiStore.getState();
       state.setPriorityScrollTop(tab, main.scrollTop);
       state.setPriorityAnchor(tab, anchor);

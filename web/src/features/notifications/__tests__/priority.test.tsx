@@ -6,7 +6,7 @@ import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
-import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, activityEntries } from '../notificationsLogic';
+import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, activityEntries } from '../notificationsLogic';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
@@ -216,9 +216,9 @@ describe('Priority feed', () => {
       liveRow('b', { title: 'B', attention: 'needs_input', notification_card: notification({ since_ms: NOW }) }),
       liveRow('a', { title: 'A', attention: 'failed', last_message_at_ms: NOW }),
     ];
-    // `inboxItems` ranks needs-input first; the Priority feed breaks the tie by id.
-    expect(inboxItems(rows).map(item => item.row.id)).toEqual(['b', 'a']);
-    expect(activityEntries(rows, [], []).map(entry => entry.id)).toEqual(['notification:b', 'failure:a:observed:0']);
+    for (const input of [rows, [...rows].reverse()]) {
+      expect(activityEntries(input, [], []).map(entry => entry.id)).toEqual(['notification:b', 'failure:a:observed:0']);
+    }
   });
 
   it('switches between Activity and Decisions, persists the tab, and offers a way back when no decisions are open', () => {
@@ -491,26 +491,35 @@ describe('Priority navigation', () => {
     }
   });
 
-  it('returns to the new bottom after leaving Activity while following', () => {
+  it('returns to the new bottom after opening a session while following', async () => {
     const layout = fakeActivityLayout();
     try {
-      hydrate([liveRow('s1', { attention: 'failed' })], []);
-      const view = render(<main><NotificationsView /></main>);
+      const failure = (id: string, time: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: time });
+      hydrate([failure('s1', NOW)], []);
+      mockFetch({});
+      const view = render(<AppShell><RouteOutlet /></AppShell>);
+      await screen.findByRole('tablist', { name: 'Priority views' });
       const main = view.container.querySelector('main')!;
       main.scrollTop = 400;
       fireEvent.scroll(main);
+      fireEvent.click(screen.getByRole('button', { name: 'Fail s1' }));
       expect(useUiStore.getState().priorityScrollTop.activity).toBe(0);
       expect(useUiStore.getState().priorityAnchor.activity).toBeNull();
-      view.unmount();
+      await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Priority views' })).not.toBeInTheDocument());
       layout.setHeight(1200);
-      const returned = render(<main><NotificationsView /></main>);
-      expect(returned.container.querySelector('main')!.scrollTop).toBe(1200);
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s2: failure('s2', NOW + 1) } })));
+      act(() => useUiStore.getState().navigate({ name: 'priority' }));
+      await screen.findByRole('tablist', { name: 'Priority views' });
+      expect(main.scrollTop).toBe(1200);
+      layout.setHeight(1400);
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s3: failure('s3', NOW + 2) } })));
+      expect(main.scrollTop).toBe(1400);
     } finally {
       layout.restore();
     }
   });
 
-  it('returns to the entry the person opened, not the old pixel offset, when entries arrive above it', async () => {
+  it('returns to the entry the person opened when earlier entries leave and new ones arrive', async () => {
     const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
     const originalRect = Element.prototype.getBoundingClientRect;
     const tops = new WeakMap<Element, number>();
@@ -542,12 +551,17 @@ describe('Priority navigation', () => {
       expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'failure:s3:observed:0', offset: 50 });
       await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Priority views' })).not.toBeInTheDocument());
 
-      // An older entry arrives while the person is away: s3 is now index 3.
-      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s4: failure('s4', 4_000) } })));
+      // s1 leaves and an older-timestamped entry arrives at the FIFO tail.
+      act(() => useSessionStore.setState(state => {
+        const { s1: _removed, ...remaining } = state.sessionsById;
+        return { sessionsById: { ...remaining, s4: failure('s4', 4_000) } };
+      }));
       act(() => useUiStore.getState().navigate({ name: 'priority' }));
       await screen.findByRole('tablist', { name: 'Priority views' });
-      // Raw pixels (150) would leave s3 at 150px; the anchor puts it back at 50px.
-      expect(main.scrollTop).toBe(250);
+      // s3 moved to index 1; restore its 50px offset, not the old scrollTop.
+      expect(main.scrollTop).toBe(50);
+      expect(Array.from(main.querySelectorAll('[data-priority-entry]')).map(entry => entry.getAttribute('data-priority-entry')))
+        .toEqual(['failure:s2:observed:0', 'failure:s3:observed:0', 'failure:s4:observed:1']);
     } finally {
       Object.defineProperty(Element.prototype, 'scrollTop', original);
       Element.prototype.getBoundingClientRect = originalRect;
