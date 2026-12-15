@@ -797,7 +797,11 @@ func loadUsageTreeFromContext(ctx context.Context, path, parent string, contexts
 		return nil, err
 	}
 	defer tx.Rollback()
-	query := tx.WithContext(ctx)
+	return UsageTreeIn(ctx, tx.WithContext(ctx), parent, pricing)
+}
+
+// UsageTreeIn prices all descendants in the caller's read snapshot.
+func UsageTreeIn(ctx context.Context, query Queryer, parent string, pricing UsagePricingContext) (*core.UsageTree, error) {
 	exists, err := contextExists(query, parent)
 	if err != nil || !exists {
 		return nil, err
@@ -1716,9 +1720,4 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 		}
 	}
 	return results, nil
-}
-
-// HistoryUsage prices the same snapshot as the selected transcript.
-func HistoryUsage(q Queryer, id string, pricing UsagePricingContext) (core.UsageSummary, error) {
-	return sessionSummary(q, id, pricing)
 }

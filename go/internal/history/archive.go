@@ -140,13 +140,12 @@ func eligibleSessionsToArchiveFromState(state *core.StateState, now time.Time, o
 }
 
 // ArchiveSelection is what the archive job may remove: Ready are the
-// sessions to archive, BorrowedChildren the candidates that borrow their
-// parent's environment, and Unindexed the top-level candidates the history
-// index holds no conversation for.
+// sessions to archive, Children the candidates excluded from history,
+// and Unindexed the top-level candidates without a retained conversation.
 type ArchiveSelection struct {
-	Ready            []string
-	BorrowedChildren map[string]struct{}
-	Unindexed        []string
+	Ready     []string
+	Children  map[string]struct{}
+	Unindexed []string
 }
 
 // SelectSessionsToArchiveFromState selects the sessions the archive job may
@@ -160,15 +159,15 @@ func SelectSessionsToArchiveFromState(state *core.StateState, now time.Time, old
 }
 
 func selectSessionsToArchiveWith(state *core.StateState, candidates []string, checkIndexed func([]string) (map[string]struct{}, error)) (ArchiveSelection, error) {
-	borrowedChildren := map[string]struct{}{}
+	children := map[string]struct{}{}
 	for _, id := range candidates {
-		if owns, known := state.OwnsEnvironment(id); known && !owns {
-			borrowedChildren[id] = struct{}{}
+		if owns, known := state.OwnsEnvironment(id); state.Subagents.ContainsKey(id) || (known && !owns) {
+			children[id] = struct{}{}
 		}
 	}
 	topLevel := []string{}
 	for _, id := range candidates {
-		if _, borrowed := borrowedChildren[id]; !borrowed {
+		if _, child := children[id]; !child {
 			topLevel = append(topLevel, id)
 		}
 	}
@@ -183,15 +182,15 @@ func selectSessionsToArchiveWith(state *core.StateState, candidates []string, ch
 	ready := []string{}
 	unindexed := []string{}
 	for _, id := range candidates {
-		_, borrowed := borrowedChildren[id]
+		_, child := children[id]
 		_, isIndexed := indexed[id]
-		if borrowed || isIndexed {
+		if child || isIndexed {
 			ready = append(ready, id)
 		} else {
 			unindexed = append(unindexed, id)
 		}
 	}
-	return ArchiveSelection{Ready: ready, BorrowedChildren: borrowedChildren, Unindexed: unindexed}, nil
+	return ArchiveSelection{Ready: ready, Children: children, Unindexed: unindexed}, nil
 }
 
 // SessionsReadyToArchiveFromState is SessionsReadyToArchive over a state.

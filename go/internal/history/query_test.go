@@ -72,6 +72,8 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 			exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES(?,?,?,?,?)", id, fmt.Sprint(i), i+1, role, text)
 		}
 	}
+	exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('first-session','demo','2026-01-01'),('child','demo','2026-01-01')")
+	exec("INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','first-session','build')")
 	exec(`INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,is_error,duration_ms,started_at_ms,params_json)
  SELECT 'opaque',session_id,id,'spawn_worker','failed',1,10,1,'{"instructions":"deep needle"}' FROM history_messages WHERE session_id='first-session' AND item_key='3'`)
 	read := func(args string) object {
@@ -79,6 +81,9 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	}
 	if got := len(read("")["messages"].([]any)); got != 20 {
 		t.Fatalf("default read returned %d", got)
+	}
+	if got := len(read(`,"slice_begin":0`)["messages"].([]any)); got != 26 {
+		t.Fatalf("open-ended read returned %d", got)
 	}
 	tail := read(`,"slice_begin":-4,"tail":true,"max_chars":20`)
 	last := tail["messages"].([]any)[0].(object)
@@ -90,11 +95,13 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		t.Fatalf("filtered %v", filtered)
 	}
 	summary := read(`,"aggregate":true,"slice_begin":3,"slice_end":4`)
-	if summary["failed_actions"] != float64(1) || summary["usage"] != nil || summary["messages"] != nil {
+	if summary["failed_actions"] != float64(1) || summary["session_total_usage"] != nil || summary["messages"] != nil {
 		t.Fatalf("summary %v", summary)
 	}
-	if read(`,"aggregate":true`)["failed_actions"] != float64(1) {
-		t.Fatal("whole-session summary")
+	whole := read(`,"aggregate":true`)
+	usage := whole["session_total_usage"].(object)
+	if whole["failed_actions"] != float64(1) || usage["root_usage"] == nil || usage["tree_usage"] == nil || usage["subagent_count"] != float64(1) {
+		t.Fatalf("whole-session summary %v", whole)
 	}
 	search := func(extra string) object {
 		return queryHistory(t, "search_history", `{"query":"retry inventory","limit":1`+extra+"}")
@@ -148,6 +155,14 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		}
 		_, err = old.Exec(`INSERT INTO archive VALUES(?,?,'mjolnir','project','title',NULL,NULL,'2020-01-01T00:00:00Z',?,?)`, id, filepath.Join(dir, id), transcript, kind)
 		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []struct{ id, at, raw string }{
+		{"bad-date", "not-a-time", transcript},
+		{"bad-tail", "2020-01-01T00:00:00Z", strings.TrimSuffix(transcript, "]") + `,["user"]]`},
+	} {
+		if _, err := old.Exec(`INSERT INTO archive VALUES(?,?,'mjolnir','project','title',NULL,NULL,?,?,'main')`, bad.id, filepath.Join(root, bad.id), bad.at, bad.raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -210,11 +225,45 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=? OR command_preview LIKE '%cargo test%'", key).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("native search count %d: %v", count, err)
 	}
+	child := strings.Replace(string(raw), `"payload": {`, `"payload": {"source":{"subagent":{}},`, 1)
+	if err := os.WriteFile(path, []byte(child), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("reclassified child count %d: %v", count, err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run()
 	if _, err := db.Exec("INSERT INTO history_native_ownership SELECT harness,native_id,'child' FROM history_sessions"); err != nil {
 		t.Fatal(err)
 	}
 	run()
 	if err := db.QueryRow("SELECT count(*) FROM history_actions").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("owned child action count %d: %v", count, err)
+	}
+}
+
+func TestHistoryResumeOrderAndNativeID(t *testing.T) {
+	isolatedHistory(t)
+	for i, text := range []string{"needle needle needle", "needle in a large haystack"} {
+		end := int64(i + 1)
+		id := fmt.Sprintf("row-%d", i)
+		row := store.HistorySource{ID: id, Harness: "codex", Native: fmt.Sprintf("Custom-Thread-%d", i), Tool: "codex", End: &end, Messages: []store.HistoryMessage{{Key: "a", Position: 1, Role: "user", Text: text}}}
+		if err := store.UpsertPolledNativeSession(t.Context(), &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		query  string
+		recent bool
+		want   string
+	}{{"needle", false, "row-0"}, {"needle", true, "row-1"}, {"custom-thread-0", true, "row-0"}} {
+		rows, err := QueryRows(t.Context(), c.query, 1, nil, nil, nil, false, false, c.recent, "", nil)
+		if err != nil || len(rows) != 1 || rows[0].ID != c.want {
+			t.Fatalf("%+v: rows=%+v error=%v", c, rows, err)
+		}
 	}
 }

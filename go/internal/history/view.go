@@ -40,7 +40,7 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 	}
 	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
 		var f filter
-		snippet := "NULL"
+		prefix, join, hit, order := "", "", "NULL", ""
 		if match, ok := compileFTSMatch(parseQuery(query).groups); ok {
 			role := "m.role<>'tool'"
 			if includeToolMatches {
@@ -49,18 +49,29 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 			if userOnly {
 				role = "m.role='user'"
 			}
-			snippet = `(SELECT snippet(history_messages_fts,0,'','','…',20) FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid
- WHERE history_messages_fts MATCH ? AND m.session_id=s.session_id AND ` + role + " LIMIT 1)"
+			// Compute FTS scores once across the corpus. Materialize before
+			// grouping because snippet needs the matching FTS cursor.
+			prefix = `WITH hits AS MATERIALIZED (
+ SELECT m.session_id,rank AS score,snippet(history_messages_fts,0,'','','…',20) AS excerpt
+ FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid
+ WHERE history_messages_fts MATCH ? AND ` + role + `)
+ `
+			// SQLite selects the excerpt from the same row as min(score).
+			join = " LEFT JOIN (SELECT session_id,excerpt,min(score) AS best FROM hits GROUP BY session_id) h ON h.session_id=s.session_id"
+			hit = "h.excerpt"
 			f.args = append(f.args, match)
+			if !recent {
+				order = "h.best,"
+			}
 		}
 		if query != "" {
-			f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR hit IS NOT NULL)", query, query, query)
+			f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
 		}
-		rows, err := q.Query(`SELECT s.session_id,tool,title,project,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
+		rows, err := q.Query(prefix+`SELECT s.session_id,tool,title,project,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
  nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),
  (SELECT count(*) FROM history_messages m WHERE m.session_id=s.session_id),
- (SELECT substr(text,1,200) FROM history_messages m WHERE m.session_id=s.session_id AND role='user' ORDER BY sort_pos,item_key LIMIT 1),`+snippet+` AS hit
- FROM `+sessions+` WHERE EXISTS (SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)`+f.sql+" ORDER BY s.ended_at_ms DESC,s.started_at_ms DESC,s.session_id", f.args...)
+ (SELECT substr(text,1,200) FROM history_messages m WHERE m.session_id=s.session_id AND role='user' ORDER BY sort_pos,item_key LIMIT 1),`+hit+`
+ FROM `+sessions+join+` WHERE EXISTS (SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)`+f.sql+" ORDER BY "+order+"s.ended_at_ms DESC,s.started_at_ms DESC,s.session_id", f.args...)
 		if err != nil {
 			return err
 		}

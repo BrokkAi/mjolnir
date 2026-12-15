@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
-	acp "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -20,7 +18,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // WikiIndexer keeps only the watch contract used by connected clients.
@@ -134,7 +131,7 @@ func (w WikiIndexer) RunWarm(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
+		if previous, failed := w.State().Outcome.(client.WikiSyncOutcomeFailed); err != nil && (!failed || previous.Reason != err.Error()) {
 			slog.Error("history import failed", "error", err)
 		}
 		w.update(func(s *WikiSyncState) {
@@ -153,9 +150,11 @@ func poll(ctx context.Context) error {
 	if err := core.ReachTestHook("sessionwiki_sync_pass"); err != nil {
 		return err
 	}
-	if err := store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative); err != nil {
-		return err
-	}
+	legacyErr := store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
+	return errors.Join(legacyErr, pollNative(ctx))
+}
+
+func pollNative(ctx context.Context) error {
 	config, err := core.ConfigLoad()
 	if err != nil {
 		return err
@@ -222,6 +221,7 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 		}
 		entries = append(entries, entry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
 	}
+	var children []string
 	seen := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if ctx.Err() != nil {
@@ -233,7 +233,11 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 		}
 		if !e.db && (kind == core.HarnessKindClaude || kind == core.HarnessKindCodex) {
 			eligible, err := mjimport.NativeScanCacheShared().IndexEligible(kind, e.path)
-			if err != nil || !eligible {
+			if err != nil {
+				continue
+			}
+			if !eligible {
+				children = append(children, e.path)
 				continue
 			}
 		}
@@ -246,7 +250,14 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			parse = nativeparser.ParseSessionKey
 		}
 		session, err := parse(a, e.path)
-		if err != nil || session == nil || session.Subagent || len(session.Messages) == 0 {
+		if err != nil || session == nil {
+			continue
+		}
+		if session.Subagent {
+			children = append(children, e.path)
+			continue
+		}
+		if len(session.Messages) == 0 {
 			continue
 		}
 		id := store.NativeHistoryID(kind.ID(), native)
@@ -254,32 +265,15 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 		for i, m := range session.Messages {
 			row := store.HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1), Text: m.Text, Role: string(m.Role), Created: millis(m.Ts)}
 			if ev, ok := m.Tool.(*nativeparser.ToolEventSummary); ok {
-				summary := ev.Summary
-				args, err := jsonvalue.Marshal(summary.Args)
+				tool, err := mjimport.CompactNativeTool(i, &ev.Summary)
 				if err != nil {
 					return err
 				}
-				call := acp.ToolCall{Title: summary.Name, RawInput: args}
-				name, protected := transcript.HistoryToolName(&call)
-				action := &store.HistoryAction{Name: name, Status: "unsettled"}
-				if summary.IsError != nil {
-					action.Status = "completed"
-					if *summary.IsError {
-						action.Status = "failed"
-						if !protected && summary.Output != nil {
-							action.Snippet, _ = transcript.ToolErrorSnippet(*summary.Output)
-						}
-					}
+				compact, err := store.HistoryItem(&core.TranscriptItem{Body: tool})
+				if err != nil {
+					return err
 				}
-				if strings.HasPrefix(name, "spawn_") {
-					action.Params = core.HistorySpawnParams(args)
-				}
-				if protected || strings.HasPrefix(name, "spawn_") {
-					row.Text = name + " " + action.Status
-				} else if preview := transcript.ToolCommandPreview(&call); preview != nil {
-					action.Preview = *preview
-				}
-				row.Action = action
+				row.Action, row.Text = compact.Action, compact.Text
 			}
 			source.Messages = append(source.Messages, row)
 		}
@@ -287,10 +281,7 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			return err
 		}
 	}
-	if incomplete {
-		return nil
-	}
-	return store.MarkMissingNativeArchived(ctx, root, seen)
+	return store.ReconcileNativeSources(ctx, root, seen, children, incomplete)
 }
 func millis(t *time.Time) *int64 {
 	if t == nil {

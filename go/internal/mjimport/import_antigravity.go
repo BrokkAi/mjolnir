@@ -3,7 +3,6 @@
 package mjimport
 
 import (
-	"bufio"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -121,11 +120,10 @@ func antigravityLogWorkspace(path string) (*NativeMetadata, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer source.Close()
-	reader := bufio.NewReader(source)
+	defer source.Close() //nolint:errcheck // read-only handle
 	metadata := &NativeMetadata{}
 	for {
-		line, err := reader.ReadString('\n')
+		line, err := source.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, importIOError(err)
 		}

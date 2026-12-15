@@ -1132,7 +1132,7 @@ What this means:
 - Your harness's own resume command, such as `codex resume` or
   `claude --resume`, does not list sessions that Mjolnir runs. Find and resume
   them through Mjolnir instead: the **Live**, **Suspended**, and **Archived**
-  tabs of the session dialog (`prefix+g`), `mj resume`, or `sessionwiki search`.
+  tabs of the session dialog (`prefix+g`), `mj resume`, or `mj history search`.
 - The **Import** tab and `mj import` read your profile homes, so they list only
   sessions you ran outside Mjolnir.
 

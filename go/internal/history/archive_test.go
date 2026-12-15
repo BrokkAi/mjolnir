@@ -487,8 +487,8 @@ func TestPreviewReclaimsBorrowedChildWithoutHistoryIndexEntry(t *testing.T) {
 	preview, selection := previewWithIndexedSessions(t, directory, &state, archiveTestNow(t), map[string]struct{}{})
 
 	assertArchiveIDs(t, selection.Ready, id)
-	if want := map[string]struct{}{id: {}}; !reflect.DeepEqual(selection.BorrowedChildren, want) {
-		t.Errorf("borrowed children = %v, want %v", selection.BorrowedChildren, want)
+	if want := map[string]struct{}{id: {}}; !reflect.DeepEqual(selection.Children, want) {
+		t.Errorf("borrowed children = %v, want %v", selection.Children, want)
 	}
 	if len(selection.Unindexed) != 0 {
 		t.Errorf("unindexed = %q, want none", selection.Unindexed)
@@ -605,4 +605,15 @@ func archiveSpaceOver(t testing.TB, sessionsRoot string, sessions core.SnapshotM
 		t.Fatalf("size the archives: %v", err)
 	}
 	return preview
+}
+
+func TestArchiveIndependentChildHasNoHistoryGate(t *testing.T) {
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert("independent", "independent")
+	state.Subagents.Insert("independent", core.SubagentMetadata{ChildSessionID: "independent", ParentSessionID: "parent"})
+	got, err := selectSessionsToArchiveWith(&state, []string{"independent"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertArchiveIDs(t, got.Ready, "independent")
 }

@@ -35,6 +35,7 @@ func ExecuteWithPricing(ctx context.Context, req core.HistoryRequest, caller *st
 }
 
 type reader struct {
+	ctx     context.Context
 	db      store.Queryer
 	caller  *string
 	pricing store.UsagePricingContext
@@ -48,7 +49,7 @@ func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing
 	defer cancel()
 	var result object
 	err := store.WithHistoryReadTx(ctx, func(db store.Queryer) error {
-		r := reader{db, caller, pricing}
+		r := reader{ctx, db, caller, pricing}
 		var err error
 		switch q := query.(type) {
 		case core.HistoryQuerySearchHistory:
@@ -600,7 +601,7 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 const originalIndex = `(SELECT count(*) FROM history_messages n WHERE n.session_id=m.session_id AND (n.sort_pos,n.item_key)<(m.sort_pos,m.item_key))`
 
 func (r reader) aggregate(result object, f filter, id string, lo, hi, n int64) (object, error) {
-	rows, err := r.db.Query(`SELECT m.role,a.tool_name,a.action_key,a.is_error,a.duration_ms FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id`+f.sql+" ORDER BY m.sort_pos,m.item_key LIMIT ? OFFSET ?", append(f.args, hi-lo, lo)...)
+	rows, err := r.db.Query(`SELECT m.role,a.tool_name,a.action_key,a.is_error,a.duration_ms,a.command_preview,a.exit_code,a.error_snippet FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id`+f.sql+" ORDER BY m.sort_pos,m.item_key LIMIT ? OFFSET ?", append(f.args, hi-lo, lo)...)
 	if err != nil {
 		return nil, err
 	}
@@ -617,10 +618,10 @@ func (r reader) aggregate(result object, f filter, id string, lo, hi, n int64) (
 	failed := 0
 	for i := lo; rows.Next(); i++ {
 		var role string
-		var name, key *string
+		var name, key, preview, snippet *string
 		var bad *bool
-		var duration *int64
-		if err := rows.Scan(&role, &name, &key, &bad, &duration); err != nil {
+		var duration, exit *int64
+		if err := rows.Scan(&role, &name, &key, &bad, &duration, &preview, &exit, &snippet); err != nil {
 			return nil, err
 		}
 		counts[role]++
@@ -632,7 +633,7 @@ func (r reader) aggregate(result object, f filter, id string, lo, hi, n int64) (
 		}
 		t := tools[*name]
 		t.Calls++
-		sample := object{"action_id": *key, "i": i, "tool_name": *name}
+		sample := object{"action_id": *key, "i": i, "tool_name": *name, "command_preview": preview, "exit_code": exit, "error_snippet": snippet}
 		if *bad {
 			t.Failed++
 			failed++
@@ -659,12 +660,17 @@ func (r reader) aggregate(result object, f filter, id string, lo, hi, n int64) (
 	}
 	result["message_counts"], result["tools"], result["failed_actions"], result["failures"], result["slowest"] = counts, tools, failed, failures, slow
 	if lo == 0 && hi == n {
-		usage, err := store.HistoryUsage(r.db, id, r.pricing)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		tree, err := store.UsageTreeIn(r.ctx, r.db, id, r.pricing)
+		if err != nil {
 			return nil, err
 		}
-		if err == nil {
-			result["usage"] = usage
+		if tree != nil {
+			for _, member := range tree.Sessions {
+				if member.SessionID == id {
+					result["session_total_usage"] = object{"root_usage": member.Summary, "tree_usage": tree.Summary, "subagent_count": len(tree.Sessions) - 1}
+					break
+				}
+			}
 		}
 	}
 	return result, nil

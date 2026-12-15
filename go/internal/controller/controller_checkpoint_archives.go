@@ -161,7 +161,7 @@ func isManagedCheckpointArchiveName(name string) bool {
 // recorded in the database, not archive files, so they are not affected.
 func removeSessionCheckpointArchives(directory string, sessionID string, current *core.CheckpointMetadata) error {
 	if current != nil {
-		RetainCheckpointHistory(sessionID, current)
+		RetainCheckpointHistory(sessionID, current, nil)
 		if err := os.Remove(current.ArchivePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove session recovery archive %s: %w", current.ArchivePath, err)
 		}
@@ -191,14 +191,20 @@ func removeSessionCheckpointArchives(directory string, sessionID string, current
 
 // RetainCheckpointHistory recovers a top-level session whose only surviving
 // transcript is in a checkpoint. The writer verifies it is still current.
-func RetainCheckpointHistory(id string, current *core.CheckpointMetadata) {
+func RetainCheckpointHistory(id string, current *core.CheckpointMetadata, cancelled checkpoint.ArchivePurgeCancel) {
 	if err := store.SeedHistoryFromCheckpoint(id, current.Sha256, func() (*core.CanonicalSessionSnapshot, error) {
-		verified, err := checkpoint.VerifyArchiveStreaming(current.ArchivePath)
+		verified, err := checkpoint.VerifyArchiveStreamingUnless(current.ArchivePath, cancelled)
 		if err != nil {
 			return nil, err
 		}
+		if cancelled != nil && cancelled() {
+			return nil, checkpoint.ArchiveReadCancelled{}
+		}
+		if verified.ArchiveSha256 != current.Sha256 {
+			return nil, errors.New("checkpoint digest differs from the recorded archive")
+		}
 		return &verified.CanonicalSession, nil
-	}); err != nil {
+	}); err != nil && !checkpoint.ArchiveVerificationCancelled(err) {
 		slog.Error("could not retain checkpoint history", "session_id", id, "error", err)
 	}
 }

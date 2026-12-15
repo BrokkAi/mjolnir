@@ -106,7 +106,7 @@ type HistoryAction struct {
 	Params                                   json.RawMessage
 }
 
-func historyItem(item *core.TranscriptItem) (HistoryMessage, error) {
+func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 	m := HistoryMessage{Key: item.StableID, Position: item.Position, Created: &item.CreatedAtMs, Role: "assistant"}
 	switch b := item.Body.(type) {
 	case core.TranscriptBodyUser:
@@ -144,6 +144,10 @@ func historyItem(item *core.TranscriptItem) (HistoryMessage, error) {
 			}
 		}
 		if p != nil {
+			// Imported tools are frozen, even when the source has no result.
+			if p.OutputIsError == nil && strings.HasPrefix(string(call.ToolCallID), "import-") {
+				a.Status = "unsettled"
+			}
 			a.Exit, a.Signal, a.Duration = p.ExitCode, p.Signal, p.DurationMs
 			if p.OutputIsError != nil && *p.OutputIsError {
 				a.Status = "failed"
@@ -172,7 +176,7 @@ func historyItem(item *core.TranscriptItem) (HistoryMessage, error) {
 			a.Status = "failed"
 		}
 		m.Role, m.Action = "tool", a
-		summary := map[string]any{"toolCallId": core.RedactHistorySecrets(string(call.ToolCallID)), "name": core.RedactHistorySecrets(strings.TrimSpace(name + " " + a.Preview)), "status": status}
+		summary := map[string]any{"toolCallId": core.RedactHistorySecrets(string(call.ToolCallID)), "name": core.RedactHistorySecrets(strings.TrimSpace(name + " " + a.Preview)), "status": a.Status}
 		if a.Exit != nil {
 			summary["exit_code"] = *a.Exit
 		}
@@ -259,7 +263,7 @@ func writeHistoryItems(q Queryer, id string, items []*core.TranscriptItem, archi
 		m, ok := prepared[item.StableID]
 		if !ok {
 			var err error
-			m, err = historyItem(item)
+			m, err = HistoryItem(item)
 			if err != nil {
 				return err
 			}
@@ -421,7 +425,7 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
-		m, err := historyItem(item)
+		m, err := HistoryItem(item)
 		if err != nil {
 			return b, err
 		}

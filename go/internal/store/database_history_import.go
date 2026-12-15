@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -82,13 +83,30 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 	})
 }
 
-func MarkMissingNativeArchived(ctx context.Context, root string, seen []string) error {
-	b, err := json.Marshal(seen)
+// ReconcileNativeSources removes sessions reclassified as children even on
+// an incomplete scan. Only a complete inventory establishes absence.
+func ReconcileNativeSources(ctx context.Context, root string, seen, children []string, incomplete bool) error {
+	if incomplete && len(children) == 0 {
+		return nil
+	}
+	paths, err := json.Marshal(seen)
+	if err != nil {
+		return err
+	}
+	excluded, err := json.Marshal(children)
 	if err != nil {
 		return err
 	}
 	return historyWrite(ctx, func(q Queryer) error {
-		_, err := q.Exec(`UPDATE history_sessions SET archived_at_ms=? WHERE source='native' AND root_key=? AND archived_at_ms IS NULL AND source_key NOT IN (SELECT value FROM json_each(?))`, time.Now().UnixMilli(), root, string(b))
+		if len(children) > 0 {
+			if _, err := q.Exec(`DELETE FROM history_sessions WHERE source='native' AND root_key=? AND source_key IN (SELECT value FROM json_each(?))`, root, string(excluded)); err != nil {
+				return err
+			}
+		}
+		if incomplete {
+			return nil
+		}
+		_, err := q.Exec(`UPDATE history_sessions SET archived_at_ms=? WHERE source='native' AND root_key=? AND archived_at_ms IS NULL AND source_key NOT IN (SELECT value FROM json_each(?))`, time.Now().UnixMilli(), root, string(paths))
 		return err
 	})
 }
@@ -163,7 +181,8 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 		}
 		s.Start, s.End, s.Archived = legacyTime(start), legacyTime(end), legacyTime(&archive)
 		if s.Archived == nil {
-			return errors.New("invalid legacy archive timestamp")
+			slog.Error("skipped legacy session with invalid archive timestamp", "session_id", original)
+			continue
 		}
 		if tags != nil {
 			for _, tag := range strings.Split(*tags, "\n") {
@@ -178,7 +197,12 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 				}
 			}
 		}
-		if err := importLegacyRecord(ctx, &s, raw, original); err != nil {
+		s.Messages, err = legacyMessages(raw)
+		if err != nil {
+			slog.Error("skipped invalid legacy transcript", "session_id", original, "error", err)
+			continue
+		}
+		if err := importLegacyRecord(ctx, &s, original); err != nil {
 			return err
 		}
 	}
@@ -188,32 +212,35 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 	return finish()
 }
 
-func importLegacyRecord(ctx context.Context, s *HistorySource, raw, original string) error {
+// Decode before writing so a malformed tail cannot leave a partial archive.
+func legacyMessages(raw string) ([]HistoryMessage, error) {
 	var tuples [][]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &tuples); err != nil {
-		return err
+		return nil, err
 	}
-	const batch = 500
-	for first := 0; first < len(tuples); first += batch {
-		end := min(first+batch, len(tuples))
-		messages := make([]HistoryMessage, 0, end-first)
-		for i := first; i < end; i++ {
-			t := tuples[i]
-			if len(t) < 2 {
-				return errors.New("incomplete legacy message")
-			}
-			m := HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1)}
-			if err := json.Unmarshal(t[0], &m.Role); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(t[1], &m.Text); err != nil {
-				return err
-			}
-			if m.Role != "user" && m.Role != "assistant" {
-				m.Role = "tool"
-			}
-			messages = append(messages, m)
+	messages := make([]HistoryMessage, 0, len(tuples))
+	for i, t := range tuples {
+		if len(t) < 2 {
+			return nil, errors.New("incomplete legacy message")
 		}
+		m := HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1)}
+		if err := json.Unmarshal(t[0], &m.Role); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(t[1], &m.Text); err != nil {
+			return nil, err
+		}
+		if m.Role != "user" && m.Role != "assistant" {
+			m.Role = "tool"
+		}
+		messages = append(messages, m)
+	}
+	return messages, nil
+}
+func importLegacyRecord(ctx context.Context, s *HistorySource, original string) error {
+	const batch = 500
+	for first := 0; first < len(s.Messages); first += batch {
+		end := min(first+batch, len(s.Messages))
 		if err := historyWrite(ctx, func(q Queryer) error {
 			if s.Native != "" {
 				owned, err := nativeOwned(q, s)
@@ -234,12 +261,12 @@ func importLegacyRecord(ctx context.Context, s *HistorySource, raw, original str
 					return err
 				}
 			}
-			for _, m := range messages {
+			for _, m := range s.Messages[first:end] {
 				if err := writeHistoryMessage(q, s.ID, m); err != nil {
 					return err
 				}
 			}
-			if end == len(tuples) {
+			if end == len(s.Messages) {
 				_, err := q.Exec("INSERT INTO history_meta VALUES('legacy_after',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", original)
 				return err
 			}

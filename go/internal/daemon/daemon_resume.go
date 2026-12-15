@@ -940,12 +940,13 @@ func (r *RuntimeState) retainCheckpointHistory(ctx context.Context) {
 		slog.Error("could not load checkpoint history candidates", "error", err)
 		return
 	}
+	cancelled := func() bool { return ctx.Err() != nil || core.UpgradeIsDraining() }
 	for rec := range stored.Sessions.Values() {
-		if ctx.Err() != nil || core.UpgradeIsDraining() {
+		if cancelled() {
 			return
 		}
 		if rec.State == core.SessionStateStopped && rec.Checkpoint != nil {
-			controller.RetainCheckpointHistory(rec.ID, rec.Checkpoint)
+			controller.RetainCheckpointHistory(rec.ID, rec.Checkpoint, cancelled)
 		}
 	}
 }
@@ -1077,7 +1078,7 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	archived := 0
 archiving:
 	for _, sessionID := range selection.Ready {
-		_, child := selection.BorrowedChildren[sessionID]
+		_, child := selection.Children[sessionID]
 		err := r.archiveStoppedSession(ctx, sessionID)
 		if err == nil {
 			remains, err := blocking(ctx, func() (bool, error) {

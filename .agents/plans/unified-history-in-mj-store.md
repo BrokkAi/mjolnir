@@ -32,10 +32,12 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 - [x] User go-ahead to begin Milestone 1 implementation.
 - [x] Milestone 1 (focused tests passed, review and broader validation pending): Compact tool-action metadata, shared privacy/redaction policy, and independent `mj usage` rollups with unified `uint64` valuation.
 - [x] Milestone 2 (implementation, validation in progress): `mj.sqlite3` next-free schema revision, mutation-driven history projection inside `SAVEPOINT`, bulk-replacement/destroy/checkpoint-only hooks, `history_native_ownership`, item-bounded backfill, and scaled latency/WAL benchmark.
-- [x] Milestone 3 (implementation, validation in progress): Unified `go/internal/history/` query engine, best-effort native polling (initially over existing `brokksessionwiki` adapters for zero release gap), Relay Protocol 121, `mj-memory` MCP v3, `/api/v1/history/*` HTTP routes, `mj history` CLI, and backend swap behind `/api/v1/wiki/*` + `archive.go`.
+- [x] Milestone 3 (implementation, validation in progress): Unified `go/internal/history/` query engine, best-effort native polling (initially over existing `brokksessionwiki` adapters for zero release gap), Relay Protocol 122, `mj-memory` MCP v3, `/api/v1/history/*` HTTP routes, `mj history` CLI, and backend swap behind `/api/v1/wiki/*` + `archive.go`.
 - [x] Milestone 4 (implementation, validation in progress): Cutover — stop old `index.db` writes, run one-time read-only legacy `archive`+`tags` importer, raise `minimum_compatible_version` floor, update `controller/migrate_*.go`, and delete `go/internal/sessionwiki/` plus `brokksessionwiki` index/sync/query code.
 - [x] Milestone 5 (implementation, validation in progress): Incrementally unify all eight native harness readers + fixtures inside `go/internal/mjimport/` (preserving every harness format invariant) and delete `go/internal/brokksessionwiki/`.
 
+
+- [x] Updated user documentation in all four locales. Added regressions for malformed legacy archives, native adoption and reclassification, independent child archiving, native ID search, ranking, and default versus open-ended slices.
 
 ## Surprises & Discoveries
 
@@ -269,7 +271,7 @@ Work:
      - Updates `source_key` in place when a file moves with identical stat; clears `archived_at_ms` if a file reappears; never overwrites a previously complete transcript with a malformed/corrupt parse or advances `change_token` on partial failure; hides any row newly reclassified as a child (`Subagent == true`); marks disappeared files `archived_at_ms = now` only after a complete, error-free root discovery (treating a missing/unreadable root as an error, never empty success!), and never deletes the row.
      - For growing native sessions, upserts/updates changed rows by `item_key` rather than deleting and re-inserting thousands of unchanged FTS rows on every poll.
 
-2. **Relay Protocol 121, `mj-memory` MCP v3, and harness guidance (`core/`, `worker/`, `workermcp/`):**
+2. **Relay Protocol 122, `mj-memory` MCP v3, and harness guidance (`core/`, `worker/`, `workermcp/`):**
    - Bump `RelayProtocolVersion` to next free protocol version (`RelayHistoryV3Protocol = 121` or next free at landing) in `go/internal/core/relay.go:362-367`.
    - In `core/history.go`: capture explicit JSON field presence BEFORE applying legacy `limit = 20` default; omit new fields on legacy wire; reject mixing legacy `start`/`before`/`limit`/`tail` with `slice_begin`/`slice_end`/`aggregate`; check protocol-121 requirement before existing dialogue/self checks; distinguish an explicit v3 read with omitted bounds from a legacy v2 read cleanly (e.g., via explicit slice mode flag or wire shape); keep all legacy protocol-1 variants (`SearchSessions`, `GetSessionBrief`, `SearchSession`, legacy `ReadSession`) decoded and translated cleanly in `history.Execute`.
    - In `workermcp/memory_mcp_history.go`: advertise `search_history`, `read_session` (Python slices + `aggregate`), and `query_actions` (with `readOnlyHint: true`, updated MCP allow-lists where applicable, and updated `core/session_instructions.go:252` `HistoryGuidance`).
