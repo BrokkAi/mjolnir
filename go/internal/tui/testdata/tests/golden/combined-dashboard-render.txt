@@ -137,21 +137,21 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 
 === short frame keeps the Priority question and reply controls (160x31) ===
 ╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ───────────────────────────────────────────────────────────────────────────────────────────────╮
-│ default ?1                                      ≡ ││ Activity (1)   Decisions (0)                                                                            │
+│ default ?1                                      ≡ ││ Activity (0)   Decisions (0)                                                                            │
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
-╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                                                        ▐
-│ Create   Open   Filter: ________________________  ││┃ Question line 1                                                                                        ▐
-│                                                   ││┃ Question line 2                                                                                        ▐
-│› Priority  1 update                               ││┃ Question line 3                                                                                        ▐
-│                                                   ││┃ Question line 4                                                                                        ▐
-│hel ───────────────────────────────────────────────││┃ Question line 5                                                                                        ▐
-│  ? ACP pretty name                              ⋯ ││┃ Question line 6                                                                                        ▐
-│  Question  podman  codex-1                        ││┃ Question line 7                                                                                        ▐
-│  │ No messages yet                                ││┃ Question line 8                                                                                        ▐
-│  │                                                ││┃ Question line 9                                                                                        ▐
-│                                                   ││┃ Question line 10                                                                                       ▐
-│                                                   ││┃ Question line 11                                                                                       │
-│                                                   ││┃ Question line 12                                                                                       │
+╭ Sessions ────────────────────────────── ▁   ▄   □ ╮││ ? ACP pretty name · hel · <age>                                                                        │
+│ Create   Open   Filter: ________________________  │││ Question line 1                                                                                        │
+│                                                   │││ Question line 2                                                                                        │
+│› Priority  0 updates                              │││ Question line 3                                                                                        │
+│                                                   │││ Question line 4                                                                                        │
+│hel ───────────────────────────────────────────────│││ Question line 5…                                                                                       │
+│  ? ACP pretty name                              ⋯ ││                                                                                                         │
+│  Question  podman  codex-1                        ││                                                                                                         │
+│  │ No messages yet                                ││                                                                                                         │
+│  │                                                ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│                                                   ││                                                                                                         │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                   ││  Host / fleet  Targets     CPU          RAM                                                 Add machine ▐
@@ -1534,9 +1534,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 === notification form attaches in the background (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ Loading form…                                                               │
 │                                      ││┃ Choose a path                                                               │
 │› Priority  1 decision                ││┃  Go to Session                                                              │
@@ -1580,9 +1580,9 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 
 === compact form attachment status (120x8) ===
 ╭ Priority ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Activity (1)   Decisions (1)                                                                                         │
+│ Activity (0)   Decisions (1)                                                                                         │
 │                                                                                                                      │
-│┃ ? ACP pretty name · hel · <age>                                                                              1 of 1 │
+│┃ ? ACP pretty name · hel · age unknown                                                                               │
 │┃ Loading form…                                                                                                       │
 │┃ Choose a path                                                                                                       │
 │┃  Go to Session                                                                                                      │
@@ -1590,9 +1590,9 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 
 === notification form attachment fails visibly (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ Could not load form: Worker unavailable. Use Go to Session to answer it     │
 │                                      ││┃ there.                                                                      │
 │› Priority  1 decision                ││┃ Choose a path                                                               │
@@ -1636,9 +1636,9 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 
 === compact form attachment status (120x8) ===
 ╭ Priority ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Activity (1)   Decisions (1)                                                                                         │
+│ Activity (0)   Decisions (1)                                                                                         │
 │                                                                                                                      │
-│┃ ? ACP pretty name · hel · <age>                                                                              1 of 1 │
+│┃ ? ACP pretty name · hel · age unknown                                                                               │
 │┃ Could not load form: Worker unavailable. Use Go to Session to answer it there.                                      │
 │┃ Choose a path                                                                                                       │
 │┃  Go to Session                                                                                                      │
@@ -1646,9 +1646,9 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 
 === notification and conversation share an inline form (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 │                                      ││┃ │ QUESTION  Question                                                      │ │
 │› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
@@ -1692,23 +1692,23 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 
 === inline form keeps dismissal failure visible (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                2 of 2 Previous  Next  │
-│ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│                                      ││┃ │ QUESTION  Question                                                      │ │
-│› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
-│  <age>       Choose a path           ││┃ │Keep the question visible on short terminals.                            │ │
-│                                      ││┃ │                                                                         │ │
-│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! ACP pretty name · hel · age unknown                                       │
+│ Create   Open   Filter: _____________│││ Important update                                                            │
+│                                      │││                                                                             │
+│› Priority  1 decision                ││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
+│  <age>       Choose a path           ││┃ │ QUESTION  Question                                                      │ │
+│                                      ││┃ │Which deployment path should be used?                                    │ │
+│hel ──────────────────────────────────││┃ │Keep the question visible on short terminals.                            │ │
 │  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
-│  Question  podman  codex-1           ││┃ │>                                                                        │ │
-│  │ Choose a path                     ││┃ │  Confirm     Decline     Cancel                                         │ │
-│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│  Question  podman  codex-1           ││┃ │Choose a path                                                            │ │
+│  │ Choose a path                     ││┃ │                                                                         │ │
+│  │                                   ││┃ │>                                                                        │ │
+│                                      ││┃ │  Confirm     Decline     Cancel                                         │ │
+│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1738,9 +1738,9 @@ Could not dismiss 1 notification: permission denied
 
 === short priority form keeps the dashboard usable (120x21) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ ╭ × QUESTION · Question · Question 1/1 · 1 unanswered ────────────────────╮ │
 │                                      ││┃ │Which deployment path should be used?                                    │ │
 │› Priority  1 decision                ││┃ │>                                                                        │ │
@@ -1761,9 +1761,9 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 
 === short priority form keeps the dashboard usable (120x25) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 │                                      ││┃ │ QUESTION  Question                                                      │ │
 │› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
@@ -1788,9 +1788,9 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 
 === standard priority form keeps its question readable (120x31) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 │                                      ││┃ │ QUESTION  Question                                                      │ │
 │› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
@@ -1821,9 +1821,9 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 
 === standard priority form keeps its question readable (120x39) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (1)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 │                                      ││┃ │ QUESTION  Question                                                      │ │
 │› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │

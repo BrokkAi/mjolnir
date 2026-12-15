@@ -1759,7 +1759,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	draw(name, nameStyle)
 	counts := dashboard.priorityTotals()
 	decisions, updates := counts.decisions, counts.updates
-	if decisions == 0 && updates == 0 {
+	if decisions == 0 && counts.activity == 0 {
 		draw(" — "+l10n.T("nothing needs you"), bandStyle.Foreground(chat.ThemePalette().Muted))
 		return &area
 	}
@@ -1772,7 +1772,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	if decisions > 0 {
 		parts = append(parts, countPart{PriorityTabDecisions, []string{l10n.Count(decisions, "%d decision", "%d decisions", decisions), fmt.Sprintf("%d", decisions)}, bandStyle.Foreground(attentionColor(AttentionLevelWaiting)).Bold()})
 	}
-	if updates > 0 {
+	if updates > 0 || decisions == 0 {
 		parts = append(parts, countPart{PriorityTabActivity, []string{l10n.Count(updates, "%d update", "%d updates", updates), fmt.Sprintf("%d", updates)}, bandStyle.Foreground(chat.ThemePalette().Muted)})
 	}
 	form := 0

@@ -1,15 +1,15 @@
 === decision card above existing notifications (120x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
+│ default ×1                         ≡ ││ Activity (0)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ Which approach should we take?                                              │
 │ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       │
 │                                      ││                                                                              │
-│› Priority  4 decisions · 2 updates   │││  DECISION  default · Broken build · 5m ago                                  │
+│› Priority  4 decisions               │││  DECISION  default · Broken build · 5m ago                                  │
 │  5m ago  Which storage backend shoul…│││ Retry the flaky build?                                                      │
 │                                      │││ Both pass the load test; they differ in what they cost to run.              │
 │hel ──────────────────────────────────│││ Recommendation: Postgres, because it is one fewer service to operate.       │
-│  ? Migrate the cache               ⋯ │││                                                                             ▐
+│  ? Migrate the cache               ⋯ │││                                                                             │
 │  ? Question  podman [1]  codex-1     │││ Load test…                                                                  ▐
 │  │ No messages yet                   ││                                                                              ▐
 │  │                                   │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
@@ -61,17 +61,17 @@
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === option 2 chosen, ?1 open, note typed (120x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
+│ default ×1                         ≡ ││ Activity (0)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
 │                                      │││ Retry the flaky build?                                                      │
-│› Priority  4 decisions · 2 updates   │││ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions               │││ Both pass the load test; they differ in what they cost to run.              │
 │  5m ago  Which storage backend shoul…│││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────│││ Load test…                                                                  │
 │  ? Migrate the cache               ⋯ ││                                                                              │
-│  ? Question  podman [1]  codex-1     │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
+│  ? Question  podman [1]  codex-1     │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer │
 │  │ No messages yet                   │││ Which storage backend should the cache use?                                 ▐
 │  │                                   │││ Both pass the load test; they differ in what they cost to run.              ▐
 │                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
@@ -122,17 +122,17 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === suspended card (120x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
+│ default ×1                         ≡ ││ Activity (0)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
 │                                      │││ Retry the flaky build?                                                      │
-│› Priority  4 decisions · 2 updates   │││ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions               │││ Both pass the load test; they differ in what they cost to run.              │
 │  5m ago  Which storage backend shoul…│││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────│││ Load test…                                                                  │
 │  ? Migrate the cache               ⋯ ││                                                                              │
-│  ? Question  podman [1]  codex-1     │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐
+│  ? Question  podman [1]  codex-1     │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer │
 │  │ No messages yet                   │││ Which storage backend should the cache use?                                 ▐
 │  │                                   │││ Both pass the load test; they differ in what they cost to run.              ▐
 │                                      │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
@@ -183,16 +183,16 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === failed session's card at a narrow width (80x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────╮
-│ default ×1                         ≡ ││ Activity (6)   Decisions (4)         │
+│ default ×1                         ≡ ││ Activity (0)   Decisions (4)         │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build…  │
 │                                      │││ Retry the flaky build?              │
-│› Priority  4 decisions · 2 updates   │││ Both pass the load test; they       │
+│› Priority  4 decisions               │││ Both pass the load test; they       │
 │  5m ago  Which storage backend shoul…│││ differ in what they cost to run.    │
 │                                      │││ Recommendation: Postgres, because   │
 │hel ──────────────────────────────────│││ it is one fewer service to operate… │
-│  ? Migrate the cache               ⋯ ││                                      ▐
+│  ? Migrate the cache               ⋯ ││                                      │
 │  ? Question  podman [1]  codex-1     │││  DECI… Suspended — resume to answer ▐
 │  │ No messages yet                   │││ Which storage backend should the    ▐
 │  │                                   │││ cache use?                          ▐
@@ -244,14 +244,14 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll │ ctrl+b then : / ? palette
 === every card skipped: the notifications follow unchanged (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ×1                         ≡ ││ Activity (6)   Decisions (4)                                                 │
+│ default ×1                         ≡ ││ Activity (0)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││  DECISION  default · Broken build · 5m ago                                  │
 │                                      │││ Retry the flaky build?                                                      │
-│› Priority  4 decisions · 2 updates   │││ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions               │││ Both pass the load test; they differ in what they cost to run.              │
 │  5m ago  Which storage backend shoul…│││ Recommendation: Postgres, because it is one fewer service to operate.       │
-│                                      │││                                                                             ▐
+│                                      │││                                                                             │
 │hel ──────────────────────────────────│││ Load test…                                                                  ▐
 │  ? Migrate the cache               ⋯ ││                                                                              ▐
 │  ? Question  podman [1]  codex-1     │││  DECISION  default · Refactor billing · 5m ago Suspended — resume to answer ▐

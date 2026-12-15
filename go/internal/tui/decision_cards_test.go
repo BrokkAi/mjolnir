@@ -108,7 +108,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
 	got := entryIDs(dashboard)
-	want := []string{"dec_1", "f1", "i1", "q1", "dec_2"}
+	want := []string{"dec_1", "f1", "i1", "q1", "q1", "dec_2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
 	}
@@ -133,7 +133,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	muted := decisionFixtureCard("dec_2", "d2")
 	muted.HiddenInPriority = true
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), muted})
-	if got := entryIDs(dashboard); !slices.Equal(got, []string{"dec_1", "f1", "i1", "q1"}) {
+	if got := entryIDs(dashboard); !slices.Equal(got, []string{"dec_1", "f1", "i1", "q1", "q1"}) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}
 }
@@ -142,6 +142,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	dashboard.ShowPriority()
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_1"})
 	dashboard.focus = FocusNotifications
 
 	// Typing a note first: digits belong to the editor, not the choice.

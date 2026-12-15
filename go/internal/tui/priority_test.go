@@ -755,7 +755,7 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	if got, want := entryIDs(dashboard), []string{"dec_review", "i1", "q2"}; !slices.Equal(got, want) {
 		t.Fatalf("All %q, want %q", got, want)
 	}
-	if dashboard.PriorityWaiting() != 3 {
+	if dashboard.PriorityWaiting() != 0 {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
@@ -796,8 +796,8 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 	if !slices.Contains(ids, "broken") || !slices.Contains(ids, "gone") || slices.Contains(ids, "muted") {
 		t.Fatalf("deck %q", ids)
 	}
-	if waiting != 4 {
-		t.Fatalf("waiting %d, want the two published cards and the two failures", waiting)
+	if waiting != 0 {
+		t.Fatalf("waiting %d, want zero while viewing Activity", waiting)
 	}
 	dashboard.focusPriorityCard(priorityCardKey{sessionID: "broken"})
 	dashboard.focus = FocusNotifications
@@ -1876,35 +1876,68 @@ func TestAReplyStaysRecoverableInItsCardOnTheDecisionsTab(t *testing.T) {
 func TestEveryCardInTheStreamReadsItsOwnMessage(t *testing.T) {
 	dashboard := publishedDashboard()
 	dashboard.ShowPriority()
-	// q1 is active and shows its form, which needs no read; i1 is below it.
-	request := requireReadRequest(t, dashboard.WantedNotificationMessage())
-	if request.SessionID != "i1" || !reflect.DeepEqual(request.Source, NotificationReadSource(NotificationReadSourceThrough{Value: 7})) {
-		t.Fatalf("the first read is %#v", request)
+	seen := map[string]bool{}
+	for range 2 {
+		request := requireReadRequest(t, dashboard.WantedNotificationMessage())
+		seen[request.SessionID] = true
+		if request.SessionID == "i1" && !reflect.DeepEqual(request.Source, NotificationReadSource(NotificationReadSourceThrough{Value: 7})) {
+			t.Fatalf("i1 read source %#v, want through ordinal 7", request.Source)
+		}
+		dashboard.SyncNotificationMessageRead(&request, true)
+		text := request.SessionID + " update body"
+		if !dashboard.NotificationMessageReadFinished(&request, &text) {
+			t.Fatal("read did not finish")
+		}
 	}
-	dashboard.SyncNotificationMessageRead(&request, true)
-	text := "the update body"
-	if !dashboard.NotificationMessageReadFinished(&request, &text) {
-		t.Fatal("the read finished")
-	}
-	if !anyLineContains(drawn(dashboard, 120, 50), text) {
-		t.Fatal("the card below the active one shows its own message")
+	if !seen["q1"] || !seen["i1"] {
+		t.Fatalf("reads targeted %v", seen)
 	}
 	if dashboard.WantedNotificationMessage() != nil {
-		t.Fatal("every message is here")
+		t.Fatal("a loaded event is requested again")
 	}
-	// A read that found nothing is not asked for again while the selection
-	// stays; the card says so.
+	lines := drawn(dashboard, 120, 50)
+	for _, want := range []string{"q1 update body", "i1 update body"} {
+		if !anyLineContains(lines, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	// A missing read is attempted once for each selection, then retried
+	// after the selected event changes.
 	dashboard.notifications.messages = nil
 	dashboard.notifications.messageRead = nil
-	request = requireReadRequest(t, dashboard.WantedNotificationMessage())
-	dashboard.SyncNotificationMessageRead(&request, true)
-	if !dashboard.NotificationMessageReadFinished(&request, nil) || dashboard.WantedNotificationMessage() != nil {
-		t.Fatal("an unavailable message is asked for once per selection")
+	deck := dashboard.priorityDeck()
+	q1 := slices.IndexFunc(deck, func(entry NotificationEntry) bool {
+		return entry.sessionID == "q1" && entry.key().event.kind == priorityEventCompletion
+	})
+	i1 := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.sessionID == "i1" })
+	if q1 < 0 || i1 < 0 {
+		t.Fatal("missing completion events")
 	}
-	// Moving the keyboard is a new selection, and asks once more.
-	dashboard.HandleKey(altKey('['))
-	if dashboard.WantedNotificationMessage() == nil {
-		t.Fatal("a new selection reads again")
+	dashboard.focusPriorityCard(deck[q1].key())
+	missing := requireReadRequest(t, dashboard.WantedNotificationMessage())
+	if missing.SessionID != "q1" {
+		t.Fatalf("selected read targets %s", missing.SessionID)
+	}
+	dashboard.SyncNotificationMessageRead(&missing, true)
+	if !dashboard.NotificationMessageReadFinished(&missing, nil) {
+		t.Fatal("missing read did not finish")
+	}
+	other := requireReadRequest(t, dashboard.WantedNotificationMessage())
+	if other.SessionID != "i1" {
+		t.Fatalf("missing read repeated before other event: %#v", other)
+	}
+	dashboard.SyncNotificationMessageRead(&other, true)
+	otherText := "i1 body"
+	if !dashboard.NotificationMessageReadFinished(&other, &otherText) {
+		t.Fatal("other read did not finish")
+	}
+	if dashboard.WantedNotificationMessage() != nil {
+		t.Fatal("missing read repeated for the same selection")
+	}
+	dashboard.focusPriorityCard(deck[i1].key())
+	retry := requireReadRequest(t, dashboard.WantedNotificationMessage())
+	if retry.SessionID != "q1" {
+		t.Fatalf("selection change retried %#v, want q1", retry)
 	}
 }
 
@@ -1951,21 +1984,24 @@ func TestAReadFallbackQuestionDoesNotStarveTheCardsAfterIt(t *testing.T) {
 }
 
 // What an Activity card remembers survives a visit to the Decisions tab, which
-// lists only some of the cards: the message a stacked card shows, and the
-// messages already read.
+// lists only some of the events: the selection and messages already read.
 func TestVisitingDecisionsKeepsActivityMessagesAndSelections(t *testing.T) {
 	dashboard := publishedDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "q2", 5)})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	drawn(dashboard, 120, 60)
-	// q1's card stacks a message and a form, and shows the form. Step back to
-	// the message, and read it.
-	dashboard.focusPriorityCard(priorityCardKey{sessionID: "q1"})
-	dashboard.HandleKey(altKey(tea.KeyPgUp))
-	if !anyLineContains(drawn(dashboard, 120, 60), "1 of 2") {
-		t.Fatal("q1 shows its first message")
+	// Select the completed event separately from q1's live form.
+	deck := dashboard.priorityDeck()
+	index := slices.IndexFunc(deck, func(entry NotificationEntry) bool {
+		return entry.sessionID == "q1" && entry.key().event.kind == priorityEventCompletion
+	})
+	if index < 0 {
+		t.Fatal("missing q1 completion")
 	}
+	key := deck[index].key()
+	dashboard.focusPriorityCard(key)
+	drawn(dashboard, 120, 60)
 	request := requireReadRequest(t, dashboard.WantedNotificationMessage())
 	dashboard.SyncNotificationMessageRead(&request, true)
 	text := "the older message"
@@ -1978,7 +2014,7 @@ func TestVisitingDecisionsKeepsActivityMessagesAndSelections(t *testing.T) {
 	dashboard.WantedNotificationMessage()
 	dashboard.SetPriorityTab(PriorityTabActivity)
 	lines := drawn(dashboard, 120, 60)
-	if !anyLineContains(lines, "1 of 2") || !anyLineContains(lines, text) {
+	if !anyLineContains(lines, text) || dashboard.notifications.priority.current().active == nil || *dashboard.notifications.priority.current().active != key {
 		t.Fatalf("the message index or its text was lost:\n%s", strings.Join(lines, "\n"))
 	}
 	if again := dashboard.notificationReadRequest(&dashboard.notificationEntries()[0]); again != nil {

@@ -142,7 +142,7 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view �
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│No decisions or questions are waiting                                         │
 │ Create   Open   Filter: _____________▐│Other updates need you; choose Activity (Alt+a) to see them.                  │
 │                                      ▐│                                                                              │
-│› Priority — nothing needs you        ▐│                                                                              │
+│› Priority  0 updates                 ▐│                                                                              │
 │                                      ▐│                                                                              │
 │hel ──────────────────────────────────▐│                                                                              │
 │  ! Important update                ⋯ ▐│                                                                              │
@@ -295,7 +295,7 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
-│› Priority — nothing needs you        ││                                                          │
+│› Priority  0 updates                 ││                                                          │
 │                                      │││ ? Older question · hel · age unknown                    │
 │hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
 │  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
@@ -331,7 +331,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  ▐
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          ▐
 │                                      │││ The question stays here until you answer or clear it.   ▐
-│› Priority — nothing needs you        ││                                                          ▐
+│› Priority  0 updates                 ││                                                          ▐
 │                                      ││┃ ? Older question · hel · age unknown                    ▐
 │hel ──────────────────────────────────││┃ A long activity message wraps across the pane. A long   ▐
 │  ! Important update                ⋯ ││┃ activity message wraps across the pane. A long activity ▐
@@ -367,7 +367,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
-│› Priority — nothing needs you        ││                                                          │
+│› Priority  0 updates                 ││                                                          │
 │                                      │││ ? Older question · hel · age unknown                    │
 │hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
 │  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
