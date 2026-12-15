@@ -38,6 +38,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1155,7 +1156,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 		if !searching || tab != ResumeTabArchive {
 			native := -1
 			if hit.NativeID != nil {
-				if harness, nativeID, ok := client.ResolveWikiNative(hit.Tool, "", hit.NativeID, hit.Harness); ok {
+				if harness, nativeID, ok := brokksessionwiki.ResolveWikiNative(hit.Tool, "", hit.NativeID, hit.Harness); ok {
 					if index, found := nativeIndices[harness][nativeID]; found {
 						native = index
 					}

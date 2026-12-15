@@ -1141,9 +1141,10 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		t.Fatalf("OpenCode result: %+v", openRows)
 	}
 
-	// Two indexed copies of one native transcript join the same Import row,
-	// so only the more recently changed copy takes a place on the page.
-	index("copy-old", "codex", "/native/a/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2027-02-01T00:00:00Z", false)
+	// Two indexed copies of one native transcript join the same Import row:
+	// the page lists the session once, and a word only the older copy holds
+	// still finds it.
+	index("copy-old", "codex", "/native/a/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy with an earlier turn", "2027-02-01T00:00:00Z", false)
 	index("copy-new", "codex", "/native/b/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2027-02-01T00:00:00Z", false)
 	if _, err := connection.Exec("UPDATE files SET mtime = CASE session_id WHEN 'copy-old' THEN 100 ELSE 200 END WHERE session_id IN ('copy-old', 'copy-new')"); err != nil {
 		t.Fatal(err)
@@ -1153,8 +1154,15 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(copies) != 1 || copies[0].ID != "copy-new" {
-			t.Fatalf("recent=%v copies = %+v, want only the newer copy", recent, copies)
+		if len(copies) != 1 || (copies[0].ID != "copy-old" && copies[0].ID != "copy-new") {
+			t.Fatalf("recent=%v copies = %+v, want the session once", recent, copies)
+		}
+		older, err := queryRowsTabbedFrom(connection, "earlier", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(older) != 1 || older[0].ID != "copy-old" {
+			t.Fatalf("recent=%v older-copy match = %+v, want copy-old", recent, older)
 		}
 	}
 

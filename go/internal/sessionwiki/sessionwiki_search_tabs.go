@@ -27,6 +27,32 @@ type tabSearchFilter struct {
 	// query, as a JSON array for SQL. Matched here, in Go, so case folds for
 	// all of Unicode as it does elsewhere (strToLowercase), not only ASCII.
 	titled string
+	// copyOf maps each admitted session that has another indexed copy of
+	// the same native session to that session's key; surplus is how many
+	// copies beyond the first exist, so a page fetched that much larger
+	// still fills after onePerCopy drops them.
+	copyOf  map[string]string
+	surplus int
+}
+
+// onePerCopy keeps, in page order, the first candidate of each native
+// session and at most limit candidates.
+func (f *tabSearchFilter) onePerCopy(candidates []searchCandidate, limit int) []searchCandidate {
+	kept := candidates[:0]
+	seen := map[string]struct{}{}
+	for _, candidate := range candidates {
+		if len(kept) >= limit {
+			break
+		}
+		if key, copied := f.copyOf[candidate.row.SessionID]; copied {
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		kept = append(kept, candidate)
+	}
+	return kept
 }
 
 func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query string, live, active map[string]struct{}, visibility *queryVisibility) (tabSearchFilter, error) {
@@ -46,14 +72,10 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	excluded := map[string]struct{}{}
 	nativeIDs := map[string]string{}
 	titled := map[string]struct{}{}
-	// importCopy is, per importable session, the index row standing for it:
-	// two indexed copies of one native transcript join the same Import row,
-	// so only the most recently changed copy may take a place on the page.
-	type importCopy struct {
-		sessionID string
-		mtime     int64
-	}
-	importCopies := map[[2]string]importCopy{}
+	// Two indexed copies of one native transcript join the same Import row.
+	// Every copy stays searchable (their contents can differ); the page
+	// keeps the first matching copy of each session (see onePerCopy).
+	importCopies := map[string][]string{}
 	for rows.Next() {
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
@@ -71,18 +93,9 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 				continue
 			}
 			if tab == client.WikiSearchTabImport {
-				if harness, importID, ok := client.ResolveWikiNative(tool, path, nil, nil); ok {
-					key := [2]string{string(harness), importID}
-					if previous, seen := importCopies[key]; seen {
-						if previous.mtime > mtime || (previous.mtime == mtime && previous.sessionID < sessionID) {
-							excluded[sessionID] = struct{}{}
-							continue
-						}
-						delete(included, previous.sessionID)
-						delete(titled, previous.sessionID)
-						excluded[previous.sessionID] = struct{}{}
-					}
-					importCopies[key] = importCopy{sessionID: sessionID, mtime: mtime}
+				if harness, importID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
+					key := string(harness) + "\x00" + importID
+					importCopies[key] = append(importCopies[key], sessionID)
 				}
 			}
 			included[sessionID] = struct{}{}
@@ -100,14 +113,25 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
+	copyOf := map[string]string{}
+	surplus := 0
+	for key, sessions := range importCopies {
+		if len(sessions) < 2 {
+			continue
+		}
+		surplus += len(sessions) - 1
+		for _, sessionID := range sessions {
+			copyOf[sessionID] = key
+		}
+	}
 	// The smaller set is the cheaper membership probe. Classification happens
 	// once per indexed file, never once per matching message.
 	if len(included) <= len(excluded) {
 		ids, err := jsonIDs(included)
-		return tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs}, err
+		return tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
 	}
 	ids, err := jsonIDs(excluded)
-	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs}, err
+	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
 }
 
 func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, kind string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
@@ -141,7 +165,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		if tool == mjolnirTool || archived {
 			return false
 		}
-		harness, importID, known := client.ResolveWikiNative(tool, path, nil, nil)
+		harness, importID, known := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil)
 		if !known || !mjimport.SupportsNativeSessionImport(harness) {
 			return false
 		}
@@ -183,6 +207,8 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 	if err != nil {
 		return nil, err
 	}
+	pageLimit := limit
+	limit += filter.surplus
 	if query == "" {
 		statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f WHERE ` + filter.where +
 			` ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?`
@@ -191,7 +217,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		if err != nil {
 			return nil, err
 		}
-		return tabWikiRows(conn, candidates, nil, live)
+		return tabWikiRows(conn, filter.onePerCopy(candidates, pageLimit), nil, live)
 	}
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
@@ -257,6 +283,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 			candidates = append(candidates, hits...)
 		}
 	}
+	candidates = filter.onePerCopy(candidates, pageLimit)
 	if err := fillTabCandidateRows(conn, candidates); err != nil {
 		return nil, err
 	}
@@ -497,15 +524,18 @@ func escapeIDPrefix(query string) string {
 // is cached against the index's own change token. Only a decision is cached:
 // a source that could not be read is tried again on the next search, since
 // restoring access does not change the index's token.
-type tabChildKey struct {
-	id, path    string
+// One entry per indexed source: a newer index revision replaces the entry
+// rather than adding one, so the memo grows with the number of sources.
+type tabChildKey struct{ id, path string }
+type tabChildDecision struct {
 	mtime, size int64
+	child       bool
 }
 
 var tabChildMemo = struct {
 	sync.Mutex
-	entries map[tabChildKey]bool
-}{entries: make(map[tabChildKey]bool)}
+	entries map[tabChildKey]tabChildDecision
+}{entries: make(map[tabChildKey]tabChildDecision)}
 
 func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size int64) bool {
 	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
@@ -515,16 +545,17 @@ func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size 
 	// make up its change token. The lock guards the map only: reading a
 	// source happens outside it, so a slow file never holds up another
 	// search, and two searches that miss together both read it.
-	key := tabChildKey{row.SessionID, row.Path, mtime, size}
+	key := tabChildKey{row.SessionID, row.Path}
 	tabChildMemo.Lock()
-	child, found := tabChildMemo.entries[key]
+	decision, found := tabChildMemo.entries[key]
 	tabChildMemo.Unlock()
+	child := decision.child
 	var err error
-	if !found {
+	if !found || decision.mtime != mtime || decision.size != size {
 		child, err = isChild(row, &topLevelSnapshot{}, v.cache)
 		if err == nil {
 			tabChildMemo.Lock()
-			tabChildMemo.entries[key] = child
+			tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child}
 			tabChildMemo.Unlock()
 		}
 	}

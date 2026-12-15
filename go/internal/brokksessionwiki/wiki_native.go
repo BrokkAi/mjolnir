@@ -1,7 +1,6 @@
-package client
+package brokksessionwiki
 
 import (
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"strings"
 )
@@ -38,19 +37,19 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 	}
 	switch kind {
 	case core.HarnessKindGrok:
-		id, ok := (&brokksessionwiki.GrokBuild{}).NativeID(path)
+		id, ok := (&GrokBuild{}).NativeID(path)
 		return kind, id, ok
 	case core.HarnessKindKimi:
-		id, ok := (&brokksessionwiki.KimiCode{}).NativeID(path)
+		id, ok := (&KimiCode{}).NativeID(path)
 		return kind, id, ok
 	case core.HarnessKindAntigravity:
-		id, ok := (&brokksessionwiki.Antigravity{}).NativeID(path)
+		id, ok := (&Antigravity{}).NativeID(path)
 		return kind, id, ok
 	case core.HarnessKindOpenCode:
 		_, id, ok := strings.Cut(path, "\x1f")
 		return kind, id, ok && id != ""
 	default:
-		id, ok := brokksessionwiki.NativeIDOf(path)
+		id, ok := NativeIDOf(path)
 		return kind, id, ok
 	}
 }
