@@ -661,18 +661,18 @@ export function App() {
               <Page route={page} onBack={back} hasConversation={hasConversation} />
             ) : (
               <>
+                {/* Keep both conversations as keyed siblings so a split promoted
+                    by Back or a direct link keeps its composer and local files. */}
                 {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome onConnections={() => setConnectionsOpen(true)} />}
                 {mainId && splitId && (
-                  <>
-                    <Divider
-                      label={t('Resize conversations')}
-                      percent={splitPercent}
-                      onResize={value => useDesktop.setState({ splitPercent: value })}
-                      onCommit={value => set({ splitPercent: value })}
-                    />
-                    <Conversation key={splitId} sessionId={splitId} pane="split" />
-                  </>
+                  <Divider
+                    label={t('Resize conversations')}
+                    percent={splitPercent}
+                    onResize={value => useDesktop.setState({ splitPercent: value })}
+                    onCommit={value => set({ splitPercent: value })}
+                  />
                 )}
+                {mainId && splitId && <Conversation key={splitId} sessionId={splitId} pane="split" />}
               </>
             )}
           </div>
