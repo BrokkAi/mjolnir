@@ -9539,34 +9539,45 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 }
 
 func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing.T) {
+	startRelay := func(cell *RelayCell) (func(core.RelayRequest) core.RelayResponseEnvelope, func()) {
+		server, client := runtimeRelayPair(t)
+		wakes := newDispatchWakeChannel()
+		fatal, _ := fatalReports()
+		serving := core.Spawn(func() error {
+			return serveClient(context.Background(), server, cell, wakes, testCredentials(), nil, fatal)
+		})
+		lines := bufio.NewReader(client)
+		exchange := func(request core.RelayRequest) core.RelayResponseEnvelope {
+			t.Helper()
+			runtimeRelaySend(t, client, core.RelayRequestEnvelope{
+				RequestID:       "context-test",
+				ProtocolVersion: core.RelayProtocolVersion,
+				Request:         request,
+			})
+			line := runtimeRelayReadLine(t, lines)
+			if len(line) >= core.MaxFrameBytes {
+				t.Fatalf("a response line of %d bytes", len(line))
+			}
+			return runtimeRelayDecode(t, line)
+		}
+		stop := func() {
+			client.Close()
+			runtimeRelayJoinOk(t, serving, "relay client")
+		}
+		return exchange, stop
+	}
+
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "checkpoint-context")
-	// This test writes nine megabytes of context in 72 commits. Reloading and
-	// comparing the whole snapshot after each commit costs time quadratic in
-	// the context (seconds per commit under -race, 350 s in all) and says
-	// nothing the other tests' verified commits do not.
+	// This test holds nine megabytes of context. Install it directly into the
+	// snapshot rather than through 24 submit commands: each submit rewrote
+	// the growing snapshot, and on Windows a single sync took 71 s, past the
+	// relay's 30 s test read timeout. Comparing whole snapshots after each
+	// commit is also quadratic and says nothing the other tests' verified
+	// commits do not.
 	durable.db.skipVerify = true
 	relay := newTestRelayCell(t, durable)
-	server, client := runtimeRelayPair(t)
-	wakes := newDispatchWakeChannel()
-	fatal, _ := fatalReports()
-	serving := core.Spawn(func() error {
-		return serveClient(context.Background(), server, relay, wakes, testCredentials(), nil, fatal)
-	})
-	lines := bufio.NewReader(client)
-	exchange := func(request core.RelayRequest) core.RelayResponseEnvelope {
-		t.Helper()
-		runtimeRelaySend(t, client, core.RelayRequestEnvelope{
-			RequestID:       "context-test",
-			ProtocolVersion: core.RelayProtocolVersion,
-			Request:         request,
-		})
-		line := runtimeRelayReadLine(t, lines)
-		if len(line) >= core.MaxFrameBytes {
-			t.Fatalf("a response line of %d bytes", len(line))
-		}
-		return runtimeRelayDecode(t, line)
-	}
+	exchange, stop := startRelay(relay)
 	var builder strings.Builder
 	for index := range 24 {
 		// Each installation fits; together the hidden text exceeds a frame.
@@ -9576,10 +9587,6 @@ func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing
 		runtimeRelayMust(t, err)
 		if len(encoded) >= core.RelayCommandByteBudget {
 			t.Fatalf("installation %d is %d bytes", index, len(encoded))
-		}
-		installed := exchange(core.RelayRequestSubmit{CommandID: fmt.Sprintf("context-%d", index), Command: command})
-		if _, accepted := runtimeRelayOk(t, installed, "install").(core.RelayResponsePayloadAccepted); !accepted {
-			t.Fatalf("install %d: %#v", index, installed.Body)
 		}
 		if builder.Len() > 0 {
 			builder.WriteString("\n\n")
@@ -9592,6 +9599,7 @@ func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing
 	}
 	var cut core.RelayCursor
 	relay.Write(func(guard *DurableRelay) {
+		guard.snapshot.PendingPromptContext = &core.PendingPromptContext{Text: pending}
 		cut = readyCheckpoint(guard, "context-barrier")
 	})
 	read := func(barrier string, offset *uint64) core.RelayRequest {
@@ -9658,28 +9666,38 @@ func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing
 	if received.String() != pending {
 		t.Fatal("the pages did not reassemble the context")
 	}
+	stop()
 
-	// An eventless installation after the first page spoils the cut even
-	// though the journal frontier can remain unchanged.
-	first := exchange(read("context-barrier", nil))
-	answer, ok := runtimeRelayOk(t, first, "first page").(core.RelayResponsePayloadCheckpointNativeUse)
-	if !ok || answer.NextContextOffset == nil {
+	// An eventless installation after a page spoils the cut even though the
+	// journal frontier can remain unchanged. This small relay keeps the late
+	// installation from writing the nine-megabyte context on Windows again.
+	small := runtimeRelayOpen(t, t.TempDir(), "checkpoint-context-spoil")
+	smallRelay := newTestRelayCell(t, small)
+	exchange, stop = startRelay(smallRelay)
+	var smallCut core.RelayCursor
+	smallRelay.Write(func(guard *DurableRelay) {
+		guard.snapshot.PendingPromptContext = &core.PendingPromptContext{Text: "starting context"}
+		smallCut = readyCheckpoint(guard, "context-barrier")
+	})
+	readSmall := func(offset *uint64) core.RelayRequest {
+		return core.RelayRequestReadCheckpointNativeUse{BarrierCommandID: "context-barrier", Cut: smallCut, PendingContextOffset: offset}
+	}
+	first := exchange(readSmall(nil))
+	if _, ok := runtimeRelayOk(t, first, "first page").(core.RelayResponsePayloadCheckpointNativeUse); !ok {
 		t.Fatalf("expected first page: %#v", first.Body)
 	}
-	next := *answer.NextContextOffset
 	runtimeRelayOk(t, exchange(core.RelayRequestInstallPromptContext{Text: "late context"}), "late install")
-	if refused := exchange(read("context-barrier", &next)); !runtimeRelayIsError(refused) {
+	if refused := exchange(readSmall(nil)); !runtimeRelayIsError(refused) {
 		t.Fatalf("a page after the context changed: %#v", refused.Body)
 	}
 	closing := exchange(core.RelayRequestSubmit{
 		CommandID: "close-after-context-change",
-		Command:   core.RelayCommandClose{BarrierCommandID: "context-barrier", Expected: cut},
+		Command:   core.RelayCommandClose{BarrierCommandID: "context-barrier", Expected: smallCut},
 	})
 	if !runtimeRelayIsError(closing) {
 		t.Fatalf("close after the context changed: %#v", closing.Body)
 	}
-	client.Close()
-	runtimeRelayJoinOk(t, serving, "relay client")
+	stop()
 }
 
 // runtimeRelayIsError is whether the response is a protocol error.
