@@ -88,7 +88,7 @@ func syncMjToolActions(tx store.Queryer, session *Session, key string, mtime, si
 		}
 		var preview string
 		var snippet any
-		if !core.IsProtectedMjolnirMCPToolName(toolName) {
+		if !summary.protected() {
 			preview = oneLine(core.SanitizeTerminalText(core.RedactSecrets(summary.CommandPreview)), 256)
 			if first := summary.failureSnippet(); first != "" {
 				snippet = core.SanitizeTerminalText(first)

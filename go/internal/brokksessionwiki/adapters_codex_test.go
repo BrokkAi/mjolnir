@@ -714,7 +714,7 @@ func TestCodexCrossIDProtectedMCPIdentityAndFailure(t *testing.T) {
 		t.Fatalf("messages = %+v", session.Messages)
 	}
 	summary := session.Messages[0].Tool.(*ToolEventSummary).Summary
-	if summary.Name != "mj-memory.search_history" || summary.IsError == nil || !*summary.IsError || strings.Contains(session.Messages[0].Text, "PRIVATE QUERY") {
+	if summary.Name != "mj-memory.search_history" || summary.IsError == nil || !*summary.IsError || strings.Contains(session.Messages[0].Text, "PRIVATE") {
 		t.Fatalf("summary = %+v text=%q", summary, session.Messages[0].Text)
 	}
 	t.Setenv(core.SessionIndexEnv, t.TempDir())
@@ -723,7 +723,15 @@ func TestCodexCrossIDProtectedMCPIdentityAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	indexActionTestSession(t, conn, session, file, ToolOutputModeSummary)
+	indexActionTestSession(t, conn, session, file, ToolOutputModeFull)
+	var text string
+	var full sql.NullString
+	if err := conn.QueryRow(`SELECT text,full_text FROM messages WHERE session_id=?1 AND role='tool'`, session.ID).Scan(&text, &full); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "PRIVATE") || strings.Contains(full.String, "PRIVATE") {
+		t.Fatalf("indexed text %q full=%+v", text, full)
+	}
 	var name, preview string
 	var snippet sql.NullString
 	if err := conn.QueryRow(`SELECT tool_name,preview,error_snippet FROM mj_tool_actions WHERE session_id=?1`, session.ID).Scan(&name, &preview, &snippet); err != nil {

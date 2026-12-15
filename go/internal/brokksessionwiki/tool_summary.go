@@ -262,9 +262,20 @@ func RenderSummary(summary *ToolSummary) string {
 	return fmt.Sprintf("%s ⇒ error · %s — %s", head, count, first)
 }
 
+func (summary *ToolSummary) protected() bool {
+	return core.IsProtectedMjolnirMCPToolName(summary.Name) || core.IsProtectedMjolnirMCPToolName(summary.ActionToolName)
+}
+
+func (summary *ToolSummary) visibleOutput() *string {
+	if summary.protected() {
+		return nil
+	}
+	return summary.Output
+}
+
 // Native imports retain the output, while compacted calls carry just the snippet.
 func (summary *ToolSummary) failureSnippet() string {
-	if summary.IsError == nil || !*summary.IsError {
+	if summary.IsError == nil || !*summary.IsError || summary.protected() {
 		return ""
 	}
 	if summary.ErrorSnippet != nil {
@@ -445,10 +456,11 @@ func oneLine(text string, limit int) string {
 // fence, capped by raw-output bytes and lines. No output returns false, so
 // readers can omit an empty expansion entirely.
 func RenderOutput(summary *ToolSummary, maxBytes, maxLines int) (string, bool) {
-	if summary.Output == nil || *summary.Output == "" {
+	output := summary.visibleOutput()
+	if output == nil || *output == "" {
 		return "", false
 	}
-	body := capLines(*summary.Output, max(maxLines, 1))
+	body := capLines(*output, max(maxLines, 1))
 	body = capBytes(body, maxBytes)
 	if body == "" {
 		return "", false

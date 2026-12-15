@@ -326,3 +326,32 @@ func TestRenderSummaryRedactsCredentialKeyInFallback(t *testing.T) {
 		t.Fatalf("credential leaked: %s", got)
 	}
 }
+
+func TestProtectedFailureSummaryWithholdsOutputAndStoredSnippet(t *testing.T) {
+	for _, names := range []struct{ name, action string }{
+		{"mj-memory.search_history", ""},
+		{"other", "mj-util.web_fetch"},
+	} {
+		for _, stored := range []bool{false, true} {
+			output, snippet := "PRIVATE OUTPUT", "PRIVATE SNIPPET"
+			summary := ToolSummary{Name: names.name, ActionToolName: names.action, Args: summaryJSON(t, `{}`), Output: &output, IsError: summaryBoolPtr(true)}
+			if stored {
+				summary.ErrorSnippet = &snippet
+			}
+			if got := RenderSummary(&summary); strings.Contains(got, "PRIVATE") || !strings.Contains(got, "error") {
+				t.Fatalf("summary = %q", got)
+			}
+			if got, ok := RenderOutput(&summary, 100, 10); ok {
+				t.Fatalf("output = %q", got)
+			}
+			if got := summary.failureSnippet(); got != "" {
+				t.Fatalf("snippet = %q", got)
+			}
+			success := false
+			summary.IsError = &success
+			if got, ok := RenderOutput(&summary, 100, 10); ok {
+				t.Fatalf("successful protected output = %q", got)
+			}
+		}
+	}
+}

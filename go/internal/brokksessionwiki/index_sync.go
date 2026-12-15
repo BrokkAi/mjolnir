@@ -119,9 +119,11 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	for i, message := range session.Messages {
 		row := messageRow{role: message.Role.Label(), text: Redact(NFC(message.Text))}
 		if outputMode == ToolOutputModeFull {
-			if summary, ok := message.Tool.(*ToolEventSummary); ok && summary.Summary.Output != nil {
-				full := Redact(NFC(*summary.Summary.Output))
-				row.fullText = &full
+			if summary, ok := message.Tool.(*ToolEventSummary); ok {
+				if output := summary.Summary.visibleOutput(); output != nil {
+					full := Redact(NFC(*output))
+					row.fullText = &full
+				}
 			}
 		}
 		rows[i] = row

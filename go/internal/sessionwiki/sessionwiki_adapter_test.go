@@ -946,7 +946,7 @@ func TestOnlyMjolnirToolsWithSummaryFieldsReadTheirSpill(t *testing.T) {
 	}
 }
 
-func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
+func TestProtectedTrimmedToolRowWithholdsErrorMessage(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	call := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x"},"content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
 	item := &core.TranscriptItem{
@@ -979,19 +979,16 @@ func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("messages = %d, want 1", len(messages))
 	}
-	want := "→ mj-agents.fetch() ⇒ error · 4 lines — backend exploded"
+	want := "→ mj-agents.fetch() ⇒ error · 4 lines"
 	if messages[0].Text != want {
 		t.Fatalf("got %q, want %q", messages[0].Text, want)
 	}
 }
 
-// Rows settled before ErrorSnippet existed: an untrimmed failed row
-// still has its full output, so the legacy "{" first line must not
-// win; a legacy trimmed row has only its raw first line, which renders
-// collapsed and capped as older builds rendered it.
+// Older ordinary tool rows unwrap full errors or retain their clipped first line.
 func TestUntrimmedLegacyAndLegacyTrimmedToolRowsRenderTheirErrorText(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
-	envelopeCall := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x"},"content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
+	envelopeCall := json.RawMessage(`{"toolCallId":"c1","title":"read_file","kind":"other","status":"failed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x"},"content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
 	brace := "{"
 	fourLines := uint64(4)
 	failed := true
@@ -1015,33 +1012,33 @@ func TestUntrimmedLegacyAndLegacyTrimmedToolRowsRenderTheirErrorText(t *testing.
 					},
 				},
 			},
-			"→ mj-agents.fetch(01234567, /repo/x) ⇒ error · 4 lines — backend exploded",
+			"→ other(read_file) ⇒ error · 4 lines — backend exploded",
 		},
 		{
 			"legacy trimmed row renders its raw line collapsed and capped",
 			&core.TranscriptItem{
 				StableID: "tool:c2", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000,
 				Body: core.TranscriptBodyTool{
-					Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"c2","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed"}`)),
+					Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"c2","title":"read_file","kind":"other","status":"failed"}`)),
 					Presentation: &core.ToolCallPresentation{
 						OutputLineCount: &threeLines, OutputIsError: &failed, FirstErrorLine: &rawLine, DetailTrimmed: true,
 					},
 				},
 			},
-			"→ mj-agents.fetch() ⇒ error · 3 lines — alpha beta " + strings.Repeat("y", 108) + "…",
+			"→ other(read_file) ⇒ error · 3 lines — alpha beta " + strings.Repeat("y", 108) + "…",
 		},
 		{
-			"legacy trimmed row with a json first line renders it whole",
+			"legacy trimmed row renders its json line",
 			&core.TranscriptItem{
 				StableID: "tool:c3", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000,
 				Body: core.TranscriptBodyTool{
-					Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"c3","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed"}`)),
+					Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"c3","title":"read_file","kind":"other","status":"failed"}`)),
 					Presentation: &core.ToolCallPresentation{
 						OutputLineCount: &twoLines, OutputIsError: &failed, FirstErrorLine: &jsonLine, DetailTrimmed: true,
 					},
 				},
 			},
-			`→ mj-agents.fetch() ⇒ error · 2 lines — {"message": "fragment", "code": 7}`,
+			`→ other(read_file) ⇒ error · 2 lines — {"message": "fragment", "code": 7}`,
 		},
 	} {
 		projection := core.MaterializedSessionEmpty("legacy-" + c.item.StableID)
