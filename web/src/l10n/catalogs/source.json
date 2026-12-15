@@ -6160,11 +6160,6 @@
         "desktop/src/app/TerminalDrawer.tsx"
       ]
     },
-    "Terminal input may have reached the shell. Unsent input was discarded.": {
-      "in": [
-        "desktop/src/terminal/main.ts"
-      ]
-    },
     "Test notification requested.": {
       "in": [
         "web/src/features/push/useWebPush.ts"
@@ -6324,11 +6319,6 @@
       "in": [
         "web/src/features/move/MoveView.tsx",
         "web/src/features/profile-picker/ProfilePicker.tsx"
-      ]
-    },
-    "The selected daemon changed.": {
-      "in": [
-        "desktop/electron/proxy.ts"
       ]
     },
     "The selected provider is no longer available.": {

@@ -78,18 +78,8 @@ export function isDaemonPath(pathname: string): boolean {
   return pathname.startsWith('/api/') || pathname.startsWith('/auth/');
 }
 
-interface ForwardScope {
-  current(): boolean;
-}
-
-export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
+export async function forward(request: Request, connections: Connections, fetchImpl: Fetch): Promise<Response> {
   const url = new URL(request.url);
-  // A disconnected daemon may already have typed the bytes. Bind terminal
-  // input to its original selection and never replay it on a lost response.
-  const input = request.method === 'POST' && /^\/api\/v1\/viewer\/sessions\/[^/]+\/terminal\/[^/]+\/input$/.test(url.pathname);
-  if (!scope && input) {
-    scope = { current: connections.selectionScope() };
-  }
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
   // The body is read once so a refused request can be sent again unchanged.
@@ -99,7 +89,6 @@ export async function forward(request: Request, connections: Connections, fetchI
   let used: Target | null = null;
   const send = async (): Promise<Response | null> => {
     await connections.settled();
-    if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
     const target = connections.target();
     used = target;
     if (!target) return null;
@@ -121,7 +110,7 @@ export async function forward(request: Request, connections: Connections, fetchI
    */
   const recover = async (): Promise<void> => {
     await connections.settled();
-    if ((!scope || scope.current()) && connections.target() === used) await connections.refreshLocal();
+    if (connections.target() === used) await connections.refreshLocal();
   };
 
   let response: Response | null;
@@ -137,11 +126,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     }
   } catch (error) {
     if (request.signal.aborted) throw error;
-    // The daemon may already have applied a scoped mutation. Only an explicit
-    // refusal (above) authorizes replay.
-    if ((scope && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
-      return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
-    }
+    if (!connections.activeIsLocal) return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     // Nothing answered at the local address: the daemon stopped, or restarted
     // on another port. Find (and if needed start) it, then try once more. A
     // connection that was never made delivered nothing, so this is safe for

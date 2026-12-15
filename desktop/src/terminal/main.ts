@@ -19,7 +19,6 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { ApiError, rawFetch } from '@/api/client';
 import { startLanguage, t, tf } from '@/l10n';
-import { terminalResumeAction } from './resume';
 import './terminal.css';
 
 /** One line of the stream (`server.SessionTerminalFrame`). */
@@ -46,11 +45,6 @@ const TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
 const INPUT_CHUNK = 16 * 1024;
 /** Waits between attempts to attach again, in milliseconds; the last one repeats. */
 const REATTACH_DELAYS = [250, 500, 1000, 2000, 5000];
-
-interface Shell {
-  id: string;
-  next: number;
-}
 
 const sessionId = decodeURIComponent(location.hash.slice(1));
 const host = document.getElementById('terminal');
@@ -103,7 +97,7 @@ function tell(event: TerminalFrameEvent): void {
 }
 
 /** The shell this page shows: its id, and the offset of the first output byte the page lacks. */
-let shell: Shell | null = null;
+let shell: { id: string; next: number } | null = null;
 /**
  * attached: the stream is open. attaching: it is being opened, again after a
  * cut. ended: there is no shell to show until the person asks for one.
@@ -111,9 +105,6 @@ let shell: Shell | null = null;
 let phase: 'attaching' | 'attached' | 'ended' = 'ended';
 /** The attempt in flight; aborting it is how this page lets go of the stream. */
 let attempt: AbortController | null = null;
-/** One retry timer belongs to the current attempt; wake can cancel it. */
-let retryTimer: number | null = null;
-let disposed = false;
 /** Consecutive attempts that did not attach, for the wait before the next. */
 let failures = 0;
 
@@ -129,7 +120,6 @@ let replaying = 0;
 const encoder = new TextEncoder();
 let typed: number[] = [];
 let resized = false;
-let resizeVersion = 0;
 let sending = false;
 
 function decode(base64: string): Uint8Array {
@@ -139,62 +129,33 @@ function decode(base64: string): Uint8Array {
   return bytes;
 }
 
-/** Send what was typed and the newest size in order, retaining work across attachments. */
-function pump(): void {
-  if (sending || phase !== 'attached' || !attempt || attempt.signal.aborted || !shell) return;
-  const owner = attempt;
-  const ownerShell = shell;
+/** Send what was typed and the newest size, in order, one request at a time. What cannot be sent now stays queued. */
+async function pump(): Promise<void> {
+  if (sending) return;
   sending = true;
-  void pumpAttempt(owner, ownerShell).finally(() => {
+  try {
+    while (phase === 'attached' && shell && (resized || typed.length > 0)) {
+      const sizing = resized;
+      const chunk = sizing ? [] : typed.slice(0, INPUT_CHUNK);
+      const input = sizing ? { Resize: { cols: terminal.cols, rows: terminal.rows } } : { Bytes: chunk };
+      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(shell.id)}/input`, { method: 'POST', json: input });
+      await response.arrayBuffer().catch(() => undefined);
+      // 410: the shell ended while this was on its way; the stream says so.
+      // Anything else that is not success is the daemon or the worker being
+      // away: the input stays queued for the next attachment.
+      if (response.status === 410) typed = [];
+      if (!response.ok) break;
+      if (sizing) resized = false;
+      else typed = typed.slice(chunk.length);
+    }
+  } catch {
+    // The request was not sent; what was typed is still queued.
+  } finally {
     sending = false;
-    if (phase === 'attached' && attempt && attempt !== owner && shell && (resized || typed.length > 0)) pump();
-  });
-}
-
-function discardUncertainInput(ownerShell: Shell, queuedAfterAttempt: number[]): void {
-  if (shell !== ownerShell || typed !== queuedAfterAttempt) return;
-  typed = [];
-  terminal.write(`\r\n\x1b[1;33m${t('Terminal input may have reached the shell. Unsent input was discarded.')}${RESET}\r\n`);
-}
-
-async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<void> {
-  while (!owner.signal.aborted && attempt === owner && phase === 'attached' && shell === ownerShell && (resized || typed.length > 0)) {
-    const sizing = resized;
-    const requestQueue = typed;
-    const requestResizeVersion = resizeVersion;
-    const chunk = sizing ? [] : requestQueue.slice(0, INPUT_CHUNK);
-    const input = sizing ? { Resize: { cols: terminal.cols, rows: terminal.rows } } : { Bytes: chunk };
-    // A byte write becomes non-replayable as soon as transport takes it.
-    // Keep only its tail queued while the result is unknown.
-    if (!sizing) typed = requestQueue.slice(chunk.length);
-    const queuedAfterAttempt = typed;
-    let response: Response | undefined;
-    // Typeahead can include Enter after an incomplete command. Rotate the
-    // queue at cancellation so a late rejection cannot consume fresh typing.
-    const onAbort = () => discardUncertainInput(ownerShell, queuedAfterAttempt);
-    if (!sizing) owner.signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input, signal: owner.signal });
-    } catch {
-      break;
-    } finally {
-      if (!sizing) {
-        owner.signal.removeEventListener('abort', onAbort);
-        if (!response?.ok) discardUncertainInput(ownerShell, queuedAfterAttempt);
-      }
-    }
-    await response.arrayBuffer().catch(() => undefined);
-    // A non-success response does not prove whether the worker accepted bytes.
-    if (!response.ok) break;
-    if (sizing && shell === ownerShell && resizeVersion === requestResizeVersion) {
-      resized = false;
-    }
   }
 }
 
 function ended(message: string): void {
-  if (retryTimer !== null) window.clearTimeout(retryTimer);
-  retryTimer = null;
   phase = 'ended';
   shell = null;
   attempt = null;
@@ -218,53 +179,17 @@ async function describe(response: Response): Promise<string> {
 function reattachLater(controller: AbortController): void {
   if (failures === 1) terminal.write(`\r\n${DIM}${t('Reconnecting to the daemon…')}${RESET}\r\n`);
   const delay = REATTACH_DELAYS[Math.min(failures, REATTACH_DELAYS.length) - 1] ?? 5000;
-  if (retryTimer !== null) window.clearTimeout(retryTimer);
-  retryTimer = window.setTimeout(() => {
-    retryTimer = null;
-    if (attempt === controller && !disposed) {
-      attempt = null;
-      attach();
-    }
+  window.setTimeout(() => {
+    if (attempt === controller) void attach();
   }, delay);
 }
 
 /** Attach to the session's shell: the one this page already shows, from where it stopped, or the session's own. */
-function attach(): void {
-  // The attempt is the single owner of both the stream and its retry timer.
-  if (attempt || disposed) return;
+async function attach(): Promise<void> {
   phase = 'attaching';
   const controller = new AbortController();
   attempt = controller;
   fit.fit();
-  void attachAttempt(controller)
-    .catch(error => {
-      console.warn('Terminal attach failed unexpectedly', error);
-      return null;
-    })
-    .then(message => {
-      const woke = controller.signal.aborted;
-      // Retire this attachment's stream and any input request that still uses it,
-      // including when it has already stopped being the current attempt.
-      controller.abort();
-      if (attempt !== controller) return;
-      if (disposed) return;
-      if (woke) {
-        failures = 0;
-        attempt = null;
-        attach();
-        return;
-      }
-      if (message !== null) {
-        ended(message);
-        return;
-      }
-      phase = 'attaching';
-      failures += 1;
-      reattachLater(controller);
-    });
-}
-
-async function attachAttempt(controller: AbortController): Promise<string | null> {
   let response: Response;
   try {
     response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal`, {
@@ -273,21 +198,26 @@ async function attachAttempt(controller: AbortController): Promise<string | null
       signal: controller.signal,
     });
   } catch (error) {
-    if (controller.signal.aborted) return null;
+    if (controller.signal.aborted) return;
     if (error instanceof ApiError && error.status === 401) {
-      return t('You are signed out of this daemon.');
+      ended(t('You are signed out of this daemon.'));
+      return;
     }
-    return null;
+    failures += 1;
+    reattachLater(controller);
+    return;
   }
-  if (controller.signal.aborted) return null;
   const id = response.headers.get(TERMINAL_ID_HEADER);
   if (!response.ok || !id || !response.body) {
     // 502 and 503 are the daemon or the worker being away for a moment.
     if (response.status === 502 || response.status === 503) {
       await response.arrayBuffer().catch(() => undefined);
-      return null;
+      failures += 1;
+      reattachLater(controller);
+      return;
     }
-    return tf('Could not open a terminal: %s', await describe(response));
+    ended(tf('Could not open a terminal: %s', await describe(response)));
+    return;
   }
   if (shell?.id !== id) shell = { id, next: 0 };
   const attached = shell;
@@ -296,7 +226,6 @@ async function attachAttempt(controller: AbortController): Promise<string | null
   phase = 'attached';
   // The size may have changed while this was attaching.
   resized = true;
-  resizeVersion += 1;
   void pump();
 
   const reader = response.body.getReader();
@@ -308,7 +237,6 @@ async function attachAttempt(controller: AbortController): Promise<string | null
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (controller.signal.aborted) return null;
       if (done) break;
       buffered += decoder.decode(value, { stream: true });
       for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
@@ -337,20 +265,24 @@ async function attachAttempt(controller: AbortController): Promise<string | null
   } catch {
     // The stream was cut: the daemon stopped or restarted, or the network did.
   }
-  if (controller.signal.aborted) return null;
-  return outcome;
+  if (controller.signal.aborted) return;
+  if (outcome !== null) {
+    ended(outcome);
+    return;
+  }
+  // Cut without an ending: the shell is still there. Attach again.
+  phase = 'attaching';
+  failures += 1;
+  reattachLater(controller);
 }
 
 /** End the shell for good, then tell the window, which removes this frame. */
 async function end(): Promise<void> {
   const ending = shell;
-  if (retryTimer !== null) window.clearTimeout(retryTimer);
-  retryTimer = null;
   attempt?.abort();
   attempt = null;
   phase = 'ended';
   shell = null;
-  typed = [];
   if (ending) {
     try {
       const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ending.id)}`, { method: 'DELETE' });
@@ -378,8 +310,7 @@ terminal.onBinary(data => {
 });
 terminal.onResize(() => {
   resized = true;
-  resizeVersion += 1;
-  pump();
+  void pump();
 });
 
 terminal.attachCustomKeyEventHandler(event => {
@@ -423,24 +354,7 @@ for (const type of ['pointerdown', 'keydown', 'paste'] as const) {
 terminal.textarea?.addEventListener('blur', () => tell('blur'));
 window.addEventListener('message', event => {
   if (event.origin !== location.origin) return;
-  const data = event.data as { source?: unknown; command?: unknown; type?: unknown } | null;
-  if (event.source === window.parent && data?.type === 'mj-system-resume') {
-    if (disposed || phase === 'ended') return;
-    const action = terminalResumeAction(retryTimer !== null, attempt !== null);
-    failures = 0;
-    if (action === 'reattach') {
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-      retryTimer = null;
-      attempt = null;
-      attach();
-    } else if (action === 'abort') {
-      phase = 'attaching';
-      attempt?.abort();
-    } else if (action === 'attach') {
-      attach();
-    }
-    return;
-  }
+  const data = event.data as { source?: unknown; command?: unknown } | null;
   if (data?.source !== 'mj-desktop') return;
   if (data.command === 'focus') terminal.focus();
   else if (data.command === 'end') void end();
@@ -455,13 +369,7 @@ new MutationObserver(retheme).observe(window.parent.document.documentElement, { 
 window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', retheme);
 
 // Leaving the page only detaches: the shell stays with its session.
-window.addEventListener('pagehide', () => {
-  disposed = true;
-  if (retryTimer !== null) window.clearTimeout(retryTimer);
-  retryTimer = null;
-  attempt?.abort();
-  attempt = null;
-});
+window.addEventListener('pagehide', () => attempt?.abort());
 // The frame speaks the window's language, which the window keeps in this
 // origin's storage; what it writes into the terminal waits for the catalog.
 void startLanguage()

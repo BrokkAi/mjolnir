@@ -24,7 +24,7 @@ import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { openPriority, useDesktop, useFocusedSessionId } from './store';
-import { TerminalDrawer, notifyTerminalsResume } from './TerminalDrawer';
+import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
 function runCommand(name: string): void {
@@ -460,7 +460,6 @@ function usePowerEvents(): void {
     if (!bridge) return;
     return bridge.onResume(() => {
       useSessionStore.getState().reconnectAfterResume();
-      notifyTerminalsResume();
     });
   }, []);
 }

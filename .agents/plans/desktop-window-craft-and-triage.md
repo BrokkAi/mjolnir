@@ -8,11 +8,13 @@ Mjolnir's Electron desktop app (`desktop/`) currently opens at a fixed 1500x950 
 
 After completing this plan, desktop users will get two cohesive upgrades delivered as separate reviewed milestones:
 
-1. **Milestone 1 (Window craft, resilience, and syntax highlighting):** Mjolnir Desktop remembers its window bounds, display placement, maximized state, zoom level, and resolved light/dark theme across restarts without ever restoring off-screen onto a disconnected monitor. Windows and Linux get a single clean titlebar via Electron's `titleBarOverlay` with CSS Window Controls Overlay safe-area insets. Right-clicking editable text, links, images, or selections opens a localized native context menu with spellcheck suggestions and "Add to dictionary" without interfering with the sidebar's custom session menu. Renderer crashes automatically recover within a bounded rolling budget and fall back to an explicit Reload/Quit prompt instead of leaving a dead blank window. Waking from sleep immediately kicks SSE and mounted worker terminal streams to reconnect cleanly. The Changes panel highlights supported languages in a worker.
+1. **Milestone 1 (Window craft, resilience, and syntax highlighting):** Mjolnir Desktop remembers its window bounds, display placement, maximized state, zoom level, and resolved light/dark theme across restarts without ever restoring off-screen onto a disconnected monitor. Windows and Linux get a single clean titlebar via Electron's `titleBarOverlay` with CSS Window Controls Overlay safe-area insets. Right-clicking editable text, links, images, or selections opens a localized native context menu with spellcheck suggestions and "Add to dictionary" without interfering with the sidebar's custom session menu. Renderer crashes automatically recover within a bounded rolling budget and fall back to an explicit Reload/Quit prompt instead of leaving a dead blank window. Waking from sleep reconnects the dashboard event stream. The Changes panel highlights supported languages in a worker.
 
 2. **Milestone 2 (System tray, global hotkeys, actionable connection-scoped notifications, and Windows taskbar overlay badge — also fixing #2138):** Mjolnir Desktop gains an always-on system tray / menubar icon (monochrome template hammer + live count title on macOS, localized tooltip and quick-jump menu on all platforms, optional minimize-to-tray on Windows when a tray is active), global hotkeys to summon Priority and trigger dictation from any app with honest live registration status, a Windows 16x16 taskbar overlay badge generated via renderer canvas to match macOS/Linux Dock badges, and connection-scoped actionable OS notifications (accept recommended decision option, inline reply on macOS/Windows, dismiss when allowed, mute session, optional sound, optional unfocused-session notifications while the window is focused, and cross-daemon click confirmation that resolves #2138). All desktop-local preferences are persisted in Electron `userData` (`desktop-prefs.json`) and surfaced in a desktop-only card at the top of Settings without touching daemon `config.toml` or browser Web UI code.
 
 ## Progress
+
+- [x] At the twenty-first review check-in the owner split terminal wake recovery out of both milestones. Keep dashboard reconnection on wake and the daemon readiness probe. Track stalled terminals, interrupted upgrade refusals and input delivery in [#2155](https://github.com/BrokkAi/mjolnir/issues/2155) alongside [#2146](https://github.com/BrokkAi/mjolnir/issues/2146).
 
 - [x] At the eighteenth review check-in the owner chose to ship crash recovery without a hang prompt. Removed hang detection and its dialog in both milestones. A renderer that stays alive but stops responding may require quitting and reopening the app. Follow-up [#2151](https://github.com/BrokkAi/mjolnir/issues/2151) covers keeping recovery available after Wait.
 
@@ -25,7 +27,7 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] (2026-12-14 20:50Z) Milestone 1 implemented and focused checks/builds passed (l10n, web+desktop typecheck, 29/29 desktop unit tests, 6/6 events unit tests, web+desktop builds); pending full web suite, pre-push review, and push.
 - [ ] Milestone 2: Implement macOS template + raster tray icons, `TrayController`, `GlobalShortcutManager`, connection-scoped actionable `NotificationManager` (#2138), Windows taskbar overlay badge, Desktop Settings UI card, dictation no-session toast fallback, unit tests, l10n updates, validation, review, and push.
 
-- [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. Wake reuses the terminal ID when known. For a stalled first open, the worker serializes requests for the session’s live shell. The signed-in renderer sends lock AFK through the same presence action as its manual control. The proxy checks the lock and selected connection on each attempt.
+- [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. The signed-in renderer sends lock AFK through the same presence action as its manual control. The proxy checks the lock and selected connection on each attempt.
 - [x] Added syntax highlighting to the desktop Changes panel. A worker tokenizes each visible hunk's old and new sides independently using lowlight. The renderer paints plain text immediately, then applies token colors with React spans. Unknown file types keep their plain text.
 - [x] At the third review check-in, the owner selected recovery fixes and syntax highlighting together. The stream now keeps a fresh snapshot requirement until a snapshot succeeds. Renderer recovery uses the active page. Scoped actions retry only on explicit refusal.
 - [x] Shared the viewer's upgrade wait with lock-to-AFK. A marked 503 allows another attempt after a read-only readiness probe. Switching connections invalidates the pending request even if the user switches back.
@@ -44,15 +46,7 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 - [x] The pending write chooses the latest valid presence request once. An intervening lock that ends while waiting leaves the queued manual choice intact. A lock that remains active can still take effect after a manual request fails.
 
-- [x] A bare terminal 503 can mean the worker never acknowledged input. The proxy and terminal must not replay bytes in this case. Only an explicit refusal, such as the marked upgrade response, permits retry.
-
-- [x] Tied each terminal input and resize to its stream attachment. In Electron with a fake daemon, a held request used to block all typing after resume. After the fix, a new resize and keystroke reached the same shell even while the original response remained open. The test also verified one warning, no replay and no delivery of the unfinished paste.
-
 ## Surprises & Discoveries
-
-On unmodified master, one Chromium fetch delivered the same terminal input twice when the daemon dropped a response on a reused socket. This reproduces without sleep or reattachment and is tracked separately in #2146. The desktop proxy does not itself replay uncertain terminal writes.
-
-An input request can outlast the terminal stream that started it. The Electron test held a keystroke across wake and reattachment. Refusing the old request left the character queued until another key was pressed. Successful delivery must still consume that character exactly once.
 
 The daemon keeps admitted writes alive after the caller disconnects. In the Electron reproduction two lock writes arrived 21 ms apart while the first response was held. Waiting for the first write prevents a late Away change from overtaking an explicit return.
 
@@ -71,9 +65,6 @@ On Electron the renderer's upgrade readiness probe sometimes received the deskto
 - Observation: In `desktop/src/app/App.tsx:399`, `LoginView` currently has no top drag region; once Windows/Linux use `titleBarStyle: 'hidden'` + `titleBarOverlay`, the signed-out screen needs an explicit `.drag-region` top strip so the window remains draggable.
 
 ## Decision Log
-
-- A stalled first attachment has no terminal ID. Retry the same request for the live session shell on wake. `SessionTerminals.ensure` holds its startup lock through the live-shell check and creation. If the shell has already ended and its ID was never received, a new shell may start. Once an ID is known always use it.
-- Separate xterm events can be adjacent keys of the same command, including Enter. If byte delivery is uncertain, drop queued typeahead and warn. Rotate the queue at cancellation so fresh input survives a late rejection. A stalled resize alone leaves queued input intact.
 
 - Decision: Split persistence into two main-owned JSON files under `app.getPath('userData')`: `window-state.json` (ephemeral geometry/zoom/resolved-theme owned by `desktop/electron/windowState.ts`) and `desktop-prefs.json` (user-facing desktop toggles owned by `desktop/electron/prefs.ts`), keeping `connections.json` and `mj-language` untouched.
   Rationale: Geometry updates frequently on resize/move with a debounced write and asynchronous close flush, whereas user preferences change rarely and are mirrored to both the renderer Settings card and tray menu. Keeping them out of daemon `config.toml` avoids syncing desktop-only settings to phones or breaking older installed daemons.
@@ -125,13 +116,11 @@ Wire these into `desktop/electron/main.ts`, `desktop/electron/preload.ts`, and `
   - Expose `setTheme` and `onResume` via `preload.ts` and `desktop/src/app/bridge.ts`.
 - In `web/src/api/events.ts` and `web/src/stores/useSessionStore.ts`:
   - Add `reconnectNow()` to `ViewerEventStream` (closes existing EventSource, clears pending timer, resets backoff, and immediately reconnects from the last applied cursor if open and online, including hidden desktop windows) and expose `reconnectAfterResume()` on `useSessionStore` delegating to it.
-- In `desktop/src/terminal/main.ts` and `desktop/src/app/TerminalDrawer.tsx`:
-  - Broadcast `{ type: 'mj-system-resume' }` via `postMessage` to mounted terminal iframes on system resume; in `terminal/main.ts`, handle same-origin parent messages by aborting the active attach request and immediately reattaching from `shell.next` without discarding `shell.id` or queued input.
 - In `desktop/src/styles/desktop.css`, `desktop/src/app/Chrome.tsx`, and `desktop/src/app/App.tsx`:
   - Use CSS Window Controls Overlay `env(titlebar-area-x, 0px)` and `env(titlebar-area-width, 100vw)` on Windows/Linux Electron windows so `TitleBar` reserves exact safe space for native window controls on either side.
   - Add a top `.drag-region` strip to the signed-out `LoginView` wrapper in `App.tsx`.
   - Sync the resolved `'dark' | 'light'` theme to `bridge.setTheme(...)` on mount, theme changes, and `prefers-color-scheme` changes.
-  - Subscribe to `bridge.onResume` to reconnect the runtime stream and mounted terminals.
+  - Subscribe to `bridge.onResume` to reconnect the dashboard event stream.
 - Add pure unit tests in `desktop/test/windowState.test.ts`, `desktop/test/contextMenu.test.ts`, `desktop/test/crashRecovery.test.ts`, plus a focused Vitest test for `ViewerEventStream.reconnectNow` in `web/src/`. Update l10n catalogs (`source`, `es`, `fr`, `pt-BR`) and rebuild `go/internal/server/data/web/dist`.
 
 ### Milestone 2: System tray, global hotkeys, actionable connection-scoped notifications (#2138), and Windows taskbar overlay badge

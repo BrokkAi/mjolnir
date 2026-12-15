@@ -510,7 +510,7 @@ function registerIpc(): void {
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
-    const wasActive = connections.selectedId === id;
+    const wasActive = connections.state().activeId === id;
     if (wasActive) rendererReady = false;
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
