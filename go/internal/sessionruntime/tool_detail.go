@@ -3,6 +3,7 @@
 package sessionruntime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,8 +21,9 @@ import (
 // LoadToolCallDetailWithCheckpointFallback loads a tool call's detail from the
 // store, falling back to the session's checkpoint archive; nil when neither
 // has it.
-func LoadToolCallDetailWithCheckpointFallback(sessionID string, stableID string) (core.ToolCallDetailResult, error) {
+func LoadToolCallDetailWithCheckpointFallback(ctx context.Context, sessionID string, stableID string) (core.ToolCallDetailResult, error) {
 	return LoadToolCallDetailWithCheckpointFallbackFrom(
+		ctx,
 		store.DatabasePath(),
 		core.CurrentDataLayout().SessionsDir(),
 		sessionID,
@@ -29,14 +31,22 @@ func LoadToolCallDetailWithCheckpointFallback(sessionID string, stableID string)
 	)
 }
 
-func LoadToolCallDetailWithCheckpointFallbackFrom(dbPath string, sessionsDir string, sessionID string, stableID string) (core.ToolCallDetailResult, error) {
+func LoadToolCallDetailWithCheckpointFallbackFrom(ctx context.Context, dbPath string, sessionsDir string, sessionID string, stableID string) (core.ToolCallDetailResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	local, err := store.LoadToolCallDetailFrom(dbPath, sessionID, stableID)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
 	if _, unavailable := local.(core.ToolCallDetailResultUnavailable); unavailable {
-		body, err := checkpointToolDetail(sessionsDir, sessionID, stableID)
+		body, err := checkpointToolDetail(ctx, sessionsDir, sessionID, stableID)
 		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
 		case err != nil:
 			slog.Warn("could not inspect tool detail checkpoints",
 				"session_id", sessionID, "stable_id", stableID, "error", err.Error())
@@ -47,8 +57,14 @@ func LoadToolCallDetailWithCheckpointFallbackFrom(dbPath string, sessionsDir str
 	return local, nil
 }
 
-func checkpointToolDetail(sessionsDir string, sessionID string, stableID string) (core.TranscriptBody, error) {
+func checkpointToolDetail(ctx context.Context, sessionsDir string, sessionID string, stableID string) (core.TranscriptBody, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(sessionsDir)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -62,6 +78,9 @@ func checkpointToolDetail(sessionsDir string, sessionID string, stableID string)
 	}
 	var candidates []candidate
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		name := entry.Name()
 		var frontier uint64
 		if parsed := store.ParseManagedCheckpointArchiveName(name); parsed != nil {
@@ -83,17 +102,22 @@ func checkpointToolDetail(sessionsDir string, sessionID string, stableID string)
 		return candidates[first].path > candidates[second].path
 	})
 	for _, candidate := range candidates {
-		archive, err := checkpoint.VerifyArchiveStreaming(candidate.path)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		items, err := checkpoint.ReadCheckpointTranscript(candidate.path, sessionID, func() bool { return ctx.Err() != nil })
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			slog.Warn("could not verify tool detail checkpoint", "path", candidate.path, "error", err.Error())
 			continue
 		}
-		if archive.Manifest.Session.ID != sessionID {
-			slog.Warn("checkpoint belongs to a different session", "session_id", sessionID, "path", candidate.path)
-			continue
-		}
-		for index := range archive.CanonicalSession.Transcript {
-			item := &archive.CanonicalSession.Transcript[index]
+		for index := range items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			item := &items[index]
 			if item.StableID != stableID {
 				continue
 			}
@@ -103,7 +127,8 @@ func checkpointToolDetail(sessionsDir string, sessionID string, stableID string)
 			}
 			return body, nil
 		}
-		return nil, nil
+		// The newest readable transcript is authoritative, even without the item.
+		break
 	}
-	return nil, nil
+	return nil, ctx.Err()
 }

@@ -45,12 +45,7 @@ type messageExcerpt struct {
 // and redaction `read_session` serves. Roles other than user and assistant
 // read as `tool`, as in `sessionwiki::index::session_from_index`.
 func indexedMessagesLoad(conn store.Queryer, sessionID string) ([]indexedMessage, error) {
-	statement, err := conn.Prepare("SELECT id, role, text FROM messages WHERE session_id = ?1 ORDER BY id ASC")
-	if err != nil {
-		return nil, fmt.Errorf("prepare the session message query: %w", err)
-	}
-	defer statement.Close()
-	rows, err := statement.Query(sessionID)
+	rows, err := conn.Query("SELECT id, role, text FROM messages WHERE session_id = ?1 ORDER BY id ASC", sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("query session messages: %w", err)
 	}
@@ -103,12 +98,7 @@ func indexedMessagesMessage(id int64, i int, role, raw string) indexedMessage {
 // without reading any text. ids[i] is the id of message i, and the ids
 // ascend, so a binary search turns an id back into i.
 func indexedMessagesLoadIDs(conn store.Queryer, sessionID string) ([]int64, error) {
-	statement, err := conn.Prepare("SELECT id FROM messages WHERE session_id = ?1 ORDER BY id ASC")
-	if err != nil {
-		return nil, fmt.Errorf("prepare the session message id query: %w", err)
-	}
-	defer statement.Close()
-	rows, err := statement.Query(sessionID)
+	rows, err := conn.Query("SELECT id FROM messages WHERE session_id = ?1 ORDER BY id ASC", sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("query session message ids: %w", err)
 	}
@@ -137,15 +127,10 @@ type messageIDWithIndex struct {
 // the same roles and redaction as indexedMessagesLoad. An id that no longer
 // exists is absent.
 func indexedMessagesLoadByIDs(conn store.Queryer, idsWithIndices []messageIDWithIndex) (map[int]indexedMessage, error) {
-	statement, err := conn.Prepare("SELECT role, text FROM messages WHERE id = ?1")
-	if err != nil {
-		return nil, fmt.Errorf("prepare the message body query: %w", err)
-	}
-	defer statement.Close()
 	messages := make(map[int]indexedMessage, len(idsWithIndices))
 	for _, wanted := range idsWithIndices {
 		var role, raw string
-		err := statement.QueryRow(wanted.id).Scan(&role, &raw)
+		err := conn.QueryRow("SELECT role, text FROM messages WHERE id = ?1", wanted.id).Scan(&role, &raw)
 		switch {
 		case err == nil:
 			messages[wanted.i] = indexedMessagesMessage(wanted.id, wanted.i, role, raw)

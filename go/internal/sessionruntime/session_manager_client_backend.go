@@ -35,7 +35,7 @@ type ClientSessionHandle struct {
 func (h *ClientSessionHandle) ToolCallDetail(ctx context.Context, stableID string) (core.ToolCallDetailResult, error) {
 	sessionID := h.Handle.SessionID
 	detail, err := relayBlocking(ctx, "tool detail lookup task failed", func() (core.ToolCallDetailResult, error) {
-		return LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
+		return LoadToolCallDetailWithCheckpointFallback(ctx, sessionID, stableID)
 	})
 	// Rust's `.await.context(..)?` names only a failed task, which
 	// relayBlocking has already done; the lookup's own error passes through.

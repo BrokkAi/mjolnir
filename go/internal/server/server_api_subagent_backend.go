@@ -445,7 +445,7 @@ func (SubagentBackendDefaults) NativeAgentToolCallDetail(ctx context.Context, ow
 }
 
 func (SubagentBackendDefaults) ToolCallDetail(ctx context.Context, sessionID, stableID string) (core.ToolCallDetailResult, error) {
-	return sessionruntime.LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
+	return sessionruntime.LoadToolCallDetailWithCheckpointFallback(ctx, sessionID, stableID)
 }
 
 func (SubagentBackendDefaults) NativeAgentHistory(ctx context.Context, owner, child string, before *NativeAgentHistoryCursor) (core.NativeAgentHistoryPage, error) {

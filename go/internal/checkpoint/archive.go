@@ -702,6 +702,18 @@ func VerifyArchiveStreamingUnless(path string, cancelled ArchivePurgeCancel) (Ve
 	return verifyArchiveStreamingProbed(path, nil, cancelled)
 }
 
+// ReadCheckpointTranscript verifies the checkpoint directory, manifest and
+// canonical session, including all its parts. It skips unrelated payload
+// bodies, so a successful read says nothing about whether restore will work.
+func ReadCheckpointTranscript(path, sessionID string, cancelled ArchivePurgeCancel) ([]core.CanonicalTranscriptItem, error) {
+	plan := zipReadPlan{retention: payloadRetentionCanonicalOnly, transcriptSession: &sessionID}
+	contents, err := readZipContents(path, plan, nil, cancelled)
+	if err != nil {
+		return nil, err
+	}
+	return contents.canonicalSession.Transcript, nil
+}
+
 func verifyArchiveStreamingProbed(path string, cancelled *atomic.Bool, probe ArchivePurgeCancel) (VerifiedArchiveMetadata, error) {
 	contents, err := readVerifiedZipCancellable(path, payloadRetentionCanonicalOnly, cancelled, probe)
 	if err != nil {
@@ -2051,6 +2063,21 @@ func readVerifiedZip(path string, retention payloadRetention) (verifiedZipConten
 }
 
 func readVerifiedZipCancellable(path string, retention payloadRetention, cancelled *atomic.Bool, probe ArchivePurgeCancel) (verifiedZipContents, error) {
+	return readZipContents(path, zipReadPlan{retention: retention}, cancelled, probe)
+}
+
+// Full verification checks even the payloads the caller discards. Only a
+// transcript lookup for a specific session can skip payload bodies.
+type zipReadPlan struct {
+	retention         payloadRetention
+	transcriptSession *string
+}
+
+func (p zipReadPlan) verifies(role core.PayloadRole) bool {
+	return p.transcriptSession == nil || role.Kind == core.PayloadRoleCanonicalSession
+}
+
+func readZipContents(path string, plan zipReadPlan, cancelled *atomic.Bool, probe ArchivePurgeCancel) (verifiedZipContents, error) {
 	archive, err := openArchiveCancellable(path, cancelled, probe)
 	if err != nil {
 		return verifiedZipContents{}, err
@@ -2109,6 +2136,9 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 	if err != nil {
 		return verifiedZipContents{}, err
 	}
+	if plan.transcriptSession != nil && manifest.Session.ID != *plan.transcriptSession {
+		return verifiedZipContents{}, errors.New("checkpoint belongs to a different session")
+	}
 
 	expectations := map[string]entryExpectation{}
 	for index := range manifest.Payloads {
@@ -2156,7 +2186,7 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 	retained := make([][]byte, len(payloadEntries))
 	kept := make([]bool, len(payloadEntries))
 	outcomes := archiveParallel(len(payloadEntries), func(index int) error {
-		body, ok, err := readVerifiedEntry(archive, payloadEntries[index].meta, payloadEntries[index].expectation, retention)
+		body, ok, err := readVerifiedEntry(archive, payloadEntries[index].meta, payloadEntries[index].expectation, plan)
 		retained[index], kept[index] = body, ok
 		return err
 	})
@@ -2173,15 +2203,18 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 	var canonicalSession *core.CanonicalSessionSnapshot
 	for index := range manifest.Payloads {
 		descriptor := &manifest.Payloads[index]
+		if !plan.verifies(descriptor.Role) {
+			continue
+		}
 		// Per-part hashes do not prove the whole-payload digest. Verify
 		// omitted sharded bodies in order before returning any trusted
 		// archive state.
-		if len(descriptor.Parts) > 0 && !retainsParts(retention, &descriptor.Role) {
+		if len(descriptor.Parts) > 0 && !retainsParts(plan.retention, &descriptor.Role) {
 			if err := copyPayloadFromArchive(archive, descriptor, io.Discard, nil); err != nil {
 				return verifiedZipContents{}, err
 			}
 		}
-		body, ok, err := reassemblePayload(descriptor, bodies, retention)
+		body, ok, err := reassemblePayload(descriptor, bodies, plan.retention)
 		if err != nil {
 			return verifiedZipContents{}, err
 		}
@@ -2259,7 +2292,7 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 			}
 			canonicalSession = &snapshot
 		}
-		if retainsPayload(retention, &descriptor.Role) {
+		if retainsPayload(plan.retention, &descriptor.Role) {
 			if !ok {
 				panic("selected payloads are retained by the reader")
 			}
@@ -2274,14 +2307,14 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 
 // readVerifiedEntry reads one ZIP entry, verifies it against the manifest,
 // and returns its body (with true) when the caller needs it.
-func readVerifiedEntry(archive *archiveZip, meta *zipEntryMeta, expectation entryExpectation, retention payloadRetention) ([]byte, bool, error) {
+func readVerifiedEntry(archive *archiveZip, meta *zipEntryMeta, expectation entryExpectation, plan zipReadPlan) ([]byte, bool, error) {
 	payload := expectation.payload
 	expectedSize, expectedSha256 := payload.Size, payload.Sha256
-	retain := retainsPayload(retention, &payload.Role)
+	retain := retainsPayload(plan.retention, &payload.Role)
 	label := fmt.Sprintf("payload '%s'", payload.Path)
 	if expectation.part != nil {
 		expectedSize, expectedSha256 = expectation.part.Size, expectation.part.Sha256
-		retain = retainsParts(retention, &payload.Role)
+		retain = retainsParts(plan.retention, &payload.Role)
 		label = fmt.Sprintf("payload part '%s'", meta.name)
 	}
 	if meta.size != expectedSize {
@@ -2289,6 +2322,9 @@ func readVerifiedEntry(archive *archiveZip, meta *zipEntryMeta, expectation entr
 	}
 	if meta.mode != payload.Mode {
 		return nil, false, fmt.Errorf("mode mismatch for %s", label)
+	}
+	if !plan.verifies(payload.Role) {
+		return nil, false, nil
 	}
 	// Only a whole tar can be parsed while it streams past; sharded ones are
 	// reassembled after every part is verified.

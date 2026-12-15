@@ -616,10 +616,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	state.historyExecutor = historyExecutor
 	historyRuntime := weak.Make(state)
 	historyDeps.Store(&sessionwiki.HistoryDeps{
-		WaitForIndex: state.Wiki().WaitForIndex,
-		ToolDetailLoader: func(ctx context.Context, sessionID, stableID string) (core.ToolCallDetailResult, error) {
-			return sessionruntime.LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
-		},
+		WaitForIndex:     state.Wiki().WaitForIndex,
+		ToolDetailLoader: sessionruntime.LoadToolCallDetailWithCheckpointFallback,
 		UsagePricing: func() (store.UsagePricingContext, error) {
 			runtime := historyRuntime.Value()
 			if runtime == nil {

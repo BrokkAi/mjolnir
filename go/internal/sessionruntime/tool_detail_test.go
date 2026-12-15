@@ -3,7 +3,9 @@
 package sessionruntime
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,7 +113,7 @@ func TestToolCallDetailRestoresLegacyTrimmedItemFromNewestVerifiedCheckpoint(t *
 	}
 	lookup := func() core.ToolCallDetailResult {
 		t.Helper()
-		result, err := LoadToolCallDetailWithCheckpointFallbackFrom(dbPath, sessionsDir, sessionID, stableID)
+		result, err := LoadToolCallDetailWithCheckpointFallbackFrom(context.Background(), dbPath, sessionsDir, sessionID, stableID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +240,7 @@ func TestToolCallDetailSkipsSpillingLegacyToolAndRestoresFullLegacyArchive(t *te
 	if !reflect.DeepEqual(local, wantLocal) {
 		t.Fatalf("local detail = %#v, want %#v", local, wantLocal)
 	}
-	got, err := LoadToolCallDetailWithCheckpointFallbackFrom(dbPath, sessionsDir, sessionID, stableID)
+	got, err := LoadToolCallDetailWithCheckpointFallbackFrom(context.Background(), dbPath, sessionsDir, sessionID, stableID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,4 +256,15 @@ func mustJSON(t *testing.T, value any) json.RawMessage {
 		t.Fatal(err)
 	}
 	return encoded
+}
+
+func TestToolCallDetailCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := LoadToolCallDetailWithCheckpointFallbackFrom(ctx, "missing", "missing", "session", "tool"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("local lookup: %v", err)
+	}
+	if _, err := checkpointToolDetail(ctx, "missing", "session", "tool"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checkpoint lookup: %v", err)
+	}
 }

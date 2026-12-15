@@ -702,8 +702,8 @@ func TestHistoryActionDetailCheckpointFallback(t *testing.T) {
 	if err = store.SaveMaterializedSessionTo(dbPath, &projection); err != nil {
 		t.Fatal(err)
 	}
-	deps := &HistoryDeps{ToolDetailLoader: func(_ context.Context, session, stable string) (core.ToolCallDetailResult, error) {
-		return sessionruntime.LoadToolCallDetailWithCheckpointFallbackFrom(dbPath, sessionsDir, session, stable)
+	deps := &HistoryDeps{ToolDetailLoader: func(ctx context.Context, session, stable string) (core.ToolCallDetailResult, error) {
+		return sessionruntime.LoadToolCallDetailWithCheckpointFallbackFrom(ctx, dbPath, sessionsDir, session, stable)
 	}}
 	id := historyActionID{Kind: "m", Session: sessionID, ID: stableID}
 	v, err := f.run(t, id, core.HistoryQueryQueryActions{IncludeInput: true, IncludeOutput: true}, deps)

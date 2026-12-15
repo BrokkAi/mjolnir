@@ -641,8 +641,12 @@ as [`mj history`](/cli-reference/).
 - `query_actions` lists or summarizes tool calls. The archive keeps compact
   records such as the tool name, command or target preview, exit status and
   duration. Use an `action_id` from the results to request input or output
-  while a tool detail file (`.mjtd`) or a verified untrimmed checkpoint is
-  still available.
+  while the original detail is available. Mjolnir checks local storage
+  first, including the tool detail file (`.mjtd`). If a retained tool call
+  has lost its local detail, Mjolnir can recover it from an untrimmed
+  checkpoint. It checks the session ID and verifies the saved transcript
+  against the checkpoint manifest. This read skips repository and native
+  payloads, so it can succeed even if damage elsewhere prevents a restore.
 
 ### What history can reveal
 
