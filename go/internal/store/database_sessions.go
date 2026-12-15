@@ -1545,6 +1545,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 	if bundle != session.BundleID || workspace != session.WorkspaceID {
 		return fmt.Errorf("session %s context changed before resume publication", session.ID)
 	}
+	if requests != nil && requests.RebindWorkspaceID != nil {
+		if err := reassignResumableSessionWorkspaceTx(tx, session.ID, *requests.RebindWorkspaceID, true); err != nil {
+			return err
+		}
+	}
 	if environmentID != nil {
 		var owner string
 		if err := tx.QueryRow("SELECT owner_session_id FROM environments WHERE environment_id=?1", *environmentID).Scan(&owner); err != nil {
@@ -3625,9 +3630,16 @@ func setSessionACPTitleTo(path string, sessionID string, title *string) error {
 // When ctx carries the session's worker permit, the boot's pending staged
 // AWS profile is published in the same write.
 func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (*string, error) {
+	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil)
+}
+
+// MarkSessionWorkerConnectedInWorkspace marks the worker connected and, when
+// workspaceID is set, moves the session and its detached drafts to that
+// workspace in the same transaction.
+func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string) (*string, error) {
 	ownsWorker := Current(ctx, sessionID) != nil
 	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (*string, error) {
-		return markSessionWorkerConnectedTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker)
+		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID)
 	})
 }
 
@@ -3651,6 +3663,10 @@ func adoptNativeSessionIDTo(path string, sessionID string, nativeSessionID strin
 }
 
 func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (*string, error) {
+	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil)
+}
+
+func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string) (*string, error) {
 	if isRustBlank(updatedAt) {
 		return nil, errors.New("worker connection timestamp is empty")
 	}
@@ -3664,6 +3680,11 @@ func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID
 		return nil, err
 	}
 	defer tx.Rollback()
+	if workspaceID != nil {
+		if err := reassignResumableSessionWorkspaceTx(tx, sessionID, *workspaceID, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt); err != nil {
 		return nil, err
 	}
@@ -4186,6 +4207,9 @@ type SessionResumeOptions struct {
 	AdditionalMounts      *[]core.AdditionalMount
 	ResourceAllocation    core.SessionResourceAllocation
 	DiscardQueue          bool
+	// RebindWorkspaceID moves the session and its detached drafts to this
+	// workspace in the transaction that accepts the resume.
+	RebindWorkspaceID *string
 }
 
 func clearSubagentAutoSuspendAndParkedAt(tx Queryer, sessionID string) error {
