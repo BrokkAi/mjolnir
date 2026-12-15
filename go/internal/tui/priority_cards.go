@@ -358,7 +358,7 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			now := uint64(max(c.now.Unix(), 0))
 			recencySeconds := entry.recency / 1_000
 			age := l10n.T("age unknown")
-			if recencySeconds != 0 {
+			if !entry.unstamped && recencySeconds != 0 {
 				var elapsed uint64
 				if now > recencySeconds {
 					elapsed = now - recencySeconds
@@ -378,7 +378,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	}
 
 	if activity && !active {
-		c.addNotificationPreview(stream, index, entry.key(), dashboard.selectedNotificationText(entry))
+		text := dashboard.selectedNotificationText(entry)
+		if chained && entry.isFailure() {
+			text = entry.marker() + " " + text
+		}
+		c.addNotificationPreview(stream, index, entry.key(), text)
 		return -1
 	}
 
@@ -404,7 +408,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	if inlineForm {
 		c.addFormBlock(stream, index, entry, dashboard.notificationFormDestination(entry), formHeight)
 	} else {
-		c.addWrappedText(stream, index, entry.key(), c.notificationCardText(entry, active, false, formOpen, true))
+		text := c.notificationCardText(entry, active, false, formOpen, true)
+		if activity && chained && entry.isFailure() {
+			text = entry.marker() + " " + text
+		}
+		c.addWrappedText(stream, index, entry.key(), text)
 	}
 
 	replyRow := -1

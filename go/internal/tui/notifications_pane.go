@@ -372,6 +372,7 @@ type NotificationEntry struct {
 	title     string
 	project   string
 	recency   uint64
+	unstamped bool
 	target    core.NotificationDismissal
 	published *wiretypes.NotificationCard
 	// decision is the Decision Card this entry shows; nil for notification
@@ -736,8 +737,7 @@ type priorityFailureEpisode struct {
 
 // buildPriorityCandidates is every card the deck can show: visible Decision
 // Cards first, then published cards (or, with no published cards, the served
-// questions and updates), and finally failed or unreachable sessions that have
-// no card of their own.
+// questions and updates), and finally failed or unreachable sessions.
 func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 	pane := &d.notifications
 	nextEpisodes := make(map[string]priorityFailureEpisode)
@@ -749,11 +749,9 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 			candidates = append(candidates, priorityCandidate{decision: card, id: card.SessionID})
 		}
 	}
-	shown := map[string]struct{}{}
 	add := func(candidate priorityCandidate) {
 		if d.notificationSession(candidate.id) != nil {
 			candidates = append(candidates, candidate)
-			shown[candidate.id] = struct{}{}
 		}
 	}
 	if published := d.notificationCards; published != nil {
@@ -781,10 +779,8 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 			add(priorityCandidate{id: id, level: level, target: target})
 		}
 	}
-	// A failed or unreachable session has no card of its own: the daemon
-	// publishes one for a question or an update, not for a session that
-	// broke. A muted session, and one whose dismissal is already on its way,
-	// shows nothing.
+	// A failure is an event even when the same session also has published
+	// notifications. Muted sessions and pending dismissals stay hidden.
 	for id := range d.servedAttention.Get().Keys() {
 		level := servedPresentationAttention(d, id)
 		if level != AttentionLevelFailed && level != AttentionLevelUnreachable {
@@ -797,15 +793,20 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 		event := episode.event
 		if failure, recorded := target.(core.NotificationDismissalFailure); recorded {
 			event = priorityEventKey{kind: priorityEventRecordedFailure, ordinal: failure.Value.Generation}
-		} else if !exists || episode.level != level || event.kind != priorityEventFallbackFailure {
-			pane.nextFailureEpisode++
-			event = priorityEventKey{kind: priorityEventFallbackFailure, ordinal: pane.nextFailureEpisode}
+		} else {
+			// A notification's read-through or question target does not dismiss
+			// a separate failure occurrence.
+			target = nil
+			if !exists || episode.level != level || event.kind != priorityEventFallbackFailure {
+				pane.nextFailureEpisode++
+				event = priorityEventKey{kind: priorityEventFallbackFailure, ordinal: pane.nextFailureEpisode}
+			}
 		}
 		if !exists || episode.level != level || episode.event != event {
 			episode = priorityFailureEpisode{level: level, event: event, recency: d.notificationRecency(id, nil, nil)}
 		}
 		nextEpisodes[id] = episode
-		if _, has := shown[id]; has || d.notificationDismissalPending(id) {
+		if d.notificationDismissalPending(id) {
 			continue
 		}
 		add(priorityCandidate{id: id, level: level, target: target, event: episode.event})
@@ -1771,6 +1772,9 @@ func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) stri
 		return ""
 	}
 	if entry.published == nil {
+		if entry.isFailure() {
+			return d.notificationMessage(entry.sessionID, entry.level)
+		}
 		return d.notificationCardText(entry.sessionID, entry.level)
 	}
 	return d.notificationItemText(entry.sessionID, entry.published, entry.itemIndex)

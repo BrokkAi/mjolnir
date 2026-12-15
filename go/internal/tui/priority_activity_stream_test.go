@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -570,5 +571,160 @@ func TestCollapsedActivityKeepsVisibleSelectionAndRejectsStaleProjection(t *test
 	d.SetPriorityTab(PriorityTabActivity)
 	if len(d.notifications.visiblePriorityEvents) != 0 {
 		t.Fatal("geometry from another tab survived")
+	}
+}
+
+func TestActivityMissingTimesUseCardAndSessionRecency(t *testing.T) {
+	d := notificationsPaneDashboard()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("q1", wiretypes.NotificationCard{SinceMs: 80, Badge: core.NotificationKindImportant,
+		Entries: []core.NotificationStackEntry{
+			{CompletedOrdinal: 1, CompletedAtMs: 0, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+			{CompletedOrdinal: 2, CompletedAtMs: 100, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+			{CompletedOrdinal: 3, CompletedAtMs: -1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+		}, Form: &wiretypes.CardForm{RaisedAtMs: 0, RequestID: "form", Message: "question"}})
+	cards.Insert("i1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
+	sessionTime := uint64(75)
+	mutableSessionDetail(d, "i1").lastActivityAtMs = &sessionTime
+	d.SetNotificationCards(&cards)
+	deck := d.priorityEntries(PriorityTabActivity)
+	type stamp struct {
+		session string
+		kind    priorityEventKind
+		ordinal uint64
+		at      uint64
+	}
+	var got []stamp
+	for _, event := range deck {
+		got = append(got, stamp{event.sessionID, event.key().event.kind, event.key().event.ordinal, event.recency})
+	}
+	want := []stamp{{"i1", priorityEventCompletion, 1, 75}, {"q1", priorityEventForm, 0, 80},
+		{"q1", priorityEventCompletion, 1, 100}, {"q1", priorityEventCompletion, 2, 100}, {"q1", priorityEventCompletion, 3, 100}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events and times %+v, want %+v", got, want)
+	}
+}
+
+func TestActivityMissingTimeEventSurvivesCap(t *testing.T) {
+	d := notificationsPaneDashboard()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
+	for ordinal := uint64(1); ordinal <= 1001; ordinal++ {
+		at := int64(ordinal)
+		if ordinal == 1 {
+			at = 0
+		}
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: at, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	deck := d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 1000 || !slices.ContainsFunc(deck, func(event NotificationEntry) bool { return event.key().event.ordinal == 1 && event.recency == 1001 }) {
+		t.Fatalf("unstamped event evicted or incorrect recency: %d events", len(deck))
+	}
+}
+
+func TestActivityShowsFailureAfterPublishedEventWithoutAnotherTitle(t *testing.T) {
+	for _, attention := range []core.SessionAttention{core.SessionAttentionFailed, core.SessionAttentionUnreachable} {
+		t.Run(string(attention), func(t *testing.T) {
+			d := notificationsPaneDashboard()
+			d.notifications.priority = priorityState{}
+			cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+			cards.Insert("q1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: 10,
+				Entries:   []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}},
+				Dismissal: core.NotificationDismissalReadThrough{Value: 1}})
+			d.SetNotificationCards(&cards)
+			when := uint64(40)
+			mutableSessionDetail(d, "q1").lastActivityAtMs = &when
+			serveAttention(d, []string{"q1"}, attention)
+			reason := "target exploded during launch"
+			d.state.Mut().Sessions.GetMut("q1").LastError = &reason
+			// Even while the transcript is loading, the failure reason is known.
+			mutableSessionDetail(d, "q1").transcriptHydration = TranscriptHydrationLoading
+			terminal := newRatatuiTestTerminal(120, 30)
+			lines := terminal.drawPriority(d, nil)
+			deck := d.priorityDeck()
+			if len(deck) != 2 || deck[0].published == nil || !deck[1].isFailure() {
+				t.Fatalf("events %+v", deck)
+			}
+			failureKey := deck[1].key()
+			if deck[1].target != nil {
+				t.Fatalf("failure inherited notification target %#v", deck[1].target)
+			}
+			body := "× target exploded during launch"
+			if attention == core.SessionAttentionUnreachable {
+				body = "× The session's worker cannot be reached."
+			}
+			if !anyLineContains(lines, body) {
+				t.Fatalf("failure status %q missing:\n%s", body, strings.Join(lines, "\n"))
+			}
+			count := 0
+			for _, line := range lines {
+				if strings.Contains(line, "Newest question") {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("session title appears %d times:\n%s", count, strings.Join(lines, "\n"))
+			}
+			empty := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+			d.SetNotificationCards(&empty)
+			deck = d.priorityDeck()
+			if len(deck) != 1 || deck[0].key() != failureKey {
+				t.Fatalf("failure identity changed after notification removal: %+v", deck)
+			}
+			decision := decisionAt("decision", "q1", 50)
+			d.SetDecisionCards([]core.DecisionCard{decision})
+			d.SetPriorityTab(PriorityTabDecisions)
+			if !d.focusPriorityCard(priorityCardKey{sessionID: "q1", decisionID: decision.DecisionID}) {
+				t.Fatal("decision unavailable")
+			}
+			d.focus = FocusNotifications
+			terminal.drawPriority(d, nil)
+			d.HandleKey(altKey('1'))
+			if action, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); !ok || action.DecisionID != decision.DecisionID {
+				t.Fatalf("decision action changed: %#v", action)
+			}
+		})
+	}
+}
+
+func TestActivityUnstampedEventKeepsAgeUnknownDespiteSortFallback(t *testing.T) {
+	for _, fixture := range []struct {
+		name string
+		form bool
+		at   int64
+		want string
+	}{
+		{"completion missing", false, 0, "age unknown"},
+		{"completion negative", false, -1, "age unknown"},
+		{"completion stamped", false, 30_000, "<age>"},
+		{"form missing", true, 0, "age unknown"},
+		{"form negative", true, -1, "age unknown"},
+		{"form stamped", true, 30_000, "<age>"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			d := notificationsPaneDashboard()
+			d.notifications.priority = priorityState{}
+			d.nowFunc = func() time.Time { return time.Unix(100, 0) }
+			card := wiretypes.NotificationCard{SinceMs: 30_000, Badge: core.NotificationKindImportant}
+			if fixture.form {
+				card.Form = &wiretypes.CardForm{RaisedAtMs: fixture.at, RequestID: "request", Message: "question"}
+			} else {
+				card.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: fixture.at, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
+			}
+			cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+			cards.Insert("q1", card)
+			d.SetNotificationCards(&cards)
+			deck := d.priorityDeck()
+			if len(deck) != 1 || deck[0].recency != 30_000 {
+				t.Fatalf("sort fallback: %+v", deck)
+			}
+			lines := newRatatuiTestTerminal(100, 25).drawPriority(d, nil)
+			if !anyLineContains(lines, fixture.want) {
+				t.Fatalf("missing %q:\n%s", fixture.want, strings.Join(lines, "\n"))
+			}
+		})
 	}
 }

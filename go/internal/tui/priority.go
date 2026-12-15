@@ -460,7 +460,10 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 				}
 				if key.event.kind == priorityEventCompletion {
 					item := entry.published.Entries[index]
-					event.recency = uint64(max(item.CompletedAtMs, 0))
+					event.unstamped = item.CompletedAtMs <= 0
+					if item.CompletedAtMs > 0 {
+						event.recency = uint64(item.CompletedAtMs)
+					}
 					event.level = AttentionLevelImportant
 					if item.Kind == core.NotificationKindNeedsInput {
 						event.level = AttentionLevelWaiting
@@ -469,7 +472,8 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 						event.target = nil
 					}
 				} else if key.event.kind == priorityEventForm {
-					event.recency = uint64(max(entry.published.Form.RaisedAtMs, 0))
+					event.unstamped = entry.published.Form.RaisedAtMs <= 0
+					event.recency = d.elicitationRecency(entry.sessionID, nil, entry.published)
 				}
 				events = append(events, event)
 			})
