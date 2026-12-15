@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -277,7 +279,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 	if err != nil {
 		return err
 	}
-	output, err := executor.Execute(&probeCommand)
+	output, err := executeWorkspaceInitCommand(executor, sessionID, &probeCommand)
 	if err != nil {
 		return err
 	}
@@ -429,12 +431,80 @@ func runSteps(executor core.CommandExecutor, backend *core.TargetsTargetLocator,
 	if err != nil {
 		return err
 	}
-	output, err := executor.Execute(&command)
+	output, err := executeWorkspaceInitCommand(executor, sessionID, &command)
 	if err != nil {
 		return err
 	}
 	_, err = core.CheckedCommandOutput(&command, output)
 	return err
+}
+
+// workspaceInitRetryBound bounds how long a transport failure of a
+// workspace-initialization command is retried. It matches the SSH
+// persistent-refusal bound (core sshPersistentRefusal): a transport that
+// stays broken for a full minute points to a permanent cause, and caller
+// cancellation ends the retries sooner.
+var workspaceInitRetryBound = 60 * time.Second
+
+// transportFailure reports whether a finished command's output says the
+// transport to its target died under it, rather than the command failing:
+// the engine or SSH client's own stream broke (status 125 for
+// podman/docker, 255 for ssh, neither of which git or sh exits with), or
+// its stderr carries the copy loop's EOF, broken pipe or closed
+// connection. The command may or may not have run to completion in the
+// target; only callers whose command is safe to run again may retry it.
+func transportFailure(output core.CommandOutput) bool {
+	if output.Status == 0 {
+		return false
+	}
+	stderr := strings.ToLower(core.LossyUTF8(output.Stderr))
+	for _, marker := range []string{
+		"unexpected eof", "broken pipe", "connection closed",
+		"connection reset", "connection refused",
+		"cannot connect to podman", "unable to connect",
+	} {
+		if strings.Contains(stderr, marker) {
+			return true
+		}
+	}
+	return output.Status == 125 || output.Status == 255
+}
+
+// executeWorkspaceInitCommand runs one workspace-initialization command,
+// retrying it while its failures are transport failures and the retry
+// bound has not elapsed. The probe only reads, and the step script only
+// switches and writes Git config, so a retry cannot repeat a side effect
+// the lost attempt already had: the probe's marker short-circuits a
+// completed initialization. A failure that is not a transport failure, or
+// one that outlasts the bound, returns its last output unchanged for the
+// caller to report.
+func executeWorkspaceInitCommand(executor core.CommandExecutor, sessionID string, command *core.CommandSpec) (core.CommandOutput, error) {
+	var stuckSince *time.Time
+	attempts := 0
+	for {
+		output, err := executor.Execute(command)
+		if err != nil || !transportFailure(output) {
+			return output, err
+		}
+		if stuckSince == nil {
+			now := time.Now()
+			stuckSince = &now
+		}
+		remaining := workspaceInitRetryBound - time.Since(*stuckSince)
+		if remaining <= 0 {
+			return output, nil
+		}
+		attempts++
+		delay := min(core.SSHRetryDelay(attempts), remaining)
+		slog.Warn("workspace initialization command lost its transport; retrying",
+			"session_id", sessionID, "purpose", command.Purpose,
+			"attempt", attempts, "status", output.Status,
+			"delay_ms", uint64(delay/time.Millisecond),
+			"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		if !core.SleepUnlessCancelled(delay, executor.CancellationRequested) {
+			return core.CommandOutput{}, fmt.Errorf("%w while %s", core.ErrOperationCancelled, command.Purpose)
+		}
+	}
 }
 
 // The markers [`configure_workspace`] writes, without the `origin` settings:
