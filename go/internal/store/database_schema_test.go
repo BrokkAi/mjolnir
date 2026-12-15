@@ -2618,7 +2618,7 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	if loaded.ProjectDirectory != nil {
 		t.Fatalf("project directory %q, want None", *loaded.ProjectDirectory)
 	}
-	if got, ok := loaded.RecordCheckout().ProjectDirectory(); !ok || got != source+"/.mj/clones/managed/app" {
+	if got, ok := loaded.RecordCheckout().ProjectDirectory(); !ok || got != core.Join(source, ".mj/clones/managed/app") {
 		t.Fatalf("checkout directory (%q, %v)", got, ok)
 	}
 	schemaTestExec(t, upgraded, "UPDATE sessions SET managed_worktree='{}' WHERE session_id=?1", child.ID)

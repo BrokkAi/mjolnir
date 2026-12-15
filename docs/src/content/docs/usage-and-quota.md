@@ -9,7 +9,7 @@ Mjolnir has separate views for recorded session usage and the latest provider qu
 
 In the terminal dashboard, open the command palette with `prefix+:` and choose **Usage Dashboard**. The dashboard refreshes successful reports every 30 seconds while it remains open. Press **Refresh** to request a report immediately. A failed read waits for an explicit refresh. The Profiles pane remains the quick view of current quota windows.
 
-In the [Web UI](/web-viewer/), choose **Usage Dashboard** or **Quota** in the navigation. The Usage Dashboard loads on entry and when you change its filters or selected hours; use **Refresh** to reload it. The Quota page displays profile windows, remaining or used percentage, reset time, stale/error and rate-limit status, and the next scheduled check. It updates as the daemon publishes new quota readings.
+In the [Web UI](/web-viewer/), choose **Usage Dashboard** or **Quota** in the navigation. The Usage Dashboard loads on entry and when you change its filters or selected hours; use **Refresh** to reload it. The Quota page displays profile windows, percentage remaining, reset time, stale/error and rate-limit status, and the next scheduled check. It updates as the daemon publishes new quota readings.
 
 For command-line readings, use `mj quota`; the flags and output are in the [CLI reference](/cli-reference/). Profile setup and provider-specific quota behavior are described in [Profiles](/profiles/).
 

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
+import { quotaRemainingPercent } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
@@ -157,7 +158,9 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
-  const quotas = (meta?.profiles ?? []).filter(profile => profile.quota?.windows?.some(window => window.percent_used !== undefined));
+  const quotas = (meta?.profiles ?? []).filter(profile =>
+    profile.quota?.windows?.some(window => quotaRemainingPercent(window) !== undefined),
+  );
   return (
     <div className="flex h-7 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-[11px] text-muted">
       <button type="button" onClick={onConnections} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
@@ -186,19 +189,22 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       </button>
       <span className="ml-auto flex min-w-0 items-center gap-4 overflow-hidden">
         {quotas.slice(0, 4).map(profile => {
-          const windows = profile.quota?.windows ?? [];
-          const worst = windows.reduce((max, window) => Math.max(max, window.percent_used ?? 0), 0);
+          const readings = (profile.quota?.windows ?? []).flatMap(window => {
+            const remaining = quotaRemainingPercent(window);
+            return remaining === undefined ? [] : [{ label: window.label, remaining }];
+          });
+          const worst = Math.min(...readings.map(reading => reading.remaining));
           return (
             <button
               key={profile.id}
               type="button"
               onClick={() => useUiStore.getState().navigate({ name: 'quota' })}
-              title={windows.map(window => tf('%s: %d%% used', window.label, Math.round(window.percent_used ?? 0))).join(' · ')}
+              title={readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining))).join(' · ')}
               className="flex shrink-0 items-center gap-1.5 hover:text-fg"
             >
               {profile.id}
               <span className="h-1.5 w-12 overflow-hidden rounded-full bg-line">
-                <span className={`block h-full ${worst > 80 ? 'bg-danger' : worst > 60 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, worst) + '%' }} />
+                <span className={`block h-full ${worst < 20 ? 'bg-danger' : worst < 40 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, worst) + '%' }} />
               </span>
               {Math.round(worst)}%
             </button>
