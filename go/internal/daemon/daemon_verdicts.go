@@ -896,8 +896,9 @@ func interruptTargetKeyFromProjection(view *wiretypes.RuntimeSessionView, live *
 }
 
 type interruptAdmissionEntry struct {
-	key   interruptTargetKey
-	state interruptAdmissionState
+	commandID string
+	key       interruptTargetKey
+	state     interruptAdmissionState
 }
 
 //sumtype:decl
@@ -997,7 +998,7 @@ func (i *interruptAdmissionGuard) Drop() {
 	_ = i.resultTx.Send(&async.Result[struct{}]{Err: errors.New("interrupt submission was cancelled")})
 }
 
-func (r *RuntimeState) admitTurnInterrupt(runtimeArg *wiretypes.RuntimeProjection, id string, key interruptTargetKey) interruptAdmission {
+func (r *RuntimeState) admitTurnInterrupt(runtimeArg *wiretypes.RuntimeProjection, id string, key interruptTargetKey, commandID string) (interruptAdmission, string) {
 	admissions := r.interruptAdmissions.Lock()
 	defer r.interruptAdmissions.Unlock()
 	for sessionID, entries := range *admissions {
@@ -1016,21 +1017,22 @@ func (r *RuntimeState) admitTurnInterrupt(runtimeArg *wiretypes.RuntimeProjectio
 			continue
 		}
 		if inFlight, ok := existing.state.(interruptAdmissionStateInFlight); ok {
-			return interruptAdmissionWaitInFlight{value: inFlight.value.Clone()}
+			return interruptAdmissionWaitInFlight{value: inFlight.value.Clone()}, existing.commandID
 		}
-		return interruptAdmissionAlreadyAccepted{}
+		return interruptAdmissionAlreadyAccepted{}, existing.commandID
 	}
 	resultTx, resultRx := async.NewWatch[*async.Result[struct{}]](nil)
 	(*admissions)[id] = append(entries, interruptAdmissionEntry{
-		key:   key,
-		state: interruptAdmissionStateInFlight{value: resultRx},
+		commandID: commandID,
+		key:       key,
+		state:     interruptAdmissionStateInFlight{value: resultRx},
 	})
 	return interruptAdmissionLeader{value: &interruptAdmissionGuard{
 		admissions: &r.interruptAdmissions,
 		sessionID:  id,
 		key:        key,
 		resultTx:   resultTx,
-	}}
+	}}, commandID
 }
 
 func (r *RuntimeState) interruptTurn(ctx context.Context, id string) error {
@@ -1070,7 +1072,34 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wire
 		command = turn
 	}
 	key := interruptTargetKeyFromProjection(view, live, command)
-	switch admission := r.admitTurnInterrupt(runtimeArg, id, key).(type) {
+	commandID, err := core.NewCommandID("interrupt-turn")
+	if err != nil {
+		return err
+	}
+	admitted, commandID := r.admitTurnInterrupt(runtimeArg, id, key, commandID)
+	if leader, ok := admitted.(interruptAdmissionLeader); ok {
+		defer leader.value.Drop()
+	}
+	// Even a caller joining a single-session cancellation can request that
+	// its descendant's report stay quiet. Share the actual submission ID.
+	if interruptAllRoot != "" && interruptAllRoot != id {
+		var turnID string
+		switch target := key.(type) {
+		case interruptTargetKeyActivePrompt:
+			turnID = target.promptID
+		case interruptTargetKeyTurnTarget:
+			if autonomous, ok := target.value.(core.TurnInterruptTargetAutonomous); ok {
+				turnID = core.HarnessTurnID(autonomous.StartOrdinal)
+			}
+		default:
+		}
+		if turnID != "" {
+			if err := store.RecordDescendantInterrupt(id, commandID, turnID); err != nil {
+				return err
+			}
+		}
+	}
+	switch admission := admitted.(type) {
 	case interruptAdmissionAlreadyAccepted:
 		return nil
 	case interruptAdmissionWaitInFlight:
@@ -1084,26 +1113,9 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wire
 		return outcome.Err
 	case interruptAdmissionLeader:
 		guard := admission.value
-		defer guard.Drop()
 		var result async.Result[struct{}]
 		result.Err = func() error {
 			worker, err := r.sessionManager.Session(ctx, id)
-			if err != nil {
-				return err
-			}
-			prefix := "interrupt-turn"
-			if interruptAllRoot != "" && interruptAllRoot != id {
-				switch target := key.(type) {
-				case interruptTargetKeyActivePrompt:
-					prefix = core.DescendantInterruptPrefix(target.promptID)
-				case interruptTargetKeyTurnTarget:
-					if autonomous, ok := target.value.(core.TurnInterruptTargetAutonomous); ok {
-						prefix = core.DescendantInterruptPrefix(core.HarnessTurnID(autonomous.StartOrdinal))
-					}
-				default:
-				}
-			}
-			commandID, err := core.NewCommandID(prefix)
 			if err != nil {
 				return err
 			}

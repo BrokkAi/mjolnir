@@ -545,6 +545,40 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 	return false, nil
 }
 
+// RecordDescendantInterrupt orders an Interrupt All request against the
+// transaction that commits the child's report. A caller joining an earlier
+// cancellation may arrive too late to change its already issued report.
+func RecordDescendantInterrupt(childID, commandID, turnID string) error {
+	_, err := submitDatabaseWrite("record descendant interrupt", func(conn *Connection) (unitResult, error) {
+		tx, err := conn.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		inserted, err := changedRows(tx.Exec(`INSERT INTO descendant_interrupts(child_id, turn_id, command_id)
+			VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING`, childID, turnID, commandID))
+		if err != nil {
+			return unitResult{}, err
+		}
+		if inserted != 0 {
+			var reported bool
+			if err := tx.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM subagent_sessions s JOIN materialized_sessions m ON m.session_id=s.child_session_id
+				WHERE s.child_session_id=?1 AND json_extract(m.last_turn_outcome_json,'$.command_id')=?2
+				  AND json_extract(m.last_turn_outcome_json,'$.completed_ordinal') =
+				      coalesce(json_extract(s.record_json,'$.reported_finish.completed_ordinal'),
+				               json_extract(s.record_json,'$.reported_finish.last_completed_ordinal')))`, childID, turnID).Scan(&reported); err != nil {
+				return unitResult{}, err
+			}
+			if reported {
+				return unitResult{}, errors.New("the child already reported that turn to its parent")
+			}
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 // SubagentFinishReport is one finished child's report for
 // EnqueueSubagentReports, with the finish identity it tells.
 type SubagentFinishReport struct {
@@ -655,7 +689,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				return false, err
 			}
 			if pool {
-				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)})
+				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)}, false)
 				if err != nil {
 					return false, err
 				}
@@ -717,6 +751,19 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err := json.Unmarshal([]byte(stored), &relation); err != nil {
 				return false, err
 			}
+			// Only descendants of the interrupted root have a parent inside
+			// the interrupted tree. Their worker journal records the interrupt
+			// before the resulting cancellation, even across daemon handoff.
+			var quiet bool
+			if turn := finished.CancelledTurn; turn != nil {
+				if err := transaction.QueryRow(`SELECT EXISTS(
+					SELECT 1 FROM descendant_interrupts i JOIN materialized_accepted_commands a
+					 ON a.session_id=i.child_id AND a.command_id=i.command_id
+					WHERE i.child_id=?1 AND i.turn_id=?2 AND a.discarded=0
+					  AND a.accepted_ordinal < ?3)`, childID, turn.CommandID, turn.CompletedOrdinal).Scan(&quiet); err != nil {
+					return false, err
+				}
+			}
 			var pool bool
 			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=?1 AND dispatch_key=?2)", parent, relation.RequestKey).Scan(&pool); err != nil {
 				return false, err
@@ -740,7 +787,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 						outcome.Output, outcome.Truncated = core.BoundedOracleReport(*finished.Report.Output)
 						outcome.Truncated = outcome.Truncated || finished.Report.Truncated
 					}
-					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome)
+					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome, quiet)
 					if err != nil {
 						return false, err
 					}
@@ -871,19 +918,6 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				key = plan.Key
 			case core.SettlementPlanSkip:
 				continue
-			}
-			// Only descendants of the interrupted root have a parent inside
-			// the interrupted tree. Their worker journal records the interrupt
-			// before the resulting cancellation, even across daemon handoff.
-			var quiet bool
-			if turn := finished.CancelledTurn; turn != nil {
-				pattern := core.DescendantInterruptPrefix(turn.CommandID) + "-*"
-				if err := transaction.QueryRow(`SELECT EXISTS(
-					SELECT 1 FROM materialized_accepted_commands
-					WHERE session_id=?1 AND command_id GLOB ?2 AND discarded=0
-					  AND accepted_ordinal < ?3)`, childID, pattern, turn.CompletedOrdinal).Scan(&quiet); err != nil {
-					return false, err
-				}
 			}
 			wake := !quiet
 			event, err := subagentFinishedEvent(key, report, wake)

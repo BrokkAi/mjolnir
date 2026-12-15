@@ -15,7 +15,6 @@ package core
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -784,13 +783,6 @@ func ClearNativeSessionIdentity(root string) error {
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return SyncDirectory(root)
-}
-
-// DescendantInterruptPrefix links an Interrupt All receipt to the exact
-// descendant prompt. Hash arbitrary prompt IDs into a fixed, glob-safe prefix.
-// NewCommandID still gives each submission its own identity.
-func DescendantInterruptPrefix(promptID string) string {
-	return fmt.Sprintf("interrupt-descendant-%x", sha256.Sum256([]byte(promptID)))
 }
 
 // NewCommandID generates a command identifier with a caller supplied

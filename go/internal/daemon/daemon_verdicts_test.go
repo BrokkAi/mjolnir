@@ -74,6 +74,49 @@ func verdInsertSubagentLink(capture *wiretypes.RuntimeProjection, parent string,
 	capture.Subagents.Insert(child, verdSubagentLink(parent, child))
 }
 
+func verdStoreParentAndChild(t *testing.T) {
+	t.Helper()
+	parent := apiParentRecord("parent", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := apiParentRecord("child", "helper")
+	relation := core.SubagentRecord{
+		Kind: core.SubagentKindWorker, ChildSessionID: "child", ParentSessionID: "parent",
+		TaskName: "task", ProfileID: "helper", InitialPrompt: "work", RequestKey: "child",
+		CreatedAt: "2026-11-21T00:00:00Z",
+	}
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func verdQuietInterrupts(t *testing.T) map[string]string {
+	t.Helper()
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	rows, err := connection.Query("SELECT command_id, turn_id FROM descendant_interrupts WHERE child_id = ?1", "child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	intents := map[string]string{}
+	for rows.Next() {
+		var commandID, turnID string
+		if err := rows.Scan(&commandID, &turnID); err != nil {
+			t.Fatal(err)
+		}
+		intents[commandID] = turnID
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return intents
+}
+
 func verdInsertActivePromptSession(capture *wiretypes.RuntimeProjection, id string, promptID string, turnControls core.TurnControls) {
 	capture.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
 	live := runtimeTestOperational(id)
@@ -487,8 +530,11 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 
 // Hard-won: f1947384e: single-session Interrupt offered an untargetable autonomous goal.
 func TestSingleInterruptExcludesUntargetableAutonomousGoal(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
 	manager := newTestRemoteManager(t, "parent", "child")
-	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
 	var capture wiretypes.RuntimeProjection
 	capture.Records.Insert("parent", runtimeTestSession("parent", "default", core.SessionStateRunning))
@@ -560,8 +606,11 @@ func equalCommands(a, b core.RelayCommand) bool {
 
 // Hard-won: f1947384e: Interrupt All skipped independent children of a parent with a held Move.
 func TestInterruptAllVisitsManagedChildUnderHeldMove(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
 	manager := newTestRemoteManager(t, "parent", "child")
-	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
 	var capture wiretypes.RuntimeProjection
 	verdInsertRunningSession(&capture, "parent")
@@ -768,7 +817,11 @@ func verdOverlapCapture(interrupt core.RelayCommand) wiretypes.RuntimeProjection
 	return capture
 }
 
-func TestInterruptCommandIDsMarkOnlyInterruptAllDescendantPrompts(t *testing.T) {
+func TestInterruptAllRecordsOnlyDescendantTurnIntent(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
 	for _, tc := range []struct {
 		name, target, root string
 		turn               core.TurnInterruptTarget
@@ -784,7 +837,6 @@ func TestInterruptCommandIDsMarkOnlyInterruptAllDescendantPrompts(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := newTestRemoteManager(t, "parent", "child")
-			isolateTestStore(t)
 			runtime := testRuntimeStateWithManager(t, manager)
 			var cancel core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: tc.turn}
 			var capture wiretypes.RuntimeProjection
@@ -802,12 +854,67 @@ func TestInterruptCommandIDsMarkOnlyInterruptAllDescendantPrompts(t *testing.T) 
 			if len(commands) != 1 || commands[0].sessionID != tc.target || !equalCommands(commands[0].command, cancel) {
 				t.Fatalf("commands = %v, want one cancel for %s", commands, tc.target)
 			}
-			prefix := "interrupt-turn"
-			if tc.markedID != "" {
-				prefix = core.DescendantInterruptPrefix(tc.markedID)
+			got, found := verdQuietInterrupts(t)[commands[0].commandID]
+			if found != (tc.markedID != "") || got != tc.markedID {
+				t.Fatalf("quiet intent for %q = %q, %v; want %q", commands[0].commandID, got, found, tc.markedID)
 			}
-			if !strings.HasPrefix(commands[0].commandID, prefix+"-") {
-				t.Fatalf("command ID = %q, want prefix %q", commands[0].commandID, prefix+"-")
+		})
+	}
+}
+
+func TestAncestorInterruptAllJoinsExistingChildInterrupt(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
+	for _, root := range []string{"", "child"} {
+		t.Run("leader="+root, func(t *testing.T) {
+			manager := newTestRemoteManager(t, "parent", "child")
+			runtime := testRuntimeStateWithManager(t, manager)
+			cancel := core.RelayCommandCancelTurnTarget{Target: core.TurnInterruptTargetActivePrompt{CommandID: "p1"}}
+			capture := verdOverlapCapture(cancel)
+			leader := make(chan error, 1)
+			go func() { leader <- runtime.submitTurnInterrupt(t.Context(), &capture, "child", root) }()
+			ctx, cancelWait := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancelWait()
+			raw, ok := manager.requests.Recv(ctx)
+			if !ok {
+				t.Fatal("leader did not submit its interrupt")
+			}
+			request, ok := raw.(sessionruntime.RemoteSessionRequestSubmit)
+			if !ok {
+				t.Fatalf("request = %T, want interrupt submission", raw)
+			}
+			replied := false
+			defer func() {
+				if !replied {
+					request.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 99})
+				}
+			}()
+			follower := make(chan error, 1)
+			go func() { follower <- runtime.submitTurnInterrupt(t.Context(), &capture, "child", "parent") }()
+			for {
+				if verdQuietInterrupts(t)[request.CommandID] == "p1" {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("ancestor did not persist the existing interrupt's intent")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			request.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 99})
+			replied = true
+			if err := <-leader; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-follower; err != nil {
+				t.Fatal(err)
+			}
+			ctx2, cancelPoll := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancelPoll()
+			if extra, ok := manager.requests.Recv(ctx2); ok {
+				t.Fatalf("ancestor submitted a second interrupt: %v", extra)
 			}
 		})
 	}
@@ -815,8 +922,11 @@ func TestInterruptCommandIDsMarkOnlyInterruptAllDescendantPrompts(t *testing.T) 
 
 // Hard-won: #1624: overlapping Interrupt All from different roots sent duplicate cancels to a shared child.
 func TestOverlappingInterruptAllFromDifferentRootsDeduplicatesSharedChild(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
 	manager := newTestRemoteManager(t, "grandparent", "parent", "child")
-	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
 	var cancelP1 core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: core.TurnInterruptTargetActivePrompt{CommandID: "p1"}}
 	capture := verdOverlapCapture(cancelP1)
@@ -853,8 +963,8 @@ func TestOverlappingInterruptAllFromDifferentRootsDeduplicatesSharedChild(t *tes
 	if len(commands) != 1 || commands[0].sessionID != "child" || !equalCommands(commands[0].command, cancelP1) {
 		t.Fatalf("commands = %v, want one %v for child", commands, cancelP1)
 	}
-	if !strings.HasPrefix(commands[0].commandID, core.DescendantInterruptPrefix("p1")+"-") {
-		t.Fatalf("command ID = %q, want descendant interrupt for p1", commands[0].commandID)
+	if got := verdQuietInterrupts(t)[commands[0].commandID]; got != "p1" {
+		t.Fatalf("quiet interrupt = %q, want p1", got)
 	}
 
 	// Back-to-back call against the same stale pre-update projection is also deduplicated.
@@ -899,8 +1009,11 @@ func TestOverlappingInterruptAllFromDifferentRootsDeduplicatesSharedChild(t *tes
 
 // Hard-won: #1624: overlapping Interrupt All during p1 cancellation must leave queued p2 running.
 func TestOverlappingInterruptAllLeavesChildQueuedPromptRunning(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
 	manager := newTestRemoteManager(t, "grandparent", "parent", "child")
-	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
 	var cancelP1 core.RelayCommand = core.RelayCommandCancelTurnFor{ActivePromptID: "p1"}
 	capture := verdOverlapCapture(cancelP1)
@@ -946,8 +1059,11 @@ func TestOverlappingInterruptAllLeavesChildQueuedPromptRunning(t *testing.T) {
 // Protects overlapping callers from receiving a false success when the
 // leading in-flight interrupt submission fails.
 func TestOverlappingInterruptAllPropagatesInFlightFailureToDuplicateCallers(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	verdStoreParentAndChild(t)
 	manager := newTestRemoteManager(t, "grandparent", "parent", "child")
-	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
 	var cancelP1 core.RelayCommand = core.RelayCommandCancelTurnFor{ActivePromptID: "p1"}
 	capture := verdOverlapCapture(cancelP1)

@@ -70,6 +70,73 @@ func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 	}
 }
 
+func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_QUIET", "pool-quiet", "TestOraclePoolQuietSettlementPersistsAcrossMembers") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	owner := session("pool-parent", "project")
+	delegationMust(t, SaveSession(&owner))
+	for _, tc := range []struct {
+		name                  string
+		firstQuiet, lastQuiet bool
+		wantWake              bool
+	}{
+		{"first quiet", true, false, false},
+		{"last quiet", false, true, false},
+		{"neither quiet", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			round, created, err := OpenOraclePoolRound(owner.ID, tc.name, []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+			if err != nil || !created {
+				t.Fatalf("open = %#v, %v, %v", round, created, err)
+			}
+			settle := func(index int, quiet bool) {
+				t.Helper()
+				_, err := submitDatabaseWrite("test oracle pool settlement", func(connection *Connection) (unitResult, error) {
+					tx, err := connection.BeginWith(TransactionImmediate)
+					if err != nil {
+						return unitResult{}, err
+					}
+					defer tx.Rollback()
+					if _, _, err := settleOraclePoolMemberWith(tx, round.Members[index].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}, quiet); err != nil {
+						return unitResult{}, err
+					}
+					return unitResult{}, tx.Commit()
+				})
+				delegationMust(t, err)
+			}
+			settle(0, tc.firstQuiet)
+			// Reload from the store between settlements, as a restarted daemon does.
+			loaded, found, err := LoadOraclePoolRound(owner.ID, tc.name)
+			if err != nil || !found || loaded.Members[0].OutcomeJSON == nil || loaded.Members[1].OutcomeJSON != nil {
+				t.Fatalf("partial round = %#v, %v, %v", loaded, found, err)
+			}
+			settle(1, tc.lastQuiet)
+			loaded, found, err = LoadOraclePoolRound(owner.ID, tc.name)
+			if err != nil || !found || loaded.DeliveredEventKey == nil {
+				t.Fatalf("settled round = %#v, %v, %v", loaded, found, err)
+			}
+			connection, err := openReader(DatabasePath())
+			delegationMust(t, err)
+			defer connection.Close()
+			var encoded string
+			var wake bool
+			if err := connection.QueryRow("SELECT event_json, wake FROM mailbox_outbox WHERE event_key=?1", *loaded.DeliveredEventKey).Scan(&encoded, &wake); err != nil {
+				t.Fatal(err)
+			}
+			var event core.MailboxEvent
+			if err := json.Unmarshal([]byte(encoded), &event); err != nil {
+				t.Fatal(err)
+			}
+			if wake != tc.wantWake || event.Wake != tc.wantWake {
+				t.Fatalf("outbox wake = %v, event wake = %v; want %v", wake, event.Wake, tc.wantWake)
+			}
+		})
+	}
+}
+
 func TestOraclePoolFinishBeforeBindingAndDeletion(t *testing.T) {
 	if !delegationIsolated(t, "MJ_TEST_POOL_FINISH_DELETE", "pool-finish-delete", "TestOraclePoolFinishBeforeBindingAndDeletion") {
 		return

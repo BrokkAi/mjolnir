@@ -249,8 +249,14 @@ func BindOraclePoolMember(dispatchKey, childID string) error {
 
 // settleOraclePoolMemberWith stores the first outcome and delivers the combined
 // event atomically with the final settlement.
-func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolOutcome) (string, bool, error) {
-	encoded, err := json.Marshal(outcome)
+func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolOutcome, quiet bool) (string, bool, error) {
+	// Keep this with the member's first outcome so the last member and a
+	// restarted daemon make the same delivery decision.
+	type storedOutcome struct {
+		core.OraclePoolOutcome
+		Quiet bool `json:"quiet,omitempty"`
+	}
+	encoded, err := json.Marshal(storedOutcome{OraclePoolOutcome: outcome, Quiet: quiet})
 	if err != nil {
 		return "", false, err
 	}
@@ -273,27 +279,29 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 		return owner, false, nil
 	}
 	var outcomes []core.OraclePoolOutcome
+	wake := true
 	for _, member := range round.Members {
 		if member.OutcomeJSON == nil {
 			return owner, false, nil
 		}
-		var item core.OraclePoolOutcome
+		var item storedOutcome
 		if err := json.Unmarshal([]byte(*member.OutcomeJSON), &item); err != nil {
 			return "", false, err
 		}
 		item.Choice = member.Choice
-		outcomes = append(outcomes, item)
+		outcomes = append(outcomes, item.OraclePoolOutcome)
+		wake = wake && !item.Quiet
 	}
 	if len(round.Members) == 0 {
 		return "", false, errors.New("oracle pool round has no members")
 	}
 	eventKey := "oracle-pool-" + round.Members[0].DispatchKey
-	event := core.MailboxEvent{Key: eventKey, Source: "mjolnir", Wake: true, CreatedAtMs: uint64(max(core.EpochMillis(), 0)), Body: core.MailboxEventBodyPlainText{Text: core.DescribeOraclePoolAnswers(outcomes)}}
+	event := core.MailboxEvent{Key: eventKey, Source: "mjolnir", Wake: wake, CreatedAtMs: uint64(max(core.EpochMillis(), 0)), Body: core.MailboxEventBodyPlainText{Text: core.DescribeOraclePoolAnswers(outcomes)}}
 	data, err := databaseMarshalJSON(event)
 	if err != nil {
 		return "", false, err
 	}
-	result, err := EnqueueMailboxEventWith(tx, eventKey, owner, string(data), true, false)
+	result, err := EnqueueMailboxEventWith(tx, eventKey, owner, string(data), wake, false)
 	if err != nil {
 		return "", false, err
 	}
@@ -319,7 +327,7 @@ func SettleOraclePoolMember(key string, outcome core.OraclePoolOutcome) error {
 			return settlement{}, err
 		}
 		defer tx.Rollback()
-		owner, inserted, err := settleOraclePoolMemberWith(tx, key, outcome)
+		owner, inserted, err := settleOraclePoolMemberWith(tx, key, outcome, false)
 		if err != nil {
 			return settlement{}, err
 		}
@@ -469,7 +477,7 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 		outcome.ReportDir = reportDir
 		outcome.Failure = ""
 	}
-	_, inserted, err := settleOraclePoolMemberWith(tx, key, outcome)
+	_, inserted, err := settleOraclePoolMemberWith(tx, key, outcome, false)
 	return inserted, err
 }
 
