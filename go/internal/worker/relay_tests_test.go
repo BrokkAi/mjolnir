@@ -6971,6 +6971,128 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	}
 }
 
+func TestOperatorInterruptQuietsMailUntilTheCancelledTurnAndControlFinish(t *testing.T) {
+	for _, cancelFirst := range []bool{false, true} {
+		name := "turn first"
+		if cancelFirst {
+			name = "control first"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			relay := rtMust(openRelay(t, root, session, "test"))
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			submitRelay(relay, "running-prompt", prompt("work"))
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "running-prompt")
+			interrupt := core.RelayCommandCancelTurnFor{ActivePromptID: "running-prompt"}
+			interruptID := core.OperatorInterruptPrefix + "-123"
+			submitRelay(relay, interruptID, interrupt)
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, interruptID)
+
+			first := mailboxFixtureEvent("during-interrupt", true)
+			firstCommand := core.RelayCommandDeliverMailboxEvent{Event: first}
+			accepted := submitRelay(relay, "mail-during-interrupt", firstCommand)
+			quietFirst := first
+			quietFirst.Wake = false
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{quietFirst})
+			if got := submitRelay(relay, "mail-during-interrupt", firstCommand); got != accepted {
+				t.Fatalf("retry ordinal = %d, want %d", got, accepted)
+			}
+
+			finishControl := func() { rtMust(relay.RecordCommandCompleted(interruptID, core.RelayCommandOutcomeCancelled{})) }
+			finishTurn := func() { rtMust(relay.RecordCommandCompleted("running-prompt", rtPromptOutcome("Cancelled"))) }
+			if cancelFirst {
+				finishControl()
+			} else {
+				finishTurn()
+			}
+			second := mailboxFixtureEvent("between-completions", true)
+			submitRelay(relay, "mail-between-completions", core.RelayCommandDeliverMailboxEvent{Event: second})
+			quietSecond := second
+			quietSecond.Wake = false
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{quietFirst, quietSecond})
+			if cancelFirst {
+				finishTurn()
+			} else {
+				finishControl()
+			}
+			if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+				t.Fatalf("quiet mail started another turn: %#v", claimed)
+			}
+
+			// Reopening retains quiet mail and the original command identity.
+			relay.Shutdown()
+			relay = rtMust(openRelay(t, root, session, "test"))
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{quietFirst, quietSecond})
+			if got := submitRelay(relay, "mail-during-interrupt", firstCommand); got != accepted {
+				t.Fatalf("replayed retry ordinal = %d, want %d", got, accepted)
+			}
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			fresh := mailboxFixtureEvent("after-interrupt", true)
+			submitRelay(relay, "mail-after-interrupt", core.RelayCommandDeliverMailboxEvent{Event: fresh})
+			claimed := rtMust(relay.ClaimPendingCommands(true))
+			if len(claimed) != 1 {
+				t.Fatalf("fresh mail did not wake: %#v", claimed)
+			}
+			wake, ok := claimed[0].Command.(core.RelayCommandMailboxWake)
+			if !ok {
+				t.Fatalf("claimed %#v, want mailbox wake", claimed[0].Command)
+			}
+			rtEqual(t, wake.Events, []core.MailboxEvent{quietFirst, quietSecond, fresh})
+		})
+	}
+}
+
+func TestOperatorInterruptQuietsMailDuringAutonomousTurnCancellation(t *testing.T) {
+	for _, controlFirst := range []bool{false, true} {
+		name := "turn first"
+		if controlFirst {
+			name = "control first"
+		}
+		t.Run(name, func(t *testing.T) {
+			relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+			relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			start := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+			interrupt := core.RelayCommandCancelTurnTarget{Target: core.TurnInterruptTargetAutonomous{StartOrdinal: start}}
+			interruptID := core.OperatorInterruptPrefix + "-autonomous"
+			submitRelay(relay, interruptID, interrupt)
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, interruptID)
+			finishControl := func() {
+				rtMust(relay.RecordCommandCompleted(interruptID, core.RelayCommandOutcomeCancelled{}))
+			}
+			finishTurn := func() { rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})) }
+			if controlFirst {
+				finishControl()
+			} else {
+				finishTurn()
+			}
+			event := mailboxFixtureEvent("autonomous-interrupt", true)
+			submitRelay(relay, "mail-autonomous-interrupt", core.RelayCommandDeliverMailboxEvent{Event: event})
+			event.Wake = false
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
+			if controlFirst {
+				finishTurn()
+			} else {
+				finishControl()
+			}
+			if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+				t.Fatalf("quiet mail started another turn: %#v", claimed)
+			}
+			fresh := mailboxFixtureEvent("autonomous-after-interrupt", true)
+			submitRelay(relay, "mail-autonomous-after-interrupt", core.RelayCommandDeliverMailboxEvent{Event: fresh})
+			claimed := rtMust(relay.ClaimPendingCommands(true))
+			if len(claimed) != 1 {
+				t.Fatalf("fresh mail did not wake: %#v", claimed)
+			}
+			wake, ok := claimed[0].Command.(core.RelayCommandMailboxWake)
+			if !ok {
+				t.Fatalf("claimed %#v, want mailbox wake", claimed[0].Command)
+			}
+			rtEqual(t, wake.Events, []core.MailboxEvent{event, fresh})
+		})
+	}
+}
+
 func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
 	for _, row := range []struct {
 		target      core.TurnInterruptTarget

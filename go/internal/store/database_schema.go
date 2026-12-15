@@ -6257,6 +6257,31 @@ PRAGMA user_version=%[1]d;`, sessionKeepS3Revision))
 		}
 	}
 
+	// Compatible: older builds ignore descendant interrupt intent records.
+	if version < descendantInterruptsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS descendant_interrupts (
+    child_id TEXT NOT NULL REFERENCES subagent_sessions(child_session_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL,
+    command_id TEXT NOT NULL,
+    PRIMARY KEY(child_id, turn_id, command_id)
+) STRICT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
