@@ -564,19 +564,24 @@ func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *
 	if found && decision.mtime == mtime && decision.size == size {
 		return decision.child, false, nil
 	}
-	child, err := isChild(row, &topLevelSnapshot{}, cache)
+	child, definitive, err := childDecision(row, &topLevelSnapshot{}, cache)
 	if err != nil {
 		return false, true, err
 	}
-	tabChildMemo.Lock()
-	tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child}
-	tabChildMemo.Unlock()
+	if definitive {
+		tabChildMemo.Lock()
+		tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child}
+		tabChildMemo.Unlock()
+	}
 	return child, true, nil
 }
 
 // warmTabChildren reads the indexer's snapshot after sync. Ownership is
 // checked at search time; these are only the native file decisions.
-func warmTabChildren(conn store.Queryer, cache *mjimport.NativeScanCache) error {
+func warmTabChildren(ctx context.Context, conn store.Queryer, cache *mjimport.NativeScanCache) error {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
+		return nil
+	}
 	started := time.Now()
 	rows, err := conn.Query("SELECT session_id, tool, path, mtime, size FROM files WHERE kind = 'main'")
 	if err != nil {
@@ -585,6 +590,9 @@ func warmTabChildren(conn store.Queryer, cache *mjimport.NativeScanCache) error 
 	defer rows.Close()
 	worked, failed := 0, 0
 	for rows.Next() {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			return nil
+		}
 		row := brokksessionwiki.SessionRow{Kind: "main"}
 		var mtime, size int64
 		if err := rows.Scan(&row.SessionID, &row.Tool, &row.Path, &mtime, &size); err != nil {

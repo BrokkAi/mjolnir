@@ -21,6 +21,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -466,12 +467,16 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 		t.Fatal("missing source classified as child")
 	}
 	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000002","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
-	if tabChild(visibility(), &row, 1, 10) {
+	if !tabChild(visibility(), &row, 1, 10) {
+		t.Fatal("missing source was remembered after the child appeared")
+	}
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000002"}}`+"\n")
+	if !tabChild(visibility(), &row, 1, 10) {
 		t.Fatal("warm lookup reread the changed source")
 	}
 	// The index records whole seconds and compares size, so a rewrite
 	// within the same second shows only as a new size.
-	if !tabChild(visibility(), &row, 1, 20) {
+	if tabChild(visibility(), &row, 1, 20) {
 		t.Fatal("new index size under the same mtime did not reclassify the source")
 	}
 
@@ -510,22 +515,39 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'codex', ?, '', '', 1, 10, 0)`, path, path); err != nil {
 		t.Fatal(err)
 	}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if err := warmTabChildren(stopped, connection, mjimport.NewNativeScanCache()); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	if err := warmTabChildren(context.Background(), connection, mjimport.NewNativeScanCache()); err != nil {
+		t.Fatal(err)
+	}
+	gate.ExpireDrainForTest()
+	tabChildMemo.Lock()
+	_, remembered := tabChildMemo.entries[tabChildKey{path, path}]
+	tabChildMemo.Unlock()
+	if remembered {
+		t.Fatal("cancelled or draining warm-up classified a source")
+	}
 	owner := newIndexer()
 	started, release, warmed := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
 	go owner.run()
-	go owner.runWarm(func() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	go owner.runWarm(ctx, func(ctx context.Context) {
 		select {
 		case <-started:
 		default:
 			close(started)
 			<-release
 		}
-		owner.warmChildren()
+		owner.warmChildren(ctx)
 		warmed <- struct{}{}
 	})
 	wiki := WikiIndexer{inner: owner}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	if err := wiki.SyncNow(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -550,11 +572,61 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
-	if err := warmTabChildren(connection, mjimport.NewNativeScanCache()); err != nil {
+	if err := warmTabChildren(ctx, connection, mjimport.NewNativeScanCache()); err != nil {
 		t.Fatal(err)
 	}
 	row := brokksessionwiki.SessionRow{SessionID: path, Path: path, Tool: "codex", Kind: "main"}
 	if tabChild(newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()), &row, mtime, size) {
 		t.Fatal("sync did not warm the indexed decision")
 	}
+}
+
+func TestWarmLoopStopsOnCancellationAndSkipsDrain(t *testing.T) {
+	const child = "MJ_TEST_WIKI_WARM_DRAIN"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("sessionwiki", "TestWarmLoopStopsOnCancellationAndSkipsDrain")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	defer gate.ExpireDrainForTest()
+	owner := newIndexer()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	passed := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		owner.runWarm(ctx, func(context.Context) { passed <- struct{}{} })
+		close(done)
+	}()
+	owner.warmNotify <- struct{}{}
+	// A second send waits until the first wake was consumed, without sleeps.
+	owner.warmNotify <- struct{}{}
+	cancel()
+	<-done
+	select {
+	case <-passed:
+		t.Fatal("warm pass ran while draining")
+	default:
+	}
+	gate.ExpireDrainForTest()
+	owner = newIndexer()
+	ctx, cancel = context.WithCancel(context.Background())
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		owner.runWarm(ctx, func(context.Context) {
+			close(started)
+			<-release
+		})
+		close(finished)
+	}()
+	owner.warmNotify <- struct{}{}
+	<-started
+	owner.warmNotify <- struct{}{}
+	cancel()
+	close(release)
+	<-finished
+	// The inert test indexer never starts a goroutine or waits for cancellation.
+	InertWikiIndexer().RunWarm(context.Background())
 }

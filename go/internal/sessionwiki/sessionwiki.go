@@ -1286,7 +1286,6 @@ func SpawnWikiIndexer() WikiIndexer {
 	inner := newIndexer()
 	inner.nativeScanCache = mjimport.NativeScanCacheShared()
 	go inner.run()
-	go inner.runWarm(inner.warmChildren)
 	return WikiIndexer{inner: inner}
 }
 
@@ -1306,7 +1305,9 @@ func (w WikiIndexer) RequestSync(full bool) uint64 {
 // InertWikiIndexer is Rust's WikiIndexer::inert: an indexer whose sync loop
 // never runs.
 func InertWikiIndexer() WikiIndexer {
-	return WikiIndexer{inner: newIndexer()}
+	inner := newIndexer()
+	inner.warmNotify = nil
+	return WikiIndexer{inner: inner}
 }
 
 func (w WikiIndexer) State() WikiSyncState {
@@ -1494,15 +1495,31 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	}
 }
 
-// Warm-up is restartable and never holds upgrade admission. Like sync, this
-// goroutine is abandoned on process exit; queued requests coalesce.
-func (i *indexer) runWarm(pass func()) {
-	for range i.warmNotify {
-		pass()
+// RunWarm runs restartable read-only work without upgrade admission. The
+// daemon cancels it on shutdown and queued requests coalesce.
+func (w WikiIndexer) RunWarm(ctx context.Context) {
+	if w.inner.warmNotify != nil {
+		w.inner.runWarm(ctx, w.inner.warmChildren)
 	}
 }
 
-func (i *indexer) warmChildren() {
+func (i *indexer) runWarm(ctx context.Context, pass func(context.Context)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-i.warmNotify:
+			if ctx.Err() == nil && !core.UpgradeIsDraining() {
+				pass(ctx)
+			}
+		}
+	}
+}
+
+func (i *indexer) warmChildren(ctx context.Context) {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
+		return
+	}
 	connection, err := readableIndex()
 	if err == nil && connection != nil {
 		defer connection.Close()
@@ -1511,7 +1528,7 @@ func (i *indexer) warmChildren() {
 		snapshot, release, err = readSnapshot(connection)
 		if err == nil {
 			defer release()
-			err = warmTabChildren(snapshot, i.nativeScanCache)
+			err = warmTabChildren(ctx, snapshot, i.nativeScanCache)
 		}
 	}
 	if err != nil {
