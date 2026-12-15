@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -120,6 +121,10 @@ func renameWorkspace(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	return runAdmittedMutation(ctx, state, "workspace rename", func(ctx context.Context) (*Response, error) {
 		if err := store.RenameWorkspace(id, name); err != nil {
+			var missing *store.WorkspaceNotFoundError
+			if errors.As(err, &missing) {
+				return nil, core.RefusalPreconditionf("This workspace no longer exists. Close this dialog or refresh the workspace list.")
+			}
 			return nil, err
 		}
 		if err := backend.RefreshWorkspaces(ctx); err != nil {
