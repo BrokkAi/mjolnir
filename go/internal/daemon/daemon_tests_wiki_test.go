@@ -122,7 +122,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if len(pending.Rows) != 0 {
 		t.Fatalf("a search during the first pass found rows %+v", pending.Rows)
 	}
-	livePending, err := state.SessionTextSearch(ctx, "swsyncquokka", false)
+	livePending, err := state.SessionTextSearch(ctx, "swsyncquokka", false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if len(recentPage.Rows) != 1 || recentPage.Rows[0].ID != stoppedID || recentPage.Rows[0].HelSessionID == nil || *recentPage.Rows[0].HelSessionID != stoppedID {
 		t.Fatalf("recent page = %+v, want held stopped session", recentPage.Rows)
 	}
-	live, err := state.SessionTextSearch(ctx, "swsyncquokka", false)
+	live, err := state.SessionTextSearch(ctx, "swsyncquokka", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +201,13 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	}
 	if len(hitIDs) != 2 || !reflect.DeepEqual(map[string]bool{hitIDs[0]: true, hitIDs[1]: true}, map[string]bool{id: true, stoppedID: true}) {
 		t.Fatalf("held matches = %v, want both sessions", hitIDs)
+	}
+	active, err := state.SessionTextSearch(ctx, "swsyncquokka", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active.Matches) != 1 || active.Matches[0].SessionID != id {
+		t.Fatalf("active matches = %+v, want only running session", active.Matches)
 	}
 }
 

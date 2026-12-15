@@ -2061,7 +2061,7 @@ func spawnWikiSearch(
 					return client.SessionTextSearchPage{}, nil
 				}
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.SessionTextSearchPage, error) {
-					return api.SessionTextSearch(ctx, liveQuery, userOnly)
+					return api.SessionTextSearch(ctx, liveQuery, client.SessionTextSearchOptions{UserOnly: userOnly, Active: true})
 				})
 			})
 			if ctx.Err() != nil {
@@ -2181,7 +2181,7 @@ func spawnSessionsTextSearch(requestID uint64, query string, updates *async.Unbo
 		}
 		result, err := supervisedWikiTask(ctx, "searching session conversations", func(ctx context.Context) (client.SessionTextSearchPage, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.SessionTextSearchPage, error) {
-				return api.SessionTextSearch(ctx, query, false)
+				return api.SessionTextSearch(ctx, query, client.SessionTextSearchOptions{})
 			})
 		})
 		if ctx.Err() != nil {

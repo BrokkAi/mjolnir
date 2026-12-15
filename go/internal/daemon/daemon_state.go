@@ -411,13 +411,7 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
 func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
-	live, active := map[string]struct{}{}, map[string]struct{}{}
-	for id, record := range r.sessionRecords().All() {
-		live[id] = struct{}{}
-		if record.State.IsActive() {
-			active[id] = struct{}{}
-		}
-	}
+	live, active := r.wikiSessionIDs()
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
 		return sessionwiki.QueryRows(query, limit, live, active, false, userOnly, recent, tab)
@@ -428,9 +422,23 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 	return client.WikiSearchPage{Rows: rows, Status: status}, nil
 }
 
+func (r *RuntimeState) wikiSessionIDs() (map[string]struct{}, map[string]struct{}) {
+	live, active := map[string]struct{}{}, map[string]struct{}{}
+	for id, record := range r.sessionRecords().All() {
+		live[id] = struct{}{}
+		if record.State.IsActive() {
+			active[id] = struct{}{}
+		}
+	}
+	return live, active
+}
+
 // Search the live sessions from the index as it stands.
-func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly bool) (client.SessionTextSearchPage, error) {
-	live := r.liveSessionIDs()
+func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly, activeOnly bool) (client.SessionTextSearchPage, error) {
+	live, active := r.wikiSessionIDs()
+	if activeOnly {
+		live = active
+	}
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
 		return sessionwiki.SessionTextMatches(query, live, userOnly)
 	})

@@ -131,7 +131,7 @@ type DashboardBackend interface {
 	ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error)
 	SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error)
 	GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error)
-	SessionTextSearch(ctx context.Context, q string, userOnly bool) (client.SessionTextSearchPage, error)
+	SessionTextSearch(ctx context.Context, q string, userOnly, activeOnly bool) (client.SessionTextSearchPage, error)
 	DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error)
 	RecordOperatorActivity(ctx context.Context) error
 	SetOperatorAway(ctx context.Context, away bool) error
@@ -433,6 +433,7 @@ func goStartupSession(ctx context.Context, state *serverState, r *http.Request) 
 type sessionTextSearchRequest struct {
 	Q        string `json:"q"`
 	UserOnly *bool  `json:"user_only" serde:"default"`
+	Active   *bool  `json:"active" serde:"default"`
 }
 
 // sessionTextSearch: HeaderMap, Query<SessionTextSearchRequest>.
@@ -448,7 +449,7 @@ func sessionTextSearch(ctx context.Context, state *serverState, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
-	page, err := backend.SessionTextSearch(ctx, query.Q, query.UserOnly != nil && *query.UserOnly)
+	page, err := backend.SessionTextSearch(ctx, query.Q, query.UserOnly != nil && *query.UserOnly, query.Active != nil && *query.Active)
 	if err != nil {
 		return nil, err
 	}

@@ -1072,6 +1072,42 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	}
 }
 
+func TestSessionTextSearchRequestsActiveOnlyWhenRequested(t *testing.T) {
+	listener := httpTestListen(t)
+	client, err := NewHttpDaemonClient("http://"+listener.Addr().String(), "endpoint-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := httpTestServe(func() error {
+		for _, expected := range []string{
+			"GET /api/v1/sessions/text-search?q=words HTTP/1.1",
+			"GET /api/v1/sessions/text-search?q=words&user_only=true&active=true HTTP/1.1",
+		} {
+			request, err := httpTestReadRequest(listener)
+			if err != nil {
+				return err
+			}
+			if request.line != expected {
+				request.conn.Close()
+				return fmt.Errorf("request line %q, want %q", request.line, expected)
+			}
+			if err := httpTestRespond(request, "200 OK", `{"matches":[]}`); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := client.SessionTextSearch(ctx, "words", SessionTextSearchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SessionTextSearch(ctx, "words", SessionTextSearchOptions{UserOnly: true, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+}
+
 func TestAuthenticatesJSONAndBinaryRequestsAndDecodesAPIFailures(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
