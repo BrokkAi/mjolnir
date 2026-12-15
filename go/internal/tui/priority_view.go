@@ -223,9 +223,12 @@ func (c *streamContext) notificationControl(entry *NotificationEntry, command Co
 	return SurfaceControlNotification{Command: command, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event, EpisodeID: key.episodeID}
 }
 
-func (c *streamContext) cardControl(entry *NotificationEntry) SurfaceControlPriority {
-	key := entry.key()
+func priorityCardControl(key priorityCardKey) SurfaceControlPriority {
 	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event, EpisodeID: key.episodeID}
+}
+
+func (c *streamContext) cardControl(entry *NotificationEntry) SurfaceControlPriority {
+	return priorityCardControl(entry.key())
 }
 
 // cardReplyControl is the control over a card's Quick reply input. It is a
@@ -673,8 +676,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, streamArea.Min.Y, context.width, height), top)
 	if dashboard.PriorityTab() == PriorityTabActivity {
 		for _, visible := range pane.visiblePriorityEvents {
-			key := visible.key
-			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}, chat.ControlKindButton{}, visible.area, true)
+			dashboard.surfaceForm.Register(priorityCardControl(visible.key), chat.ControlKindButton{}, visible.area, true)
 		}
 	}
 	for offset := range min(height, total-top) {

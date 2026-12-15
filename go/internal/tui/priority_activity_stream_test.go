@@ -1106,3 +1106,62 @@ func TestChainedFormKeepsQuestionMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityWorkCompleteBodyClickSelectsAndExpandsCard(t *testing.T) {
+	d := decisionCardOnlyDashboard()
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-click-1", IdleSinceMs: 100}
+	d.setSessionVerdict("d1", v)
+	d.notifications.priority = priorityState{}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if !d.notifications.priority.current().collapsed {
+		t.Fatal("precondition: Activity did not open collapsed")
+	}
+
+	deck := d.priorityDeck()
+	var workKey *priorityCardKey
+	var otherKey *priorityCardKey
+	for i := range deck {
+		k := deck[i].key()
+		if deck[i].workComplete != nil && deck[i].workComplete.EpisodeID == "ep-click-1" {
+			workKey = &k
+		} else if otherKey == nil {
+			otherKey = &k
+		}
+	}
+	if workKey == nil || otherKey == nil {
+		t.Fatalf("expected both work-complete and another entry in Activity deck: %+v", deck)
+	}
+	area, ok := d.surfaceForm.ControlArea(priorityCardControl(*workKey))
+	if !ok {
+		t.Fatalf("work-complete Activity body missing clickable control for key %+v", *workKey)
+	}
+	paneControlsClick(d, uv.Pos(area.Min.X, area.Min.Y))
+	state := d.notifications.priority.current()
+	if state.active == nil || *state.active != *workKey || state.collapsed {
+		t.Fatalf("clicking work-complete body gave active=%v collapsed=%v, want %+v expanded", state.active, state.collapsed, *workKey)
+	}
+
+	// Switch to another card and verify RoutePriorityPreviewGesture (component_events.go)
+	// also preserves EpisodeID when clicking an inactive Work Complete card body.
+	if !d.focusPriorityCard(*otherKey) {
+		t.Fatalf("could not focus other card %+v", *otherKey)
+	}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	area, ok = d.surfaceForm.ControlArea(priorityCardControl(*workKey))
+	if !ok {
+		t.Fatalf("inactive work-complete body missing clickable control for key %+v", *workKey)
+	}
+	var selection chat.SelectionState
+	point := uv.Pos(area.Min.X, area.Min.Y)
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, point), &selection); !handled {
+		t.Fatal("RoutePriorityPreviewGesture did not claim work-complete press")
+	}
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, point), &selection); !handled {
+		t.Fatal("RoutePriorityPreviewGesture did not handle work-complete release")
+	}
+	state = d.notifications.priority.current()
+	if state.active == nil || *state.active != *workKey || state.collapsed {
+		t.Fatalf("preview-gesture click on work-complete gave active=%v collapsed=%v, want %+v expanded", state.active, state.collapsed, *workKey)
+	}
+}

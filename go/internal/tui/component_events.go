@@ -100,8 +100,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 		}
 		selection.Clear()
 		if gesture.key.sessionID == "" {
-			key := gesture.key.card
-			d.activatePriorityControl(SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event})
+			d.activatePriorityControl(priorityCardControl(gesture.key.card))
 			return true, nil
 		}
 		// A preview can become a live form before the second click arrives.
