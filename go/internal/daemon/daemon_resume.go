@@ -839,14 +839,14 @@ func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID
 // child keeps its placement and recovery copy even after host name reuse.
 // Spot fencing clears the target, so its suppression is delivery-only.
 func shouldKeepLostSession(loaded *controller.Controller, sessionID string) (bool, error) {
-	session := loaded.State.Sessions.GetShared(sessionID)
-	if session == nil || session.Target == nil {
-		return false, nil
+	removed := func(id string) bool {
+		session := loaded.State.Sessions.GetShared(id)
+		return session != nil && controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config)
 	}
-	if _, removed := controller.RemovedPlacementLoss(session, &loaded.Config); removed {
+	if removed(sessionID) {
 		return true, nil
 	}
-	return store.IsParkedHostLossSuppressed(sessionID)
+	return store.ParkedHostLossBlocksDiscard(sessionID, removed)
 }
 
 // Discard a lost session only when its target is gone.

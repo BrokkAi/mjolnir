@@ -3279,15 +3279,39 @@ func suppressParkedHostLossWith(tx *Transaction, id, detail string) error {
 	return pruneChildMailboxAfterStateWith(tx, &core.SessionRecord{ID: id, State: core.SessionStateLost})
 }
 
-func IsParkedHostLossSuppressed(sessionID string) (bool, error) {
+// ParkedHostLossBlocksDiscard checks the whole tree because automatic
+// discard stops the children before deleting their parent. A targetless
+// Spot-fenced child only suppresses delivery. A still-parked child can be
+// awaiting the first removed-host sweep.
+func ParkedHostLossBlocksDiscard(root string, placementRemoved func(string) bool) (bool, error) {
 	tx, closeSnapshot, err := openReadSnapshot(DatabasePath())
 	if err != nil {
 		return false, err
 	}
 	defer closeSnapshot()
-	var suppressed bool
-	_, err = valuesOptional(tx.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?1", sessionID).Scan(&suppressed))
-	return suppressed, err
+	rows, err := tx.Query(`WITH RECURSIVE tree(id) AS (
+		SELECT ?1 UNION SELECT a.child_session_id FROM subagent_sessions a JOIN tree t ON a.parent_session_id=t.id
+	)
+	SELECT t.id, a.parked_host_loss_suppressed FROM tree t
+	JOIN subagent_sessions a ON a.child_session_id=t.id
+	JOIN session_targets p ON p.session_id=t.id
+	JOIN sessions s ON s.session_id=t.id
+	WHERE a.parked_host_loss_suppressed=1 OR s.state='parked'`, root)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var suppressed bool
+		if err := rows.Scan(&id, &suppressed); err != nil {
+			return false, err
+		}
+		if suppressed || placementRemoved(id) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // updateOneSession runs an UPDATE that must change exactly one session.

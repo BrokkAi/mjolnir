@@ -582,7 +582,6 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 		saved := loadedSession(ReadDurableSessionRecord(id))
 		dtEqual(t, saved.Checkpoint, child.Checkpoint)
 		dtEqual(t, saved.DismissedFailure, core.FailureIdentityOf(&saved))
-		dtEqual(t, dtMust(IsParkedHostLossSuppressed(id)), true)
 		report := SubagentFinishReport{
 			Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTerminal},
 			Report:   core.SubagentFinishedReport{ChildSessionID: id},

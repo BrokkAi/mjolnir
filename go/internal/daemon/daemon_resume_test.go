@@ -2793,6 +2793,14 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	}
 	configure("")
 	resumeMust(t, state.ReloadController(t.Context()))
+	// A lost parent's startup cleanup can run before the watcher, and
+	// again on a later startup after the machine name has been reused.
+	marked, changed, err := store.MarkSessionTargetMissing(parent.ID, "gone", "2026-12-15T00:00:00Z")
+	resumeMust(t, err)
+	if !changed || marked != core.SessionStateLost {
+		t.Fatalf("parent = %s, changed %t", marked, changed)
+	}
+	state.discardLostSession(t.Context(), parent.ID)
 	move := retainedStartupTestMove(&owner)
 	resumeMust(t, store.SaveMoveOperation(&move))
 	if got := state.removedHostObservations(); len(got) != 1 || got[0].id != borrower.ID {
@@ -2808,6 +2816,10 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	publication, err := state.runtimePublication()
 	resumeMust(t, err)
 	configure("[machines.removed]\nkind = \"ssh\"\nhost = \"new.example.test\"\n")
+	state.discardLostSession(t.Context(), parent.ID)
+	if record := resumeDurableRecord(t, parent.ID); record == nil || record.State != core.SessionStateLost {
+		t.Fatalf("lost ancestor after host name reuse = %+v", record)
+	}
 	for _, id := range []string{owner.ID, borrower.ID} {
 		saved := resumeDurableRecord(t, id)
 		if saved.State != core.SessionStateLost || saved.Target == nil || saved.LastError == nil || *saved.LastError != "Session target was removed from configuration" {
