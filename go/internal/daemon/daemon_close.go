@@ -824,7 +824,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		accepted.SendReplace(&async.Result[struct{}]{})
 		return daemonLifecycleResultDone{}, nil
 	}
-	if current := loaded.State.Sessions.GetShared(sessionID); current != nil && current.State == core.SessionStateError {
+	if record.State == core.SessionStateError {
 		operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
 		if err != nil {
 			return nil, err
@@ -844,6 +844,11 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			}
 			if preflight != nil {
 				return nil, preflight
+			}
+			// Settlement can replace the destination with a stopped source.
+			record = loaded.State.Sessions.GetShared(sessionID)
+			if record == nil {
+				return nil, errors.New("unknown session")
 			}
 		}
 	}
