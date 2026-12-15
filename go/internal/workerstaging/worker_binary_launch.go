@@ -435,7 +435,6 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if err != nil {
 		return fail(err)
 	}
-	projectMemory.MCPDelivery = ProjectMemoryMCPDelivery(profile.Kind, backend)
 	sessionWorkerRoot, err := core.WorkerRoot(backend, session.ID)
 	if err != nil {
 		return fail(err)

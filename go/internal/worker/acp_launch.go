@@ -390,7 +390,9 @@ func stdioMCPServer(server schema.McpServerStdio) schema.McpServer {
 
 func projectHistoryMCP(spec *LaunchSpec) []schema.McpServer {
 	memory := spec.ProjectMemory
-	if memory == nil || memory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
+	// Older Kimi launches stored profile delivery. ACP registration takes
+	// precedence over a same-named project server on every session open.
+	if memory == nil || (spec.Harness != core.HarnessKindKimi && memory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile) {
 		return nil
 	}
 	if spec.Harness == core.HarnessKindClaude && memory.HistorySocket == nil {
@@ -678,17 +680,6 @@ func approveOwnedMCP(spec *LaunchSpec, server schema.McpServerStdio) schema.McpS
 // reads that project's permission grants from `config/projects/<id>.json`
 // under its `--gemini-dir`.
 const antigravityProjectID = "default-cli-project"
-
-// ownedMCPServers is every server name Mjolnir may register, so a grant left
-// by an earlier launch for a server this launch no longer registers is
-// removed.
-var ownedMCPServers = [5]string{
-	memoryMCPServer,
-	core.UtilMCPServer,
-	core.LegacyClaudeMCPServer,
-	core.SubagentMCPServer,
-	core.ReviewMCPServer,
-}
 
 // antigravityGhGrant is agy's rule for commands whose first word is `gh`. Its
 // Auto mode sends a `gh` call that leaves the sandbox to its reviewer, and
@@ -1001,8 +992,8 @@ func withAntigravityGrants(existing *any, servers []string, readRule string, sta
 		}
 		allow = slices.Clone(entries)
 	}
-	owned := make([]string, len(ownedMCPServers))
-	for i, server := range ownedMCPServers {
+	owned := make([]string, len(core.ReservedMcpServerNames))
+	for i, server := range core.ReservedMcpServerNames {
 		owned[i] = rule(server)
 	}
 	allow = slices.DeleteFunc(allow, func(entry any) bool {

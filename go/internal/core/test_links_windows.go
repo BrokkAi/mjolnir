@@ -6,15 +6,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
-// InstallDirectoryLink makes link a second name for the directory target, for
-// a test that plants a link the code under test must refuse or resolve. Here
-// it is a junction: it needs no privilege, where a Windows symbolic link needs
-// Developer Mode or elevation, so it is also the link an ordinary Windows user
-// can plant (#2026).
+// InstallDirectoryLink makes link a second name for the directory target.
+// A junction requires neither Developer Mode nor elevation (#2026).
 func InstallDirectoryLink(target, link string) error {
-	output, err := Capture(context.Background(), exec.Command("cmd", "/c", "mklink", "/J", link, target))
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	// Keep profile paths out of the command text. Quoted environment
+	// expansion with delayed expansion off preserves literal %, & and !.
+	if strings.ContainsAny(target+link, "\"\r\n") {
+		return fmt.Errorf("invalid directory link path %q or %q", target, link)
+	}
+	command := exec.Command(filepath.Join(system, "cmd.exe"))
+	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /v:off /c mklink /J "%MJ_LINK%" "%MJ_TARGET%"`}
+	command.Env = append(os.Environ(), "MJ_LINK="+link, "MJ_TARGET="+target)
+	output, err := Capture(context.Background(), command)
 	if err != nil {
 		return fmt.Errorf("create junction %s: %w", link, err)
 	}

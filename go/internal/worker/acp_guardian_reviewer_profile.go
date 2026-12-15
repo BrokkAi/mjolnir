@@ -37,7 +37,7 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 }
 
 // reviewerProfileStage stages the reviewer's private home from the
-// session's (Unix workers only): the login and provider settings, without
+// session's: the login and provider settings, without
 // the session's hooks, permission exceptions, or MCP registrations. It
 // points environment and args at the new home and returns its directory,
 // which the caller removes once the reviewer is gone; "" when the harness
@@ -75,7 +75,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 		// from the session's Kimi home (notably mcp.json) is shared.
 		credentials := filepath.Join(source, "credentials")
 		if _, err := os.Lstat(credentials); err == nil {
-			if err := os.Symlink(credentials, filepath.Join(home, "credentials")); err != nil {
+			if err := core.InstallDirectoryLink(credentials, filepath.Join(home, "credentials")); err != nil {
 				return "", err
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {

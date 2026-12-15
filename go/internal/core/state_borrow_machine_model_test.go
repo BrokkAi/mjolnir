@@ -686,7 +686,7 @@ func (m *bmBorrow) durable(store *bmStore) WorkspaceDurable {
 			continue
 		}
 		if slot.rec.kind == SubagentKindOracle && slot.rec.state.CanReceiveChildWork() {
-			durable.OracleLive = true
+			durable.LiveOracles = []string{"oracle"}
 		}
 		kind := slot.rec.kind
 		durable.Members = append(durable.Members, Member{
@@ -1239,7 +1239,7 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 			durable.LiveWorkerCap = int(^uint(0) >> 1)
 		}
 		if m.mutant == bmMutantOracleRuleDropped {
-			durable.OracleLive = false
+			durable.LiveOracles = nil
 		}
 		if m.mutant == bmMutantUpgradeFenceDropped {
 			durable.EnvironmentUpgrading = false
@@ -2924,4 +2924,22 @@ func TestBorrowMachineModelDeep(t *testing.T) {
 		}
 	}
 	t.Logf("states: %d total, %d unique", checker.Edges, checker.States)
+}
+
+func TestOracleReplacementAdmission(t *testing.T) {
+	durable := WorkspaceDurable{ParentState: SessionStateRunning, LiveWorkerCap: 100, LiveOracles: []string{"older", "current"}}
+	for _, test := range []struct {
+		name, replaces string
+		want           bool
+	}{
+		{"no replacement", "", false}, {"foreign", "foreign", false}, {"dead", "dead", false},
+		{"current", "current", true}, {"earlier live", "older", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := AdmitRegistration(&durable, RegistrationGateOpen, Registrant{Kind: SubagentKindOracle, ReplacesOracle: test.replaces}) == nil
+			if got != test.want {
+				t.Fatalf("admitted = %v, want %v", got, test.want)
+			}
+		})
+	}
 }

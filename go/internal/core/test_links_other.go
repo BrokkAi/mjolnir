@@ -4,9 +4,8 @@ package core
 
 import "os"
 
-// InstallDirectoryLink makes link a second name for the directory target, for
-// a test that plants a link the code under test must refuse or resolve: a
-// symbolic link here, a junction on Windows.
+// InstallDirectoryLink makes link a second name for the directory target.
+// It creates a symbolic link here and a junction on Windows.
 func InstallDirectoryLink(target, link string) error { return os.Symlink(target, link) }
 
 // InstallFileLink plants link as a second name for the file target, for a test

@@ -3075,6 +3075,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "%s reports dropped log lines. The trace may be incomplete.": {
+      "in": [
+        "internal/cli/trace_logs.go"
+      ]
+    },
     "%s review": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -8658,6 +8663,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Full tool details are unavailable.": {
+      "in": [
+        "internal/cli/trace.go"
+      ]
+    },
     "GPU %d (configured)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9350,6 +9360,11 @@
     "Inside the container": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Inspect a session's diagnostic trace": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Inspect and report the migration without changing either host": {
@@ -15670,6 +15685,16 @@
     "Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Skipped older records in %s because their session could not be determined.": {
+      "in": [
+        "internal/cli/trace_logs.go"
+      ]
+    },
+    "Skipped worker logs because the worker restarted during the trace.": {
+      "in": [
+        "internal/cli/trace_logs.go"
       ]
     },
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
@@ -22190,6 +22215,7 @@
     "no session %s": {
       "in": [
         "internal/cli/api_commands.go",
+        "internal/cli/trace.go",
         "internal/daemon/daemon_session_terminal.go",
         "internal/server/server_api_sessions.go"
       ]

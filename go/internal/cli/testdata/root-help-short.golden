@@ -27,6 +27,7 @@ Commands:
   message            Send a message and return: from your shell, a prompt; inside a session, a message to another session or one of your sub-agents
   wait               Block until a turn ends and print how it ended
   transcript         Page through a session's transcript
+  trace              Inspect a session's diagnostic trace
   usage              Read recorded token usage and coverage
   events             Follow durable session events as line-delimited JSON
   put-file           Atomically upload a file to an idle session workspace

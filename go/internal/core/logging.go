@@ -24,6 +24,9 @@ import (
 
 const recentLogBytes = 12 * 1024
 
+// DiagnosticLogHeader identifies shared log files with session metadata.
+const DiagnosticLogHeader = "# mj-log-v2\n"
+
 // DroppedLines is one interval of unavailable diagnostic output, owned by its
 // writer.
 type DroppedLines struct {
@@ -41,6 +44,7 @@ type resilientWriterState struct {
 	mu          sync.Mutex
 	writer      io.Writer
 	dropped     *DroppedLines
+	partial     bool
 	recent      []string
 	recentBytes int
 }
@@ -114,6 +118,18 @@ func (s *resilientWriterState) failed(err error, count uint64) {
 	s.dropped = &DroppedLines{Count: count, FirstAt: now, LastAt: now, Kind: kind, Error: text}
 }
 
+// IsDroppedLogSummary recognizes the recovery notice without exposing the
+// underlying error, which can contain private information.
+func IsDroppedLogSummary(line string) bool {
+	tail, ok := strings.CutPrefix(line, "dropped ")
+	if !ok {
+		return false
+	}
+	count, _, ok := strings.Cut(tail, " log lines between ")
+	_, err := strconv.ParseUint(count, 10, 64)
+	return ok && err == nil
+}
+
 // Write records bytes, writing them out when the writer accepts them. It
 // always reports success.
 func (w ResilientWriter) Write(bytes []byte) (int, error) {
@@ -125,9 +141,16 @@ func (w ResilientWriter) Write(bytes []byte) (int, error) {
 	defer state.mu.Unlock()
 	lines := uint64(max(strings.Count(string(bytes), "\n"), 1))
 	if dropped := state.dropped; dropped != nil {
+		message := dropped.Error
+		if strings.ContainsAny(message, "\r\n") {
+			message = RustDebugString(message)
+		}
 		summary := fmt.Sprintf("dropped %d log lines between %s and %s: %s (%s)\n",
-			dropped.Count, dropped.FirstAt, dropped.LastAt, dropped.Error, dropped.Kind)
-		if err := writeAll(state.writer, []byte(summary)); err != nil {
+			dropped.Count, dropped.FirstAt, dropped.LastAt, message, dropped.Kind)
+		if state.partial {
+			summary = "\n" + summary
+		}
+		if err := state.writeAll([]byte(summary)); err != nil {
 			state.remember(bytes)
 			state.failed(err, lines)
 			return len(bytes), nil
@@ -136,7 +159,7 @@ func (w ResilientWriter) Write(bytes []byte) (int, error) {
 		state.dropped = nil
 	}
 	state.remember(bytes)
-	if err := writeAll(state.writer, bytes); err != nil {
+	if err := state.writeAll(bytes); err != nil {
 		state.failed(err, lines)
 	}
 	return len(bytes), nil
@@ -356,9 +379,13 @@ func ParseDaemonLogName(name string) *DaemonLogName {
 	return &DaemonLogName{Started: parsed.Started, Segment: parsed.Segment, Pid: parsed.Pid, LaunchID: parsed.LaunchID, Crashed: parsed.Crashed}
 }
 
-// writeAll is Rust's write_all: a short write without an error is one.
-func writeAll(writer io.Writer, bytes []byte) error {
-	written, err := writer.Write(bytes)
+// A short write may leave a fragment. Start the recovery notice on its own
+// line even if several attempts to write the notice also fail.
+func (s *resilientWriterState) writeAll(bytes []byte) error {
+	written, err := s.writer.Write(bytes)
+	if written > 0 {
+		s.partial = written < len(bytes) && bytes[written-1] != '\n'
+	}
 	if err == nil && written < len(bytes) {
 		return io.ErrShortWrite
 	}
