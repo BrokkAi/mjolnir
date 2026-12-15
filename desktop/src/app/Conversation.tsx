@@ -15,8 +15,8 @@ import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
-import { activateSession, canNavigate, focusComposer, hasAttachments } from './sessionNavigation';
-import { openPriority, useDesktop } from './store';
+import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority } from './sessionNavigation';
+import { useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
 function Centered({ children }: { children: ReactNode }) {
@@ -141,13 +141,11 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         activateSession(destination);
         return;
       }
-      // Opening Resume or Decisions replaces both panes.
-      if (hasAttachments(pane === 'main' ? 'split' : 'main')) {
-        useUiStore.getState().pushToast('info', t('Finish or remove attachments before switching sessions.'));
-        return false;
+      if (destination.name === 'decision') {
+        return openPriority({ tab: 'decisions', decisionId: destination.decisionId }, pane);
       }
-      if (destination.name === 'decision') openPriority({ tab: 'decisions', decisionId: destination.decisionId });
-      else useUiStore.getState().navigate(destination);
+      if (!canLeaveConversations(pane)) return false;
+      useUiStore.getState().navigate(destination);
       return;
     }
     useUiStore.getState().pushToast('info', t('No other sessions need you.'));

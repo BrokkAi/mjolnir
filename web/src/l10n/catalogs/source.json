@@ -2891,7 +2891,6 @@
     },
     "Finish or remove attachments before switching sessions.": {
       "in": [
-        "desktop/src/app/Conversation.tsx",
         "desktop/src/app/sessionNavigation.ts"
       ]
     },

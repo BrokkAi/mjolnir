@@ -9,7 +9,8 @@ import { buildTree, effectiveAttention, lastActivityMs, newestDecisionForSession
 import { openNewSession } from './newSession';
 import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
-import { openPriority, useDesktop, useFocusedSessionId, type GroupBy } from './store';
+import { openPriority } from './sessionNavigation';
+import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 

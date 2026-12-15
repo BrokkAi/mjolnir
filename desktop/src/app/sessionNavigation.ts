@@ -30,8 +30,31 @@ function available(id: string): boolean {
   return !useSessionStore.getState().missingSessions[id];
 }
 
-export function hasAttachments(pane: Pane): boolean {
+function hasAttachments(pane: Pane): boolean {
   return Boolean(document.querySelector(`section[data-pane="${pane}"] [data-has-attachments="true"]`));
+}
+
+// A page replaces both composers. The accepted send has already consumed
+// its attachments, even if React has not yet removed their previews.
+export function canLeaveConversations(sentPane?: Pane): boolean {
+  if ((sentPane !== 'main' && hasAttachments('main')) || (sentPane !== 'split' && hasAttachments('split'))) {
+    useUiStore.getState().pushToast('info', t('Finish or remove attachments before switching sessions.'));
+    return false;
+  }
+  return true;
+}
+
+export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }, sentPane?: Pane): boolean {
+  if (!canLeaveConversations(sentPane)) return false;
+  const desktop = useDesktop.getState();
+  if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
+  const ui = useUiStore.getState();
+  const decisionId = target?.decisionId ?? null;
+  if (decisionId) ui.setPriorityTab('decisions');
+  else if (target?.tab) ui.setPriorityTab(target.tab);
+  ui.setPendingDecisionId(decisionId);
+  ui.navigate({ name: 'priority' });
+  return true;
 }
 
 export function focusComposer(section: HTMLElement): void {

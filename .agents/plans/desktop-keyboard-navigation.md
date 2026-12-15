@@ -19,6 +19,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 04:24Z) Confirmed the keyboard controls without Find in Electron. Handled held Enter, protected local attachments when cycling and shared the Activity destination logic with Send & Next.
 - [x] (2026-12-15 04:29Z) Verified held-key behavior, attachment protection, Resume and stored history in Electron. Preserved the Priority return route and restored keyboard focus when no item opens.
 - [x] (2026-12-15 04:42Z) Preserved the full split destination and applied the same rule to direct links and Activity when the main pane opens the split session.
+- [x] (2026-12-15 04:45Z) Verified both ways of opening a Priority conversation in the split, moving focus with F6, and reopening from Activity. Protected unsent files in either pane on return to Priority.
 
 ## Surprises & Discoveries
 
@@ -39,6 +40,8 @@ One press of Enter can reach more than one composer as a held key repeats. Ignor
 Keep accepted notification dismissals in the session store so they outlive the Priority screen while the daemon is publishing its next update. Both Activity and Send & Next read `selectPriorityEntries` from that store. Preserve the Priority route when opening the main conversation so the reader can return to the queue.
 
 The owner chose the same return behavior for the second pane. Store its conversation route in the desktop store, deriving the session ID for rendering, focus and transcript subscriptions. This lets a visible session gain a Priority button without remounting the composer. When Activity or browser history opens the same session in the main pane, close the redundant split as part of following that route.
+
+Returning to Priority removes both message boxes. Keep the conversations open if either has local attachments. When the daemon accepts Send & Next, only the sending pane's files have been delivered, so check the other pane before replacing the page.
 
 ## Outcomes & Retrospective
 

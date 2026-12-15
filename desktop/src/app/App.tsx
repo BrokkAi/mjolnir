@@ -21,10 +21,10 @@ import { openNewSession } from './newSession';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
-import { canNavigate, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, recordFocusedSession } from './sessionNavigation';
+import { canNavigate, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
-import { openPriority, useDesktop, useFocusedSessionId } from './store';
+import { useDesktop, useFocusedSessionId } from './store';
 import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 

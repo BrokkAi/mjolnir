@@ -10,7 +10,8 @@ import { AwayButton, goAfk } from './Away';
 import { bridge, connectionName, MOD } from './bridge';
 import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
-import { openPriority, useDesktop } from './store';
+import { openPriority } from './sessionNavigation';
+import { useDesktop } from './store';
 import { AttentionGlyph, IconButton } from './ui';
 
 interface Shortcut {
