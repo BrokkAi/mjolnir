@@ -155,7 +155,7 @@ func localReset(ms int64) (string, bool) {
 	return fmt.Sprintf("%s %s (%s)", local.Format("2006-01-02 15:04:05"), offset, colon), true
 }
 
-type resolver = func(context.Context, string, client.ManagedSessionView) (plan, error)
+type resolver = func(context.Context, string, client.ManagedSessionView, bool) (plan, error)
 
 // How far ahead a quota reset may be and still earn an automatic resume.
 const autoresumeHorizonMs int64 = 16 * 60 * 60 * 1000
@@ -314,7 +314,7 @@ func spawnBlockingJoin[T any](ctx context.Context, joinContext string, work func
 	return joined.value, joined.err
 }
 
-func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView) (plan, error) {
+func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView, answerOnly bool) (plan, error) {
 	snapshot := view.Snapshot
 	if snapshot == nil {
 		return nil, errors.New("missing quota snapshot")
@@ -324,14 +324,13 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		return nil, errors.New("missing quota completion")
 	}
 	type sessionFacts struct {
-		profileID            string
-		profile              core.HarnessProfile
-		child                bool
-		childKind            *core.SubagentKind
-		ownedChild           bool
-		handedBack           bool
-		checkStoredReport    bool
-		quotaRecoveryEnabled bool
+		profileID         string
+		profile           core.HarnessProfile
+		child             bool
+		childKind         *core.SubagentKind
+		ownedChild        bool
+		handedBack        bool
+		checkStoredReport bool
 	}
 	facts, err := func() (sessionFacts, error) {
 		owner := state.owner()
@@ -367,14 +366,13 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			return handback.Answers(turn.Key)
 		})
 		return sessionFacts{
-			profileID:            session.LastProfile,
-			profile:              profile,
-			child:                child,
-			childKind:            childKind,
-			ownedChild:           known && owns && child,
-			handedBack:           handedBack,
-			checkStoredReport:    checkStoredReport && !handedBack,
-			quotaRecoveryEnabled: current.Config.QuotaRecoveryEnabled(),
+			profileID:         session.LastProfile,
+			profile:           profile,
+			child:             child,
+			childKind:         childKind,
+			ownedChild:        known && owns && child,
+			handedBack:        handedBack,
+			checkStoredReport: checkStoredReport && !handedBack,
 		}, nil
 	}()
 	if err != nil {
@@ -382,7 +380,6 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	}
 	profileID, profile, child, ownedChild, handedBack := facts.profileID, facts.profile, facts.child, facts.ownedChild, facts.handedBack
 	childKind := facts.childKind
-	recoveryOff := child && !facts.quotaRecoveryEnabled
 	{
 		type provenance struct {
 			turnProfile    string
@@ -511,7 +508,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	})
 	nowMs := core.EpochMillis()
 	reset := accounts.RetryDeadline(windows, stated, nowMs/1000, consumed)
-	if reset == nil && !handedBack && wait != nil && !recoveryOff {
+	if reset == nil && !handedBack && wait != nil && !answerOnly {
 		return planPending{value: *wait}, nil
 	}
 	// These are retained poller observations, not a provider query made for
@@ -546,11 +543,8 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
 		}
 	}
-	if recoveryOff {
-		fallback.ResetAtMs = nil
-		fallback.RetryAtMs = nil
-		appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
-		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+	if answerOnly {
+		answerWithRecoveryOff(&fallback, childKind)
 		return planWait{value: fallback}, nil
 	}
 	var statedAt *int64
@@ -635,6 +629,15 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 	}
 	return planWait{value: fallback}, nil
+}
+
+// answerWithRecoveryOff turns a child's fallback into the no-retry answer
+// recorded while quota recovery is off.
+func answerWithRecoveryOff(fallback *core.QuotaRecovery, kind *core.SubagentKind) {
+	fallback.ResetAtMs = nil
+	fallback.RetryAtMs = nil
+	appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+	appendBounded(&fallback.Notice, childQuotaFallbackAdvice(kind))
 }
 
 func childQuotaFallbackAdvice(kind *core.SubagentKind) string {
@@ -808,7 +811,7 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 		if c.QuotaRecovery != nil && c.QuotaRecovery.CompletedCommandID == recovery.CompletedCommandID {
 			return &current, nil
 		}
-		if !(env.claim(id) == claimAllowed && sameWaitFrontier(env, id, view, &current, recovery)) {
+		if !(env.claim(id).allows(true) && sameWaitFrontier(env, id, view, &current, recovery)) {
 			return nil, errors.New("quota evidence changed during refresh")
 		}
 		commandID, ok := waitCommandID(view)
@@ -917,6 +920,14 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 		if work == nil {
 			reservation.Release()
 			return nil, errors.New("missing quota admission")
+		}
+		if owner := env.claim(id); owner != claimAllowed {
+			reservation.Release()
+			if owner == claimAnswerOnly {
+				answerWithRecoveryOff(&fallback, planned.childKind)
+				return wait(ctx, env, id, &view, &fallback)
+			}
+			return nil, errors.New("quota Move no longer allowed")
 		}
 		handedOver = true
 		result, moveErr := env.startQuotaMove(ctx, *planned.request, reason, continuation, work)

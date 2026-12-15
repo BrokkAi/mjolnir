@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,7 +33,7 @@ type continuationOraclePlanOptions struct {
 func continuationOraclePlan(t *testing.T, options continuationOraclePlanOptions) plan {
 	t.Helper()
 	state, view := continuationOracleView(t, options)
-	planned, err := prepare(t.Context(), state, options.id, &view)
+	planned, err := prepare(t.Context(), state, options.id, &view, false)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -247,8 +248,8 @@ func TestContinuationQuotaRecoveryOffSettlesOracleOnlyWithoutMove(t *testing.T) 
 		owner.installController(controller.Controller{Config: config, State: current.State})
 		return struct{}{}
 	})
-	if got := continuationClaim(state, "one"); got != claimAllowed {
-		t.Fatalf("disabled claim = %v, want allowed so the daemon answers the stop", got)
+	if got := continuationClaim(state, "one"); got != claimAnswerOnly {
+		t.Fatalf("disabled claim = %v, want answer-only", got)
 	}
 	move, err := sessionruntime.ReserveMoveMutation("one")
 	if err != nil {
@@ -262,8 +263,8 @@ func TestContinuationQuotaRecoveryOffSettlesOracleOnlyWithoutMove(t *testing.T) 
 	env := continuationEnvironment(remote)
 	env.claim = func(id string) claim { return continuationClaim(state, id) }
 	env.profile = func(string) (string, bool) { return "source", true }
-	env.quota = func(ctx context.Context, id string, view client.ManagedSessionView) (plan, error) {
-		return prepare(ctx, state, id, &view)
+	env.quota = func(ctx context.Context, id string, view client.ManagedSessionView, answerOnly bool) (plan, error) {
+		return prepare(ctx, state, id, &view, answerOnly)
 	}
 	cancellation, cancel := context.WithCancel(t.Context())
 	updates, task := spawnIn(env, *remote.Updates, cancellation)
@@ -309,6 +310,85 @@ func TestContinuationQuotaRecoveryOffSettlesOracleOnlyWithoutMove(t *testing.T) 
 	}
 	sync.Reply.Send(nil)
 	continuationFinish(t, remote, cancel, task)
+}
+
+func TestContinuationQuotaRecoveryOffBeforeMoveStartRecordsFallback(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	kind := core.SubagentKindOracle
+	state, blocked := continuationOracleView(t, continuationOraclePlanOptions{id: "one", childKind: &kind, resetAfterHours: 4})
+	planned, err := prepare(t.Context(), state, "one", &blocked, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := planned.(planMove); !ok {
+		t.Fatalf("plan = %T, want Move", planned)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		current := owner.controller()
+		config := current.Config
+		config.Jev.Enabled = false
+		owner.installController(controller.Controller{Config: config, State: current.State})
+		return struct{}{}
+	})
+
+	remote := continuationRemote(t)
+	env := continuationEnvironment(remote)
+	env.claim = func(id string) claim { return continuationClaim(state, id) }
+	env.profile = func(string) (string, bool) { return "source", true }
+	env.startQuotaMove = func(_ context.Context, _ core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
+		work.Release()
+		t.Error("Move started after recovery was disabled")
+		return core.MoveOutcome{}, errors.New("unexpected Move")
+	}
+	if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.control.WaitForSession(t.Context(), "one", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewGate()
+	work, err := gate.EnterUnlessDraining("quota assessment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := quotaSchedule(t.Context(), &env, "one", blocked, planned, gate, work)
+		done <- err
+	}()
+	request, ok := continuationRequest(t, remote, 3*time.Second)
+	if !ok {
+		t.Fatal("no recovery-off fallback")
+	}
+	submit := continuationSubmit(t, request, "recovery-off fallback")
+	command, ok := submit.Command.(core.RelayCommandSetQuotaRecovery)
+	if !ok || command.Recovery == nil {
+		t.Fatalf("command = %#v", submit.Command)
+	}
+	recovery := command.Recovery
+	if recovery.RetryAtMs != nil || !strings.Contains(recovery.Notice, " Automatic quota recovery is off.") ||
+		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
+		t.Fatalf("recovery = %#v", recovery)
+	}
+	submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 4})
+	request, ok = continuationRequest(t, remote, 3*time.Second)
+	if !ok {
+		t.Fatal("no fallback sync")
+	}
+	sync, ok := request.(sessionruntime.RemoteSessionRequestSync)
+	if !ok {
+		t.Fatalf("sync = %T", request)
+	}
+	sync.Reply.Send(nil)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestFailedOracleMoveRecordsOracleFallbackAdviceOnce(t *testing.T) {

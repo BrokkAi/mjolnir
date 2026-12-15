@@ -51,7 +51,7 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 					}
 					return "test", true
 				}
-				environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+				environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 					if planned.Add(1) != 1 {
 						return nil, fmt.Errorf("Move planned twice")
 					}
