@@ -454,3 +454,19 @@ func TestPruningRemovesLiveArchivedAndMisclassifiedChildrenIncludingCuration(t *
 	}
 	exec("INSERT INTO msgs(msgs, rank) VALUES ('integrity-check', 1)")
 }
+
+func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000002.jsonl")
+	row := brokksessionwiki.SessionRow{SessionID: path, Path: path, Tool: "codex", Kind: "main"}
+	visibility := func() *queryVisibility { return newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()) }
+	if tabChild(visibility(), &row, 1) {
+		t.Fatal("missing source classified as child")
+	}
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000002","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
+	if tabChild(visibility(), &row, 1) {
+		t.Fatal("warm lookup reread the changed source")
+	}
+	if !tabChild(visibility(), &row, 2) {
+		t.Fatal("new index mtime did not reclassify the source")
+	}
+}

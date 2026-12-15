@@ -3,9 +3,11 @@ package sessionwiki
 import (
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -35,7 +37,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	ownership := visibility.ownershipSnapshot()
 	needle := strToLowercase(query)
-	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project FROM files")
+	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime FROM files")
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
@@ -47,7 +49,8 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	for rows.Next() {
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
-		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project); err != nil {
+		var mtime int64
+		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime); err != nil {
 			return tabSearchFilter{}, err
 		}
 		if nativeID, ok := brokksessionwiki.NativeIDOf(path); ok {
@@ -55,7 +58,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		}
 		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, archived, live, active, ownership) {
 			row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
-			if visibility.isChildLenient(&row) {
+			if tabChild(visibility, &row, mtime) {
 				excluded[sessionID] = struct{}{}
 				continue
 			}
@@ -115,7 +118,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		if tool == mjolnirTool || archived {
 			return false
 		}
-		harness, known := harnessForTool(tool)
+		harness, importID, known := client.ResolveWikiNative(tool, path, nil, nil)
 		if !known || !mjimport.SupportsNativeSessionImport(harness) {
 			return false
 		}
@@ -124,11 +127,8 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		}) {
 			return false
 		}
-		if hasNativeID {
-			_, owned := ownership.nativeToSession[nativeID]
-			return !owned
-		}
-		return true
+		_, owned := ownership.nativeToSession[core.ASCIILowercase(importID)]
+		return !owned
 	case client.WikiSearchTabArchived:
 		return archived && (tool != mjolnirTool || !held)
 	default:
@@ -430,7 +430,9 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 	rows := make([]client.WikiRow, 0, len(candidates))
 	for _, hit := range candidates {
 		if hit.messageID == 0 || snippetOf == nil {
-			rows = append(rows, wikiRow(hit.row, nil, live))
+			row := wikiRow(hit.row, nil, live)
+			row.Ended = hit.row.Ended
+			rows = append(rows, row)
 			continue
 		}
 		var snippet string
@@ -441,7 +443,9 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 		if redacted := brokksessionwiki.Redact(plain); redacted != plain {
 			snippet = redacted
 		}
-		rows = append(rows, wikiRow(hit.row, &snippet, live))
+		row := wikiRow(hit.row, &snippet, live)
+		row.Ended = hit.row.Ended
+		rows = append(rows, row)
 	}
 	if err := fillSessionTags(conn, rows); err != nil {
 		return nil, err
@@ -464,4 +468,40 @@ func idLikeQuery(query string) bool {
 
 func escapeIDPrefix(query string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+}
+
+// The ownership decision is current per query; only the native file decision
+// is cached against the index's own change token.
+type tabChildKey struct {
+	id, path string
+	mtime    int64
+}
+type tabChildResult struct {
+	child bool
+	err   error
+}
+
+var tabChildMemo = struct {
+	sync.Mutex
+	entries map[tabChildKey]tabChildResult
+}{entries: make(map[tabChildKey]tabChildResult)}
+
+func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime int64) bool {
+	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
+		return true
+	}
+	key := tabChildKey{row.SessionID, row.Path, mtime}
+	tabChildMemo.Lock()
+	result, found := tabChildMemo.entries[key]
+	if !found {
+		result.child, result.err = isChild(row, &topLevelSnapshot{}, v.cache)
+		tabChildMemo.entries[key] = result
+	}
+	tabChildMemo.Unlock()
+	if result.err != nil {
+		slog.Warn("skipping an indexed session whose source could not be classified", "session_id", row.SessionID, "error", result.err.Error())
+		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(result.err)))
+		return true
+	}
+	return result.child
 }

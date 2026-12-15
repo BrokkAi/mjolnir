@@ -1022,38 +1022,6 @@ func lastActiveCells() int {
 	return widest
 }
 
-// harnessOfHit is the harness an indexed row ran, from the SessionWiki tool
-// name or, for a Mjolnir row, from the harness kind the index carries.
-//
-// A Mjolnir row's tool name is `mjolnir`, which names no harness of its own;
-// the kind comes from the `mj-harness:` tag the sync writes instead.
-func harnessOfHit(hit *client.WikiRow) (core.HarnessKind, bool) {
-	if kind, ok := harnessOfTool(hit.Tool); ok {
-		return kind, true
-	}
-	if hit.Harness == nil {
-		return "", false
-	}
-	kind, err := core.ParseHarnessKind(*hit.Harness)
-	if err != nil {
-		return "", false
-	}
-	return kind, true
-}
-
-// harnessOfTool is the Mjolnir harness a SessionWiki tool name stands for,
-// when one does. Tools Mjolnir cannot run have no harness and are never
-// deduplicated against an import row.
-func harnessOfTool(tool string) (core.HarnessKind, bool) {
-	switch tool {
-	case "claude-code":
-		return core.HarnessKindClaude, true
-	case "codex":
-		return core.HarnessKindCodex, true
-	}
-	return "", false
-}
-
 // mergedResumeRows merges Hel's non-live records with the scanned native
 // sessions. Without a query it returns every row newest first; with a history
 // query it returns only the daemon's page, in the daemon's order.
@@ -1183,8 +1151,8 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 		if !searching || tab != ResumeTabArchive {
 			native := -1
 			if hit.NativeID != nil {
-				if harness, ok := harnessOfHit(hit); ok {
-					if index, found := nativeIndices[harness][*hit.NativeID]; found {
+				if harness, nativeID, ok := client.ResolveWikiNative(hit.Tool, "", hit.NativeID, hit.Harness); ok {
+					if index, found := nativeIndices[harness][nativeID]; found {
 						native = index
 					}
 				}

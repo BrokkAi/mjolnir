@@ -332,7 +332,12 @@ type wikiOrderBackend struct {
 func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
 	b.recent = append(b.recent, recent)
 	b.tabs = append(b.tabs, tab)
-	return client.WikiSearchPage{}, nil
+	row := client.WikiRow{ID: "row"}
+	if tab != "" {
+		ended := "2026-01-01"
+		row.Ended = &ended
+	}
+	return client.WikiSearchPage{Rows: []client.WikiRow{row}}, nil
 }
 
 func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
@@ -350,6 +355,39 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 		app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d: %s", target, response.Code, response.Body.String())
+		}
+		var page struct {
+			Rows []json.RawMessage `json:"rows"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(target, "tab=") {
+			if !bytes.Contains(page.Rows[0], []byte(`"ended":"2026-01-01"`)) {
+				t.Fatalf("tabbed response: %s", response.Body.String())
+			}
+		} else {
+			var old struct {
+				ID           string  `json:"id"`
+				Tool         string  `json:"tool"`
+				Project      string  `json:"project"`
+				Title        string  `json:"title"`
+				Started      *string `json:"started"`
+				Msgs         int64   `json:"msgs"`
+				Preview      *string `json:"preview"`
+				Archived     bool    `json:"archived"`
+				NativeID     *string `json:"native_id"`
+				Snippet      *string `json:"snippet"`
+				HelSessionID *string `json:"hel_session_id"`
+				Target       *string `json:"target"`
+				Profile      *string `json:"profile"`
+				Harness      *string `json:"harness"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(page.Rows[0]))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&old); err != nil {
+				t.Fatalf("legacy response: %v", err)
+			}
 		}
 	}
 	if !reflect.DeepEqual(backend.recent, []bool{false, true, true, false, false}) {

@@ -3816,7 +3816,9 @@ func liveSessionIDOf(row *brokksessionwiki.SessionRow, live map[string]struct{})
 func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]struct{}) client.WikiRow {
 	helSessionID := liveSessionIDOf(&row, live)
 	var nativeID *string
-	if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
+	if _, id, ok := client.ResolveWikiNative(row.Tool, row.Path, nil, nil); ok {
+		nativeID = &id
+	} else if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
 		nativeID = &id
 	}
 	return client.WikiRow{
@@ -3825,7 +3827,6 @@ func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]s
 		Project:      row.Project,
 		Title:        row.Title,
 		Started:      row.Started,
-		Ended:        row.Ended,
 		Msgs:         row.MsgCount,
 		Preview:      row.Preview,
 		Archived:     row.Archived,

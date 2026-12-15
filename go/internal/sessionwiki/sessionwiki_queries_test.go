@@ -1055,12 +1055,13 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 
 	index("archived-message", "codex", "/native/archived-message.jsonl", "main", "archive", "restic archive", "2026-03-01T00:00:00Z", true)
 	index("archived-title", "codex", "/native/archived-title.jsonl", "main", "restic archive title", "unrelated", "2026-04-01T00:00:00Z", true)
-	index("import-message", "codex", "/native/import-message.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
-	index("import-title", "codex", "/native/import-title.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
+	index("import-message", "codex", "/native/0a000000-0000-4000-8000-000000000003.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
+	index("import-title", "codex", "/native/0a000000-0000-4000-8000-000000000004.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
 	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
 	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
 	index("kind-child", "codex", "/native/kind-child.jsonl", "sub", "kind child", "restic kind child", "2026-07-01T00:00:00Z", false)
 	index("claude-path-child", "claude-code", "/native/parent/subagents/child.jsonl", "main", "restic path child", "restic path child", "2026-12-19T00:00:00Z", false)
+	index("unjoinable", "codex", "/native/no-id.jsonl", "main", "restic unjoinable", "restic unjoinable", "2027-12-18T00:00:00Z", false)
 	index("unsupported-tool", "unknown", "/native/unsupported.jsonl", "main", "restic unsupported", "restic unsupported", "2026-12-18T00:00:00Z", false)
 	index("checkout-native", "codex", "/native/checkout.jsonl", "main", "restic checkout", "restic checkout", "2026-12-17T00:00:00Z", false)
 	if _, err := connection.Exec("UPDATE files SET project = '/managed/checkout/project' WHERE session_id = 'checkout-native'"); err != nil {
@@ -1129,6 +1130,15 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].ID != "import-message" {
 		t.Fatalf("user-only rows = %+v, want no title match", rows)
+	}
+
+	index("opencode-hit", "opencode", "/data/opencode.db\x1fses_test", "main", "unique open code", "", "2027-01-01T00:00:00Z", false)
+	openRows, err := queryRowsTabbedFrom(connection, "unique open code", 1, live, active, false, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(openRows) != 1 || openRows[0].NativeID == nil || *openRows[0].NativeID != "ses_test" {
+		t.Fatalf("OpenCode result: %+v", openRows)
 	}
 
 	// An exact ID remains ahead of message and activity matches in both orders.

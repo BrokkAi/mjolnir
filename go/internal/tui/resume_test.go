@@ -2945,3 +2945,18 @@ func resumeSyncProgressStatus() client.WikiSyncStatus {
 		},
 	}
 }
+
+func TestImportHistoryJoinsOpenCodeNativeRow(t *testing.T) {
+	profile := resumeCodexProfile([]ImportSessionOption{resumeNative("ses_test", "OpenCode", 10)})
+	profile.HarnessKind = core.HarnessKindOpenCode
+	cfg, state := config(), resumeStateWith(nil)
+	history := resumeHistoryFrom(resumeCandidatesFor(&cfg, &state))
+	id := "ses_test"
+	hit := resumeWikiRow("indexed-opencode", false)
+	hit.Tool = "opencode"
+	hit.NativeID = &id
+	rows := mergedResumeRows(&cfg, &state, HistoryLoadLoaded{Value: &history}, []ImportProfileOption{profile}, []client.WikiRow{hit}, ResumeTabImport, true, false)
+	if len(rows) != 1 || rows[0].wikiMatch == nil || *rows[0].wikiMatch != hit.ID {
+		t.Fatalf("OpenCode join: %+v", rows)
+	}
+}
