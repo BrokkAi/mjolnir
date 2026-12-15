@@ -561,14 +561,15 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		origin = core.LifecycleOriginAutomatic
 	}
 	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
-		origin:              origin,
-		resumeWorkspaceID:   nil,
-		requestKey:          &key,
-		control:             control,
-		phase:               lifecyclePhaseExecuting{},
-		moveOperationID:     &operationID,
-		deferrableAdmission: nil,
-		holdsThroughDrain:   false,
+		origin:                 origin,
+		automaticQuotaRecovery: quotaMove != nil,
+		resumeWorkspaceID:      nil,
+		requestKey:             &key,
+		control:                control,
+		phase:                  lifecyclePhaseExecuting{},
+		moveOperationID:        &operationID,
+		deferrableAdmission:    nil,
+		holdsThroughDrain:      false,
 	}, acceptance, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()

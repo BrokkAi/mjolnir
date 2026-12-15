@@ -1,10 +1,29 @@
 package daemon
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestAutomaticQuotaMoveAdmissionRequiresRecoveryEnabled(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Jev.Enabled = false
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: core.NewStateState()})
+	request := core.MoveSessionRequest{Preparation: core.MovePreparation{
+		OperationID: "quota-recovery-off",
+		Selection:   core.MoveSelection{SessionID: "one"},
+	}}
+	_, err := state.admitMoveSession(t.Context(), request, nil, &struct {
+		V0 string
+		V1 core.QuotaMoveContinuation
+	}{"quota stop", core.QuotaMoveContinuationPrompt})
+	if !errors.Is(err, errAutomaticQuotaRecoveryDisabled) {
+		t.Fatalf("admission error = %v, want recovery-disabled refusal", err)
+	}
+}
 
 func TestMoveLifecycleDedupIncludesOnlyPresentProviderPin(t *testing.T) {
 	request := core.MoveSessionRequest{Preparation: core.MovePreparation{Selection: core.MoveSelection{SessionID: "session"}}}

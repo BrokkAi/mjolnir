@@ -155,7 +155,7 @@ func localReset(ms int64) (string, bool) {
 	return fmt.Sprintf("%s %s (%s)", local.Format("2006-01-02 15:04:05"), offset, colon), true
 }
 
-type resolver = func(context.Context, string, client.ManagedSessionView) (plan, error)
+type resolver = func(context.Context, string, client.ManagedSessionView, bool) (plan, error)
 
 // How far ahead a quota reset may be and still earn an automatic resume.
 const autoresumeHorizonMs int64 = 16 * 60 * 60 * 1000
@@ -314,7 +314,7 @@ func spawnBlockingJoin[T any](ctx context.Context, joinContext string, work func
 	return joined.value, joined.err
 }
 
-func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView) (plan, error) {
+func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView, answerOnly bool) (plan, error) {
 	snapshot := view.Snapshot
 	if snapshot == nil {
 		return nil, errors.New("missing quota snapshot")
@@ -508,7 +508,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	})
 	nowMs := core.EpochMillis()
 	reset := accounts.RetryDeadline(windows, stated, nowMs/1000, consumed)
-	if reset == nil && !handedBack && wait != nil {
+	if reset == nil && !handedBack && wait != nil && !answerOnly {
 		return planPending{value: *wait}, nil
 	}
 	// These are retained poller observations, not a provider query made for
@@ -542,6 +542,10 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		} else {
 			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
 		}
+	}
+	if answerOnly {
+		answerWithRecoveryOff(&fallback, childKind)
+		return planWait{value: fallback}, nil
 	}
 	var statedAt *int64
 	if stated != nil {
@@ -625,6 +629,15 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 	}
 	return planWait{value: fallback}, nil
+}
+
+// answerWithRecoveryOff turns a child's fallback into the no-retry answer
+// recorded while quota recovery is off.
+func answerWithRecoveryOff(fallback *core.QuotaRecovery, kind *core.SubagentKind) {
+	fallback.ResetAtMs = nil
+	fallback.RetryAtMs = nil
+	appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+	appendBounded(&fallback.Notice, childQuotaFallbackAdvice(kind))
 }
 
 func childQuotaFallbackAdvice(kind *core.SubagentKind) string {
@@ -798,7 +811,7 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 		if c.QuotaRecovery != nil && c.QuotaRecovery.CompletedCommandID == recovery.CompletedCommandID {
 			return &current, nil
 		}
-		if !(env.claim(id) == claimAllowed && sameWaitFrontier(env, id, view, &current, recovery)) {
+		if !(env.claim(id).answers() && sameWaitFrontier(env, id, view, &current, recovery)) {
 			return nil, errors.New("quota evidence changed during refresh")
 		}
 		commandID, ok := waitCommandID(view)
@@ -930,20 +943,31 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			failure = moveErr
 		}
 		reservation.Release()
-		slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
-		words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
-		if recovery != nil {
-			// The Move's own recovery advice is an English sentence.
-			words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
-		}
-		// text is the English the stored fallback notice keeps.
-		text := words.English()
-		if env.childSwitchRuntime != nil {
-			env.childSwitchRuntime.pushNoticeMsg(id, words)
-		}
-		appendBounded(&fallback.Notice, " "+text)
-		if planned.childKind != nil {
-			appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+		if errors.Is(moveErr, errAutomaticQuotaRecoveryDisabled) {
+			// Recovery was turned off before Move admission: an expected
+			// outcome, answered without a retry.
+			fallback.RetryAtMs = nil
+			if planned.childKind != nil {
+				answerWithRecoveryOff(&fallback, planned.childKind)
+			} else {
+				appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+			}
+		} else {
+			slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
+			words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
+			if recovery != nil {
+				// The Move's own recovery advice is an English sentence.
+				words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
+			}
+			// text is the English the stored fallback notice keeps.
+			text := words.English()
+			if env.childSwitchRuntime != nil {
+				env.childSwitchRuntime.pushNoticeMsg(id, words)
+			}
+			appendBounded(&fallback.Notice, " "+text)
+			if planned.childKind != nil {
+				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+			}
 		}
 		waited, waitErr := func() (*client.ManagedSessionView, error) {
 			admission, err := gate.EnterUnlessDraining("quota Wait")

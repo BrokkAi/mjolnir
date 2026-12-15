@@ -110,7 +110,7 @@ func TestSlowQuotaSchedulingFinishesAndYieldsToAPersonsMove(t *testing.T) {
 			live:        func() liveSessions { return continuationLiveSessions(id) },
 			review:      func(string, *client.ManagedSessionView) {},
 			profile:     func(string) (string, bool) { return "test", true },
-			quota: func(context.Context, string, client.ManagedSessionView) (plan, error) {
+			quota: func(context.Context, string, client.ManagedSessionView, bool) (plan, error) {
 				return nil, errors.New("unused resolver")
 			},
 			startQuotaMove: func(context.Context, core.MoveSessionRequest, string, core.QuotaMoveContinuation, *core.UpgradeWork) (core.MoveOutcome, error) {
