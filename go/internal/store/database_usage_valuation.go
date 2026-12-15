@@ -24,53 +24,106 @@ type usageValuationAcc struct {
 	pricing  UsagePricingContext
 }
 
-// add values a full-turn report. Source 1 is provider, 2 is an estimate,
-// and 0 is unknown. Provider session-cumulative totals never enter this path.
-func (a *usageValuationAcc) add(usage *core.TokenUsage, selection core.UsageSelection, profile *string) (uint64, int, error) {
+// turnModelResolver prices the recorded launch alias through its snapshot.
+// Only turns predating snapshots need the current catalog.
+func turnModelResolver(catalogs *core.ModelCatalogs, profile, launch, identity *string) func(*string) *string {
+	if resolve := snapshotBreakdownResolver(launch, identity); resolve != nil {
+		return resolve
+	}
+	return func(model *string) *string {
+		if catalogs == nil || model == nil {
+			return model
+		}
+		priced := catalogs.PricedModel(profile, *model)
+		return &priced
+	}
+}
+
+type turnCostSource uint8
+
+const (
+	turnCostUnknown turnCostSource = iota
+	turnCostProvider
+	turnCostEstimated
+)
+
+type turnValuation struct {
+	cost   uint64
+	source turnCostSource
+	groups usageGroups
+}
+
+func addFullTurn(summary *core.UsageSummary, pricing UsagePricingContext, usage *core.TokenUsage, selection core.UsageSelection, profile, identity *string) (turnValuation, error) {
+	summary.Coverage.FullTurnReports++
+	if err := addCounters(summary.Totals, counters(usage)); err != nil {
+		return turnValuation{}, err
+	}
+	acc := usageValuationAcc{metadata: summary.Valuation, pricing: pricing}
+	value, err := acc.add(usage, selection, profile, identity)
+	if err != nil {
+		return turnValuation{}, err
+	}
+	switch value.source {
+	case turnCostProvider:
+		summary.Coverage.ProviderCostTurns++
+	case turnCostEstimated:
+		summary.Coverage.EstimatedCostTurns++
+	case turnCostUnknown:
+		summary.Coverage.MissingCostTurns++
+	}
+	if summary.TurnCostUsdTicks > math.MaxUint64-value.cost {
+		return turnValuation{}, errors.New("turn cost overflow")
+	}
+	summary.TurnCostUsdTicks += value.cost
+	return value, nil
+}
+
+// add attributes counters once and keeps the component estimates that made
+// up the full turn. A partial estimate contributes no cost to any model.
+func (a *usageValuationAcc) add(usage *core.TokenUsage, selection core.UsageSelection, profile, identity *string) (turnValuation, error) {
+	var groups usageGroups
+	if err := attribute(usage, selection, &groups); err != nil {
+		return turnValuation{}, err
+	}
 	sources := &a.metadata.CostSources
 	if usage.ProviderDetails != nil && usage.ProviderDetails.Cost != nil && !usage.ProviderDetails.Cost.IsPartial {
 		ticks := usage.ProviderDetails.Cost.UsdTicks
 		if sources.ProviderUsdTicks > math.MaxUint64-ticks {
-			return 0, 0, errors.New("provider cost overflow")
+			return turnValuation{}, errors.New("provider cost overflow")
 		}
 		sources.ProviderUsdTicks += ticks
 		sources.ProviderTurns++
-		return ticks, 1, nil
+		return turnValuation{cost: ticks, source: turnCostProvider, groups: groups}, nil
 	}
-	var groups usageGroups
-	if err := attribute(usage, selection, &groups); err != nil {
-		return 0, 0, err
-	}
+	resolve := turnModelResolver(a.pricing.Catalogs, profile, selection.Model, identity)
 	var sum uint64
 	known, alias := len(groups) > 0, false
-	for _, group := range groups {
-		model := group.selection.Model
-		if model != nil && a.pricing.Catalogs != nil {
-			priced := a.pricing.Catalogs.PricedModel(profile, *model)
-			if priced != *model {
-				alias = true
-			}
-			model = &priced
+	for i := range groups {
+		group := &groups[i]
+		model := resolve(group.selection.Model)
+		if model != nil && group.selection.Model != nil && *model != *group.selection.Model {
+			alias = true
 		}
 		ticks, err := estimateModelCost(usage, model, group.totals)
 		if err != nil {
-			return 0, 0, err
+			return turnValuation{}, err
 		}
 		if ticks == nil {
 			known = false
 			continue
 		}
 		if sum > math.MaxUint64-*ticks {
-			return 0, 0, errors.New("turn cost overflow")
+			return turnValuation{}, errors.New("turn cost overflow")
 		}
+		group.estimatedTicks = *ticks
 		sum += *ticks
 	}
 	if !known {
 		sources.MissingCostTurns++
-		return 0, 0, nil
+		return turnValuation{source: turnCostUnknown, groups: groups}, nil
 	}
 	if sources.EstimatedUsdTicks > math.MaxUint64-sum {
-		return 0, 0, errors.New("estimated cost overflow")
+		return turnValuation{}, errors.New("estimated cost overflow")
 	}
 	sources.EstimatedUsdTicks += sum
 	sources.EstimatedTurns++
@@ -98,5 +151,5 @@ func (a *usageValuationAcc) add(usage *core.TokenUsage, selection core.UsageSele
 	default:
 		assumptions.BillingUnknownTurns++
 	}
-	return sum, 2, nil
+	return turnValuation{cost: sum, source: turnCostEstimated, groups: groups}, nil
 }

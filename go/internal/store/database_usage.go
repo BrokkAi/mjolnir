@@ -474,8 +474,9 @@ func addCounters(totals map[string]core.UsageCounterTotal, values map[string]uin
 
 // usageGroup is one entry of usageGroups.
 type usageGroup struct {
-	selection core.UsageSelection
-	totals    map[string]core.UsageCounterTotal
+	estimatedTicks uint64 // Per-turn estimate, valid only for a fully priced turn.
+	selection      core.UsageSelection
+	totals         map[string]core.UsageCounterTotal
 }
 
 // usageGroups is Rust's BTreeMap<UsageSelection, BTreeMap<String,
@@ -641,16 +642,16 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 		pricing = contexts[0]
 	}
 	summary := core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}, Valuation: newValuation()}
-	acc := usageValuationAcc{metadata: summary.Valuation, pricing: pricing}
 	var groups usageGroups
 	type usageRow struct {
+		identity  *string
 		body      string
 		profile   *string
 		selection core.UsageSelection
 	}
 	var turnRows []usageRow
 	err := func() error {
-		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile FROM session_turn_usage u
+		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile, s.model_identity FROM session_turn_usage u
         LEFT JOIN session_turn_selections s USING(session_id, command_id) WHERE u.session_id=?1 ORDER BY u.completed_ordinal`, session)
 		if err != nil {
 			return err
@@ -658,7 +659,7 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 		defer rows.Close()
 		for rows.Next() {
 			var row usageRow
-			if err := rows.Scan(&row.body, &row.selection.Model, &row.selection.Effort, &row.profile); err != nil {
+			if err := rows.Scan(&row.body, &row.selection.Model, &row.selection.Effort, &row.profile, &row.identity); err != nil {
 				return err
 			}
 			turnRows = append(turnRows, row)
@@ -677,28 +678,14 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 		usage := turn.Usage
 		switch {
 		case usage != nil && usage.Scope == core.UsageScopeTurn:
-			summary.Coverage.FullTurnReports++
-			if err := addCounters(summary.Totals, counters(usage)); err != nil {
-				return core.UsageSummary{}, err
-			}
-			cost, source, err := acc.add(usage, row.selection, row.profile)
+			value, err := addFullTurn(&summary, pricing, usage, row.selection, row.profile, row.identity)
 			if err != nil {
 				return core.UsageSummary{}, err
 			}
-			switch source {
-			case 1:
-				summary.Coverage.ProviderCostTurns++
-			case 2:
-				summary.Coverage.EstimatedCostTurns++
-			default:
-				summary.Coverage.MissingCostTurns++
-			}
-			if summary.TurnCostUsdTicks > math.MaxUint64-cost {
-				return core.UsageSummary{}, errors.New("turn cost overflow")
-			}
-			summary.TurnCostUsdTicks += cost
-			if err := attribute(usage, row.selection, &groups); err != nil {
-				return core.UsageSummary{}, err
+			for _, group := range value.groups {
+				if err := mergeTotals(groups.entry(group.selection), group.totals); err != nil {
+					return core.UsageSummary{}, err
+				}
 			}
 		case usage != nil && usage.Scope == core.UsageScopeLastRequest:
 			summary.Coverage.LastRequestReports++

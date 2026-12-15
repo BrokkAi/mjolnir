@@ -15,23 +15,23 @@ func TestUsageValuationProviderAndBilling(t *testing.T) {
 	acc := usageValuationAcc{metadata: meta, pricing: pricing}
 	usage := &core.TokenUsage{Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15, ProviderDetails: &core.ProviderTurnUsage{Cost: &core.ProviderTurnCost{}}}
 	selection := core.UsageSelection{Model: &model}
-	if cost, source, err := acc.add(usage, selection, &profile); err != nil || cost != 0 || source != 1 {
-		t.Fatalf("provider zero: %d %d %v", cost, source, err)
+	if value, err := acc.add(usage, selection, &profile, nil); err != nil || value.cost != 0 || value.source != turnCostProvider {
+		t.Fatalf("provider zero: %d %d %v", value.cost, value.source, err)
 	}
 	if meta.Assumptions.SubscriptionAPIEquivalentTurns != 0 {
 		t.Fatal("provider cost counted as subscription estimate")
 	}
 	usage.ProviderDetails.Cost.IsPartial = true
-	if _, source, err := acc.add(usage, selection, &profile); err != nil || source != 2 {
-		t.Fatalf("partial fallback: %d %v", source, err)
+	if value, err := acc.add(usage, selection, &profile, nil); err != nil || value.source != turnCostEstimated {
+		t.Fatalf("partial fallback: %d %v", value.source, err)
 	}
 	profile = "api"
-	if _, source, err := acc.add(usage, selection, &profile); err != nil || source != 2 {
-		t.Fatalf("API estimate: %d %v", source, err)
+	if value, err := acc.add(usage, selection, &profile, nil); err != nil || value.source != turnCostEstimated {
+		t.Fatalf("API estimate: %d %v", value.source, err)
 	}
 	profile = "removed"
-	if _, source, err := acc.add(usage, selection, &profile); err != nil || source != 2 {
-		t.Fatalf("unknown billing: %d %v", source, err)
+	if value, err := acc.add(usage, selection, &profile, nil); err != nil || value.source != turnCostEstimated {
+		t.Fatalf("unknown billing: %d %v", value.source, err)
 	}
 	a := meta.Assumptions
 	if a.SubscriptionAPIEquivalentTurns != 1 || a.BillingUnknownTurns != 1 || a.RequestedModelFallbackTurns != 3 || len(a.SubscriptionProfiles) != 1 || a.SubscriptionProfiles[0] != "sub" {
@@ -45,16 +45,16 @@ func TestUsageValuationAliasAndFallbackOnlyWhenEstimated(t *testing.T) {
 	meta := newValuation()
 	acc := usageValuationAcc{metadata: meta, pricing: UsagePricingContext{Catalogs: &catalogs}}
 	usage := &core.TokenUsage{Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15}
-	if _, source, err := acc.add(usage, core.UsageSelection{Model: &model}, &profile); err != nil || source != 2 {
-		t.Fatalf("estimate: %d %v", source, err)
+	if value, err := acc.add(usage, core.UsageSelection{Model: &model}, &profile, nil); err != nil || value.source != turnCostEstimated {
+		t.Fatalf("estimate: %d %v", value.source, err)
 	}
 	if meta.Assumptions.CatalogAliasRepricedTurns != 1 || meta.Assumptions.RequestedModelFallbackTurns != 1 || meta.Assumptions.BillingUnknownTurns != 1 {
 		t.Fatalf("assumptions: %+v", meta.Assumptions)
 	}
 	cost := core.ProviderTurnCostFromUsdTicks(0, false)
 	usage.ProviderDetails = &core.ProviderTurnUsage{Cost: &cost}
-	if _, source, err := acc.add(usage, core.UsageSelection{Model: &model}, &profile); err != nil || source != 1 {
-		t.Fatalf("provider: %d %v", source, err)
+	if value, err := acc.add(usage, core.UsageSelection{Model: &model}, &profile, nil); err != nil || value.source != turnCostProvider {
+		t.Fatalf("provider: %d %v", value.source, err)
 	}
 	if meta.Assumptions.CatalogAliasRepricedTurns != 1 || meta.Assumptions.RequestedModelFallbackTurns != 1 {
 		t.Fatalf("provider altered assumptions: %+v", meta.Assumptions)

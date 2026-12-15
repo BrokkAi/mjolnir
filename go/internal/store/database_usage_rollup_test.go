@@ -292,3 +292,67 @@ func TestUsageRollupFiltersDeletedWorkspaceByID(t *testing.T) {
 		t.Fatalf("report: %+v", report)
 	}
 }
+
+func TestUsageRollupPricesHistoricalModelIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "historic-model.sqlite")
+	for _, id := range []string{"fallback", "breakdown", "pre-snapshot"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+		turn := usageCompleted(t, "turn", 2, 1_000_000)
+		turn.Usage.OutputTokens = 0
+		turn.Usage.TotalTokens = 1_000_000
+		if id == "breakdown" {
+			turn.Usage.ProviderDetails = &core.ProviderTurnUsage{ModelUsage: map[string]core.TokenUsage{
+				"opus": {Scope: core.UsageScopeTurn, InputTokens: 1_000_000, TotalTokens: 1_000_000},
+			}}
+		}
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{
+			{Configuration: usageConfiguration(t, map[string]string{"model": "opus"}), ActiveTurn: usageActiveTurn("turn", 1)},
+			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
+		})
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_turn_selections SET profile='claude', model_identity=CASE WHEN session_id='pre-snapshot' THEN NULL ELSE 'claude-opus-5-5' END`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+
+	// The current catalog retargets the launch alias to Opus 5; two turns
+	// retain their original Opus 5.5 identity, while the old turn has none.
+	catalogs := core.ModelCatalogs{"claude": {{Value: "opus", Name: "Opus 5"}}}
+	pricing := UsagePricingContext{Catalogs: &catalogs}
+	want := map[string]uint64{
+		"fallback":     4 * core.UsdTicksPerDollar,
+		"breakdown":    4 * core.UsdTicksPerDollar,
+		"pre-snapshot": 5 * core.UsdTicksPerDollar,
+	}
+	for id, cost := range want {
+		page, err := loadSessionUsageFrom(path, id, 0, 20, pricing)
+		usageMust(t, err)
+		if page == nil || page.TurnCostUsdTicks != cost || page.Coverage.EstimatedCostTurns != 1 || page.Coverage.MissingCostTurns != 0 {
+			t.Fatalf("%s: page=%+v, want cost %d", id, page, cost)
+		}
+		if selection := page.TurnSelections["turn"]; selection.Model == nil || *selection.Model != "opus" {
+			t.Fatalf("%s selection: %+v", id, selection)
+		}
+		if len(page.ByModel) != 1 || page.ByModel[0].Selection.Model == nil || *page.ByModel[0].Selection.Model != "opus" {
+			t.Fatalf("%s model groups: %+v", id, page.ByModel)
+		}
+	}
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, pricing, nil, nil, nil)
+	usageMust(t, err)
+	if report.TurnCostUsdTicks != 13*core.UsdTicksPerDollar || report.Coverage.EstimatedCostTurns != 3 || report.Coverage.MissingCostTurns != 0 {
+		t.Fatalf("rollup: %+v", report)
+	}
+	if len(report.Sessions) != len(want) {
+		t.Fatalf("rollup sessions: %+v", report.Sessions)
+	}
+	for _, row := range report.Sessions {
+		if cost, ok := want[row.SessionID]; !ok || row.TurnCostUsdTicks != cost {
+			t.Fatalf("rollup session: %+v", row)
+		}
+	}
+	if len(report.ByModel) != 1 || report.ByModel[0].Model == nil || *report.ByModel[0].Model != "opus" || report.ByModel[0].TurnCostUsdTicks != report.TurnCostUsdTicks || report.ByModel[0].EstimatedUsdTicks != report.TurnCostUsdTicks {
+		t.Fatalf("rollup model groups: %+v", report.ByModel)
+	}
+}

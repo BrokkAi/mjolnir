@@ -95,14 +95,17 @@ reports enter the estimates. A **+** marks partial accounting, and **unpriced**
 marks models or counters that cannot be priced from the recorded information.
 
 The `mj usage` multi-session rollup labels its valuation assumptions separately
-from its coverage gaps. It classifies a profile as subscription or API-billed
-from the cached quota billing metadata; if billing is unknown, it reports the
-profile and affected turns as unknown rather than assuming they were API-paid.
-Subscription turns are valued at API-equivalent list rates. The report names
-the API pricing baseline (2026-10-14, with later model additions), and counts
-catalog alias repricing and requested-model fallback turns. Coverage separately
-counts turns with missing usage reports, missing cost data, or unfinished
-status, so an assumed price is not presented as missing telemetry.
+from its coverage gaps. It uses cached quota metadata to classify billing as
+subscription, API or unknown. Subscription estimates use API-equivalent list
+rates. The report names the pricing baseline (2026-10-14, with later model
+additions) and counts turns priced through catalog aliases or the requested
+model. Coverage counts missing usage reports, missing cost data and unfinished
+turns separately.
+
+When you launch a model through an alias, Mjolnir uses the model identity
+recorded at the start of that turn to estimate the cost. Changing the alias
+later leaves that choice intact. For older turns without a recorded identity,
+Mjolnir can use the profile's current model catalog to resolve the alias.
 
 ## Quota history
 

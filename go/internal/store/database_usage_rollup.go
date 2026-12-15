@@ -197,8 +197,8 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		for rows.Next() {
 			var member, body string
 			var selection core.UsageSelection
-			var profile, category, kind *string
-			if err := rows.Scan(&member, &body, &selection.Model, &selection.Effort, &profile, &category, &kind); err != nil {
+			var profile, category, kind, identity *string
+			if err := rows.Scan(&member, &body, &selection.Model, &selection.Effort, &profile, &category, &kind, &identity); err != nil {
 				return err
 			}
 			rootID, ok := owners[member]
@@ -219,33 +219,12 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 			usage := turn.Usage
 			switch {
 			case usage != nil && usage.Scope == core.UsageScopeTurn:
-				summary.Coverage.FullTurnReports++
-				if err := addCounters(summary.Totals, counters(usage)); err != nil {
-					return err
-				}
-				acc := usageValuationAcc{metadata: summary.Valuation, pricing: pricing}
-				cost, source, err := acc.add(usage, selection, profile)
+				value, err := addFullTurn(summary, pricing, usage, selection, profile, identity)
 				if err != nil {
 					return err
 				}
-				switch source {
-				case 1:
-					summary.Coverage.ProviderCostTurns++
-				case 2:
-					summary.Coverage.EstimatedCostTurns++
-				default:
-					summary.Coverage.MissingCostTurns++
-				}
-				if summary.TurnCostUsdTicks > math.MaxUint64-cost {
-					return errors.New("turn cost overflow")
-				}
-				summary.TurnCostUsdTicks += cost
-				var groups usageGroups
-				if err := attribute(usage, selection, &groups); err != nil {
-					return err
-				}
-				unsplit := source == 1 && len(groups) != 1
-				for _, group := range groups {
+				unsplit := value.source == turnCostProvider && len(value.groups) != 1
+				for _, group := range value.groups {
 					key := modelKey{}
 					if group.selection.Model != nil {
 						key.model = *group.selection.Model
@@ -263,25 +242,14 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 					if err := mergeTotals(entry.Totals, group.totals); err != nil {
 						return err
 					}
-					if source == 1 && !unsplit {
-						if err := addRollupModelCost(entry, cost, true); err != nil {
+					if value.source == turnCostProvider && !unsplit {
+						if err := addRollupModelCost(entry, value.cost, true); err != nil {
 							return err
 						}
 					}
-					if source == 2 {
-						model := group.selection.Model
-						if model != nil && pricing.Catalogs != nil {
-							priced := pricing.Catalogs.PricedModel(profile, *model)
-							model = &priced
-						}
-						part, err := estimateModelCost(usage, model, group.totals)
-						if err != nil {
+					if value.source == turnCostEstimated {
+						if err := addRollupModelCost(entry, group.estimatedTicks, false); err != nil {
 							return err
-						}
-						if part != nil {
-							if err := addRollupModelCost(entry, *part, false); err != nil {
-								return err
-							}
 						}
 					}
 				}
@@ -292,7 +260,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 						entry = &core.UsageRollupModel{UnsplitProvider: true, Totals: map[string]core.UsageCounterTotal{}}
 						models[key] = entry
 					}
-					if err := addRollupModelCost(entry, cost, true); err != nil {
+					if err := addRollupModelCost(entry, value.cost, true); err != nil {
 						return err
 					}
 				}
