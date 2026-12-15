@@ -80,6 +80,14 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
   Rationale: That classifier and its warm-up were designed, reviewed and shipped with the sort toggle; replacing it with indexed `kind` would change established child visibility and is outside this issue.
   Date/Author: 2026-12-15, Claude (parent session).
 
+- Decision (2026-12-15, user's choice at the review check-in; supersedes the background post-sync pass of Milestone 2): The indexer's sync computes `native_id` itself. For a new or changed session it calls the adapter's error-aware native-ID function right after parsing and writes the definitive ID with the row (NULL after a failed read). For unchanged rows that still have NULL `native_id`, the sync fills them as it enumerates them, within its bounded work, using the revision it already holds, so an ID is only written for the revision the row records. Muse and Grok parse before the writer lock, so their IDs are resolved there before the lock is taken. The background pass, its source catalog, before/after token checks, conditional-update and refresh-publication machinery are deleted; the sync's own completion publication refreshes open searches.
+  Rationale: The separate pass drew six review findings in three rounds (no refresh signal, concurrent-commit abort, write lock during reads, revision binding, adapter-wide inventory, newer-schema write refusal), all because it was a second writer rediscovering what the sync already knows. Inside the sync each of those holds by construction. Measured cost of the first sync after upgrade on the owner's index: about 23 MiB of Codex rollout headers (1,083 rollouts; 334 ms in a quick Python read; Go timing to be measured).
+  Date/Author: 2026-12-15, Claude (parent session).
+
+- Decision (2026-12-15): The dashboard sends its Import list only for Import- and Archived-tab searches, and the tabbed search route's request-body limit is sized for that list (comment states the size per entry and the count it allows) instead of inheriting the server's 128 KiB default.
+  Rationale: Review found about 1,900 entries exceed 128 KiB; the owner has about 1,300 native sessions.
+  Date/Author: 2026-12-15, Claude (parent session).
+
 ## Outcomes & Retrospective
 
 (To be written at completion.)
