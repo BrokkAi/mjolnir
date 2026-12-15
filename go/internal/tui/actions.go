@@ -40,8 +40,6 @@ const (
 	CommandIdNotificationClear
 	CommandIdNotificationSkip
 	CommandIdNotificationIgnoreSession
-	CommandIdNotificationPreviousMessage
-	CommandIdNotificationNextMessage
 	CommandIdNotificationScrollUp
 	CommandIdNotificationScrollDown
 	CommandIdGoAfk
@@ -139,8 +137,6 @@ var commandIdNames = [...]string{
 	"NotificationClear",
 	"NotificationSkip",
 	"NotificationIgnoreSession",
-	"NotificationPreviousMessage",
-	"NotificationNextMessage",
 	"NotificationScrollUp",
 	"NotificationScrollDown",
 	"GoAfk",
@@ -885,32 +881,6 @@ func commandTable() []CommandSpec {
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available:   retiredPaneCommand,
-		},
-		{
-			id:          CommandIdNotificationPreviousMessage,
-			label:       "Previous message",
-			description: "Show the previous message on this notification card.",
-			scope:       ScopeNotifications,
-			paneKeys:    []KeyHint{keyHintAlt(tea.KeyPgUp, "Alt+PgUp")},
-			footer:      noFooter,
-			footerGroup: FooterGroupPane,
-			footerRank:  0,
-			available: func(dashboard *DashboardState) Availability {
-				return notificationNavigationAvailable(dashboard, CommandIdNotificationPreviousMessage)
-			},
-		},
-		{
-			id:          CommandIdNotificationNextMessage,
-			label:       "Next message",
-			description: "Show the next message on this notification card.",
-			scope:       ScopeNotifications,
-			paneKeys:    []KeyHint{keyHintAlt(tea.KeyPgDown, "Alt+PgDn")},
-			footer:      noFooter,
-			footerGroup: FooterGroupPane,
-			footerRank:  0,
-			available: func(dashboard *DashboardState) Availability {
-				return notificationNavigationAvailable(dashboard, CommandIdNotificationNextMessage)
-			},
 		},
 		{
 			id:          CommandIdNotificationScrollUp,
@@ -2056,13 +2026,6 @@ func notificationRestoreAvailable(dashboard *DashboardState) Availability {
 	return AvailabilityHidden{}
 }
 
-func notificationNavigationAvailable(dashboard *DashboardState, command CommandId) Availability {
-	if dashboard.canNavigateNotification(command) {
-		return AvailabilityReady{}
-	}
-	return AvailabilityHidden{}
-}
-
 // notificationClearAvailable is Dismiss: only a Decision Card can be
 // dismissed, as an explicit answer that selects no option. Ordinary
 // Activity cards are a feed and clear nothing.
@@ -2377,7 +2340,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		}
 		return DashboardActionNone{}
 	case CommandIdNotificationOpen, CommandIdNotificationResume, CommandIdNotificationSend, CommandIdNotificationRestore,
-		CommandIdNotificationDefault, CommandIdNotificationPreviousMessage, CommandIdNotificationNextMessage:
+		CommandIdNotificationDefault:
 		return d.notificationAction(id)
 	case CommandIdNotificationClear:
 		return d.notificationClear()

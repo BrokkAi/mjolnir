@@ -178,11 +178,6 @@ type streamContext struct {
 	activeChat *chat.ActiveChat
 	chats      map[string]*chat.ActiveChat
 	now        time.Time
-	// chainTitled records, during top-to-bottom viewport painting, whether card
-	// index (or an earlier visible card in its same-session Activity chain)
-	// visibly displayed the session title without scrolling off or losing the
-	// title to narrow-header truncation.
-	chainTitled []bool
 }
 
 // registerControl registers a control of a card, drawn at rect. A button also
@@ -199,11 +194,13 @@ func (c *streamContext) registerControl(control SurfaceControl, entry *Notificat
 }
 
 func (c *streamContext) notificationControl(entry *NotificationEntry, command CommandId) SurfaceControlNotification {
-	return SurfaceControlNotification{Command: command, SessionID: entry.sessionID, DecisionID: entry.decisionID()}
+	key := entry.key()
+	return SurfaceControlNotification{Command: command, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}
 }
 
 func (c *streamContext) cardControl(entry *NotificationEntry) SurfaceControlPriority {
-	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: entry.sessionID, DecisionID: entry.decisionID()}
+	key := entry.key()
+	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}
 }
 
 // cardReplyControl is the control over a card's Quick reply input. It is a
@@ -289,6 +286,21 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		} else {
 			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
 		}
+		if chained {
+			// A continuation has no header, so its first row owns the card
+			// control. Controls painted by that row may replace it.
+			if len(stream.rows) == start {
+				stream.add(index, "", nil)
+			}
+			paint := stream.rows[start].paint
+			control := c.cardControl(entry)
+			stream.rows[start].paint = func(frame *chat.Frame, row uv.Rectangle) {
+				dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, row, true)
+				if paint != nil {
+					paint(frame, row)
+				}
+			}
+		}
 		stream.spans[index] = streamSpan{start: start, end: len(stream.rows), reveal: reveal, reply: reply}
 	}
 	return stream
@@ -306,6 +318,8 @@ func (d *DashboardState) settlePriorityView(
 	focused bool,
 ) (int, *streamContext, *priorityStream, int, int) {
 	state := d.notifications.priority.current()
+	activity := d.PriorityTab() == PriorityTabActivity
+	opening := !state.opened
 	if state.reveal {
 		state.collapsed = false
 	}
@@ -348,16 +362,15 @@ func (d *DashboardState) settlePriorityView(
 	// as the form itself needs to be wholly in view.
 	handoff := !state.collapsed && state.previewed != nil && *state.previewed == deck[active].key() && stream.block != nil && !scrolled
 	// A tab opens on its newest card, the last.
-	opening := !state.opened
 	if opening {
 		state.opened = true
-		state.reveal = true
+		state.reveal = !state.collapsed
 	}
 	// Bring the active card into view when asked to, with the least scrolling;
 	// else keep what the person was reading under the window, whatever above
 	// it grew or went away; then keep the window inside the stream.
 	revealed := state.reveal
-	toEnd := state.scrollToEnd
+	toEnd := state.scrollToEnd || (activity && state.collapsed && !state.scrollPending && (opening || state.bottomPinned))
 	switch {
 	case revealed:
 		// The card revealed is the one the keyboard is on from now: a newer
@@ -384,7 +397,7 @@ func (d *DashboardState) settlePriorityView(
 			}
 		}
 		state.scroll = scroll
-	case !state.scrollPending && state.anchor != nil:
+	case !toEnd && !state.scrollPending && state.anchor != nil:
 		if index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.key() == state.anchor.key }); index >= 0 {
 			span := stream.spans[index]
 			earliest := -span.start
@@ -442,6 +455,8 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
+	state.bottomPinned = state.scroll == maxScroll
+
 	// Remember from the final layout whether the active card is a preview.
 	state.previewed = nil
 	if _, ok := stream.previews[active]; ok {
@@ -485,6 +500,9 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			}
 		}
 	}
+	if state := pane.priority.current(); dashboard.PriorityTab() == PriorityTabActivity && !state.opened && !state.reveal && state.active == nil {
+		state.collapsed = true
+	}
 	active := dashboard.priorityActiveIndex(deck)
 	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.card) {
 		pane.priority.previewClick = nil
@@ -494,12 +512,15 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	} else {
 		dashboard.syncNotificationSelection(nil)
 	}
-	dashboard.refreshNotificationItems(dashboard.displayableNotificationEntries())
+	dashboard.pruneNotificationCaches(deck)
 	inner := chat.Panel(focused).Inner(area)
 	tabsArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), min(inner.Dy(), 1))
 	streamArea := uv.Rect(inner.Min.X, inner.Min.Y+min(inner.Dy(), 2), inner.Dx(), max(inner.Dy()-2, 0))
 	if inner.Dy() == 2 {
 		streamArea = uv.Rect(inner.Min.X, inner.Min.Y+1, inner.Dx(), 1)
+	}
+	if dashboard.PriorityTab() == PriorityTabActivity && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
+		dashboard.markActivityViewed(deck)
 	}
 	var (
 		context *streamContext
@@ -508,14 +529,13 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	)
 	if len(deck) > 0 && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
 		active, context, stream, top, _ = dashboard.settlePriorityView(chats, deck, active, streamArea, focused)
-		context.chainTitled = make([]bool, len(deck))
 	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 && !pane.priority.current().collapsed {
-		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()
+		presentation.key = deck[active].key()
 	}
 	pane.renderedPresentation = &presentation
-	waiting, decisions := dashboard.priorityCounts()
+	waiting, decisions := dashboard.PriorityWaiting(), dashboard.priorityDecisionCount()
 
 	clearing := 0
 	for _, detail := range *dashboard.sessionDetails.Get() {
@@ -601,7 +621,8 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	if stream == nil {
 		if len(deck) == 0 && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
-			renderPriorityEmpty(frame, streamArea, dashboard, waiting)
+			all, _ := dashboard.priorityCounts()
+			renderPriorityEmpty(frame, streamArea, dashboard, all)
 		}
 		return
 	}
@@ -620,6 +641,10 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	for index, span := range stream.spans {
 		first, last := max(span.start, top), min(span.end, top+height)
 		if first < last {
+			if dashboard.PriorityTab() == PriorityTabActivity && index > 0 && deck[index-1].sessionID == deck[index].sessionID && (first > span.start || (stream.block != nil && stream.block.start == span.start && live)) {
+				rail := uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, priorityRailWidth, last-first)
+				dashboard.surfaceForm.Register(context.cardControl(&deck[index]), chat.ControlKindButton{}, rail, true)
+			}
 			pane.priorityCardAreas = append(pane.priorityCardAreas, priorityCardArea{area: uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, context.width+priorityRailWidth, last-first), key: deck[index].key()})
 		}
 	}

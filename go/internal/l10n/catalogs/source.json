@@ -450,18 +450,6 @@
         ]
       }
     },
-    "notification message": {
-      "Next": {
-        "in": [
-          "internal/tui/priority_cards.go"
-        ]
-      },
-      "Previous": {
-        "in": [
-          "internal/tui/priority_cards.go"
-        ]
-      }
-    },
     "operation kind": {
       "checkpoint": {
         "in": [
@@ -1946,11 +1934,6 @@
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
-    },
-    "%d of %d": {
-      "in": [
-        "internal/tui/priority_cards.go"
-      ]
     },
     "%d on": {
       "in": [
@@ -10962,11 +10945,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Next message": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Next pane": {
       "in": [
         "internal/tui/actions.go"
@@ -12382,11 +12360,6 @@
       ]
     },
     "Previous card": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Previous message": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -15586,16 +15559,6 @@
       ]
     },
     "Show the last notices the footer reported, newest first, including failures that replaced each other.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Show the next message on this notification card.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Show the previous message on this notification card.": {
       "in": [
         "internal/tui/actions.go"
       ]

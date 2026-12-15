@@ -1557,6 +1557,9 @@ type DashboardState struct {
 	// counts between every reader that frame; nil outside a frame, where
 	// each reader computes its own. See prioritySnapshot.
 	frameSnapshot *prioritySnapshot
+	// Events present on the last rendered Activity frame. Independent of
+	// conversation read receipts, which remove items from published cards.
+	viewedActivity map[priorityCardKey]struct{}
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation

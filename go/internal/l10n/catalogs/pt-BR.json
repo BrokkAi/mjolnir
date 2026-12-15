@@ -128,10 +128,6 @@
       "interrupted": "interrompido",
       "working": "trabalhando"
     },
-    "notification message": {
-      "Next": "Próxima",
-      "Previous": "Anterior"
-    },
     "operation kind": {
       "checkpoint": "ponto de controle",
       "cleanup": "limpeza",
@@ -593,7 +589,6 @@
       "one": "%d montagem",
       "other": "%d montagens"
     },
-    "%d of %d": "%d de %d",
     "%d on": {
       "one": "%d ativada",
       "other": "%d ativadas"
@@ -2514,7 +2509,6 @@
     "New workspace name:": "Nome do novo espaço de trabalho:",
     "Next": "Avançar",
     "Next card": "Próximo cartão",
-    "Next message": "Próxima mensagem",
     "Next pane": "Próximo painel",
     "Next process": "Próximo processo",
     "Next session needing you": "Próxima sessão que precisa de você",
@@ -2798,7 +2792,6 @@
     "Preview or explicitly queue a storage-preserving container upgrade": "Ver a prévia ou colocar explicitamente na fila um upgrade de contêiner que preserva o armazenamento",
     "Previous": "Anterior",
     "Previous card": "Cartão anterior",
-    "Previous message": "Mensagem anterior",
     "Previous pane": "Painel anterior",
     "Previous session needing you": "Sessão anterior que precisa de você",
     "Previous workspace": "Espaço de trabalho anterior",
@@ -3445,8 +3438,6 @@
     "Show only this profile; default lists every enabled profile": "Mostrar apenas este perfil; por padrão, lista todos os perfis ativados",
     "Show the address and code for the browser and phone viewer.": "Mostrar o endereço e o código do visualizador para navegador e celular.",
     "Show the last notices the footer reported, newest first, including failures that replaced each other.": "Mostrar os últimos avisos exibidos no rodapé, do mais recente para o mais antigo, incluindo falhas que substituíram umas às outras.",
-    "Show the next message on this notification card.": "Mostrar a próxima mensagem neste cartão de notificação.",
-    "Show the previous message on this notification card.": "Mostrar a mensagem anterior neste cartão de notificação.",
     "Show the review the session has open: what it is doing, each reviewing role, and its verdict once it has one": "Mostrar a revisão que a sessão tem aberta: o que ela está fazendo, cada função de revisão e o veredito dela quando já houver um",
     "Show the selected agent's conversation (read-only).": "Mostrar a conversa do agente selecionado (somente leitura).",
     "Show the selected session's conversation and type in it.": "Mostrar a conversa da sessão selecionada e digitar nela.",

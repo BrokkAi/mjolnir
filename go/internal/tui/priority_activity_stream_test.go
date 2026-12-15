@@ -1,0 +1,247 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func activityStreamCards() *core.SnapshotMap[string, wiretypes.NotificationCard] {
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	entry := func(ordinal uint64, at int64, message string) core.NotificationStackEntry {
+		return core.NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: at,
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: message}}
+	}
+	cards.Insert("q1", wiretypes.NotificationCard{SinceMs: 10, Badge: core.NotificationKindImportant,
+		Entries:   []core.NotificationStackEntry{entry(1, 10, "first"), entry(2, 30, "third")},
+		Dismissal: core.NotificationDismissalReadThrough{Value: 2}})
+	cards.Insert("i1", wiretypes.NotificationCard{SinceMs: 20, Badge: core.NotificationKindImportant,
+		Entries:   []core.NotificationStackEntry{entry(1, 20, "second"), entry(2, 30, "tie")},
+		Dismissal: core.NotificationDismissalReadThrough{Value: 2}})
+	return &cards
+}
+
+func TestActivityStreamMergesEventsAndPreservesTheirTargets(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.SetNotificationCards(activityStreamCards())
+	deck := d.priorityDeck()
+	if len(deck) != 4 {
+		t.Fatalf("got %d events, want 4", len(deck))
+	}
+	for i, want := range []struct {
+		session string
+		ordinal uint64
+		at      uint64
+	}{
+		{"q1", 1, 10}, {"i1", 1, 20}, {"q1", 2, 30}, {"i1", 2, 30},
+	} {
+		e := &deck[i]
+		if e.sessionID != want.session || e.key().event.ordinal != want.ordinal || e.recency != want.at {
+			t.Fatalf("event %d: session=%s ordinal=%d time=%d, want %+v", i, e.sessionID, e.key().event.ordinal, e.recency, want)
+		}
+		item := e.itemIndex
+		if item < 0 || item >= len(e.published.Entries) || e.published.Entries[item].CompletedOrdinal != want.ordinal {
+			t.Fatalf("event %d targets item %d, want ordinal %d", i, item, want.ordinal)
+		}
+	}
+	keys := make([]priorityCardKey, len(deck))
+	for i := range deck {
+		keys[i] = deck[i].key()
+	}
+	if keys[0] == keys[2] || keys[1] == keys[3] {
+		t.Fatalf("events in one session share a target: %v", keys)
+	}
+	if !d.focusPriorityCard(keys[0]) {
+		t.Fatal("cannot select first event")
+	}
+	d.SetNotificationCards(activityStreamCards())
+	republished := d.priorityDeck()
+	var again []priorityCardKey
+	for i := range republished {
+		again = append(again, republished[i].key())
+	}
+	if !slices.Equal(keys, again) {
+		t.Fatalf("republication reordered events: %v -> %v", keys, again)
+	}
+	if got := d.notifications.priority.current().active; got == nil || *got != keys[0] {
+		t.Fatalf("republication changed selection: %v", got)
+	}
+}
+
+func TestActivityStreamAppliesEachSessionsReadReceipt(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.SetNotificationCards(activityStreamCards())
+	state := *d.state.Get()
+	state.Sessions.GetMut("q1").ViewedThroughEventOrdinal = 1
+	d.SetState(state)
+	check := func() {
+		t.Helper()
+		deck := d.priorityDeck()
+		var got []string
+		for _, e := range deck {
+			if e.sessionID == "q1" {
+				got = append(got, e.published.Entries[e.itemIndex].Message.(core.EntryMessageFound).Value)
+			}
+		}
+		if !slices.Equal(got, []string{"third"}) {
+			t.Fatalf("q1 events after receipt: %v", got)
+		}
+		count := 0
+		for _, e := range deck {
+			if e.sessionID == "i1" {
+				count++
+			}
+		}
+		if count != 2 {
+			t.Fatalf("reading q1 changed i1: %d events", count)
+		}
+	}
+	check()
+	d.SetNotificationCards(activityStreamCards())
+	check()
+}
+
+func TestActivityStreamCoalescesOnlyAdjacentSessionHeaders(t *testing.T) {
+	d := notificationsPaneDashboard()
+	cards := activityStreamCards()
+	q1 := editCard(cards, "q1")
+	q1.Entries[1].CompletedAtMs = 15
+	q1.Entries = append(q1.Entries, core.NotificationStackEntry{CompletedOrdinal: 3, CompletedAtMs: 40,
+		Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "fourth"}})
+	d.SetNotificationCards(cards)
+	d.notifications.priority = priorityState{}
+	if d.notifications.messages == nil {
+		d.notifications.messages = make(map[notificationMessageKey]notificationMessage)
+	}
+	for session, messages := range map[string][]string{"q1": {"first", "third", "fourth"}, "i1": {"second", "tie"}} {
+		for _, message := range messages {
+			text := message
+			d.notifications.messages[messageKey(session, NotificationReadSourceItem{Value: message})] = notificationMessage{text: &text}
+		}
+	}
+	lines := newRatatuiTestTerminal(120, 60).drawPriority(d, nil)
+	count := func(text string) int {
+		n := 0
+		for _, line := range lines {
+			if strings.Contains(line, text) {
+				n++
+			}
+		}
+		return n
+	}
+	if got := count("Newest question"); got != 2 {
+		t.Fatalf("q1 has %d headers, want 2:\n%s", got, strings.Join(lines, "\n"))
+	}
+	if got := count("Important update"); got != 1 {
+		t.Fatalf("i1 has %d headers, want 1:\n%s", got, strings.Join(lines, "\n"))
+	}
+	for _, message := range []string{"first", "third", "second", "tie", "fourth"} {
+		if count(message) != 1 {
+			t.Fatalf("message %q missing or duplicated:\n%s", message, strings.Join(lines, "\n"))
+		}
+	}
+	deck := d.priorityDeck()
+	key := deck[1].key()
+	control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID,
+		DecisionID: key.decisionID, Event: key.event}
+	area, ok := d.surfaceForm.ControlArea(control)
+	if !ok {
+		t.Fatal("headerless continuation has no clickable control")
+	}
+	paneControlsClick(d, uv.Pos(area.Min.X, area.Min.Y))
+	if active := d.notifications.priority.current().active; active == nil || *active != key {
+		t.Fatalf("continuation click selected %v, want %v", active, key)
+	}
+
+}
+
+func TestActivityStreamCapAndUnseenAcrossVisits(t *testing.T) {
+	d := notificationsPaneDashboard()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Dismissal: core.NotificationDismissalReadThrough{Value: 1002}}
+	for i := uint64(1); i <= 1001; i++ {
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i),
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "update"}})
+	}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	d.notifications.priority = priorityState{}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	deck := d.priorityDeck()
+	if len(deck) != 1000 || deck[0].key().event.ordinal != 2 || deck[999].key().event.ordinal != 1001 {
+		t.Fatalf("cap did not retain the latest 1000 events: len=%d", len(deck))
+	}
+	if got := d.PriorityWaiting(); got != 0 {
+		t.Fatalf("live Activity has %d unseen events", got)
+	}
+	d.SelectActiveSession("q2")
+	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1002, CompletedAtMs: 1001,
+		Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "new at same time"}})
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	if got := d.PriorityWaiting(); got != 1 {
+		t.Fatalf("away with one new event: %d unseen", got)
+	}
+	d.SetNotificationCards(&cards)
+	if got := d.PriorityWaiting(); got != 1 {
+		t.Fatalf("republishing changed unseen count to %d", got)
+	}
+	d.ShowPriority()
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.PriorityWaiting(); got != 0 {
+		t.Fatalf("returning to Activity left %d unseen", got)
+	}
+	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1003, CompletedAtMs: 1001,
+		Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "live at same time"}})
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.PriorityWaiting(); got != 0 {
+		t.Fatalf("live arrival left %d unseen", got)
+	}
+}
+
+func TestActivityStreamFollowsBottomUntilScrolledUp(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
+	appendEntry := func(n uint64) {
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: n, CompletedAtMs: int64(n),
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+		cards.Insert("q1", card)
+		d.SetNotificationCards(&cards)
+	}
+	for n := uint64(1); n <= 20; n++ {
+		appendEntry(n)
+	}
+	terminal := newRatatuiTestTerminal(100, 12)
+	terminal.drawPriority(d, nil)
+	state := d.notifications.priority.current()
+	geometry, ok := d.notifications.scrollbar.Geometry()
+	if !ok || geometry.MaxScroll == 0 || state.scroll != geometry.MaxScroll || state.active != nil {
+		t.Fatalf("initial Activity should be compact at bottom: state=%+v geometry=%+v", *state, geometry)
+	}
+	appendEntry(21)
+	terminal.drawPriority(d, nil)
+	geometry, _ = d.notifications.scrollbar.Geometry()
+	if state.scroll != geometry.MaxScroll || state.active != nil {
+		t.Fatalf("append did not follow bottom: %+v", *state)
+	}
+	d.scrollNotification(-3)
+	terminal.drawPriority(d, nil)
+	before := state.scroll
+	if before >= geometry.MaxScroll {
+		t.Fatal("scroll up did not leave bottom")
+	}
+	appendEntry(22)
+	terminal.drawPriority(d, nil)
+	if state.scroll != before {
+		t.Fatalf("append moved scroll from %d to %d", before, state.scroll)
+	}
+}

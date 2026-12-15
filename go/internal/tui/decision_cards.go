@@ -215,8 +215,8 @@ func (d *DashboardState) decisionReplyMut(decisionID, sessionID string) *QuickRe
 // replyMut is the editor of the card identity names: the card's own draft
 // for a Decision Card, else the session's quick reply.
 func (d *DashboardState) replyMut(identity CardIdentity, sessionID string) *QuickReply {
-	if identity.decisionID != "" {
-		return d.decisionReplyMut(identity.decisionID, sessionID)
+	if identity.key.decisionID != "" {
+		return d.decisionReplyMut(identity.key.decisionID, sessionID)
 	}
 	return d.quickReplyMut(sessionID)
 }
@@ -347,7 +347,7 @@ func (d *DashboardState) selectedDecisionOption(card *core.DecisionCard) (core.D
 // Decision Card. It reports false for those the generic card code handles
 // (Go to Session, Skip, and Enter on an empty draft with nothing chosen).
 func (d *DashboardState) activateDecision(gesture NotificationGesture, blank bool) (DashboardAction, bool) {
-	card := d.decisionCard(gesture.identity.decisionID)
+	card := d.decisionCard(gesture.identity.key.decisionID)
 	if card == nil {
 		return DashboardActionNone{}, true
 	}
@@ -389,11 +389,8 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		}
 		return d.submitDecision(card, core.DecisionResponseKindDismiss, "", ""), true
 	case CommandIdNotificationIgnoreSession,
-		CommandIdNotificationRestore,
-		CommandIdNotificationPreviousMessage,
-		CommandIdNotificationNextMessage:
-		// Restoring a draft already happened; a card has no other items
-		// to move between, and muting a session is not part of a decision.
+		CommandIdNotificationRestore:
+		// Restoring a draft already happened; muting is not part of a decision.
 		return DashboardActionNone{}, true
 	default:
 		// Every other command (Go to Session, Skip, scrolling and the

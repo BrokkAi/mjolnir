@@ -128,10 +128,6 @@
       "interrupted": "interrumpido",
       "working": "trabajando"
     },
-    "notification message": {
-      "Next": "Siguiente",
-      "Previous": "Anterior"
-    },
     "operation kind": {
       "checkpoint": "punto de control",
       "cleanup": "limpieza",
@@ -593,7 +589,6 @@
       "one": "%d montaje",
       "other": "%d montajes"
     },
-    "%d of %d": "%d de %d",
     "%d on": {
       "one": "%d activada",
       "other": "%d activadas"
@@ -2514,7 +2509,6 @@
     "New workspace name:": "Nombre del nuevo espacio de trabajo:",
     "Next": "Siguiente",
     "Next card": "Siguiente tarjeta",
-    "Next message": "Siguiente mensaje",
     "Next pane": "Siguiente panel",
     "Next process": "Proceso siguiente",
     "Next session needing you": "Siguiente sesión que te necesita",
@@ -2798,7 +2792,6 @@
     "Preview or explicitly queue a storage-preserving container upgrade": "Previsualizar o poner en cola explícitamente una actualización de contenedor que conserva el almacenamiento",
     "Previous": "Anterior",
     "Previous card": "Tarjeta anterior",
-    "Previous message": "Mensaje anterior",
     "Previous pane": "Panel anterior",
     "Previous session needing you": "Sesión anterior que te necesita",
     "Previous workspace": "Espacio de trabajo anterior",
@@ -3445,8 +3438,6 @@
     "Show only this profile; default lists every enabled profile": "Mostrar solo este perfil; de forma predeterminada se listan todos los perfiles activados",
     "Show the address and code for the browser and phone viewer.": "Mostrar la dirección y el código del visor para navegador y teléfono.",
     "Show the last notices the footer reported, newest first, including failures that replaced each other.": "Mostrar los últimos avisos de la barra inferior, del más reciente al más antiguo, incluidos los fallos que se reemplazaron unos a otros.",
-    "Show the next message on this notification card.": "Mostrar el siguiente mensaje de esta tarjeta de notificación.",
-    "Show the previous message on this notification card.": "Mostrar el mensaje anterior de esta tarjeta de notificación.",
     "Show the review the session has open: what it is doing, each reviewing role, and its verdict once it has one": "Mostrar la revisión que tiene abierta la sesión: qué está haciendo, cada rol de revisión y su veredicto cuando ya tiene uno",
     "Show the selected agent's conversation (read-only).": "Mostrar la conversación del agente seleccionado (solo lectura).",
     "Show the selected session's conversation and type in it.": "Mostrar la conversación de la sesión seleccionada y escribir en ella.",

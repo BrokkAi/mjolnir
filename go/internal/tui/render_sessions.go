@@ -1757,9 +1757,9 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		x += width
 	}
 	draw(name, nameStyle)
-	all, decisions := dashboard.priorityCounts()
-	updates := max(all-decisions, 0)
-	if all == 0 {
+	counts := dashboard.priorityTotals()
+	decisions, updates := counts.decisions, counts.updates
+	if decisions == 0 && updates == 0 {
 		draw(" — "+l10n.T("nothing needs you"), bandStyle.Foreground(chat.ThemePalette().Muted))
 		return &area
 	}

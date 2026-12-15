@@ -1,11 +1,11 @@
 === Activity: compact cards and the selected card (120x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?4                         ≡ ││ Activity (5)   Decisions (2)                                                 │
+│ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions · 3 updates   │││ Which approach should we take?                                              ▐
+│› Priority  2 decisions               │││ Which approach should we take?                                              ▐
 │  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
 │                                      ││                                                                              ▐
 │hel ──────────────────────────────────│││ ? Newest question · hel · age unknown                                       ▐
@@ -61,12 +61,12 @@
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?4                         ≡ ││ Activity (5)   Decisions (2)                                                 │
+│ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
 │ Create   Open   Filter: _____________││                                                                              ▐
 │                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions · 3 updates   │││ Which approach should we take?                                              ▐
+│› Priority  2 decisions               │││ Which approach should we take?                                              ▐
 │  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
 │                                      ││                                                                              ▐
 │hel ──────────────────────────────────││┃ ? Newest question · hel · age unknown                                       ▐
@@ -92,12 +92,12 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === Decisions: one header per session, cards in full (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?4                         ≡ ││ Activity (5)   Decisions (2)                                         ‹ 2/2 › │
+│ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                         ‹ 2/2 › │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│  Decider d2 · hel (1)                                                        │
 │ Create   Open   Filter: _____________││┃  DECISION  default · Decider d2 · 4m ago                                    │
 │                                      ││┃ Which storage backend should the cache use?                                 │
-│› Priority  2 decisions · 3 updates   ││┃ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  2 decisions               ││┃ Both pass the load test; they differ in what they cost to run.              │
 │  4m ago  Which storage backend shoul…││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      ││┃                                                                             │
 │hel ──────────────────────────────────││┃ Load test                                                                   │
@@ -137,12 +137,12 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Decisions with nothing decided, other cards waiting (120x20) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                                                 │
+│ default ?2                         ≡ ││ Activity (0)   Decisions (0)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│No decisions or questions are waiting                                         │
 │ Create   Open   Filter: _____________▐│Other updates need you; choose Activity (Alt+a) to see them.                  │
 │                                      ▐│                                                                              │
-│› Priority  3 updates                 ▐│                                                                              │
+│› Priority — nothing needs you        ▐│                                                                              │
 │                                      ▐│                                                                              │
 │hel ──────────────────────────────────▐│                                                                              │
 │  ! Important update                ⋯ ▐│                                                                              │
@@ -158,12 +158,12 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view �
 Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u web · : / ? palette
 === a review check-in has no Dismiss (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?3                         ≡ ││ Activity (4)   Decisions (1)                                                 │
+│ default ?3                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
-│› Priority  1 decision · 3 updates    ││                                                                              │
+│› Priority  1 decision                ││                                                                              │
 │  3m ago  Round 3 is not converging   │││ ? Older question · hel · age unknown                                        │
 │                                      │││ Which approach should we take?                                              │
 │hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       │
@@ -198,13 +198,13 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === a conversation carries the waiting chip (120x24) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 4 waiting ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default ?3                         ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                               ✦  M J O L N I R                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  Priority  1 decision · 3 updates    ││                                                                              │
+│  Priority  1 decision                ││                                                                              │
 │  3m ago  Round 3 is not converging   ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
@@ -290,12 +290,12 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === Activity: wrapped preview with saved draft (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+│ default ?2                         ≡ ││ Activity (0)   Decisions (0)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
-│› Priority  3 updates                 ││                                                          │
+│› Priority — nothing needs you        ││                                                          │
 │                                      │││ ? Older question · hel · age unknown                    │
 │hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
 │  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
@@ -326,12 +326,12 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Activity: selected message expands (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+│ default ?2                         ≡ ││ Activity (0)   Decisions (0)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  ▐
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          ▐
 │                                      │││ The question stays here until you answer or clear it.   ▐
-│› Priority  3 updates                 ││                                                          ▐
+│› Priority — nothing needs you        ││                                                          ▐
 │                                      ││┃ ? Older question · hel · age unknown                    ▐
 │hel ──────────────────────────────────││┃ A long activity message wraps across the pane. A long   ▐
 │  ! Important update                ⋯ ││┃ activity message wraps across the pane. A long activity ▐
@@ -362,12 +362,12 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Activity: no selected card (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+│ default ?2                         ≡ ││ Activity (0)   Decisions (0)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
-│› Priority  3 updates                 ││                                                          │
+│› Priority — nothing needs you        ││                                                          │
 │                                      │││ ? Older question · hel · age unknown                    │
 │hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
 │  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
@@ -398,12 +398,12 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · : / ? palette
 === Activity: decision preview (100x45) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?3                         ≡ ││ Activity (4)   Decisions (1)                             │
+│ default ?3                         ≡ ││ Activity (0)   Decisions (1)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││  DECISION  default · Decider d1 · <age>                 │
 │ Create   Open   Filter: _____________│││ Which storage backend should the cache use?             │
 │                                      │││ A long decision summary needs a compact preview. A long │
-│› Priority  1 decision · 3 updates    │││ decision summary needs a compact preview. A long        │
+│› Priority  1 decision                │││ decision summary needs a compact preview. A long        │
 │  <age>       Which storage backend s…│││ decision summary needs a compact preview. A long        │
 │                                      │││ decision summary needs a compact preview. A long…       │
 │hel ──────────────────────────────────││                                                          │

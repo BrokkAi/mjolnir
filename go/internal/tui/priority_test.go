@@ -62,7 +62,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q", got, want)
 	}
-	if dashboard.PriorityWaiting() != 7 || dashboard.priorityDecisionCount() != 4 {
+	if dashboard.PriorityWaiting() != 0 || dashboard.priorityDecisionCount() != 4 {
 		t.Fatalf("counts %d and %d", dashboard.PriorityWaiting(), dashboard.priorityDecisionCount())
 	}
 
@@ -148,6 +148,7 @@ func TestPriorityDrawsEveryCardInFullAndTheViewportIsAWindowOfTheStream(t *testi
 	}
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
+	dashboard.focusPriorityCard(dashboard.priorityDeck()[24].key())
 	count := func(lines []string, text string) int {
 		total := 0
 		for _, line := range lines {
@@ -1633,6 +1634,7 @@ func TestThePriorityWheelScrollsTheOneStream(t *testing.T) {
 	}
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
+	dashboard.notifications.priority.current().reveal = true
 	drawn(dashboard, 140, 44)
 	area := *dashboard.notificationsArea
 	if head := entryIDs(dashboard)[0]; head != "n00" {
@@ -2404,11 +2406,17 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000)})
 	first, second := sidebarPriorityRows(t, dashboard, 140)
-	if !strings.Contains(first, "3 decisions") || !strings.Contains(first, "3 updates") || !strings.Contains(second, "4m ago  Which storage backend") {
+	if !strings.Contains(first, "3 decisions") || strings.Contains(first, "updates") || !strings.Contains(second, "4m ago  Which storage backend") {
 		t.Fatalf("rows %q and %q", first, second)
 	}
 	for _, tab := range []PriorityTab{PriorityTabDecisions, PriorityTabActivity} {
 		dashboard.ShowSession()
+		if tab == PriorityTabActivity {
+			session := runningSession()
+			session.ID = "new-update"
+			dashboard.state.Mut().Sessions.Insert(session.ID, session)
+			serveAttention(dashboard, []string{session.ID}, core.SessionAttentionImportant)
+		}
 		drawn(dashboard, 140, 40)
 		area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(tab)})
 		if !ok {
@@ -2603,9 +2611,8 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	narrow.draw(func(frame *chat.Frame) {
 		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard, false)
 	})
-	// d1's Decision Card and q1's vanilla elicitation are two waiting
-	// decision sessions; the bare numeric form is all that fits.
-	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "2") {
+	// The narrow form keeps separate decision and unseen-update counts.
+	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.Contains(line, "2 · 3") {
 		t.Fatalf("narrow Priority row dropped count: %q", line)
 	}
 	// At narrow width right on the stacked hard minimum (without the optional
@@ -2707,194 +2714,54 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	now := decisionFixtureNow.UnixMilli()
-	// Replace published cards so d1 also has a notification right after its two decisions.
-	published := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	published.Insert("d1", wiretypes.NotificationCard{
-		SinceMs: now - 4*60*1000,
-		Badge:   core.NotificationKindNeedsInput,
-		Entries: []core.NotificationStackEntry{{
-			CompletedAtMs:    now - 4*60*1000,
-			CompletedOrdinal: 4,
-			Kind:             core.NotificationKindNeedsInput,
-			Message:          core.EntryMessageFound{Value: "Follow-up question on the cache migration?"},
-		}},
-		Dismissal: core.NotificationDismissalStack{Revision: 10},
-	})
-	dashboard.SetNotificationCards(&published)
-	dec1 := decisionAt("dec_1", "d1", now-2*60*1000)
-	dec1.Headline = "First cache decision"
-	dec1.Evidence = nil
-	dec1.ContextQA = nil
-	dec2 := decisionAt("dec_2", "d1", now-3*60*1000)
-	dec2.Headline = "Second cache decision"
-	dec2.Evidence = nil
-	dec2.ContextQA = nil
-	checkin := reviewCheckinCard()
-	checkin.SessionID = "d1"
-	checkin.CreatedAtMs = now - 4*60*1000 - 30*1000
-	dec3 := decisionAt("dec_3", "d2", now-5*60*1000)
-	dec3.Headline = "Billing decision"
-	dec3.Evidence = nil
-	dec3.ContextQA = nil
-	dashboard.SetDecisionCards([]core.DecisionCard{dec1, dec2, checkin, dec3})
+	first := decisionAt("dec_1", "d1", now-3000)
+	first.Headline = "First cache decision"
+	second := decisionAt("dec_2", "d1", now-2000)
+	second.Headline = "Second cache decision"
+	other := decisionAt("dec_3", "d2", now-4000)
+	other.Headline = "Billing decision"
+	dashboard.SetDecisionCards([]core.DecisionCard{first, second, other})
 	dashboard.ShowPriority()
 	dashboard.SetPriorityTab(PriorityTabActivity)
 	dashboard.focus = FocusNotifications
-
 	lines := drawn(dashboard, 120, 90)
-	if dashboard.notificationsArea == nil {
-		t.Fatal("Priority area not recorded")
-	}
-	paneX0 := dashboard.notificationsArea.Min.X + 1
-	paneX1 := dashboard.notificationsArea.Max.X - 1
-	paneText := func(line string) string {
-		runes := []rune(line)
-		if paneX0 >= len(runes) {
-			return ""
-		}
-		return string(runes[paneX0:min(paneX1, len(runes))])
-	}
-	hr := strings.Repeat("─", 20)
-	firstHeaderRow, secondHeaderRow, notifHeaderRow, checkinHeaderRow, billingHeaderRow := -1, -1, -1, -1, -1
-	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
-		inner := paneText(lines[row])
-		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "2m ago") {
-			firstHeaderRow = row
-		}
-		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "3m ago") {
-			secondHeaderRow = row
-		}
-		if strings.Contains(inner, "? 240s ago") {
-			notifHeaderRow = row
-		}
-		if strings.Contains(inner, "Review check-in (round 3)") {
-			checkinHeaderRow = row
-		}
-		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "Refactor billing") && strings.Contains(inner, "5m ago") {
-			billingHeaderRow = row
+	for _, label := range []string{"First cache decision", "Second cache decision", "Billing decision"} {
+		if !anyLineContains(lines, label) {
+			t.Fatalf("missing %q:\n%s", label, strings.Join(lines, "\n"))
 		}
 	}
-	if firstHeaderRow < 0 || secondHeaderRow < 0 || notifHeaderRow < 0 || checkinHeaderRow < 0 || billingHeaderRow < 0 {
-		t.Fatalf("missing expected headers (first=%d second=%d notif=%d checkin=%d billing=%d):\n%s",
-			firstHeaderRow, secondHeaderRow, notifHeaderRow, checkinHeaderRow, billingHeaderRow, strings.Join(lines, "\n"))
-	}
-	// No horizontal rule between cards inside the Priority viewport.
-	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
-		if inner := paneText(lines[row]); strings.Contains(inner, hr) {
-			t.Fatalf("unexpected horizontal rule on row %d: %q", row, inner)
+	area := *dashboard.notificationsArea
+	for row := area.Min.Y + 1; row < area.Max.Y-1; row++ {
+		runes := []rune(lines[row])
+		inner := string(runes[min(area.Min.X+1, len(runes)):min(area.Max.X-1, len(runes))])
+		if strings.Contains(inner, strings.Repeat("─", 20)) {
+			t.Fatalf("unexpected horizontal rule: %q", inner)
 		}
 	}
-	// Chained same-session cards omit the repeated session title and keep a muted
-	// connecting rail on the whitespace row above them.
-	if inner := paneText(lines[secondHeaderRow]); strings.Contains(inner, "Migrate the cache") {
-		t.Fatalf("chained second Decision Card repeated session title: %q", inner)
-	}
-	if inner := paneText(lines[notifHeaderRow]); strings.Contains(inner, "Migrate the cache") {
-		t.Fatalf("chained Notification Card repeated session title: %q", inner)
-	}
-	if inner := paneText(lines[firstHeaderRow]); strings.Contains(inner, "Migrate the cache") {
-		t.Fatalf("chained decision repeated session title: %q", inner)
-	}
-	for _, chainedRow := range []int{firstHeaderRow, secondHeaderRow, notifHeaderRow} {
-		if sep := paneText(lines[chainedRow-1]); !strings.HasPrefix(sep, "│ ") || strings.TrimSpace(sep[len("│ "):]) != "" {
-			t.Fatalf("expected muted rail connector above chained row %d: %q", chainedRow, sep)
-		}
-	}
-	// A different session breaks the rail with pure whitespace and shows its title.
-	if sep := paneText(lines[checkinHeaderRow-1]); strings.TrimSpace(sep) != "" {
-		t.Fatalf("different session kept chrome across the gap: %q", sep)
-	}
-	// Clicking the chained card's header still activates that card.
-	paneControlsClick(dashboard, point(lines, "DECISION  3m ago"))
+	paneControlsClick(dashboard, point(lines, "Second cache decision"))
 	if active := dashboard.priorityDeck()[dashboard.priorityActiveIndex(dashboard.priorityDeck())]; active.decisionID() != "dec_2" {
-		t.Fatalf("clicking chained card header activated %q, want dec_2", active.decisionID())
+		t.Fatalf("clicking chained decision selected %q", active.decisionID())
 	}
-
-	// When scrolling/stepping puts the chain head's title above the viewport,
-	// the topmost visible card in the chain shows the session title while later
-	// visible cards in that chain stay chained without repeating it.
-	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_2"})
-	drawn(dashboard, 120, 34)
-	dashboard.HandleKey(altKey('[')) // reveal q1 below dec_2 while dec_1's header stays above the viewport
-	shortLines := drawn(dashboard, 120, 34)
-	scrolledHeaderRow, scrolledNotifRow := -1, -1
-	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
-		inner := paneText(shortLines[row])
-		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "3m ago") {
-			scrolledHeaderRow = row
-		}
-		if strings.Contains(inner, "? Migrate the cache") {
-			scrolledNotifRow = row
-		}
-	}
-	if scrolledHeaderRow < 0 || strings.Contains(paneText(shortLines[scrolledHeaderRow]), "Migrate the cache") {
-		t.Fatalf("chained card whose predecessor scrolled off lost session title (row=%d):\n%s",
-			scrolledHeaderRow, strings.Join(shortLines, "\n"))
-	}
-	if scrolledNotifRow >= 0 && !strings.Contains(paneText(shortLines[scrolledNotifRow]), "Migrate the cache") {
-		t.Fatalf("chained card below visible titled header did not stay chained (row=%d):\n%s",
-			scrolledNotifRow, strings.Join(shortLines, "\n"))
-	}
-
-	// When a narrow header truncates away the session title (e.g. a review
-	// check-in whose badge and worktree fill the header), a following same-session
-	// card in Activity still shows the session title so the chain stays identifiable.
-	narrowChain := decisionFixtureDashboard()
-	narrowPub := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	narrowPub.Insert("d1", wiretypes.NotificationCard{
-		SinceMs: now - 4*60*1000,
-		Badge:   core.NotificationKindNeedsInput,
-		Entries: []core.NotificationStackEntry{{
-			CompletedAtMs:    now - 4*60*1000,
-			CompletedOrdinal: 4,
-			Kind:             core.NotificationKindNeedsInput,
-			Message:          core.EntryMessageFound{Value: "Follow-up question after check-in?"},
-		}},
-		Dismissal: core.NotificationDismissalStack{Revision: 10},
-	})
-	narrowChain.SetNotificationCards(&narrowPub)
-	wideCheckin := reviewCheckinCard()
-	wideCheckin.SessionID = "d1"
-	wideCheckin.ReviewRoot = "/work/very-long-worktree-name-consuming-header"
-	wideCheckin.CreatedAtMs = now - 2*60*1000
-	narrowChain.SetDecisionCards([]core.DecisionCard{wideCheckin})
-	narrowChain.ShowPriority()
-	narrowChain.SetPriorityTab(PriorityTabActivity)
-	narrowChain.focus = FocusNotifications
-	narrowLines := drawn(narrowChain, 85, 50)
-	narrowPaneX0 := narrowChain.notificationsArea.Min.X + 1
-	narrowPaneX1 := narrowChain.notificationsArea.Max.X - 1
-	foundTitledNotif := false
-	for row := narrowChain.notificationsArea.Min.Y + 1; row < narrowChain.notificationsArea.Max.Y-1; row++ {
-		runes := []rune(narrowLines[row])
-		inner := string(runes[min(narrowPaneX0, len(runes)):min(narrowPaneX1, len(runes))])
-		if strings.Contains(inner, "? Migrate the cache") {
-			foundTitledNotif = true
-		}
-	}
-	if !foundTitledNotif {
-		t.Fatalf("chained notification dropped session title even though check-in header truncated it away:\n%s",
-			strings.Join(narrowLines, "\n"))
-	}
-
-	// Decisions tab also omits horizontal rules and separates session groups with whitespace.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	decLines := drawn(dashboard, 120, 120)
-	var billingGroupRow = -1
-	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
-		inner := paneText(decLines[row])
-		if strings.Contains(inner, hr) {
-			t.Fatalf("unexpected horizontal rule in Decisions tab on row %d: %q", row, inner)
+	lines = drawn(dashboard, 120, 90)
+	area = *dashboard.notificationsArea
+	groupRow := -1
+	for row := area.Min.Y + 1; row < area.Max.Y-1; row++ {
+		runes := []rune(lines[row])
+		inner := string(runes[min(area.Min.X+1, len(runes)):min(area.Max.X-1, len(runes))])
+		if strings.Contains(inner, strings.Repeat("─", 20)) {
+			t.Fatalf("unexpected Decisions rule: %q", inner)
 		}
-		if strings.Contains(inner, "Migrate the cache · hel (3)") {
-			billingGroupRow = row
+		if strings.Contains(inner, "Migrate the cache · hel (2)") {
+			groupRow = row
 		}
 	}
-	if billingGroupRow <= dashboard.notificationsArea.Min.Y+1 {
-		t.Fatalf("expected Refactor billing group header in Decisions tab:\n%s", strings.Join(decLines, "\n"))
+	if groupRow <= area.Min.Y+1 {
+		t.Fatalf("missing Decisions group header:\n%s", strings.Join(lines, "\n"))
 	}
-	if sep := paneText(decLines[billingGroupRow-1]); strings.TrimSpace(sep) != "" {
-		t.Fatalf("expected blank whitespace above second Decisions group header, got %q", sep)
+	runes := []rune(lines[groupRow-1])
+	if separator := string(runes[min(area.Min.X+1, len(runes)):min(area.Max.X-1, len(runes))]); strings.TrimSpace(separator) != "" {
+		t.Fatalf("expected whitespace between Decisions groups: %q", separator)
 	}
 }
 
@@ -2938,15 +2805,15 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	if want := len(dashboard.priorityEntries(PriorityTabDecisions)); decisions != want {
 		t.Fatalf("decisions %d, the deck has %d", decisions, want)
 	}
-	// Two decisions (d1's and the muted session's check-in) plus q1's
-	// vanilla elicitation on the Decisions tab, the two published cards,
+	// Two decisions (d1's and the muted session's check-in), q1's
+	// vanilla elicitation and two published completions, plus i1's completion,
 	// and the failure and the unreachable session; nothing for the
 	// muted failure, the pending dismissal or the card with no session.
-	if all != 6 || decisions != 3 {
+	if all != 7 || decisions != 3 {
 		t.Fatalf("counts %d and %d: %q", all, decisions, entryIDs(dashboard))
 	}
-	if dashboard.PriorityWaiting() != all {
-		t.Fatal("PriorityWaiting disagrees with the counts")
+	if dashboard.PriorityWaiting() != 0 {
+		t.Fatal("live Activity has unseen events")
 	}
 }
 
@@ -3037,8 +2904,7 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	dashboard.SetNotificationCards(&cards)
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_q1", "q1", 60)})
 
-	// On Activity, step q1 back to stack item 0 (prose entry) and verify Decisions
-	// still pins to the elicitation item without stack 1-of-2 nav and without clobbering Activity.
+	// Select q1's prose event, then verify Decisions shows the form independently.
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	dashboard.SetPriorityTab(PriorityTabActivity)
@@ -3053,7 +2919,7 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	if q1Entry == nil {
 		t.Fatal("expected q1 elicitation entry in Activity")
 	}
-	dashboard.showNotificationItem(q1Entry, 0)
+	dashboard.focusPriorityCard(q1Entry.key())
 
 	// Switch to Decisions: q1's Decision Card + q1's elicitation + i1's elicitation = 3.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
@@ -3079,10 +2945,10 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 		t.Fatalf("Decisions elicitation card must show elicitation message:\n%s", decLines)
 	}
 
-	// Switching back to Activity preserves the retained stack item index 0 on q1.
+	// Switching back to Activity preserves its selected event.
 	dashboard.SetPriorityTab(PriorityTabActivity)
-	if got := dashboard.selectedNotificationItem(q1Entry); got != 0 {
-		t.Fatalf("Activity retained stack index = %d, want 0", got)
+	if active := dashboard.notifications.priority.current().active; active == nil || *active != q1Entry.key() {
+		t.Fatalf("Activity did not retain its selected event: %v", active)
 	}
 
 	// A newer unrelated stack completion on q1 (at 500ms) must NOT move q1's
@@ -4732,7 +4598,7 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 			}
 			c := streamContext{dashboard: d, width: width}
 			stream := priorityStream{}
-			c.addNotificationPreview(&stream, 0, "probe", text.String())
+			c.addNotificationPreview(&stream, 0, priorityCardKey{sessionID: "probe"}, text.String())
 			var parts []chat.SelectableText
 			for _, row := range stream.rows {
 				if row.continuation {
