@@ -44,6 +44,8 @@ export type PendingTarget =
   | { kind: 'priority'; tab: 'activity' | 'decisions' | null; decisionId: string | null };
 
 export interface DesktopBridge {
+  setTheme(theme: 'dark' | 'light'): void;
+  onResume(listener: () => void): () => void;
   platform: 'darwin' | 'win32' | 'linux';
   appVersion: string;
   /** The connection state once any discovery in flight has finished. */

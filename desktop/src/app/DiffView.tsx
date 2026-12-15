@@ -1,4 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { HighlightedFile, Token } from './diffHighlight';
+import { DiffHighlightRequests } from './diffHighlightRequests';
+import './diffHighlight.css';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { t } from '@/l10n';
 import { parseUnifiedDiff, type DiffFile } from './diff';
@@ -12,11 +15,33 @@ const STATUS_LABEL: Record<DiffFile['status'], (() => string) | null> = {
   binary: () => t('binary'),
 };
 
-function FileBlock({ file }: { file: DiffFile }) {
+function HighlightedLine({ tokens, fallback }: { tokens: Token[] | undefined; fallback: string }) {
+  if (!tokens?.length) return fallback || ' ';
+  return tokens.map((token, i) => <span key={i} className={token.classes.join(' ')}>{token.text}</span>);
+}
+
+function FileBlock({ file, requests }: { file: DiffFile; requests: DiffHighlightRequests | null }) {
+  const section = useRef<HTMLElement>(null);
+  const [highlighted, setHighlighted] = useState<{ file: DiffFile; lines: HighlightedFile | null } | null>(null);
   const [open, setOpen] = useState(true);
   const label = STATUS_LABEL[file.status]?.() ?? null;
+  useEffect(() => {
+    setHighlighted(null);
+    if (!requests || !open || !section.current || file.status === 'binary') return;
+    let cancel = () => {};
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (active && entries.some(entry => entry.isIntersecting)) {
+        active = false;
+        observer.disconnect();
+        cancel = requests.request(file, lines => setHighlighted({ file, lines }));
+      }
+    });
+    observer.observe(section.current);
+    return () => { active = false; observer.disconnect(); cancel(); };
+  }, [file, open, requests]);
   return (
-    <section className="border-b border-line" aria-label={file.path}>
+    <section ref={section} className="border-b border-line" aria-label={file.path}>
       <button
         type="button"
         aria-expanded={open}
@@ -34,7 +59,7 @@ function FileBlock({ file }: { file: DiffFile }) {
         </span>
       </button>
       {open && (
-        <div className="overflow-x-auto font-mono text-[12px] leading-[1.55]">
+        <div className="diff-syntax overflow-x-auto font-mono text-[12px] leading-[1.55]">
           {file.status === 'binary' && <p className="px-3 py-2 font-sans text-muted">{t('Binary file; no text diff.')}</p>}
           <div className="min-w-max">
             {file.hunks.map((hunk, hunkIndex) => (
@@ -50,7 +75,7 @@ function FileBlock({ file }: { file: DiffFile }) {
                     <span className={`w-4 shrink-0 select-none text-center ${line.kind === 'add' ? 'text-ok' : line.kind === 'del' ? 'text-danger' : 'text-muted'}`}>
                       {line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}
                     </span>
-                    <span className={`whitespace-pre pr-3 ${line.kind === 'note' ? 'font-sans italic text-muted' : ''}`}>{line.text || ' '}</span>
+                    <span className={`whitespace-pre pr-3 ${line.kind === 'note' ? 'font-sans italic text-muted' : ''}`}><HighlightedLine tokens={(highlighted?.file === file ? highlighted.lines : null)?.[hunkIndex]?.[index]} fallback={line.text} /></span>
                   </div>
                 ))}
               </div>
@@ -65,13 +90,24 @@ function FileBlock({ file }: { file: DiffFile }) {
 /** A unified diff with line numbers, one foldable block per file. */
 export function DiffView({ text }: { text: string }) {
   const files = useMemo(() => parseUnifiedDiff(text), [text]);
+  const [requests, setRequests] = useState<DiffHighlightRequests | null>(null);
+  useEffect(() => {
+    try {
+      const next = new Worker(new URL('./diffHighlight.worker.ts', import.meta.url), { type: 'module' });
+      const coordinator = new DiffHighlightRequests(next);
+      setRequests(coordinator);
+      return () => { coordinator.dispose(); };
+    } catch (error) {
+      console.error('Could not start diff highlighting worker', error);
+    }
+  }, []);
   if (files.length === 0) {
     // Not a diff this parser knows: show what the daemon sent, unchanged.
     return <pre className="select-text whitespace-pre-wrap px-3 py-2 font-mono text-[12px]">{text}</pre>;
   }
   return (
     <div className="select-text" data-testid="diff-view">
-      {files.map((file, index) => <FileBlock key={`${index}:${file.path}`} file={file} />)}
+      {files.map((file, index) => <FileBlock key={`${index}:${file.path}`} file={file} requests={requests} />)}
     </div>
   );
 }

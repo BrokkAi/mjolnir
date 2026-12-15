@@ -7718,7 +7718,7 @@ func TestOrdinaryLiveSyncRendezvousBeforePublish(t *testing.T) {
 		}
 	}()
 	peer := liveSyncProtocol104Peer(false)
-	if _, err := runOrdinaryLiveSync(ctx, &peer, guard, "turn_settled", SyncInputs{Repositories: []core.SyncRepository{}}, projection); err == nil || !strings.Contains(err.Error(), "projection lags worker fields") {
+	if _, err := runOrdinaryLiveSync(ctx, &peer, guard, "turn_settled", SyncInputs{Repositories: []core.SyncRepository{}}, projection, nil); err == nil || !strings.Contains(err.Error(), "projection lags worker fields") {
 		t.Fatalf("expected rendezvous error, got %v", err)
 	}
 	if got := <-seenOrdinal; got != 1 {
@@ -7729,7 +7729,7 @@ func TestOrdinaryLiveSyncRendezvousBeforePublish(t *testing.T) {
 	}
 
 	// 2. Once projection rendezvous confirms catch-up, ordinary live sync publishes.
-	publication, err := runOrdinaryLiveSync(ctx, &peer, guard, "turn_settled", SyncInputs{Repositories: []core.SyncRepository{}}, projection)
+	publication, err := runOrdinaryLiveSync(ctx, &peer, guard, "turn_settled", SyncInputs{Repositories: []core.SyncRepository{}}, projection, nil)
 	if err != nil {
 		t.Fatalf("ordinary live sync failed after catch-up: %v", err)
 	}

@@ -87,7 +87,7 @@ func continuationEnvironment(remote *sessionruntime.RemoteSessionManagerChannels
 		live:        func() liveSessions { return continuationLiveSessions("one") },
 		review:      func(string, *client.ManagedSessionView) {},
 		profile:     func(string) (string, bool) { return "test", true },
-		quota: func(context.Context, string, client.ManagedSessionView) (plan, error) {
+		quota: func(context.Context, string, client.ManagedSessionView, bool) (plan, error) {
 			return nil, errors.New("unexpected refresh")
 		},
 		startQuotaMove: func(context.Context, core.MoveSessionRequest, string, core.QuotaMoveContinuation, *core.UpgradeWork) (core.MoveOutcome, error) {
@@ -138,7 +138,7 @@ func continuationFinish(t *testing.T, remote *sessionruntime.RemoteSessionManage
 func TestAWorkerQuotaAssessmentSchedulesRecoveryWhateverTheSpentAllowance(t *testing.T) {
 	remote := continuationRemote(t)
 	environment := continuationEnvironment(remote)
-	environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+	environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 		return planWait{value: continuationRecoveryFor(&view, nil)}, nil
 	}
 	cancellation, cancel := context.WithCancel(t.Context())
@@ -376,7 +376,7 @@ func TestASelfStartedTurnThatHitsTheQuotaSchedulesRecoveryAgainstItself(t *testi
 		}
 		environment := continuationEnvironment(remote)
 		environment.log = &log
-		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 			return planWait{value: continuationRecoveryFor(&view, nil)}, nil
 		}
 		cancellation, cancel := context.WithCancel(t.Context())
@@ -525,7 +525,7 @@ func TestHandoffDefersAQuotaAssessmentWithoutConsumingItsTrigger(t *testing.T) {
 		remote := continuationRemote(t)
 		calls := make(chan struct{}, 16)
 		environment := continuationEnvironment(remote)
-		environment.quota = func(context.Context, string, client.ManagedSessionView) (plan, error) {
+		environment.quota = func(context.Context, string, client.ManagedSessionView, bool) (plan, error) {
 			calls <- struct{}{}
 			return nil, errors.New("end isolated quota probe")
 		}
@@ -585,7 +585,7 @@ func continuationIdleFeed(control sessionruntime.SessionManagerControl, input se
 		live:        func() liveSessions { return core.NewSnapshotMap[string, core.SessionRecord]() },
 		review:      func(string, *client.ManagedSessionView) {},
 		profile:     func(string) (string, bool) { return "", false },
-		quota: func(context.Context, string, client.ManagedSessionView) (plan, error) {
+		quota: func(context.Context, string, client.ManagedSessionView, bool) (plan, error) {
 			return nil, errors.New("unexpected quota request")
 		},
 		startQuotaMove: func(context.Context, core.MoveSessionRequest, string, core.QuotaMoveContinuation, *core.UpgradeWork) (core.MoveOutcome, error) {

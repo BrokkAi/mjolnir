@@ -186,6 +186,11 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 			return nil, settingsError(s.loc.Reason(err))
 		}
 	}
+	if bucket, ok := value.(string); ok && settingsPathIs(path, "targets", "*", "keep_bucket") && bucket != "" {
+		if _, _, _, err := core.ParseEc2KeepBucket(bucket); err != nil {
+			return nil, settingsError(s.loc.T("Enter off or a valid s3://bucket[/prefix] location."))
+		}
+	}
 	if isPrefix {
 		var keys core.KeysConfig
 		if err := settingsFromValue(settingsGet(*draft, "keys"), &keys); err != nil {
@@ -223,6 +228,14 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 		settingsPointerMut(draft, Pointer(parentPath), func(target *any) { *target = replacement })
 	} else {
 		settingsPointerMut(draft, Pointer(path), func(target *any) { *target = value })
+	}
+	if changed && len(path) == 3 && path[0] == "targets" && (key == "machine" || key == "kind") {
+		refreshKeepS3Target(draft, path[1])
+	}
+	if changed && len(path) >= 3 && path[0] == "machines" && (path[2] == "identity_file" || path[2] == "extra_args" || path[2] == "kind") {
+		for _, id := range RuntimeIDsOnMachine(*draft, path[1]) {
+			refreshKeepS3Target(draft, id)
+		}
 	}
 	if changed && len(path) == 4 && key == "model" &&
 		((path[0] == "subagents" && isSettingsTask(path[1])) || (path[0] == "review" && path[1] == "reviewers")) {
@@ -767,6 +780,11 @@ func (s SettingsText) RemoveEntry(draft *any, path []string) (Removal, error) {
 	}
 	if removedFromList && slices.Equal(parent, []string{"review", "reviewers"}) {
 		clearReviewLegacy(draft)
+	}
+	if removedFromList && len(parent) == 3 && parent[0] == "machines" && parent[2] == "extra_args" {
+		for _, id := range RuntimeIDsOnMachine(*draft, parent[1]) {
+			refreshKeepS3Target(draft, id)
+		}
 	}
 	var notice *string
 	if targets, ok := settingsObject(settingsGet(*draft, "targets")); ok && len(runtimes) > 0 {

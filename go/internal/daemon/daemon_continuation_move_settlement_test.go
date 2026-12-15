@@ -16,6 +16,60 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+func TestDiscardedQuotaMoveReleasesPlacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remote := continuationRemote(t)
+		telemetry := accounts.NewQuotaTelemetryStore()
+		now := int64(1_700_000_000)
+		category := "primary"
+		draw := func() *accounts.PlacementReservation {
+			t.Helper()
+			id := "destination"
+			pct := uint8(3)
+			reset, duration := now+86400, int64(604800)
+			candidates := []*accounts.ScheduledCandidate{{ProfileID: id, Harness: core.HarnessKindCodex, Model: "model", CacheIdentity: &id, Quota: accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, RefreshedAtEpochSeconds: uint64(now), Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}}}}
+			r, err := accounts.DrawAndReserve(telemetry, &candidates, accounts.PlacementTopLevel, &category, nil, accounts.PowerRankingSnapshotBaseline(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		reservation := draw()
+		if reservation == nil {
+			t.Fatal("no eligible destination")
+		}
+		environment := continuationEnvironment(remote)
+		environment.claim = func(string) claim { return claimAnswerOnly }
+		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
+			request := core.MoveSessionRequest{Preparation: core.MovePreparation{OperationID: "quota-move-test"}}
+			return planMove{request: &request, destination: "destination", reservation: reservation, fallback: continuationRecoveryFor(&view, nil)}, nil
+		}
+		environment.startQuotaMove = func(_ context.Context, _ core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
+			work.Release()
+			t.Error("discarded Move started")
+			return core.MoveOutcome{}, fmt.Errorf("unexpected Move")
+		}
+		cancellation, cancel := context.WithCancel(t.Context())
+		updates, task := spawnWithGate(environment, *remote.Updates, cancellation, core.NewGate())
+		blocked := continuationTestView("one", true)
+		continuationQuotaAssessed(&blocked)
+		if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := len(telemetry.Snapshot().RecentPlacements["destination"]); got != 0 {
+			t.Fatalf("discarded Move retains %d placements", got)
+		}
+		again := draw()
+		if again == nil {
+			t.Fatal("discarded Move kept the destination reserved")
+		}
+		again.Release()
+		continuationReceive(t, &updates)
+		continuationFinish(t, remote, cancel, task)
+	})
+}
+
 func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.T) {
 	for _, outcome := range []string{"completed", "refused", "failed", "cancelled", "unchanged", "profile-changed", "interrupted"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -51,7 +105,7 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 					}
 					return "test", true
 				}
-				environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+				environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 					if planned.Add(1) != 1 {
 						return nil, fmt.Errorf("Move planned twice")
 					}
