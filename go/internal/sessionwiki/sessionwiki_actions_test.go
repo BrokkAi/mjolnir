@@ -681,10 +681,16 @@ func TestHistoryActionDetailCheckpointFallback(t *testing.T) {
 	}
 	full := detailTestBody(t, "shell", map[string]any{"command": "from checkpoint"}, "checkpoint output")
 	projection := core.MaterializedSessionEmpty(sessionID)
-	projection.AppliedEventOrdinal = 2
+	projection.AppliedEventOrdinal = 4
 	projection.AppliedEventDigest = strings.Repeat("a", 64)
 	projection.LastActivityAtMs = actionPtr(int64(100))
-	projection.Transcript = append(projection.Transcript, &core.TranscriptItem{StableID: stableID, Position: 1, CreatedAtMs: 100, LastChangedAtMs: 100, Body: full})
+	full.TerminalRefs = []string{"out", "extra"}
+	full.TerminalOutputs[0].Output = core.NewPackedText("stale embedded output")
+	projection.Transcript = append(projection.Transcript,
+		&core.TranscriptItem{StableID: stableID, Position: 1, CreatedAtMs: 100, LastChangedAtMs: 100, Body: full},
+		&core.TranscriptItem{StableID: "terminal:out", Position: 2, CreatedAtMs: 100, LastChangedAtMs: 100, Body: core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "out", Output: core.NewPackedText("authoritative terminal")})},
+		&core.TranscriptItem{StableID: "terminal:extra", Position: 3, CreatedAtMs: 100, LastChangedAtMs: 100, Body: core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "extra", Output: core.NewPackedText("referenced terminal")})},
+	)
 	canonical, err := transcript.CanonicalSessionFromMaterialized(&projection)
 	if err != nil {
 		t.Fatal(err)
@@ -714,8 +720,26 @@ func TestHistoryActionDetailCheckpointFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(encoded), "from checkpoint") || !strings.Contains(string(encoded), "checkpoint output") {
+	if !strings.Contains(string(encoded), "from checkpoint") || !strings.Contains(string(encoded), "authoritative terminal") || !strings.Contains(string(encoded), "referenced terminal") || strings.Contains(string(encoded), "stale embedded output") {
 		t.Fatalf("checkpoint detail: %s", encoded)
+	}
+	// A newer transcript with a trimmed referenced terminal is authoritative.
+	terminal := input.CanonicalSession.Transcript[1].Body.(core.CanonicalTranscriptBodyTerminalOutput)
+	terminal.DetailTrimmed = true
+	input.CanonicalSession.Transcript[1].Body = terminal
+	newer := filepath.Join(sessionsDir, fmt.Sprintf("%s-4-archive-%s.hel.zip", sessionID, strings.Repeat("1", 32)))
+	if _, err = checkpoint.WriteArchiveAtomic(newer, &input); err != nil {
+		t.Fatal(err)
+	}
+	v, err = f.run(t, id, core.HistoryQueryQueryActions{IncludeOutput: true}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testJSONAt(testJSONOf(t, v), "detail_unavailable_reason"); got != "detail_unavailable" {
+		t.Fatalf("trimmed referenced terminal: %#v", v)
+	}
+	if err = os.Remove(newer); err != nil {
+		t.Fatal(err)
 	}
 	if err = os.Remove(path); err != nil {
 		t.Fatal(err)

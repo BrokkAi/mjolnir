@@ -2004,9 +2004,16 @@ type archiveFile struct {
 	len       uint64
 }
 
-func (f *archiveFile) ReadAt(buffer []byte, offset int64) (int, error) {
+func (f *archiveFile) checkCancellation() error {
 	if (f.cancelled != nil && f.cancelled.Load()) || (f.probe != nil && f.probe()) {
-		return 0, ArchiveReadCancelled{}
+		return ArchiveReadCancelled{}
+	}
+	return nil
+}
+
+func (f *archiveFile) ReadAt(buffer []byte, offset int64) (int, error) {
+	if err := f.checkCancellation(); err != nil {
+		return 0, err
 	}
 	if offset < 0 {
 		return 0, errors.New("seek before the start of the archive")
@@ -2193,6 +2200,9 @@ func readZipContents(path string, plan zipReadPlan, cancelled *atomic.Bool, prob
 	if err := firstError(outcomes); err != nil {
 		return verifiedZipContents{}, err
 	}
+	if err := archive.file.checkCancellation(); err != nil {
+		return verifiedZipContents{}, err
+	}
 	for index := range payloadEntries {
 		if kept[index] {
 			bodies[payloadEntries[index].meta.name] = retained[index]
@@ -2214,7 +2224,7 @@ func readZipContents(path string, plan zipReadPlan, cancelled *atomic.Bool, prob
 				return verifiedZipContents{}, err
 			}
 		}
-		body, ok, err := reassemblePayload(descriptor, bodies, plan.retention)
+		body, ok, err := reassemblePayload(descriptor, bodies, plan.retention, archive.file.checkCancellation)
 		if err != nil {
 			return verifiedZipContents{}, err
 		}
@@ -2228,10 +2238,19 @@ func readZipContents(path string, plan zipReadPlan, cancelled *atomic.Bool, prob
 				panic("canonical session payload is always retained")
 			}
 			var snapshot core.CanonicalSessionSnapshot
+			if err := archive.file.checkCancellation(); err != nil {
+				return verifiedZipContents{}, err
+			}
 			if err := json.Unmarshal(body, &snapshot); err != nil {
 				return verifiedZipContents{}, fmt.Errorf("parse canonical session snapshot: %w", err)
 			}
-			if err := snapshot.Validate(); err != nil {
+			if err := archive.file.checkCancellation(); err != nil {
+				return verifiedZipContents{}, err
+			}
+			if err := snapshot.ValidateWithCancellation(archive.file.checkCancellation); err != nil {
+				return verifiedZipContents{}, err
+			}
+			if err := archive.file.checkCancellation(); err != nil {
 				return verifiedZipContents{}, err
 			}
 			if manifest.SchemaVersion < core.ArchiveSchemaVersionMessages && carriesMessages(&snapshot) {
@@ -2302,6 +2321,9 @@ func readZipContents(path string, plan zipReadPlan, cancelled *atomic.Bool, prob
 	if canonicalSession == nil {
 		return verifiedZipContents{}, errors.New("archive canonical session is missing")
 	}
+	if err := archive.file.checkCancellation(); err != nil {
+		return verifiedZipContents{}, err
+	}
 	return verifiedZipContents{manifest: manifest, canonicalSession: *canonicalSession, payloads: payloads}, nil
 }
 
@@ -2360,6 +2382,9 @@ func readVerifiedEntry(archive *archiveZip, meta *zipEntryMeta, expectation entr
 	var body []byte
 	switch {
 	case retain:
+		if err := archive.file.checkCancellation(); err != nil {
+			return nil, false, err
+		}
 		buffer := bytes.NewBuffer(make([]byte, 0, expectedSize))
 		if _, err := buffer.ReadFrom(digesting); err != nil {
 			return nil, false, fmt.Errorf("read ZIP entry '%s': %w", name, err)
@@ -2390,7 +2415,10 @@ func readVerifiedEntry(archive *archiveZip, meta *zipEntryMeta, expectation entr
 // reassemblePayload turns verified entry bodies back into one payload body
 // (with true when there is one). Restore and import therefore never see part
 // entries, whatever the archive layout is.
-func reassemblePayload(descriptor *core.PayloadDescriptor, bodies map[string][]byte, retention payloadRetention) ([]byte, bool, error) {
+func reassemblePayload(descriptor *core.PayloadDescriptor, bodies map[string][]byte, retention payloadRetention, check func() error) ([]byte, bool, error) {
+	if err := check(); err != nil {
+		return nil, false, err
+	}
 	if len(descriptor.Parts) == 0 {
 		body, ok := bodies[descriptor.Path]
 		delete(bodies, descriptor.Path)
@@ -2400,7 +2428,11 @@ func reassemblePayload(descriptor *core.PayloadDescriptor, bodies map[string][]b
 		return nil, false, nil
 	}
 	assembled := make([]byte, 0, descriptor.Size)
+	digest := sha256.New()
 	for index := range descriptor.Parts {
+		if err := check(); err != nil {
+			return nil, false, err
+		}
 		part := &descriptor.Parts[index]
 		chunk, ok := bodies[part.Path]
 		if !ok {
@@ -2408,11 +2440,12 @@ func reassemblePayload(descriptor *core.PayloadDescriptor, bodies map[string][]b
 		}
 		delete(bodies, part.Path)
 		assembled = append(assembled, chunk...)
+		_, _ = digest.Write(chunk)
 	}
 	if uint64(len(assembled)) != descriptor.Size {
 		return nil, false, fmt.Errorf("size mismatch for payload '%s'", descriptor.Path)
 	}
-	if digestBytes(assembled) != descriptor.Sha256 {
+	if core.LowerHex(digest.Sum(nil)) != descriptor.Sha256 {
 		return nil, false, fmt.Errorf("SHA-256 mismatch for payload '%s'", descriptor.Path)
 	}
 	return assembled, true, nil

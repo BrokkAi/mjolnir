@@ -853,7 +853,7 @@ func (s *CanonicalSessionSnapshot) CurrentContextStart() uint64 {
 }
 
 func (s *CanonicalSessionSnapshot) Validate() error {
-	return validateCanonicalSession(s)
+	return s.ValidateWithCancellation(nil)
 }
 
 // ContentMatches reports whether two snapshots carry the same session
@@ -1740,7 +1740,9 @@ func ValidateNativeUseEvidence(evidence *NativeSessionUseEvidence, eventFrontier
 	return nil
 }
 
-func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
+// ValidateWithCancellation checks for cancellation between transcript items
+// and queued prompts. A nil check lets validation run to completion.
+func (snapshot *CanonicalSessionSnapshot) ValidateWithCancellation(check func() error) error {
 	if steering := snapshot.UncertainSteering; steering != nil {
 		if !slices.ContainsFunc(snapshot.QueuedPrompts, func(p CanonicalQueuedPrompt) bool {
 			return p.CommandID == steering.QueuedPromptID && p.Kind.isPrompt()
@@ -1780,8 +1782,12 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 	}
 	itemIDs := map[string]struct{}{}
 	var previousPosition uint64
-	outputs := TerminalOutputsOfCanonical(snapshot.Transcript)
 	for i := range snapshot.Transcript {
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
 		item := &snapshot.Transcript[i]
 		if strings.TrimSpace(item.StableID) == "" {
 			return errors.New("canonical transcript item id is empty")
@@ -1854,9 +1860,8 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 			if err := json.Unmarshal(body.Call, &call); err != nil {
 				return fmt.Errorf("canonical transcript item '%s' has invalid ACP tool call: %w", item.StableID, err)
 			}
-			embedded := outputs.EmbeddedForTool(item.StableID)
-			for j := range embedded {
-				if err := validateCanonicalTerminalOutput(&embedded[j], item.StableID); err != nil {
+			for j := range body.TerminalOutputs {
+				if err := validateCanonicalTerminalOutput(&body.TerminalOutputs[j], item.StableID); err != nil {
 					return err
 				}
 			}
@@ -1885,6 +1890,11 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 
 	queueIDs := map[string]struct{}{}
 	for i := range snapshot.QueuedPrompts {
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
 		prompt := &snapshot.QueuedPrompts[i]
 		if strings.TrimSpace(prompt.CommandID) == "" {
 			return errors.New("canonical queued prompt id is empty")

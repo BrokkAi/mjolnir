@@ -117,18 +117,41 @@ func checkpointToolDetail(ctx context.Context, sessionsDir string, sessionID str
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			item := &items[index]
-			if item.StableID != stableID {
-				continue
+			if items[index].StableID == stableID {
+				return checkpointTranscriptDetail(ctx, &items[index], items)
 			}
-			body := transcript.MaterializedTranscriptItemFromCanonical(item).Body
-			if core.TranscriptBodyHasTrimmedDetail(body) {
-				return nil, nil
-			}
-			return body, nil
 		}
 		// The newest readable transcript is authoritative, even without the item.
 		break
 	}
 	return nil, ctx.Err()
+}
+
+// checkpointTranscriptDetail joins only terminal rows belonging to this tool.
+func checkpointTranscriptDetail(ctx context.Context, item *core.CanonicalTranscriptItem, items []core.CanonicalTranscriptItem) (core.TranscriptBody, error) {
+	selected := *item
+	if tool, ok := selected.Body.(core.CanonicalTranscriptBodyTool); ok && (len(tool.TerminalRefs) != 0 || len(tool.TerminalOutputs) != 0) {
+		outputs := core.NewTerminalOutputs[core.CanonicalTerminalOutput]()
+		outputs.Tool(item.StableID, tool.TerminalOutputs, tool.TerminalRefs)
+		for i := range items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			terminal, ok := items[i].Body.(core.CanonicalTranscriptBodyTerminalOutput)
+			if !ok || !outputs.ShownUnderTool(terminal.Record.TerminalID) {
+				continue
+			}
+			if terminal.DetailTrimmed {
+				return nil, nil
+			}
+			outputs.Standalone(terminal.Record)
+		}
+		tool.TerminalOutputs = outputs.ForTool(item.StableID)
+		selected.Body = tool
+	}
+	body := transcript.MaterializedTranscriptItemFromCanonical(&selected).Body
+	if core.TranscriptBodyHasTrimmedDetail(body) {
+		return nil, nil
+	}
+	return body, nil
 }

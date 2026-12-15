@@ -177,10 +177,6 @@ func (o *TerminalOutputs[R]) ForTool(stableID string) []R {
 	return records
 }
 
-func (o *TerminalOutputs[R]) EmbeddedForTool(stableID string) []R {
-	return o.tools[stableID].embedded
-}
-
 // ReferencedTerminalIDs lists every terminal some tool item refers to.
 func (o *TerminalOutputs[R]) ReferencedTerminalIDs() []string {
 	ids := make([]string, 0, len(o.referenced))
