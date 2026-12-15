@@ -11,6 +11,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -77,6 +78,10 @@ func (c *s3Client) client() *s3.Client {
 	}
 	cfg := c.config
 	// The signer authenticates the original endpoint only; never follow redirects.
+	// Keep the SDK transport's socket timeout and configured CA bundle.
+	if buildable, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
+		cfg.HTTPClient = buildable.Freeze()
+	}
 	httpClient := &http.Client{}
 	if configured, ok := cfg.HTTPClient.(*http.Client); ok {
 		clone := *configured

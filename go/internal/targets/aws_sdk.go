@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
@@ -28,7 +29,11 @@ const awsHelperMFAExit = 21
 
 // LoadAWSConfig loads the host credential chain, optionally selecting a profile and region.
 func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Config, error) {
-	var options []func(*config.LoadOptions) error
+	// Match the AWS CLI --cli-read-timeout default. Bound gaps in socket
+	// reads even during startup recovery, without limiting a whole transfer.
+	options := []func(*config.LoadOptions) error{
+		config.WithHTTPClient(awshttp.NewBuildableClient().WithReadTimeout(time.Minute)),
+	}
 	if profile != nil {
 		options = append(options, config.WithSharedConfigProfile(*profile))
 	}

@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -514,7 +515,7 @@ func (*ingressSDKFixture) DescribeSecurityGroups(context.Context, *ec2.DescribeS
 
 func TestEC2IngressChecksPortRangesAndAuthorizesOnlyWhenRequested(t *testing.T) {
 	fixture := &ingressSDKFixture{}
-	client := DefaultAwsEc2Client()
+	client := NewAwsEc2Client(context.Background())
 	client.newClient = func(region, profile *string) (ec2IngressAPI, error) {
 		if aws.ToString(region) != "region" || aws.ToString(profile) != "profile" {
 			t.Fatalf("route = %v %v", region, profile)
@@ -552,7 +553,7 @@ func TestEC2IngressChecksPortRangesAndAuthorizesOnlyWhenRequested(t *testing.T) 
 
 func TestEC2GrantSDKRulesAndErrorClassification(t *testing.T) {
 	fixture := &ingressSDKFixture{}
-	client := DefaultAwsEc2Client()
+	client := NewAwsEc2Client(context.Background())
 	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
 	rules, err := client.DescribeIngressRules("sg-one", nil, nil)
 	requireNoError(t, err)
@@ -601,7 +602,7 @@ func TestEC2GrantSDKWireRequestsAndRawErrors(t *testing.T) {
 		return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
 	})}
 	sdk := ec2.NewFromConfig(cfg, func(o *ec2.Options) { o.BaseEndpoint = aws.String(server.URL) })
-	client := DefaultAwsEc2Client()
+	client := NewAwsEc2Client(context.Background())
 	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return sdk, nil }
 	key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
 	err := client.AuthorizeIngress(&key, &Ec2GrantRoute{}, "owned")
@@ -615,5 +616,101 @@ func TestEC2GrantSDKWireRequestsAndRawErrors(t *testing.T) {
 	}
 	if len(actions) != 2 {
 		t.Fatalf("unexpected SDK retries or requests: %v", actions)
+	}
+}
+
+type blockingIngressSDK struct{}
+
+func (f *blockingIngressSDK) wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("unexpected live context")
+}
+func (f *blockingIngressSDK) AuthorizeSecurityGroupIngress(ctx context.Context, _ *ec2.AuthorizeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.AuthorizeSecurityGroupIngressOutput, error) {
+	return nil, f.wait(ctx)
+}
+func (f *blockingIngressSDK) RevokeSecurityGroupIngress(ctx context.Context, _ *ec2.RevokeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupIngressOutput, error) {
+	return nil, f.wait(ctx)
+}
+func (f *blockingIngressSDK) DescribeInstances(ctx context.Context, _ *ec2.DescribeInstancesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+	return nil, f.wait(ctx)
+}
+func (f *blockingIngressSDK) DescribeSecurityGroups(ctx context.Context, _ *ec2.DescribeSecurityGroupsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error) {
+	return nil, f.wait(ctx)
+}
+
+func TestEC2IngressSDKUsesOperationContext(t *testing.T) {
+	key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
+	route := Ec2GrantRoute{}
+	tests := map[string]func(*AwsEc2Client) error{
+		"authorize":   func(c *AwsEc2Client) error { return c.AuthorizeIngress(&key, &route, "owned") },
+		"revoke":      func(c *AwsEc2Client) error { return c.RevokeIngress(&key, &route) },
+		"instance":    func(c *AwsEc2Client) error { _, err := c.DescribeInstance("i-test", nil, nil); return err },
+		"grant rules": func(c *AwsEc2Client) error { _, err := c.DescribeIngressRules("sg-test", nil, nil); return err },
+		"ssh cidrs":   func(c *AwsEc2Client) error { _, err := c.DescribeSSHIngressCidrs("sg-test", nil, nil); return err },
+		"migration": func(c *AwsEc2Client) error {
+			_, err := CheckEC2Ingress(c, &Ec2Resource{InstanceID: "i-test", Region: "region"}, net.ParseIP("192.0.2.1"), false)
+			return err
+		},
+	}
+	for name, call := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			fixture := &blockingIngressSDK{}
+			client := NewAwsEc2Client(ctx)
+			client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
+			if err := call(&client); !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v, want cancellation", err)
+			}
+		})
+	}
+}
+
+type cleanupIngressSDK struct {
+	ingressSDKFixture
+	revoked bool
+}
+
+func (f *cleanupIngressSDK) AuthorizeSecurityGroupIngress(ctx context.Context, _ *ec2.AuthorizeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.AuthorizeSecurityGroupIngressOutput, error) {
+	return &ec2.AuthorizeSecurityGroupIngressOutput{}, ctx.Err()
+}
+func (f *cleanupIngressSDK) DescribeSecurityGroups(ctx context.Context, _ *ec2.DescribeSecurityGroupsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &ec2.DescribeSecurityGroupsOutput{SecurityGroups: []types.SecurityGroup{{IpPermissions: []types.IpPermission{{IpProtocol: aws.String("tcp"), FromPort: aws.Int32(22), ToPort: aws.Int32(22), IpRanges: []types.IpRange{{CidrIp: aws.String("192.0.2.1/32"), Description: aws.String(GrantDescription("daemon"))}}}}}}}, nil
+}
+func (f *cleanupIngressSDK) RevokeSecurityGroupIngress(ctx context.Context, _ *ec2.RevokeSecurityGroupIngressInput, _ ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupIngressOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.revoked = true
+	return &ec2.RevokeSecurityGroupIngressOutput{}, nil
+}
+
+func TestCancelledMoveStillReleasesEC2Grant(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fixture := &cleanupIngressSDK{}
+	client := NewAwsEc2Client(ctx)
+	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
+	cleanup := NewAwsEc2Client(context.WithoutCancel(ctx))
+	cleanup.newClient = client.newClient
+	store := NewInMemoryGrantStore()
+	manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](&store, &client, "daemon", DefaultEc2GrantConfig())
+	manager.cleanupClient = &cleanup
+	key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
+	target := NewEc2GrantTarget(key, Ec2GrantRoute{})
+	outcome, err := manager.Acquire(&target, "move")
+	requireNoError(t, err)
+	if outcome != AcquireOutcomeGranted {
+		t.Fatalf("acquire: %v", outcome)
+	}
+	cancel()
+	requireNoError(t, manager.Release(&key, "move"))
+	if !fixture.revoked || len(store.Snapshot()) != 0 {
+		t.Fatal("grant was not revoked after cancellation")
 	}
 }

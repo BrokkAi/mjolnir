@@ -29,6 +29,8 @@ On 2026-12-15 Codex pinned service/s3 at v1.114.3. This keeps deletion complete 
 
 On 2026-12-15 Codex kept the SDK profile boundary. The AWS CLI can reuse a private cache of assumed roles. The daemon cannot request a fresh MFA token through a terminal, and the credential helper uses stdin and stdout for JSON. Report profiles that require an interactive MFA prompt and explain how to retain the same profile and identity using a provider that supplies credentials unattended. Never silently switch identities.
 
+On 2026-12-15 Codex retained the AWS CLI default of 60 seconds of read inactivity using the SDK HTTP transport. EC2 ingress calls use the Move or migration context. Cancelling a Move must still allow rollback of its temporary rules. The daemon owns startup reconciliation until shutdown.
+
 ## Outcomes & Retrospective
 
 The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker. The initial SDK build measured 97,268,704 and 39,923,975 bytes respectively. An isolated smoke test with an empty PATH, fixture credentials and a local AWS endpoint verified EC2 listing, credential resolution and STS identity with the built executable. The controller race suite, lint, sumcheck and Linux, macOS and Windows vet passed. No live cloud resources were used.

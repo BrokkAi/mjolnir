@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
@@ -183,5 +184,23 @@ func TestKeepS3ClientFormattingRedactsCredentials(t *testing.T) {
 		if strings.Contains(text, "access") || strings.Contains(text, "secret") || strings.Contains(text, "token") {
 			t.Fatalf("credentials exposed: %s", text)
 		}
+	}
+}
+
+func TestKeepS3SDKRetainsTransportAndRejectsRedirects(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirected" {
+			t.Error("followed signed request redirect")
+		}
+		http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	c := testS3Client(srv.URL)
+	c.config.HTTPClient = awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	})
+	err := c.HeadBucket(t.Context(), "bucket")
+	if failure, ok := err.(*s3Error); !ok || failure.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 from trusted endpoint, got %v", err)
 	}
 }

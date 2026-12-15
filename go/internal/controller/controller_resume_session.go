@@ -1278,6 +1278,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						return none, err
 					}
 					receipt, err := transferMoveSnapshotToDestination(
+						ctx,
 						moveOperation,
 						&directSource.backend,
 						directSource.workerRoot,

@@ -553,12 +553,13 @@ type ec2IngressAPI interface {
 }
 
 type AwsEc2Client struct {
+	ctx        context.Context
 	Region     *string
 	AwsProfile *string
 	newClient  func(region *string, profile *string) (ec2IngressAPI, error)
 }
 
-func DefaultAwsEc2Client() AwsEc2Client { return AwsEc2Client{} }
+func NewAwsEc2Client(ctx context.Context) AwsEc2Client { return AwsEc2Client{ctx: ctx} }
 
 func (a *AwsEc2Client) api(region, profile *string) (ec2IngressAPI, error) {
 	if region == nil {
@@ -570,7 +571,7 @@ func (a *AwsEc2Client) api(region, profile *string) (ec2IngressAPI, error) {
 	if a.newClient != nil {
 		return a.newClient(region, profile)
 	}
-	cfg, err := targets.LoadAWSConfig(context.Background(), profile, aws.ToString(region))
+	cfg, err := targets.LoadAWSConfig(a.ctx, profile, aws.ToString(region))
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +583,7 @@ func (a *AwsEc2Client) securityGroups(groupID string, region, profile *string) (
 	if err != nil {
 		return nil, err
 	}
-	result, err := api.DescribeSecurityGroups(context.Background(), &ec2.DescribeSecurityGroupsInput{GroupIds: []string{groupID}})
+	result, err := api.DescribeSecurityGroups(a.ctx, &ec2.DescribeSecurityGroupsInput{GroupIds: []string{groupID}})
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +623,7 @@ func (a *AwsEc2Client) AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, 
 	if err != nil {
 		return err
 	}
-	_, err = api.AuthorizeSecurityGroupIngress(context.Background(), &ec2.AuthorizeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, &description)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
+	_, err = api.AuthorizeSecurityGroupIngress(a.ctx, &ec2.AuthorizeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, &description)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
 	return err
 }
 
@@ -631,7 +632,7 @@ func (a *AwsEc2Client) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) err
 	if err != nil {
 		return err
 	}
-	_, err = api.RevokeSecurityGroupIngress(context.Background(), &ec2.RevokeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, nil)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
+	_, err = api.RevokeSecurityGroupIngress(a.ctx, &ec2.RevokeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, nil)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
 	return err
 }
 
@@ -640,7 +641,7 @@ func (a *AwsEc2Client) DescribeInstance(instanceID string, region, profile *stri
 	if err != nil {
 		return Ec2InstanceNetwork{}, err
 	}
-	result, err := api.DescribeInstances(context.Background(), &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
+	result, err := api.DescribeInstances(a.ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
 	if err != nil {
 		return Ec2InstanceNetwork{}, err
 	}
@@ -691,8 +692,10 @@ func DefaultEc2GrantConfig() Ec2GrantConfig {
 
 // Coordinates transactional shared EC2 security-group ingress grants.
 type Ec2GrantManager[S Ec2GrantStore, C Ec2SecurityGroupClient] struct {
-	store            S
-	client           C
+	store  S
+	client C
+	// Cleanup can outlive a cancelled Move; recovery uses the daemon client.
+	cleanupClient    C
 	daemonInstanceID string
 	config           Ec2GrantConfig
 	// Owned by the store, not the manager; see [`Ec2GrantStore::coordination`].
@@ -756,6 +759,7 @@ func NewEc2GrantManager[S Ec2GrantStore, C Ec2SecurityGroupClient](storeArg S, c
 	return Ec2GrantManager[S, C]{
 		store:            storeArg,
 		client:           clientArg,
+		cleanupClient:    clientArg,
 		daemonInstanceID: daemonInstanceID,
 		config:           config,
 		coordination:     coordination,
@@ -1103,7 +1107,7 @@ func (e *Ec2GrantManager[S, C]) revokeConfirmedAndDelete(key *Ec2GrantKey, expec
 	}
 
 	ourDesc := e.Description()
-	rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
+	rules, err := e.cleanupClient.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
 	if err != nil {
 		return false, fmt.Errorf("describe EC2 security group %s before revoke: %s", key.SecurityGroupID, ec2ErrorText(err))
 	}
@@ -1118,7 +1122,7 @@ func (e *Ec2GrantManager[S, C]) revokeConfirmedAndDelete(key *Ec2GrantKey, expec
 		return false, nil
 	}
 
-	err = e.client.RevokeIngress(key, route)
+	err = e.cleanupClient.RevokeIngress(key, route)
 	if err == nil {
 		_, err := ec2GrantTransaction(e.store, func(records map[Ec2GrantKey]Ec2GrantRecord) (struct{}, error) {
 			if record, ok := records[*key]; ok && record.AttemptID == expectedAttemptID {

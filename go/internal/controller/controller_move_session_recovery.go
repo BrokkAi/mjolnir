@@ -281,7 +281,7 @@ func spawnMoveBackground(task string, loop func()) {
 // Per `AGENTS.md`, the background task does NOT hold daemon handoff admission
 // and never prunes users against a startup snapshot, so new Moves admitted
 // concurrently keep their grants intact.
-func SpawnEC2GrantReconcileBackground(activeOperationIDs map[string]struct{}) {
+func SpawnEC2GrantReconcileBackground(ctx context.Context, activeOperationIDs map[string]struct{}) {
 	if _, err := PruneStaleEC2GrantUsers(&SqliteEc2GrantStore{}, activeOperationIDs); err != nil {
 		slog.Warn("could not prune stale EC2 Move grant users at startup", "error", err)
 	}
@@ -298,10 +298,13 @@ func SpawnEC2GrantReconcileBackground(activeOperationIDs map[string]struct{}) {
 				err    error
 			}
 			joined, joinErr := core.SpawnBlocking(func() outcome {
-				client := DefaultAwsEc2Client()
+				client := NewAwsEc2Client(ctx)
 				report, err := ReconcileEC2GrantsLive(&SqliteEc2GrantStore{}, &client, daemonInstanceID)
 				return outcome{report: report, err: err}
-			}).Join(context.Background())
+			}).Join(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			switch {
 			case joinErr != nil:
 				slog.Warn("EC2 Move grant reconciliation task panicked", "error", joinErr)
@@ -320,7 +323,9 @@ func SpawnEC2GrantReconcileBackground(activeOperationIDs map[string]struct{}) {
 					"error", joined.err,
 					"backoff_secs", int64(backoff/time.Second))
 			}
-			time.Sleep(backoff)
+			if sleepWithContext(ctx, backoff) != nil {
+				return
+			}
 			backoff = min(backoff*2, moveBackgroundMaxBackoff)
 		}
 	})

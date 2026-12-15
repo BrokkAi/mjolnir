@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 )
 
 func TestAWSHelperUsesSelectedProfileAndAssumesRole(t *testing.T) {
@@ -52,6 +53,13 @@ func TestAWSHelperUsesSelectedProfileAndAssumesRole(t *testing.T) {
 	cfg, err := LoadAWSConfig(context.Background(), &profile, "eu-west-1")
 	if err != nil || cfg.Region != "eu-west-1" {
 		t.Fatalf("region %q: %v", cfg.Region, err)
+	}
+	client, ok := cfg.HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		t.Fatalf("expected SDK transport, got %T", cfg.HTTPClient)
+	}
+	if timeout, set := client.GetReadTimeout(); !set || timeout != time.Minute {
+		t.Fatalf("SDK socket read timeout = %s, set = %t", timeout, set)
 	}
 	role := assumeRoleTestRole()
 	role.SourceIdentity = true
