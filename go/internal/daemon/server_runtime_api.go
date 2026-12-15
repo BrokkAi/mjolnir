@@ -1856,12 +1856,8 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 		V1 *core.MaterializedSessionSummary
 		V2 childProgress
 	}
-	// A failed writer publication remains an error even though the batch reads
-	// its facts from SQLite. One store snapshot supplies every child's turn,
-	// startup, report, and delivery facts, online or offline.
-	if _, err := store.WriterCommittedState(); err != nil {
-		return nil, nil, nil, err
-	}
+	// The store reads child facts from one SQLite snapshot, using published
+	// startup summaries only to reuse immutable step decoding.
 	snapshots, err := apiBlocking(ctx, "read child progress snapshots", func() (map[string]store.ChildProgressSnapshot, error) {
 		return store.LoadChildProgressSnapshots(ids)
 	})
@@ -4169,21 +4165,11 @@ func loadStartupContext(ctx context.Context, sessionID string) (*string, session
 	if err != nil {
 		return nil, nil, err
 	}
-	if committed != nil {
-		record := committed.State.Sessions.GetShared(sessionID)
-		if record == nil {
-			return nil, nil, nil
-		}
-		if store.SessionRuntimeStateRetained(record) {
-			return startupContext(committed.StartupGroups.GetShared(sessionID))
-		}
+	if status, known := committed.StartupStatus(sessionID); known {
+		return startupContext(status)
 	}
 	status, err := apiBlocking(ctx, "read durable startup status", func() (*store.StartupGroupStatus, error) {
-		steps, err := store.LoadLatestStartupGroup(sessionID)
-		if err != nil {
-			return nil, err
-		}
-		return store.StartupGroupStatusOf(steps), nil
+		return store.LoadLatestStartupStatus(sessionID)
 	})
 	if err != nil {
 		return nil, nil, err

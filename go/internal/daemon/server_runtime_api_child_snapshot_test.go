@@ -195,6 +195,11 @@ func TestStartupContextAndChildProgressReadHistoricalGroups(t *testing.T) {
 	     VALUES ('missing','group-missing','missing:prompt','not-json','done')`); err != nil {
 		t.Fatal(err)
 	}
+	// The writer has already published this retained group's status. A raw
+	// SQLite change proves the batch reuses the decoded prompt for that step.
+	if _, err := connection.Exec(`UPDATE startup_steps SET step_json='not-json' WHERE command_id='retained:prompt'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -237,4 +242,37 @@ func TestStartupContextAndChildProgressReadHistoricalGroups(t *testing.T) {
 	if _, found := starts["missing"]; found {
 		t.Fatalf("missing session gained a startup status: %#v", starts["missing"])
 	}
+
+	// A newer group and phase in SQLite must win over the older publication.
+	connection, err = store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+	     VALUES ('retained','new-group','new-prompt','{}','pending')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, starts, err = backend.childSnapshots(t.Context(), []string{"retained"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startupStatusIs(t, starts["retained"], sessionruntime.StartStatusPending{})
+	connection, err = store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error='new failure' WHERE command_id='new-prompt'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, starts, err = backend.childSnapshots(t.Context(), []string{"retained"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startupStatusIs(t, starts["retained"], sessionruntime.StartStatusFailed{Message: "new failure"})
 }

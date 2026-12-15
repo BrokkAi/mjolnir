@@ -412,6 +412,22 @@ type CommittedState struct {
 	WaitRevisions core.SnapshotMap[string, uint64]
 }
 
+// StartupStatus returns the published status when it is authoritative.
+// Offline readers and historical sessions must read SQLite instead.
+func (c *CommittedState) StartupStatus(sessionID string) (*StartupGroupStatus, bool) {
+	if c == nil {
+		return nil, false
+	}
+	record := c.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return nil, true
+	}
+	if !SessionRuntimeStateRetained(record) {
+		return nil, false
+	}
+	return c.StartupGroups.GetShared(sessionID), true
+}
+
 type CommittedTurn struct {
 	State             MaterializedTurnState
 	QueuedCommandIDs  []string
@@ -597,7 +613,7 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	}
 	turns := core.NewSnapshotMap[string, CommittedTurn]()
 	startupGroups := core.NewSnapshotMap[string, StartupGroupStatus]()
-	startupGroupStatement, err := transaction.Prepare(startupGroupQuery)
+	startupGroupStatement, err := transaction.Prepare(startupStatusQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -611,15 +627,10 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		if turn != nil {
 			turns.InsertShared(sessionID, *turn)
 		}
-		rows, err := startupGroupStatement.Query(sessionID, nil)
+		group, err := loadStartupStatusWith(transaction, startupGroupStatement, sessionID, nil)
 		if err != nil {
 			return nil, err
 		}
-		steps, err := valuesScanRows(rows, scanStartupDeliveryRows)
-		if err != nil {
-			return nil, err
-		}
-		group := StartupGroupStatusOf(steps)
 		if group != nil {
 			startupGroups.Insert(sessionID, *group)
 		}
