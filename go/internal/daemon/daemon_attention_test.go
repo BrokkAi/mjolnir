@@ -1514,3 +1514,52 @@ func TestRetainedOlderWorkerQuestionSurvivesUnknownDashboardIdle(t *testing.T) {
 		t.Fatal("retained older Kimi worker lost its published question card")
 	}
 }
+
+func TestRetainedOlderWorkerImportantSurvivesUnknownDashboardIdle(t *testing.T) {
+	runtime := attnRuntime()
+	cfg := *runtime.Metadata.Config.Get()
+	cfg.Profiles = maps.Clone(cfg.Profiles)
+	cfg.Profiles["kimi"] = core.HarnessProfile{Kind: core.HarnessKindKimi}
+	runtime.Metadata.Config = core.NewSharedSnapshot(cfg)
+	runtime.Records.GetMut("parent").HarnessKind = core.HarnessKindKimi
+	runtime.Records.GetMut("parent").LastProfile = "kimi"
+	relay := core.NewRelaySnapshot("parent")
+	relay.Execution = core.RelayExecutionStateIdle
+	protocol := uint32(core.RelayOpenRequestProtocol)
+	live := relay.OperationalState()
+	live.RelayProtocolVersion = &protocol
+	unknown := false
+	live.BackgroundWorkKnown = &unknown
+	important := core.AssessmentAttentionImportant
+	finished := core.AssessmentActionFinished
+	assessment := core.TurnAssessmentPending("turn-1", 7, 100, core.CompletionEvidence{StopReason: "end_turn"})
+	assessment.Status = core.StatusAssessed
+	assessment.Attention = &important
+	assessment.Action = &finished
+	live.Assessment = &assessment
+	attnSetOperational(&runtime, "parent", &live)
+	mat := core.MaterializedSessionEmpty("parent")
+	mat.AppliedEventOrdinal = 7
+	mat.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:        "turn-1",
+		CompletedOrdinal: 7,
+		CompletedAtMs:    100,
+		Outcome:          core.TurnOutcomeKindCompleted{StopReason: "end_turn"},
+	}
+	runtime.Transcripts.Insert("parent", attnTail(&mat, 0))
+	var previous wiretypes.RuntimeProjection
+	attnUpdate(&previous, &runtime)
+	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.Idle {
+		t.Fatalf("precondition: expected DashboardIdleUnknown (Idle=false), got %+v", verdict)
+	}
+	if got := *runtime.Metadata.SessionAttention.GetShared("parent"); got != core.SessionAttentionImportant {
+		t.Fatalf("retained older Kimi worker attention = %v, want important", got)
+	}
+	card := runtime.Metadata.NotificationCards.GetShared("parent")
+	if card == nil || card.Badge != core.NotificationKindImportant {
+		t.Fatalf("retained older Kimi worker lost its important card: %+v", card)
+	}
+	if !reflect.DeepEqual(card.Dismissal, core.NotificationDismissalReadThrough{Value: 7}) {
+		t.Fatalf("card dismissal = %#v, want read_through 7", card.Dismissal)
+	}
+}

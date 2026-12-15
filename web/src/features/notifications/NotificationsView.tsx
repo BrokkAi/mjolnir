@@ -127,8 +127,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   useRememberedScroll(rootRef, tab, navRef);
 
   const { rows, rowMap, visibleCards, items, entries } = useMemo(
-    () => selectPriorityEntries({ sessionsById, decisionCards, acceptedDismissals }),
-    [sessionsById, decisionCards, acceptedDismissals],
+    () => selectPriorityEntries({ sessionsById, decisionCards, acceptedDismissals, acceptedWorkCompleteDismissals: acceptedWork }),
+    [sessionsById, decisionCards, acceptedDismissals, acceptedWork],
   );
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const groups = useMemo(
@@ -283,8 +283,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     [dispatchAction],
   );
 
-  const workEntries = orderedDecisions.filter(entry => entry.kind === 'work_complete');
-  const activityCount = entries.length + workEntries.length + launchFailures.length;
+  const activityCount = entries.length + launchFailures.length;
   const awaitingCount = useMemo(() => {
     const shownIds = new Set(items.map(item => item.row.id));
     let unshownElicitations = 0;
@@ -507,11 +506,22 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           ) : (
             <>
               <LaunchFailureAlerts rows={sessionsById} from="priority" />
-              {(entries.length > 0 || workEntries.length > 0) && (
+              {entries.length > 0 && (
                 <ul role="list" className="flex min-w-0 flex-col gap-3">
-                  {[...entries, ...workEntries].sort((a, b) => b.timestampMs - a.timestampMs || a.id.localeCompare(b.id)).map(entry => {
-                    if (entry.kind === 'work_complete') return <li key={entry.key} role="listitem" data-priority-entry={entry.key}><FollowUpCard row={entry.row} entryKey={entry.key} kind="work_complete" workspaceName={entry.row.workspace_id ? workspaceNames[entry.row.workspace_id] : undefined} now={now} /></li>;
-                    if (entry.kind !== 'decision' && entry.kind !== 'notification') return null;
+                  {entries.map(entry => {
+                    if (entry.kind === 'work_complete') {
+                      return (
+                        <li key={entry.key} role="listitem" data-priority-entry={entry.key}>
+                          <FollowUpCard
+                            row={entry.row}
+                            entryKey={entry.key}
+                            kind="work_complete"
+                            workspaceName={entry.row.workspace_id ? workspaceNames[entry.row.workspace_id] : undefined}
+                            now={now}
+                          />
+                        </li>
+                      );
+                    }
                     if (entry.kind === 'decision') {
                       const row = rowMap.get(entry.card.session_id)!;
                       return (

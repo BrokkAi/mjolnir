@@ -203,24 +203,39 @@ export function visibleDecisionCards(
 
 export type PriorityEntry =
   | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
-  | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
+  | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem }
+  | { kind: 'work_complete'; id: string; key: string; timestampMs: number; row: SessionRow };
+
+export function workCompleteEntryId(sessionId: string, episodeId: string): string {
+  return `work_complete:${sessionId}:${episodeId}`;
+}
+
+const PRIORITY_KIND_RANK: Record<PriorityEntry['kind'], number> = {
+  decision: 0,
+  notification: 1,
+  work_complete: 2,
+};
 
 /** The Activity feed shared by the web view and desktop navigation. */
 export function selectPriorityEntries(state: {
   sessionsById: Record<string, SessionRow>;
   decisionCards: readonly DecisionCard[];
   acceptedDismissals: Record<string, AcceptedDismissal>;
+  acceptedWorkCompleteDismissals?: Record<string, string>;
 }) {
   const rows = Object.values(state.sessionsById);
   const rowMap = new Map(rows.map(row => [row.id, row]));
   const visibleCards = visibleDecisionCards(state.decisionCards, rowMap);
   const items = inboxItems(rows, state.acceptedDismissals);
-  return { rows, rowMap, visibleCards, items, entries: priorityEntries(items, visibleCards) };
+  const decisionSessions = new Set(visibleCards.map(card => card.session_id));
+  const acceptedWork = state.acceptedWorkCompleteDismissals ?? {};
+  const workCompleteRows = rows.filter(row => visibleWorkComplete(row, decisionSessions.has(row.id), acceptedWork));
+  return { rows, rowMap, visibleCards, items, entries: priorityEntries(items, visibleCards, workCompleteRows) };
 }
 
 /**
  * The unified Priority feed, newest first. Ties put Decision Cards before
- * notifications, then order by id, matching the Go TUI.
+ * notifications and work-complete follow-ups, then order by id, matching the Go TUI.
  * Nothing is dropped: a session's prose question is not the same question as
  * its Decision Card, and the Decisions tab is how to focus.
  * `cards` must already be visible (see `visibleDecisionCards`).
@@ -228,6 +243,7 @@ export function selectPriorityEntries(state: {
 export function priorityEntries(
   items: readonly InboxItem[],
   cards: readonly DecisionCard[],
+  workCompleteRows: readonly SessionRow[] = [],
 ): PriorityEntry[] {
   const entries: PriorityEntry[] = cards.map(card => ({
     kind: 'decision',
@@ -238,10 +254,16 @@ export function priorityEntries(
   for (const item of items) {
     entries.push({ kind: 'notification', id: item.row.id, timestampMs: inboxItemTimestamp(item), item });
   }
+  for (const row of workCompleteRows) {
+    const work = row.verdict?.work_complete;
+    if (!work) continue;
+    const key = workCompleteEntryId(row.id, work.episode_id);
+    entries.push({ kind: 'work_complete', id: key, key, timestampMs: work.idle_since_ms, row });
+  }
   return entries.sort(
     (left, right) =>
       right.timestampMs - left.timestampMs ||
-      (left.kind === right.kind ? 0 : left.kind === 'decision' ? -1 : 1) ||
+      PRIORITY_KIND_RANK[left.kind] - PRIORITY_KIND_RANK[right.kind] ||
       (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
   );
 }
@@ -355,7 +377,7 @@ export function decisionSessionGroups(
     }
     const work = row.verdict?.work_complete;
     if (work && visibleWorkComplete(row, group.cards.length > 0, acceptedWork)) {
-      const key = `work_complete:${row.id}:${work.episode_id}`;
+      const key = workCompleteEntryId(row.id, work.episode_id);
       entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
     }
     const rank = { decision: 0, elicitation: 1, question: 2, work_complete: 3 };

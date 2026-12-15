@@ -132,11 +132,15 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
     const state = useSessionStore.getState();
     for (const entry of selectPriorityEntries(state).entries) {
-      const id = entry.kind === 'decision' ? entry.card.session_id : entry.item.row.id;
+      const id = entry.kind === 'decision'
+        ? entry.card.session_id
+        : entry.kind === 'work_complete'
+          ? entry.row.id
+          : entry.item.row.id;
       if (id === sessionId) continue;
       const destination = entry.kind === 'notification'
         ? priorityDestination(entry.item.row)
-        : { name: 'decision' as const, decisionId: entry.card.decision_id };
+        : { name: 'decision' as const, decisionId: entry.id };
       if (destination.name === 'conversation') {
         if (state.missingSessions[id]) continue;
         activateSession(destination);

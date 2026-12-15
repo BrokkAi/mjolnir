@@ -1438,12 +1438,15 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 		result.State = DashboardIdleIdle
 		return result
 	}
-	unknownOnly := len(verdict.blockers) > 0
-	for _, blocker := range verdict.blockers {
-		if _, ok := blocker.(SuspendBusyReasonUnknownBackgroundWork); !ok {
-			unknownOnly = false
+	allUnknown := func(blockers []SuspendBusyReason) bool {
+		for _, blocker := range blockers {
+			if _, ok := blocker.(SuspendBusyReasonUnknownBackgroundWork); !ok {
+				return false
+			}
 		}
+		return true
 	}
+	unknownOnly := len(verdict.blockers) > 0 && allUnknown(verdict.blockers)
 	if unknownOnly && activity.IsIdle() && !pending {
 		result.State = DashboardIdleUnknown
 		return result
@@ -1462,13 +1465,13 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 		}
 		result.Blockers = append(result.Blockers, reason)
 	}
-	if (verdict.IsIdle() && activity.IsIdle() && pending) || facts.ActiveUserShells > 0 {
+	if (allUnknown(verdict.blockers) && activity.IsIdle() && pending) || facts.ActiveUserShells > 0 {
 		noShell := facts
 		noShell.ActiveUserShells = 0
 		withoutShell := *s
 		withoutShell.ActiveUserShells = nil
 		shellFreeActivity := Classify(&noShell)
-		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && withoutShell.IdleFor(&ctx, nowMs).IsIdle() && shellFreeActivity.IsIdle() {
+		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && allUnknown(withoutShell.IdleFor(&ctx, nowMs).blockers) && shellFreeActivity.IsIdle() {
 			result.AgentBusy = false
 		}
 	}

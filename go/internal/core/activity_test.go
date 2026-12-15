@@ -993,3 +993,29 @@ func TestDashboardIdleShellAndImminentTurn(t *testing.T) {
 		t.Fatalf("imminent: %+v", got)
 	}
 }
+
+func TestDashboardIdleShellAndPendingWithUnknownInventory(t *testing.T) {
+	snapshot := NewRelaySnapshot("dashboard")
+	state := snapshot.OperationalState()
+	state.Execution = RelayExecutionStateIdle
+	state.BackgroundWorkKnown = agentBool(false)
+	state.ActiveUserShells = []ActiveUserShell{{CommandID: "shell"}}
+	state.Activity = ActivityState{Kind: ActivityStateBackground}
+	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+		t.Fatalf("shell during unknown inventory should not be agent-busy: %+v", got)
+	}
+	state.ActiveUserShells = nil
+	state.Activity = ActivityState{Kind: ActivityStateIdle}
+	state.Assessment = &TurnAssessment{Status: StatusPending}
+	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+		t.Fatalf("pending assessment during unknown inventory should not be agent-busy: %+v", got)
+	}
+	state.Assessment = nil
+	state.ActiveUserShells = []ActiveUserShell{{CommandID: "shell"}}
+	state.Activity = ActivityState{Kind: ActivityStateBackground}
+	state.BackgroundCommands = []BackgroundCommand{{ID: "terminal:1"}}
+	state.BackgroundNeeded = agentBool(true)
+	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || !got.AgentBusy {
+		t.Fatalf("shell plus real agent background work during unknown inventory must stay agent-busy: %+v", got)
+	}
+}

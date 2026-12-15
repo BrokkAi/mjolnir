@@ -775,24 +775,24 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			if !live.SupportsNotificationStack() {
 				question, raised = semanticQuestion(runtimeArg, id)
 			}
-			if raised {
-				raisedQuestion = &question
-				state = core.SessionAttentionNeedsInput
-			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
-				tail := runtimeArg.Transcripts.GetShared(id)
-				important := false
-				if !live.SupportsNotificationStack() && live.Assessment != nil && tail != nil &&
+			activity := live.ActivityState()
+			legacyImportant := false
+			if !raised && !live.SupportsNotificationStack() && activity.IsIdle() && live.Assessment != nil {
+				if tail := runtimeArg.Transcripts.GetShared(id); tail != nil &&
 					tail.Header.LastTurnOutcome != nil &&
 					live.Assessment.AppliesTo(tail.Header.LastTurnOutcome) &&
 					live.Assessment.Attention != nil && *live.Assessment.Attention == core.AssessmentAttentionImportant &&
 					record.ViewedThroughEventOrdinal < live.Assessment.CompletedOrdinal {
-					important = true
+					legacyImportant = true
 				}
-				if important {
-					state = core.SessionAttentionImportant
-				} else {
-					state = core.SessionAttentionIdle
-				}
+			}
+			if raised {
+				raisedQuestion = &question
+				state = core.SessionAttentionNeedsInput
+			} else if legacyImportant {
+				state = core.SessionAttentionImportant
+			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
+				state = core.SessionAttentionIdle
 			} else {
 				state = core.SessionAttentionWorking
 			}
