@@ -134,6 +134,31 @@ func TestRedactExplicitCredentials(t *testing.T) {
 	}
 }
 
+func TestRedactClientSecretAndOAuthFlags(t *testing.T) {
+	for input, want := range map[string]string{
+		`--client-secret opaque-client-secret`: `--client-secret [redacted:secret]`,
+		`--client-secret=opaque-client-secret`: `--client-secret=[redacted:secret]`,
+		`--refresh-token opaque-refresh-token`: `--refresh-token [redacted:secret]`,
+		`--id-token opaque-id-token`:           `--id-token [redacted:secret]`,
+	} {
+		if got := RedactSecrets(input); got != want {
+			t.Errorf("%q => %q, want %q", input, got, want)
+		}
+	}
+
+	for _, test := range []struct {
+		input, want []string
+	}{
+		{[]string{"tool", "--client-secret", "opaque client secret"}, []string{"tool", "--client-secret", "[redacted:secret]"}},
+		{[]string{"tool", "--client-secret=opaque-client-secret"}, []string{"tool", "--client-secret=[redacted:secret]"}},
+		{[]string{"tool", "--refresh-token", "opaque-refresh-token", "--id-token", "opaque-id-token"}, []string{"tool", "--refresh-token", "[redacted:secret]", "--id-token", "[redacted:secret]"}},
+	} {
+		if got := RedactCommandArgs(test.input); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("argv %q => %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
 func TestRedactCredentialStringsResemblingScalars(t *testing.T) {
 	for _, value := range []string{"true", "FALSE", "0", "1", "null", "nil", "none"} {
 		for input, want := range map[string]string{

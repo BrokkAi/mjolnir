@@ -35,7 +35,11 @@ var structuredURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/"'@:]+:[^
 var structuredAssignment = regexp.MustCompile(`(?i)(^|[^a-z0-9_!=<>-])((?:--)?[a-z_][a-z0-9_-]*)=("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
 var structuredJSONKey = regexp.MustCompile(`("(?:\\.|[^"\\])*")\s*:`)
 var variableReference = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\})$`)
-var structuredFlag = regexp.MustCompile(`(?i)(^|\s)(--(?:token|api-key|apikey|password|passwd|secret|access-token|auth-token)|--user|-u)\s+("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
+
+const credentialFlagNames = `(?:token|api-key|apikey|password|passwd|secret|access-token|auth-token|client-secret|refresh-token|id-token)`
+
+var credentialFlag = regexp.MustCompile(`(?i)^--` + credentialFlagNames + `$`)
+var structuredFlag = regexp.MustCompile(`(?i)(^|\s)(--` + credentialFlagNames + `|--user|-u)\s+("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
 
 func looksLikeAuthToken(token string) bool {
 	hasUpper, hasLower, hasOther := false, false, false
@@ -65,11 +69,7 @@ func credentialKey(key string) bool {
 		return true
 	}
 	if strings.HasPrefix(key, "--") {
-		switch key {
-		case "--TOKEN", "--API-KEY", "--APIKEY", "--PASSWORD", "--PASSWD", "--SECRET", "--ACCESS-TOKEN", "--AUTH-TOKEN":
-			return true
-		}
-		return false
+		return credentialFlag.MatchString(key)
 	}
 	key = strings.ReplaceAll(key, "-", "_")
 	if key == "AUTHORIZATION" || key == "PROXY_AUTHORIZATION" {
