@@ -1562,8 +1562,8 @@ type DashboardState struct {
 	// Events present on the last rendered Activity frame. Independent of
 	// conversation read receipts, which remove items from published cards.
 	viewedActivity map[priorityCardKey]struct{}
-	// Newest discarded Activity event, retained as an ordering key only.
-	activityEvictedThrough *priorityActivityPosition
+	// Discarded Activity identities that are still published.
+	activityEvicted map[priorityCardKey]struct{}
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation

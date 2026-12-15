@@ -4,8 +4,8 @@ import {
   isFailedSession,
   notificationsIgnored,
   projectActivity,
+  retainActivity,
   sessionTimestamp,
-  type ActivityBoundary,
   type ActivityEntry,
   type ActivityFailureEpisode,
 } from '../features/notifications/notificationsLogic';
@@ -32,10 +32,10 @@ export function setActivityViewing(value: boolean): void {
   refresh?.();
 }
 
-/** Own the feed, its eviction boundary, and the identities last viewed here. */
+/** Own the feed, its discarded IDs, and the identities last viewed here. */
 export function installActivitySinceViewed(): () => void {
   let seen = new Set<string>();
-  let boundary: ActivityBoundary | null = null;
+  let discarded = new Set<string>();
   let episodes = new Map<string, ActivityFailureEpisode>();
   let nextOccurrence = 0;
   let initialized = false;
@@ -43,7 +43,7 @@ export function installActivitySinceViewed(): () => void {
     const session = useSessionStore.getState();
     if (session.auth === 'signed_out') {
       seen = new Set();
-      boundary = null;
+      discarded = new Set();
       episodes = new Map();
       nextOccurrence = 0;
       initialized = false;
@@ -74,13 +74,15 @@ export function installActivitySinceViewed(): () => void {
     initialized = true;
     episodes = next;
     const failures = visibleLaunchFailures(session.meta.launch_failures, session.dismissedLaunchFailureIds);
-    const projection = projectActivity(rows, session.decisionCards, failures, boundary, episodes);
-    boundary = projection.boundary;
-    const ids = new Set(projection.entries.map(entry => entry.id));
+    const published = projectActivity(rows, session.decisionCards, failures, episodes);
+    const retained = retainActivity(published, discarded);
+    discarded = retained.discarded;
+    const entries = retained.entries;
+    const ids = new Set(entries.map(entry => entry.id));
     if (viewing && document.visibilityState === 'visible') seen = ids;
     let count = 0;
     for (const id of ids) if (!seen.has(id)) count++;
-    useActivityState.setState({ count, entries: projection.entries });
+    useActivityState.setState({ count, entries });
   };
   refresh = update;
   const offSessions = useSessionStore.subscribe((state, previous) => {

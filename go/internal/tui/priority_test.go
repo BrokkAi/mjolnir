@@ -2445,19 +2445,25 @@ func sidebarPriorityRows(t *testing.T, dashboard *DashboardState, width int) (fi
 func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	now := time.Now().UnixMilli()
 	dashboard := priorityDashboard()
-	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000)})
+	cards := []core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000)}
+	dashboard.SetDecisionCards(cards)
 	first, second := sidebarPriorityRows(t, dashboard, 140)
-	if !strings.Contains(first, "3 decisions") || strings.Contains(first, "updates") || !strings.Contains(second, "4m ago  Which storage backend") {
-		t.Fatalf("rows %q and %q", first, second)
+	if !strings.Contains(first, "0 updates") || strings.Contains(first, "decision") || !strings.Contains(second, "4m ago  Which storage backend") {
+		t.Fatalf("seen decisions: rows %q and %q", first, second)
+	}
+	dashboard.ShowSession()
+	cards = append(cards, decisionAt("dec_new", "d1", now))
+	dashboard.SetDecisionCards(cards)
+	session := runningSession()
+	session.ID = "new-update"
+	dashboard.state.Mut().Sessions.Insert(session.ID, session)
+	serveAttention(dashboard, []string{session.ID}, core.SessionAttentionImportant)
+	first, _ = sidebarPriorityRows(t, dashboard, 140)
+	if !strings.Contains(first, "1 decision") || !strings.Contains(first, "1 update") {
+		t.Fatalf("unseen decisions and updates: %q", first)
 	}
 	for _, tab := range []PriorityTab{PriorityTabDecisions, PriorityTabActivity} {
 		dashboard.ShowSession()
-		if tab == PriorityTabActivity {
-			session := runningSession()
-			session.ID = "new-update"
-			dashboard.state.Mut().Sessions.Insert(session.ID, session)
-			serveAttention(dashboard, []string{session.ID}, core.SessionAttentionImportant)
-		}
 		drawn(dashboard, 140, 40)
 		area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(tab)})
 		if !ok {
@@ -2468,17 +2474,26 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 			t.Fatalf("click %v: view %v tab %v", tab, dashboard.ViewingPriority(), dashboard.PriorityTab())
 		}
 	}
+	first, _ = sidebarPriorityRows(t, dashboard, 140)
+	if !strings.Contains(first, "0 updates") || strings.Contains(first, "decision") {
+		t.Fatalf("visited Activity: %q", first)
+	}
 	dashboard.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
 	if rows := dashboard.prioritySidebarHeight(); rows != 1 {
 		t.Fatalf("minimized rows = %d", rows)
 	}
-	// Too narrow for both counts even as bare numbers: the updates count
-	// goes first, so a waiting decision still shows.
-	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
+	// A narrow row prioritizes an unseen decision over an unseen update.
+	dashboard.ShowSession()
+	cards = append(cards, decisionAt("dec_later", "d1", now+1))
+	dashboard.SetDecisionCards(cards)
+	newSession := runningSession()
+	newSession.ID = "later-update"
+	dashboard.state.Mut().Sessions.Insert(newSession.ID, newSession)
+	serveAttention(dashboard, []string{newSession.ID}, core.SessionAttentionImportant)
 	buffer := uv.NewBuffer(16, 1)
 	renderPriorityRow(chat.NewFrame(buffer), uv.Rect(0, 0, 16, 1), dashboard, false)
-	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "› Priority  1" {
-		t.Fatalf("narrow band %q, want the decision count kept", row)
+	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "  Priority  1" {
+		t.Fatalf("narrow band %q, want the unseen decision count", row)
 	}
 }
 

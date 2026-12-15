@@ -868,7 +868,7 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 			count(key, decision && key.event.kind != priorityEventCompletion)
 		})
 	}
-	if counts.activity > priorityActivityLimit || d.activityEvictedThrough != nil {
+	if counts.activity > priorityActivityLimit || len(d.activityEvicted) > 0 {
 		counts = priorityTotals{decisions: counts.decisions}
 		deck := d.priorityEntries(PriorityTabActivity)
 		for i := range deck {

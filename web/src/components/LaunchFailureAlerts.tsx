@@ -25,10 +25,11 @@ export function LaunchFailureAlerts({
   );
 }
 
-export function LaunchFailureAlert({ failure, rows, from }: {
+export function LaunchFailureAlert({ failure, rows, from, showHeader = true }: {
   failure: ViewerLaunchFailure;
   rows: Record<string, SessionRow>;
   from?: 'priority';
+  showHeader?: boolean;
 }) {
   const dismiss = useSessionStore(state => state.dismissLaunchFailure);
   const navigate = useUiStore(state => state.navigate);
@@ -40,7 +41,10 @@ export function LaunchFailureAlert({ failure, rows, from }: {
     >
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
       <div className="min-w-0 flex-1">
-        <p className="break-words text-[13px] font-semibold text-fg">
+        {from === 'priority' && showHeader && failure.session_id && rows[failure.session_id] && (
+          <p className="break-words text-sm font-semibold text-fg">{rows[failure.session_id].title || failure.session_id}</p>
+        )}
+        <p className={from === 'priority' && !showHeader ? 'sr-only' : 'break-words text-[13px] font-semibold text-fg'}>
           {t('A session could not be started')}
         </p>
         <p className="mt-0.5 break-words text-[13px] text-fg">

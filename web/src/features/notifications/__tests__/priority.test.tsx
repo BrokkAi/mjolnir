@@ -1645,6 +1645,31 @@ describe('Decisions tab', () => {
     expect(screen.getByText('All caught up')).toBeInTheDocument();
   });
 
+  it('groups adjacent launch and notification rows by session and keeps unattributed failures separate', () => {
+    const launches = [
+      { id: 'one', session_id: 's1', workspace_id: 'w', created_at_ms: 10, error: 'First failure' },
+      { id: 'two', session_id: 's1', workspace_id: 'w', created_at_ms: 15, error: 'Second failure' },
+      { id: 'three', session_id: 's1', workspace_id: 'w', created_at_ms: 30, error: 'Third failure' },
+      { id: 'four', session_id: 's1', workspace_id: 'w', created_at_ms: 50, error: 'Fourth failure' },
+      { id: 'unknown1', workspace_id: 'w', created_at_ms: 60, error: 'Unknown one' },
+      { id: 'unknown2', workspace_id: 'w', created_at_ms: 70, error: 'Unknown two' },
+      { id: 'five', session_id: 's1', workspace_id: 'w', created_at_ms: 80, error: 'Fifth failure' },
+    ];
+    hydrate([liveRow('s1', { title: 'Grouped session', notification_card: notification({
+      entries: [20, 40].map(completed_at_ms => ({ completed_ordinal: completed_at_ms, completed_at_ms, kind: 'important', message: 'none' })),
+    }) })], []);
+    useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: launches } }));
+    render(<NotificationsView />);
+    const rows = screen.getAllByRole('listitem');
+    expect(rows.map(row => row.querySelector('[data-priority-entry]')?.getAttribute('data-priority-entry') ?? row.getAttribute('data-priority-entry')))
+      .toEqual(['launch-failure:one', 'launch-failure:two', 'completion:s1:20', 'launch-failure:three', 'completion:s1:40', 'launch-failure:four', 'launch-failure:unknown1', 'launch-failure:unknown2', 'launch-failure:five']);
+    expect(screen.getAllByText('Grouped session')).toHaveLength(2);
+    for (const error of launches.map(launch => launch.error)) expect(screen.getByText(error)).toBeInTheDocument();
+    const headings = screen.getAllByText('A session could not be started');
+    expect(headings.map(heading => heading.classList.contains('sr-only'))).toEqual([false, true, true, true, false, false, false]);
+    expect(screen.getAllByRole('button', { name: 'Dismiss launch failure' })).toHaveLength(7);
+  });
+
   it('anchors Activity scroll restoration on launch failures when opening one and returning', () => {
     const restore = fakeLayout({ stack: true });
     try {

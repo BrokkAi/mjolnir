@@ -36,7 +36,7 @@ The daemon, Mjolnir's background service, publishes one NotificationCard per ses
 
 First, expand each notification into its own timed items in go/internal/tui/priority.go and web/src/features/notifications/notificationsLogic.ts. Merge with visible decisions and failures, sort deterministically and take the newest 1000 before comparing neighbors. Key reads, selection and scroll by event. In go/internal/tui/priority_cards.go, go/internal/tui/priority_view.go and the shared React notification components draw one session header per consecutive run. Keep controls on their owning event. Verify with an interleaved fixture and a live append.
 
-Second, track the identities seen on an Activity visit, refreshing them as events arrive while it stays visible. Use go/internal/tui/notifications_pane.go and the shared web stores for the counts. The separate terminal updates label excludes items already counted as open decisions. Verify the count stays zero live, increments away and resets on return.
+Second, track the identities seen on an Activity visit, refreshing them as events arrive while it stays visible. Use go/internal/tui/notifications_pane.go and the shared web stores for the counts. The terminal sidebar splits unseen events into decisions and other updates. The Decisions tab counts all requests still open. Verify the count stays zero live, increments away and resets on return.
 
 ## Concrete Steps
 
@@ -55,11 +55,11 @@ Compare full terminal render fixtures and shared browser view tests. Check the A
 
 ## Idempotence and Recovery
 
-The projection is rebuilt from the published state. Repeating a frame or receiving the same data twice must keep event count and identity stable. Keep the position of the last discarded event in the dashboard so a dismissal cannot return a discarded event to the list or increase its count. Tests use fixtures and can be rerun independently. No database migration or live installation is involved.
+The projection is rebuilt from the published state. Repeating a frame or receiving the same data twice must keep event count and identity stable. Remember only the identities of discarded events that are still being published. This keeps a dismissal from returning them to Activity and leaves room for a late arrival with an older timestamp. Tests use fixtures and can be rerun independently. No database migration or live installation is involved.
 
 ## Artifacts and Notes
 
-The terminal golden checks, 108 notification tests, five navigation tests, 35 desktop tests and both production builds passed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
+The terminal golden checks, 112 notification and Activity tracking tests, five navigation tests, 35 desktop tests and both production builds passed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
 
 ## Interfaces and Dependencies
 
@@ -67,4 +67,4 @@ Reuse existing daemon messages. Add optional created_at_ms to ViewerLaunchFailur
 
 Plan updated on 2026-12-15 after the first terminal and browser tests. Launch failure alerts needed a timestamp to join the shared display order.
 
-Revised 2026-12-15 after checking the limit against dismissals. Simply slicing a shrinking list can bring back old entries.
+Revised 2026-12-15 after checking the limit against dismissals and late arrivals. Simply slicing a shrinking list can bring back old entries. A timestamp cutoff also hides new failures on sessions with older last activity. Track discarded identities while published and group adjacent launch failures using the same session rule.

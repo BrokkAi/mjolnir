@@ -207,30 +207,14 @@ export type ActivityEntry =
     }
   | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure };
 
-/** The last discarded event in the feed's total order, without retaining its payload. */
-export interface ActivityBoundary {
-  kind: ActivityEntry['kind'];
-  id: string;
-  timestampMs: number;
-  sessionId: string | null;
-  ordinal?: number;
-}
-
-function activityKey(entry: ActivityEntry): ActivityBoundary {
-  return {
-    kind: entry.kind, id: entry.id, timestampMs: entry.timestampMs, sessionId: entry.sessionId,
-    ordinal: entry.kind === 'notification' ? entry.completion?.completed_ordinal : undefined,
-  };
-}
-
-function compareActivity(a: ActivityBoundary, b: ActivityBoundary): number {
+function compareActivity(a: ActivityEntry, b: ActivityEntry): number {
   return a.timestampMs - b.timestampMs ||
     (a.kind === 'decision' ? 1 : 0) - (b.kind === 'decision' ? 1 : 0) ||
     (a.kind === 'decision' && b.kind === 'decision'
       ? b.id.localeCompare(a.id)
       : (b.sessionId ?? '').localeCompare(a.sessionId ?? '')) ||
-    (a.ordinal !== undefined && b.ordinal !== undefined
-      ? a.ordinal - b.ordinal
+    (a.kind === 'notification' && b.kind === 'notification' && a.completion && b.completion
+      ? a.completion.completed_ordinal - b.completion.completed_ordinal
       : a.id.localeCompare(b.id));
 }
 
@@ -253,9 +237,8 @@ export function projectActivity(
   rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
   failures: readonly ViewerLaunchFailure[],
-  boundary: ActivityBoundary | null = null,
   failureEpisodes: ReadonlyMap<string, ActivityFailureEpisode> = new Map(),
-): { entries: ActivityEntry[]; boundary: ActivityBoundary | null } {
+): ActivityEntry[] {
   const allRows = Array.from(rows);
   const items = inboxItems(allRows);
   const visible = visibleDecisionCards(cards, new Map(allRows.map(row => [row.id, row])));
@@ -299,13 +282,23 @@ export function projectActivity(
       timestampMs: failure.created_at_ms ?? 0, sessionId: failure.session_id ?? null, failure,
     });
   }
-  const retained = result.filter(entry => !boundary || compareActivity(activityKey(entry), boundary) > 0);
-  retained.sort((a, b) => compareActivity(activityKey(a), activityKey(b)));
-  const discarded = retained.length - 1000;
-  return {
-    entries: retained.slice(Math.max(0, discarded)),
-    boundary: discarded > 0 ? activityKey(retained[discarded - 1]) : boundary,
-  };
+  return result.sort(compareActivity);
+}
+
+/** Keep the newest thousand; remember only discarded IDs still being published. */
+export function retainActivity(
+  published: readonly ActivityEntry[],
+  discarded: ReadonlySet<string>,
+): { entries: ActivityEntry[]; discarded: Set<string> } {
+  const nextDiscarded = new Set<string>();
+  const available: ActivityEntry[] = [];
+  for (const entry of published) {
+    if (discarded.has(entry.id)) nextDiscarded.add(entry.id);
+    else available.push(entry);
+  }
+  const overflow = Math.max(0, available.length - 1000);
+  for (let i = 0; i < overflow; i++) nextDiscarded.add(available[i].id);
+  return { entries: available.slice(overflow), discarded: nextDiscarded };
 }
 
 export function activityEntries(
@@ -313,7 +306,7 @@ export function activityEntries(
   cards: readonly DecisionCard[],
   failures: readonly ViewerLaunchFailure[],
 ): ActivityEntry[] {
-  return projectActivity(rows, cards, failures).entries;
+  return retainActivity(projectActivity(rows, cards, failures), new Set()).entries;
 }
 
 /** One thing the Decisions tab asks the person to answer, newest first. */

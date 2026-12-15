@@ -358,4 +358,27 @@ func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) 
 	if deck := d.priorityEntries(PriorityTabActivity); len(deck) != 999 || deck[0].key().event.ordinal != 2 {
 		t.Fatalf("republication restored a discarded event: %d events", len(deck))
 	}
+	late := runningSession()
+	late.ID = "late"
+	late.UpdatedAt = ""
+	d.state.Mut().Sessions.Insert(late.ID, late)
+	oldTime := uint64(1)
+	(*d.sessionDetails.Mut())[late.ID] = &SessionDetail{lastActivityAtMs: &oldTime}
+	serveAttention(d, []string{late.ID}, core.SessionAttentionUnreachable)
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 1000 || deck[0].sessionID != "late" || deck[1].key().event.ordinal != 2 {
+		t.Fatalf("late older event missing or discarded event returned: %d entries", len(deck))
+	}
+	if unseen := d.PriorityWaiting(); unseen != 1 {
+		t.Fatalf("late event counted %d unseen, want 1", unseen)
+	}
+	card.Entries = card.Entries[1:]
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	d.priorityEntries(PriorityTabActivity)
+	for key := range d.activityEvicted {
+		if key.sessionID == "q1" && key.event.ordinal == 1 {
+			t.Fatal("unpublished discarded key was retained")
+		}
+	}
 }

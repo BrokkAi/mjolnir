@@ -60,6 +60,18 @@ it('does not restore evicted equal-time events after a newer one disappears', ()
   expect(result.current.entries).toHaveLength(999);
   expect(result.current.count).toBe(0);
   expect(result.current.entries?.some(entry => entry.id === 'launch-failure:0000')).toBe(false);
+  const late = { id: 'late', workspace_id: 'w', created_at_ms: 1 };
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: [...failures.slice(0, -1), late] } })));
+  expect(result.current.entries).toHaveLength(1000);
+  expect(result.current.entries?.some(entry => entry.id === 'launch-failure:late')).toBe(true);
+  expect(result.current.entries?.some(entry => entry.id === 'launch-failure:0000')).toBe(false);
+  expect(result.current.count).toBe(1);
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: failures.slice(1, -1) } })));
+  expect(result.current.entries).toHaveLength(999);
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: failures.slice(0, -1) } })));
+  expect(result.current.entries?.some(entry => entry.id === 'launch-failure:0000')).toBe(true);
+  expect(result.current.count).toBe(1);
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: failures.slice(1, -1) } })));
   const view = render(<NotificationsView />);
   expect(screen.getAllByRole('listitem')).toHaveLength(999);
   fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));

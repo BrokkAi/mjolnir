@@ -5,7 +5,7 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions               │││ Which approach should we take?                                              ▐
+│› Priority  0 updates                 │││ Which approach should we take?                                              ▐
 │  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
 │                                      ││                                                                              ▐
 │hel ──────────────────────────────────│││ ? Newest question · hel · age unknown                                       ▐
@@ -66,7 +66,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
 │ Create   Open   Filter: _____________││                                                                              ▐
 │                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions               │││ Which approach should we take?                                              ▐
+│› Priority  0 updates                 │││ Which approach should we take?                                              ▐
 │  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
 │                                      ││                                                                              ▐
 │hel ──────────────────────────────────││┃ ? Newest question · hel · age unknown                                       ▐
@@ -97,7 +97,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│  Decider d2 · hel (1)                                                        │
 │ Create   Open   Filter: _____________││┃  DECISION  default · Decider d2 · 4m ago                                    │
 │                                      ││┃ Which storage backend should the cache use?                                 │
-│› Priority  2 decisions               ││┃ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  0 updates                 ││┃ Both pass the load test; they differ in what they cost to run.              │
 │  4m ago  Which storage backend shoul…││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      ││┃                                                                             │
 │hel ──────────────────────────────────││┃ Load test                                                                   │
@@ -163,7 +163,7 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
-│› Priority  1 decision                ││                                                                              │
+│› Priority  0 updates                 ││                                                                              │
 │  3m ago  Round 3 is not converging   │││ ? Older question · hel · age unknown                                        │
 │                                      │││ Which approach should we take?                                              │
 │hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       │
@@ -204,7 +204,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  Priority  1 decision                ││                                                                              │
+│  Priority  0 updates                 ││                                                                              │
 │  3m ago  Round 3 is not converging   ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
@@ -403,7 +403,7 @@ Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││  DECISION  default · Decider d1 · <age>                 │
 │ Create   Open   Filter: _____________│││ Which storage backend should the cache use?             │
 │                                      │││ A long decision summary needs a compact preview. A long │
-│› Priority  1 decision                │││ decision summary needs a compact preview. A long        │
+│› Priority  0 updates                 │││ decision summary needs a compact preview. A long        │
 │  <age>       Which storage backend s…│││ decision summary needs a compact preview. A long        │
 │                                      │││ decision summary needs a compact preview. A long…       │
 │hel ──────────────────────────────────││                                                          │

@@ -416,35 +416,6 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 
 const priorityActivityLimit = 1000
 
-// priorityActivityPosition keeps only the stream's ordering fields.
-type priorityActivityPosition struct {
-	recency uint64
-	key     priorityCardKey
-}
-
-func activityPosition(entry *NotificationEntry) priorityActivityPosition {
-	return priorityActivityPosition{recency: entry.recency, key: entry.key()}
-}
-
-// activityPositionOrder is the total order of Activity, oldest first.
-func activityPositionOrder(a, b priorityActivityPosition) int {
-	id := func(key priorityCardKey) string {
-		if key.decisionID != "" {
-			return key.decisionID
-		}
-		return key.sessionID
-	}
-	return cmp.Or(
-		priorityRecencyOrder(b.recency, a.recency, b.key.decisionID != "", a.key.decisionID != "", id(b.key), id(a.key)),
-		cmp.Compare(a.key.sessionID, b.key.sessionID),
-		cmp.Compare(a.key.event.kind, b.key.event.kind),
-		cmp.Compare(a.key.event.ordinal, b.key.event.ordinal),
-		strings.Compare(a.key.event.requestID, b.key.event.requestID),
-		strings.Compare(a.key.event.holder, b.key.event.holder),
-		cmp.Compare(a.key.event.raisedAtMs, b.key.event.raisedAtMs),
-	)
-}
-
 // priorityActivityEvents projects a candidate into its independently ordered events.
 // Index is -1 for an unprojected card, or the index in Entries (the form follows it).
 func priorityActivityEvents(candidate *priorityCandidate, yield func(priorityCardKey, int)) {
@@ -501,18 +472,35 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 				events = append(events, event)
 			})
 		}
-		slices.SortFunc(events, func(a, b NotificationEntry) int {
-			return activityPositionOrder(activityPosition(&a), activityPosition(&b))
-		})
-		if boundary := d.activityEvictedThrough; boundary != nil {
+		// Retain only discarded keys still in the publication; a later event
+		// may have an older timestamp without being one of those discarded.
+		if len(d.activityEvicted) > 0 {
+			nextEvicted := make(map[priorityCardKey]struct{}, len(d.activityEvicted))
 			events = slices.DeleteFunc(events, func(event NotificationEntry) bool {
-				return activityPositionOrder(activityPosition(&event), *boundary) <= 0
+				key := event.key()
+				if _, discarded := d.activityEvicted[key]; discarded {
+					nextEvicted[key] = struct{}{}
+					return true
+				}
+				return false
 			})
+			d.activityEvicted = nextEvicted
 		}
+		slices.SortStableFunc(events, func(a, b NotificationEntry) int {
+			order := priorityRecencyOrder(b.recency, a.recency, b.decision != nil, a.decision != nil, b.sortID(), a.sortID())
+			if order == 0 && a.event.kind == priorityEventCompletion && b.event.kind == priorityEventCompletion {
+				return cmp.Compare(a.event.ordinal, b.event.ordinal)
+			}
+			return order
+		})
 		if len(events) > priorityActivityLimit {
 			cut := len(events) - priorityActivityLimit
-			boundary := activityPosition(&events[cut-1])
-			d.activityEvictedThrough = &boundary
+			if d.activityEvicted == nil {
+				d.activityEvicted = make(map[priorityCardKey]struct{}, cut)
+			}
+			for i := range events[:cut] {
+				d.activityEvicted[events[i].key()] = struct{}{}
+			}
 			events = events[cut:]
 		}
 		return events

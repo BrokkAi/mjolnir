@@ -615,10 +615,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               <ul role="list" className="flex min-w-0 flex-col gap-1">
                 {entries.map((entry, index) => {
                   const previous = entries[index - 1];
-                  const showHeader = !entry.sessionId || previous?.kind === 'launch' || previous?.sessionId !== entry.sessionId;
+                  const showHeader = !entry.sessionId || previous?.sessionId !== entry.sessionId;
                   if (entry.kind === 'launch') return (
                     <li key={entry.id} role="listitem">
-                      <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" />
+                      <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
                     </li>
                   );
                   if (entry.kind === 'decision') {
