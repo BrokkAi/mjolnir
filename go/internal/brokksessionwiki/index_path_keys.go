@@ -32,6 +32,7 @@ type rowState struct {
 type existingKey struct {
 	key           string
 	sessionID     string
+	tool          string
 	state         rowState
 	rowid         int64
 	refreshFailed bool

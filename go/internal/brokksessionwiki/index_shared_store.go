@@ -20,6 +20,7 @@ type sharedStoreOptions struct {
 	since      *int64
 	outputMode ToolOutputMode
 	progress   bool
+	moveIDs    map[string]struct{}
 }
 
 // sharedKey is a session of a shared store waiting to be parsed.
@@ -219,7 +220,7 @@ func claimAndIndex(
 			} else if parsed != nil {
 				parsed.ID = current.sessionID
 				parsed.Path = current.key
-				if err := indexParsed(tx, parsed, current.key, token, 0, options.outputMode, nil, known[current.key]); err != nil {
+				if _, err := indexParsed(tx, parsed, current.key, token, 0, options.outputMode, nil, known); err != nil {
 					return err
 				}
 			}
@@ -231,7 +232,7 @@ func claimAndIndex(
 			if syncForced(adapter) || !witnessCurrent {
 				parsed.ID = current.sessionID
 				parsed.Path = current.key
-				if err := indexParsed(tx, parsed, current.key, token, 0, options.outputMode, nil, known[current.key]); err != nil {
+				if _, err := indexParsed(tx, parsed, current.key, token, 0, options.outputMode, nil, known); err != nil {
 					return err
 				}
 			}
@@ -243,14 +244,17 @@ func claimAndIndex(
 			parsed.Path = current.key
 			indexedKey = current.key
 		}
-		if err := indexParsed(tx, parsed, indexedKey, token, 0, options.outputMode, nil, known[indexedKey]); err != nil {
-			return err
-		}
-		row, err := readKnownKey(tx, indexedKey)
+		indexed, err := indexParsed(tx, parsed, indexedKey, token, 0, options.outputMode, nil, known)
 		if err != nil {
 			return err
 		}
-		known[indexedKey] = row
+		if indexed {
+			row, err := readKnownKey(tx, indexedKey)
+			if err != nil {
+				return err
+			}
+			known[indexedKey] = row
+		}
 	}
 	return tx.Commit()
 }
@@ -279,6 +283,12 @@ func syncStore(
 		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
 		if err != nil {
 			return 0, err
+		}
+		if !parse && previous == nil {
+			parse, err = retryCodexMove(conn, adapter, entry.Key, options.moveIDs)
+			if err != nil {
+				return 0, err
+			}
 		}
 		if parse {
 			var old existingKey
@@ -347,7 +357,7 @@ func indexSharedPending(
 		session, resume, err := ParseSessionKeyResuming(adapter, item.key, committed)
 		if err != nil {
 			failed++
-			if err := setRefreshFailure(tx, item.old, item.token, 0, true); err != nil {
+			if err := recordParseFailure(tx, tool, item.key, item.old, item.token, 0, known); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
@@ -355,7 +365,7 @@ func indexSharedPending(
 			onProgress(done, &total)
 			continue
 		}
-		err = indexParsed(tx, session, item.key, item.token, 0, options.outputMode, resume, item.old)
+		indexed, err := indexParsed(tx, session, item.key, item.token, 0, options.outputMode, resume, known)
 		if errors.Is(err, errKeptRowsMissing) {
 			// The stored cursor disagrees with the stored rows. Index the
 			// session in full, which stores a fresh cursor, rather than
@@ -364,7 +374,7 @@ func indexSharedPending(
 			session, resume, err = ParseSessionKeyResuming(adapter, item.key, nil)
 			if err != nil {
 				failed++
-				if err := setRefreshFailure(tx, item.old, item.token, 0, true); err != nil {
+				if err := recordParseFailure(tx, tool, item.key, item.old, item.token, 0, known); err != nil {
 					return err
 				}
 				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
@@ -372,16 +382,18 @@ func indexSharedPending(
 				onProgress(done, &total)
 				continue
 			}
-			err = indexParsed(tx, session, item.key, item.token, 0, options.outputMode, resume, item.old)
+			indexed, err = indexParsed(tx, session, item.key, item.token, 0, options.outputMode, resume, known)
 		}
 		if err != nil {
 			return err
 		}
-		row, err := readKnownKey(tx, item.key)
-		if err != nil {
-			return err
+		if indexed {
+			row, err := readKnownKey(tx, item.key)
+			if err != nil {
+				return err
+			}
+			known[item.key] = row
 		}
-		known[item.key] = row
 		done := i + 1
 		onProgress(done, &total)
 	}

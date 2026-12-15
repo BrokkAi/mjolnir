@@ -679,9 +679,10 @@ session, history hides the session until it can verify that again.
 On a first import, Mjolnir can index the readable records of a partially
 damaged JSONL transcript with `partial` coverage. Once a snapshot exists,
 a malformed record can delay newer messages and actions until the file
-is repaired. Incremental sync retries changed indexed sources regardless
-of age. A successful refresh or a verified return of the original source
-clears the refresh warning.
+is repaired. This also applies when Codex moves a conversation into its
+archive directory. Incremental sync retries changed indexed sources
+regardless of age. A successful refresh or a verified return of the
+original source clears the refresh warning.
 
 For very large native transcripts, Mjolnir may read tool calls only from
 the beginning and end of the file. Dialogue from the middle can still

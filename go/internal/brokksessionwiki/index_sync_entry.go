@@ -12,8 +12,9 @@ func Sync(conn *store.Connection, onlyTool *string) error {
 }
 
 // SyncBounded limits newly discovered sessions to those modified at or after
-// since, while refreshing changed sessions already in the index. Deletion
-// reconciliation still sees every file, so it never archives a live session.
+// since, while refreshing changed sessions already in the index and identified
+// Codex moves. Deletion reconciliation still sees every file, so it never
+// archives a live session.
 func SyncBounded(conn *store.Connection, onlyTool *string, since *int64) error {
 	var adapters []Adapter
 	if onlyTool != nil {

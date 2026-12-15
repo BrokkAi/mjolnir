@@ -47,21 +47,32 @@ func optionalRFC3339(t *time.Time) any {
 // all stored: the resume cursor that produced it disagrees with the index.
 var errKeptRowsMissing = errors.New("the resume cursor keeps stored messages the index does not hold")
 
+func hasValidActionWitness(tx store.Queryer, key string) (bool, error) {
+	return queryBool(tx, `SELECT EXISTS(SELECT 1 FROM files f
+		JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
+		WHERE f.path = ?1 AND `+MjToolActionsValidConditionSQL("f", "w")+`)`, key)
+}
+
 // indexParsed retains a usable snapshot when a replacement skipped malformed
-// records. The guard prevents an older parse from marking a newer index.
-func indexParsed(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte, old existingKey) error {
+// records. The guard prevents an older parse from marking a newer index. It
+// reports whether the requested key has an indexed row.
+func indexParsed(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte, known map[string]existingKey) (bool, error) {
 	if session.MalformedRecords && !session.Subagent {
-		valid, err := queryBool(tx, `SELECT EXISTS(SELECT 1 FROM files f
-			JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-			WHERE f.path = ?1 AND `+MjToolActionsValidConditionSQL("f", "w")+`)`, key)
+		valid, err := hasValidActionWitness(tx, key)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if valid {
-			return setRefreshStatus(tx, old, true, nil)
+			return true, setRefreshStatus(tx, known[key], true, nil)
+		}
+		if session.Tool == "codex" {
+			preserved, err := preserveMovedSnapshot(tx, key, known)
+			if err != nil || preserved {
+				return false, err
+			}
 		}
 	}
-	return indexOne(tx, session, key, mtime, size, outputMode, resume)
+	return true, indexOne(tx, session, key, mtime, size, outputMode, resume)
 }
 
 // indexOne inserts one parsed session into the cache tables (files,
@@ -260,57 +271,137 @@ func restoreUnchanged(conn store.Queryer, keys []string) error {
 	return nil
 }
 
-// foldMovedCopy: a Codex conversation can change path: archiving a thread
-// moves its rollout, and after the history migration Codex may delete the
-// rollout while the thread lives on in its history db. The old path's row is
-// kept as archived, so once the conversation is indexed at its new path the
-// kept row is a second listing of it. Fold it in, moving its tags and note
-// across, unless it held more messages than the new copy - folding that would
-// lose content.
-func foldMovedCopy(tx store.Queryer, session *Session, key string) error {
-	if session.Tool != "codex" {
-		return nil
-	}
+type movedCopy struct {
+	path     string
+	sid      string
+	count    int64
+	archived bool
+}
+
+// codexMovedCopies excludes other live copies that still exist on disk.
+func codexMovedCopies(tx store.Queryer, key string) ([]movedCopy, error) {
 	native, ok := NativeIDOf(key)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	// Not only rows already archived: the old row can still be live when the
 	// new one is indexed (its adapter reconciles later). A live row whose
 	// file still exists is a second copy, not a move, and is left alone.
-	type keptRow struct {
-		path     string
-		sid      string
-		count    int64
-		archived bool
-	}
 	rows, err := tx.Query(
 		`SELECT path, session_id, msg_count, archived_at IS NOT NULL FROM files
          WHERE tool = 'codex' AND path <> ?1 AND instr(lower(path), ?2) > 0`, key, native)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var kept []keptRow
+	var kept []movedCopy
 	for rows.Next() {
-		var row keptRow
+		var row movedCopy
 		if err := rows.Scan(&row.path, &row.sid, &row.count, &row.archived); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		kept = append(kept, row)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
+		return nil, err
 	}
 	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	moved := kept[:0]
+	for _, row := range kept {
+		if other, ok := NativeIDOf(row.path); ok && other == native && (row.archived || !pathExists(row.path)) {
+			moved = append(moved, row)
+		}
+	}
+	return moved, nil
+}
+
+// codexMoveIDs is built once from the pre-discovery snapshot. It makes the
+// more expensive move check necessary only for a previously indexed UUID.
+func codexMoveIDs(known map[string]existingKey) map[string]struct{} {
+	ids := make(map[string]struct{})
+	for key, row := range known {
+		if row.tool == "codex" {
+			if id, ok := NativeIDOf(key); ok {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	return ids
+}
+
+func retryCodexMove(conn store.Queryer, adapter Adapter, key string, ids map[string]struct{}) (bool, error) {
+	if adapter.Name() != "codex" {
+		return false, nil
+	}
+	id, ok := NativeIDOf(key)
+	if !ok {
+		return false, nil
+	}
+	if _, found := ids[id]; !found {
+		return false, nil
+	}
+	candidates, err := codexMovedCopies(conn, key)
+	return len(candidates) != 0, err
+}
+
+// preserveMovedSnapshot uses the pre-discovery row as the writer guard. An
+// archive-only transition made by reconciliation preserves that identity.
+func preserveMovedSnapshot(tx store.Queryer, key string, known map[string]existingKey) (bool, error) {
+	candidates, err := codexMovedCopies(tx, key)
+	if err != nil {
+		return false, err
+	}
+	preserved := false
+	for _, candidate := range candidates {
+		valid, err := hasValidActionWitness(tx, candidate.path)
+		if err != nil {
+			return false, err
+		}
+		if !valid {
+			continue
+		}
+		preserved = true
+		old, found := known[candidate.path]
+		if !found {
+			continue
+		}
+		if old.state.archived && !candidate.archived {
+			continue
+		}
+		old.state.archived = candidate.archived
+		if err := setRefreshStatus(tx, old, true, nil); err != nil {
+			return false, err
+		}
+	}
+	return preserved, nil
+}
+
+func recordParseFailure(tx store.Queryer, tool, key string, old existingKey, mtime, size int64, known map[string]existingKey) error {
+	if err := setRefreshFailure(tx, old, mtime, size, true); err != nil {
+		return err
+	}
+	if tool == "codex" {
+		_, err := preserveMovedSnapshot(tx, key, known)
+		return err
+	}
+	return nil
+}
+
+// foldMovedCopy moves curation to a complete Codex replacement when its
+// original path is gone, retaining longer archived transcripts.
+func foldMovedCopy(tx store.Queryer, session *Session, key string) error {
+	if session.Tool != "codex" {
+		return nil
+	}
+	kept, err := codexMovedCopies(tx, key)
+	if err != nil {
 		return err
 	}
 	for _, row := range kept {
-		if other, ok := NativeIDOf(row.path); row.sid == session.ID ||
-			!ok || other != native ||
-			row.count > int64(session.KeptMessages+len(session.Messages)) ||
-			(!row.archived && pathExists(row.path)) {
+		if row.sid == session.ID || row.count > int64(session.KeptMessages+len(session.Messages)) {
 			continue
 		}
 		for _, table := range []string{"tags", "notes", "summaries"} {
@@ -360,10 +451,10 @@ type SyncProgress struct {
 // of the built-in registry. Files whose (mtime, size) changed since the last
 // run are re-parsed; archived rows whose source has returned unchanged are
 // made live again without re-reading the transcript. When since is non-nil,
-// unseen sources are indexed only when modified at or after that epoch second;
-// already-indexed changed sources are refreshed regardless of age. Deletion
-// reconciliation still sees every file, so a bounded run never archives a
-// live session.
+// unseen sources are indexed only when modified at or after that epoch second,
+// except identified Codex moves. Already-indexed changed sources are refreshed
+// regardless of age. Deletion reconciliation still sees every file, so a
+// bounded run never archives a live session.
 //
 // A program that embeds this crate can index its own sessions by passing its
 // own Adapter alongside All(). Readers without that adapter use the indexed
@@ -374,12 +465,12 @@ func SyncWith(conn *store.Connection, adapters []Adapter, since *int64) error {
 }
 
 const knownRowsSQL = `SELECT f.path, f.mtime, f.size, f.archived_at IS NOT NULL, f.session_id, f.rowid,
-		COALESCE(w.refresh_failed, 0)
+		COALESCE(w.refresh_failed, 0), f.tool
 		FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id AND w.path = f.path`
 
 func scanKnownRow(scanner interface{ Scan(...any) error }) (existingKey, error) {
 	var row existingKey
-	err := scanner.Scan(&row.key, &row.state.mtime, &row.state.size, &row.state.archived, &row.sessionID, &row.rowid, &row.refreshFailed)
+	err := scanner.Scan(&row.key, &row.state.mtime, &row.state.size, &row.state.archived, &row.sessionID, &row.rowid, &row.refreshFailed, &row.tool)
 	return row, err
 }
 
@@ -429,6 +520,7 @@ func SyncWithProgress(conn *store.Connection, adapters []Adapter, since *int64, 
 	if err != nil {
 		return err
 	}
+	moveIDs := codexMoveIDs(known)
 	archivedTotal := 0
 	for adapterIndex, adapter := range adapters {
 		tool := adapter.Name()
@@ -447,7 +539,7 @@ func SyncWithProgress(conn *store.Connection, adapters []Adapter, since *int64, 
 			})
 		}
 		report(0, nil)
-		archived, err := syncAdapter(conn, adapter, known, since, outputMode, progress, report)
+		archived, err := syncAdapter(conn, adapter, known, moveIDs, since, outputMode, progress, report)
 		if err != nil {
 			return err
 		}
@@ -579,6 +671,7 @@ func syncAdapter(
 	conn *store.Connection,
 	adapter Adapter,
 	known map[string]existingKey,
+	moveIDs map[string]struct{},
 	since *int64,
 	outputMode ToolOutputMode,
 	progress bool,
@@ -599,6 +692,7 @@ func syncAdapter(
 		since:      since,
 		outputMode: outputMode,
 		progress:   progress,
+		moveIDs:    moveIDs,
 	}, report)
 	if err != nil {
 		return 0, err
@@ -638,6 +732,14 @@ func syncAdapter(
 				return 0, err
 			}
 		}
+		retryMove := false
+		if !found && since != nil && mtime < *since {
+			var err error
+			retryMove, err = retryCodexMove(conn, adapter, key, moveIDs)
+			if err != nil {
+				return 0, err
+			}
+		}
 		switch {
 		case found && old.state.archived && old.state.mtime == mtime && old.state.size == size:
 			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(conn, key)
@@ -657,7 +759,7 @@ func syncAdapter(
 			if !witnessCurrent {
 				pending = append(pending, pendingFile{file, mtime, size, old})
 			}
-		case found || since == nil || mtime >= *since:
+		case found || retryMove || since == nil || mtime >= *since:
 			pending = append(pending, pendingFile{file, mtime, size, old})
 		}
 		seen = append(seen, key)
@@ -675,7 +777,7 @@ func syncAdapter(
 	if len(pending) == 0 {
 		return archivedHere, nil
 	}
-	return archivedHere, indexPendingFiles(conn, adapter, pending, outputMode, progress, report)
+	return archivedHere, indexPendingFiles(conn, adapter, pending, known, outputMode, progress, report)
 }
 
 // indexPendingFiles parses and indexes the changed files of one adapter in
@@ -684,6 +786,7 @@ func indexPendingFiles(
 	conn *store.Connection,
 	adapter Adapter,
 	pending []pendingFile,
+	known map[string]existingKey,
 	outputMode ToolOutputMode,
 	progress bool,
 	report func(done int, total *int),
@@ -706,14 +809,14 @@ func indexPendingFiles(
 		session, err := ParseSession(adapter, file.path)
 		if err != nil {
 			failed++
-			if err := setRefreshFailure(tx, file.old, file.mtime, file.size, true); err != nil {
+			if err := recordParseFailure(tx, tool, file.path, file.old, file.mtime, file.size, known); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, file.path, err)
 			report(done, &total)
 			continue
 		}
-		if err := indexParsed(tx, session, file.path, file.mtime, file.size, outputMode, nil, file.old); err != nil {
+		if _, err := indexParsed(tx, session, file.path, file.mtime, file.size, outputMode, nil, known); err != nil {
 			return err
 		}
 		report(done, &total)
