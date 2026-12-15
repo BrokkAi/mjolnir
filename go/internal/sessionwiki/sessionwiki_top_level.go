@@ -352,18 +352,23 @@ func isChild(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache
 	return child, err
 }
 
-// childDecision reports whether the native source was read as well as the
-// decision; an absent source must be tried again under the same index token.
+// childDecision reports whether its answer is cacheable as well as the
+// decision; an absent live source must be tried again under the same token.
 func childDecision(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, bool, error) {
 	if snapshot.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
 		return true, false, nil
 	}
 	kind, ok := harnessForTool(row.Tool)
 	if !ok || (kind != core.HarnessKindCodex && kind != core.HarnessKindClaude) {
-		return false, false, nil
+		return false, row.Archived, nil
 	}
 	if kind == core.HarnessKindClaude && slices.Contains(core.PathComponents(row.Path), "subagents") {
-		return true, false, nil
+		return true, row.Archived, nil
+	}
+	// Retained rows are classified by their index metadata, even if the
+	// original path now names a different file or no file at all.
+	if row.Archived {
+		return false, true, nil
 	}
 	// Store keys and retained transcripts need not name a file. Their
 	// indexed kind and ownership above remain the classification signals.

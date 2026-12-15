@@ -620,6 +620,7 @@ type tabChildKey struct{ id, path string }
 type tabChildDecision struct {
 	mtime, size int64
 	child       bool
+	archived    bool
 }
 
 var tabChildMemo = struct {
@@ -642,14 +643,15 @@ func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size 
 
 func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *mjimport.NativeScanCache) (bool, bool, error) {
 	// The index stores whole-second times and also compares size, so both
-	// make up its change token. The lock guards the map only: reading a
+	// make up its change token. Archive status also changes the classifier.
+	// The lock guards the map only: reading a
 	// source happens outside it, so a slow file never holds up another
 	// search, and two searches that miss together both read it.
 	key := tabChildKey{row.SessionID, row.Path}
 	tabChildMemo.Lock()
 	decision, found := tabChildMemo.entries[key]
 	tabChildMemo.Unlock()
-	if found && decision.mtime == mtime && decision.size == size {
+	if found && decision.mtime == mtime && decision.size == size && decision.archived == row.Archived {
 		return decision.child, false, nil
 	}
 	child, definitive, err := childDecision(row, &topLevelSnapshot{}, cache)
@@ -658,7 +660,7 @@ func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *
 	}
 	if definitive {
 		tabChildMemo.Lock()
-		tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child}
+		tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child, archived: row.Archived}
 		tabChildMemo.Unlock()
 	}
 	return child, true, nil
@@ -671,7 +673,7 @@ func warmTabChildren(ctx context.Context, conn store.Queryer, cache *mjimport.Na
 		return nil
 	}
 	started := time.Now()
-	rows, err := conn.Query("SELECT session_id, tool, path, mtime, size FROM files WHERE kind = 'main'")
+	rows, err := conn.Query("SELECT session_id, tool, path, mtime, size, archived_at IS NOT NULL FROM files WHERE kind = 'main'")
 	if err != nil {
 		return err
 	}
@@ -683,7 +685,7 @@ func warmTabChildren(ctx context.Context, conn store.Queryer, cache *mjimport.Na
 		}
 		row := brokksessionwiki.SessionRow{Kind: "main"}
 		var mtime, size int64
-		if err := rows.Scan(&row.SessionID, &row.Tool, &row.Path, &mtime, &size); err != nil {
+		if err := rows.Scan(&row.SessionID, &row.Tool, &row.Path, &mtime, &size, &row.Archived); err != nil {
 			return err
 		}
 		kind, ok := harnessForTool(row.Tool)

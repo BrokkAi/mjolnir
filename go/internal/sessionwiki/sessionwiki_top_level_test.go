@@ -497,6 +497,26 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 	if tabChild(visibility(), &failing, 1, 10) {
 		t.Fatal("a source that reads again stayed skipped under the same index token")
 	}
+
+	retainedPath := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000004.jsonl")
+	retained := brokksessionwiki.SessionRow{SessionID: retainedPath, Path: retainedPath, Tool: "codex", Kind: "main", Archived: true}
+	if tabChild(visibility(), &retained, 7, 20) {
+		t.Fatal("archived missing source classified as child")
+	}
+	tabChildMemo.Lock()
+	decision, found := tabChildMemo.entries[tabChildKey{retained.SessionID, retained.Path}]
+	tabChildMemo.Unlock()
+	if !found || !decision.archived || decision.mtime != 7 || decision.size != 20 {
+		t.Fatalf("archived missing source was not memoised: %+v, found=%v", decision, found)
+	}
+	topLevelTestWrite(t, retainedPath, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
+	if tabChild(visibility(), &retained, 7, 20) {
+		t.Fatal("archived source was reread instead of using retained metadata")
+	}
+	retained.Archived = false
+	if !tabChild(visibility(), &retained, 7, 20) {
+		t.Fatal("restored live source reused the archived decision")
+	}
 }
 
 func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
@@ -515,6 +535,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'codex', ?, '', '', 1, 10, 0)`, path, path); err != nil {
 		t.Fatal(err)
 	}
+	retainedPath := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000005.jsonl")
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
 	if err := warmTabChildren(stopped, connection, mjimport.NewNativeScanCache()); err != nil {
@@ -559,6 +580,9 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if err := wiki.SyncNow(ctx, false); err != nil {
 		t.Fatalf("sync while warm-up is blocked: %v", err)
 	}
+	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, archived_at) VALUES (?, 'claude-code', ?, '', '', 2, 11, 0, '2099-01-01')`, retainedPath, retainedPath); err != nil {
+		t.Fatal(err)
+	}
 	close(release)
 	for range 2 {
 		select {
@@ -566,6 +590,12 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+	tabChildMemo.Lock()
+	retained, found := tabChildMemo.entries[tabChildKey{retainedPath, retainedPath}]
+	tabChildMemo.Unlock()
+	if !found || !retained.archived || retained.child {
+		t.Fatalf("warm-up did not memoise the missing archived source: %+v, found=%v", retained, found)
 	}
 	var mtime, size int64
 	if err := connection.QueryRow("SELECT mtime, size FROM files WHERE path = ?", path).Scan(&mtime, &size); err != nil {
