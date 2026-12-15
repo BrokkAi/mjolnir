@@ -2788,7 +2788,7 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	configure("[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n")
 	state, _ := resumeStoreRuntimeWithManager(t)
 	followActiveTestStore(t, state)
-	if got := state.removedHostObservations(); len(got) != 0 {
+	if got := state.removedHostObservations(nil); len(got) != 0 {
 		t.Fatalf("renamed host queued for retirement: %v", got)
 	}
 	// Even before removal the loss of the parent alone must never admit
@@ -2804,7 +2804,7 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	state.discardLostSession(t.Context(), parent.ID)
 	move := retainedStartupTestMove(&owner)
 	resumeMust(t, store.SaveMoveOperation(&move))
-	if got := state.removedHostObservations(); len(got) != 1 || got[0].id != borrower.ID {
+	if got := state.removedHostObservations(nil); len(got) != 1 || got[0].id != borrower.ID {
 		t.Fatalf("expected only borrower while owner Move is pending, got %v", got)
 	}
 	// No change to the session revision is needed to resume observation.
@@ -2838,5 +2838,33 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	resumeMust(t, err)
 	if notices := resumeNoticeTexts(state); mirror == nil || len(notices) != 0 {
 		t.Fatalf("mirror = %+v, notices = %v", mirror, notices)
+	}
+}
+
+func TestLastChildDeletionRevisitsLostParent(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("child", parent.WorkspaceID, core.SessionStateStopped)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	state, _ := resumeStoreRuntimeWithManager(t)
+	followActiveTestStore(t, state)
+	state.persistMissingTarget(t.Context(), parent.ID, "gone", parent.UpdatedAt)
+	if got := state.removedHostObservations(nil); len(got) != 0 {
+		t.Fatalf("scheduled discard before last child deletion: %v", got)
+	}
+	if resumeDurableRecord(t, parent.ID) == nil {
+		t.Fatal("discard cascaded to a surviving child")
+	}
+	resumeMust(t, store.DeleteSession(child.ID))
+	tasks := async.NewJoinSet[string]()
+	enqueueRemovedHosts(state, tasks, removedHostRefreshes{})
+	for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {
+		resumeMust(t, result.Err)
+	}
+	if saved := resumeDurableRecord(t, parent.ID); saved != nil {
+		t.Fatalf("lost parent after last child deletion = %+v, notices = %v", saved, resumeNoticeTexts(state))
 	}
 }

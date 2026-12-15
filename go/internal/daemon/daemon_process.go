@@ -481,40 +481,24 @@ func logStartupPhase(phase string, started time.Time) {
 	}
 }
 
-// Startup candidates for automatic discard. The discard path checks for
-// surviving children and retained placements before allowing any
-// removal. `DestroyedWithDataLoss` only ever comes from an older build.
+// DestroyedWithDataLoss only ever comes from an older build.
+func isTombstone(session *core.SessionRecord) bool {
+	return session != nil && (session.State == core.SessionStateLost || session.State == core.SessionStateDestroyedWithDataLoss)
+}
+
+// Only leaves are eligible. Removing the last child schedules its parent.
 func tombstoneSessionIDs(controllerArg *controller.Controller) []string {
-	// Visit lost children first so their parents can be discarded on the
-	// same startup without ever cascading destruction to a surviving child.
-	state := &controllerArg.State
+	parents := make(map[string]bool)
+	for relation := range controllerArg.State.Subagents.Values() {
+		parents[relation.ParentSessionID] = true
+	}
 	var ids []string
-	children := make(map[string][]string)
-	for session := range state.Sessions.Values() {
-		if session.State == core.SessionStateLost || session.State == core.SessionStateDestroyedWithDataLoss {
+	for session := range controllerArg.State.Sessions.Values() {
+		if isTombstone(session) && !parents[session.ID] {
 			ids = append(ids, session.ID)
-			if relation := state.Subagents.GetShared(session.ID); relation != nil {
-				children[relation.ParentSessionID] = append(children[relation.ParentSessionID], session.ID)
-			}
 		}
 	}
-	var ordered []string
-	visited := make(map[string]bool)
-	var visit func(string)
-	visit = func(id string) {
-		if visited[id] {
-			return
-		}
-		visited[id] = true
-		for _, child := range children[id] {
-			visit(child)
-		}
-		ordered = append(ordered, id)
-	}
-	for _, id := range ids {
-		visit(id)
-	}
-	return ordered
+	return ids
 }
 
 func reconcileTurnSelections(ctx context.Context, cancellation context.Context) {
@@ -828,8 +812,12 @@ type removedHostRefresh struct {
 type removedHostRefreshes map[string]removedHostRefresh
 
 func enqueueRemovedHosts(state *RuntimeState, tasks *async.JoinSet[string], inflight removedHostRefreshes) {
-	inflight.enqueue(state.removedHostObservations(), tasks, func(ctx context.Context, observation removedHostObservation) string {
-		state.persistRemovedHost(ctx, observation.id, "Session target was removed from configuration", observation.updatedAt)
+	inflight.enqueue(state.removedHostObservations(inflight), tasks, func(ctx context.Context, observation removedHostObservation) string {
+		if observation.discard {
+			state.discardLostSession(ctx, observation.id)
+		} else {
+			state.persistRemovedHost(ctx, observation.id, "Session target was removed from configuration", observation.updatedAt)
+		}
 		return observation.id
 	})
 }

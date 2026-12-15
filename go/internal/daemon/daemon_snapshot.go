@@ -50,14 +50,24 @@ type backgroundPolicyState struct {
 }
 
 type removedHostObservation struct {
+	discard   bool
 	id        string
 	updatedAt string
 }
 
-func (r *RuntimeState) removedHostObservations() []removedHostObservation {
+func (r *RuntimeState) removedHostObservations(inflight removedHostRefreshes) []removedHostObservation {
 	return withOwner(r, func(owner *runtimeStateOwner) []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
+		for id := range owner.pendingDiscards.Keys() {
+			if inflight[id].inFlight {
+				continue
+			}
+			owner.pendingDiscards.Remove(id)
+			if session := ctrl.State.Sessions.GetShared(id); isTombstone(session) && !owner.indexes.children.ContainsKey(id) {
+				observed = append(observed, removedHostObservation{id: id, updatedAt: session.UpdatedAt, discard: true})
+			}
+		}
 		for session := range owner.activeRecords() {
 			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected && session.State != core.SessionStateParked {
 				continue
@@ -294,16 +304,20 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 			return
 		}
 	}
-	stillCurrent := withOwner(r, func(owner *runtimeStateOwner) bool {
+	notify := withOwner(r, func(owner *runtimeStateOwner) bool {
 		session := owner.controller().State.Sessions.GetShared(sessionID)
-		return session != nil && changed.changed && session.State == changed.state && session.UpdatedAt == committedAt
-	})
-	if stillCurrent {
-		// Only physical missing-target evidence permits automatic discard.
+		if session == nil || !changed.changed || session.State != changed.state || session.UpdatedAt != committedAt {
+			return false
+		}
 		// A removed configuration entry leaves the worker's fate unknown.
 		if changed.state == core.SessionStateLost && !checkRemoved {
-			r.discardLostSession(ctx, sessionID)
-		} else if changed.wasParked {
+			owner.queueLeafDiscard(sessionID)
+			return false
+		}
+		return true
+	})
+	if notify {
+		if changed.wasParked {
 			slog.Info("retired parked session on removed host", "session_id", sessionID)
 		} else {
 			r.pushNotice(sessionID, detail)
