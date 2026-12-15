@@ -937,8 +937,18 @@ func (d *DashboardState) NotifyConfig() *core.NotifyConfig {
 }
 
 func (d *DashboardState) SetConfig(config core.Config) {
-	// Background saves return a fresh snapshot even when configuration did
-	// not change. They must not close a dialog opened after submission.
+	if reflect.DeepEqual(*d.config.Get(), config) {
+		d.observeMoveChoices()
+		return
+	}
+	selected := d.resumeWizardSelection()
+	d.installConfig(config)
+	d.reconcileWizardConfig(selected)
+}
+
+// installConfig updates configuration; callers reconcile after installing the
+// configuration and any accompanying availability snapshot.
+func (d *DashboardState) installConfig(config core.Config) {
 	if reflect.DeepEqual(*d.config.Get(), config) {
 		return
 	}
@@ -970,6 +980,11 @@ func (d *DashboardState) SetConfig(config core.Config) {
 	// A background refresh must not dismiss a newer interaction. Forms
 	// retain their drafts; command availability reads the current config.
 	d.clampSelections()
+}
+
+func (d *DashboardState) reconcileWizardConfig(selected *wiretypes.DaemonPair[*string, string]) {
+	d.reselectResumeWizard(selected)
+	d.observeMoveWizardReturn()
 	d.reconcileNewWizard()
 }
 
@@ -981,6 +996,10 @@ type ingestChangedRecord struct {
 }
 
 func (d *DashboardState) SetState(state core.StateState) {
+	var moveSelection *wiretypes.DaemonPair[*string, string]
+	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
+		moveSelection = d.resumeWizardSelection()
+	}
 	// The published mirror time reaches the records through the daemon's
 	// verdict, which sees the committed mirror owner.
 	for id, verdict := range d.sessionVerdicts.Get().All() {
@@ -1032,6 +1051,10 @@ func (d *DashboardState) SetState(state core.StateState) {
 	}
 	state.Sessions = rows
 	d.state.Set(state)
+	d.observeMoveWizardReturn()
+	if moveSelection != nil {
+		d.reselectResumeWizard(moveSelection)
+	}
 	d.applyOperationProjection()
 	activeWorkspaceID := *d.activeWorkspaceID.Get()
 	if d.navigation.retainSessions(func(id string) bool {

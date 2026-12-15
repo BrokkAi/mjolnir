@@ -273,7 +273,7 @@ func TestSubagentsSettingsReusesCachedEffortsAcrossReopensAndModelSwitches(t *te
 	modelPath := []string{"subagents", "straightforward", "0", "model"}
 	setupDialog(t, dashboard).focusPath(modelPath)
 	dashboard.HandleKey(key(tea.KeyEnter))
-	setupSelectChoice(t, dashboard, "smart")
+	setupSelectModel(t, dashboard, "smart")
 	if action, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities); ok {
 		dashboard.ApplyProfileHydration(action.Generation, core.DaemonCapabilityKeys(dashboard.config.Get()), nil)
 	} else {
@@ -302,7 +302,7 @@ func TestSubagentsSettingsReusesCachedEffortsAcrossReopensAndModelSwitches(t *te
 	setupDialog(t, dashboard).focusPath(modelPath)
 	dashboard.HandleKey(key(tea.KeyEnter))
 	models, _ := setupOpenChoices(t, setupDialog(t, dashboard))
-	if !setupValueEqual(models, []any{"fast", "smart"}) {
+	if len(models) != 5 || !setupValueEqual(models[0], "fast") {
 		t.Fatalf("models = %s", setupValueDisplay(models))
 	}
 }
@@ -422,11 +422,11 @@ func TestSubagentSinglePageRejectsPartlyConfiguredRowsAndHandlesRemoveAndNarrowL
 	setupChoose(t, dashboard, "straightforward")
 	dashboard.HandleKey(key('a'))
 	dashboard.HandleKey(key(tea.KeyEnter))
-	setupSelectChoice(t, dashboard, "fast")
+	setupSelectModel(t, dashboard, "fast")
 	resolveDraftKeysForTest(t, dashboard)
 	dashboard.HandleKey(key('a'))
 	dashboard.HandleKey(key(tea.KeyEnter))
-	setupSelectChoice(t, dashboard, "smart")
+	setupSelectModel(t, dashboard, "smart")
 	resolveDraftKeysForTest(t, dashboard)
 	setupDialog(t, dashboard).focusPath([]string{"subagents", "straightforward", "1", "effort"})
 	dashboard.HandleKey(key(tea.KeyEnter))
@@ -449,7 +449,7 @@ func TestSubagentSinglePageRejectsPartlyConfiguredRowsAndHandlesRemoveAndNarrowL
 	if !slices.Equal(dialog.path, category) {
 		t.Fatalf("path = %v", dialog.path)
 	}
-	if entries := setupValuePath(dialog.draft, "subagents", "straightforward"); !setupValueEqual(entries, setupJSON(t, `[{"model": "smart", "effort": "high"}]`)) {
+	if entries := setupValuePath(dialog.draft, "subagents", "straightforward"); !setupValueEqual(entries, setupJSON(t, `[{"harness":"claude", "model": "smart", "effort": "high"}]`)) {
 		t.Fatalf("entries = %s", setupValueDisplay(entries))
 	}
 }
@@ -467,7 +467,7 @@ func TestDraftCapabilityResponsesFollowGenerationAndPushOrdering(t *testing.T) {
 	snapshot := setupCapabilities(dashboard, map[string][]string{"fast": {"high"}, "smart": {"low"}})
 	dashboard.SetProfileCapabilities(snapshot)
 	dashboard.beginSettingsSection("subagents", nil)
-	if options := dashboard.draftCapabilities(&config).Options(nil); options == nil || len(options.Models) == 0 {
+	if options := dashboard.draftCapabilities(&config).Options(nil, nil); options == nil || len(options.Models) == 0 {
 		t.Fatal("editor did not start with live choices")
 	}
 	first, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
@@ -485,7 +485,7 @@ func TestDraftCapabilityResponsesFollowGenerationAndPushOrdering(t *testing.T) {
 	if !dashboard.profileHydrationPending || !maps.Equal(view.Keys, keys) {
 		t.Fatal("selecting a model discarded unchanged profiles' keys while the request was pending")
 	}
-	if options := view.Options(nil); options == nil || len(options.Models) == 0 {
+	if options := view.Options(nil, nil); options == nil || len(options.Models) == 0 {
 		t.Fatal("selecting a model discarded other profiles' choices")
 	}
 	dashboard.SetProfileCapabilities(snapshot)
@@ -542,5 +542,38 @@ func TestDraftCapabilityResponsesFollowGenerationAndPushOrdering(t *testing.T) {
 	rendered = setupValueDisplay(setupValueGet(setupDialog(t, dashboard).draft, "_subagent_options"))
 	if !strings.Contains(rendered, "fast") || !strings.Contains(rendered, "high") {
 		t.Fatalf("retry did not fill choices: %s", rendered)
+	}
+}
+
+func TestSubagentModelPickerSeparatesHarnessesAt60Columns(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	cfg := *dashboard.config.Get()
+	cfg.Profiles = map[string]core.HarnessProfile{
+		"claude":      core.NewHarnessProfile(core.HarnessKindClaude, "/profiles/claude"),
+		"antigravity": core.NewHarnessProfile(core.HarnessKindAntigravity, "/profiles/antigravity"),
+	}
+	keys := core.DaemonCapabilityKeys(&cfg)
+	dashboard.SetRuntimeConfigWithKeys(cfg, core.NewSharedSnapshot(wiretypes.RuntimeAvailability{}), keys)
+	model := "claude-opus-5-5"
+	profiles := map[string]core.ProfileCapabilities{}
+	for id, profile := range cfg.EnabledProfiles() {
+		profiles[testProfileKey(id, profile)] = core.ProfileCapabilities{Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}}}}
+	}
+	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{Profiles: profiles})
+	dashboard.beginSettingsSection("subagents", nil)
+	resolveDraftKeysForTest(t, dashboard)
+	setupChoose(t, dashboard, "straightforward")
+	dashboard.HandleKey(key('a'))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	values, _ := setupOpenChoices(t, setupDialog(t, dashboard))
+	claude := setupJSON(t, `{"harness":"claude","model":"claude-opus-5-5"}`)
+	antigravity := setupJSON(t, `{"harness":"antigravity","model":"claude-opus-5-5"}`)
+	if !slices.ContainsFunc(values, func(v any) bool { return setupValueEqual(v, claude) }) || !slices.ContainsFunc(values, func(v any) bool { return setupValueEqual(v, antigravity) }) {
+		t.Fatalf("choices = %s", setupValueDisplay(values))
+	}
+	setupSelectValue(t, dashboard, antigravity)
+	view := strings.Join(drawn(dashboard, 60, 30), "\n")
+	if !strings.Contains(view, model+" [Antigravity]") {
+		t.Fatal(view)
 	}
 }

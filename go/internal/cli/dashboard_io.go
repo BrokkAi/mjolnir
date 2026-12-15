@@ -809,6 +809,8 @@ func (dashboardIoUpdateClipboardWritten) isDashboardIoUpdate()              {}
 // activeLifecycleOperation is a lifecycle operation this dashboard started
 // and is still waiting on.
 type activeLifecycleOperation struct {
+	moveSource *core.SessionRecord
+	moveChoice *tui.ProfileChoice
 	retirement *chatRetirement
 	cancelled  *atomic.Bool
 	kind       tui.SessionOperationKind
@@ -2189,6 +2191,9 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	if failure := update.failure; failure != nil {
 		message := failure.Error()
+		if failure.code == core.MoveProviderChangedCode && operation != nil && operation.moveSource != nil && operation.moveChoice != nil && c.dashboard.ReopenMoveAfterProviderChange(*operation.moveSource, *operation.moveChoice) {
+			return
+		}
 		switch {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
 			showSuspensionFailure(c.dashboard, sessionID, message, operation)

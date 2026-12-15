@@ -3,12 +3,15 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -16,6 +19,116 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	codexHome, openCodeHome := filepath.Join(root, "codex"), filepath.Join(root, "opencode")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(openCodeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(openCodeHome, "opencode.json"), []byte(`{"model":"openai/gpt-5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"codex":       core.NewHarnessProfile(core.HarnessKindCodex, codexHome),
+		"opencode":    core.NewHarnessProfile(core.HarnessKindOpenCode, openCodeHome),
+		"muse":        core.NewHarnessProfile(core.HarnessKindMuse, filepath.Join(root, "muse")),
+		"muse-native": core.NewHarnessProfile(core.HarnessKindMuseNative, filepath.Join(root, "native", "muse")),
+	}
+	first, second := "example/first", "example/second"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{
+		{ID: "first", Github: &first, Destination: "first"},
+		{ID: "second", Github: &second, Destination: "second"},
+	}}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("reviewer selection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("selection-parent", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("selection-reviewer", workspace.ID, core.SessionStateRunning)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	relation.Kind = core.SubagentKindReviewer
+	relation.ReviewerLaunch = &core.ReviewerLaunchConfig{ProfileID: "codex", Harness: core.HarnessKindCodex, ExecutionPolicy: core.ExecutionPolicyConfiguredApprovals}
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	runtime.installReportBackend(&backend)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"codex", "opencode"} {
+		if !slices.ContainsFunc(candidates.Offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == id }) || config.Profiles[id].QuotaProvider() != (core.QuotaProviderOpenAI{}) {
+			t.Fatalf("%s is not an offered OpenAI candidate: %+v", id, candidates)
+		}
+	}
+	request := client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, MoveSessionID: &child.ID}
+	selected, err := runtime.SelectProviderProfile(t.Context(), request)
+	if err != nil || selected != "codex" {
+		t.Fatalf("reviewer selection = %q, %v; want codex", selected, err)
+	}
+	wrong := "opencode"
+	request.ProfileID = &wrong
+	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
+		t.Fatal("reviewer move accepted an incompatible pinned harness")
+	}
+	request.MoveSessionID = &parent.ID
+	if got, err := runtime.SelectProviderProfile(t.Context(), request); err != nil || got != wrong {
+		t.Fatalf("ordinary move should accept the same provider's other harness: %q, %v", got, err)
+	}
+	request.Provider = core.QuotaProviderAnthropic{}
+	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
+		t.Fatal("move accepted a pinned profile from a different provider")
+	}
+	museProvider := config.Profiles["muse"].QuotaProvider()
+	if museProvider != config.Profiles["muse-native"].QuotaProvider() {
+		t.Fatal("Muse profiles should share their provider")
+	}
+	for _, id := range []string{"muse", "muse-native"} {
+		if !slices.ContainsFunc(candidates.Offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == id }) {
+			t.Fatalf("%s is not an offered candidate: %+v", id, candidates)
+		}
+	}
+	request.Provider, request.ProfileID = museProvider, nil
+	if got, err := runtime.SelectProviderProfile(t.Context(), request); err != nil || got != "muse-native" {
+		t.Fatalf("multi-root move selection = %q, %v; want muse-native", got, err)
+	}
+	request.MoveSessionID = &child.ID
+	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
+		t.Fatal("reviewer selection accepted a provider with no eligible harness")
+	}
+}
 
 func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
@@ -162,5 +275,77 @@ func TestCopiedPlacementRejectsConflictingSelectors(t *testing.T) {
 		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable {
 			t.Fatalf("expected unusable refusal, got %v", err)
 		}
+	}
+}
+
+func TestTerminalAutoPrimaryRejectsChangedHarness(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", "fresh_create_after_capacity")
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	if err := os.MkdirAll(filepath.Join(root, "profile"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "profile", "auth.json"), []byte(`{"auth_mode":"chatgpt"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("auto primary harness")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	state.profileCatalog.Set(catalog)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+	project := t.TempDir()
+	no := false
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	result := make(chan error, 1)
+	go func() {
+		_, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{WorkspaceID: workspace.ID, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", Subagents: &policy, CreateManagedWorktree: &no, AdditionalMounts: []core.AdditionalMount{}, Title: "auto primary"})
+		result <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+		select {
+		case err := <-result:
+			t.Fatalf("create failed before admission: %v", err)
+		default:
+		}
+		_, err := os.Stat(filepath.Join(root, "fresh_create_after_capacity.reached"))
+		return err == nil
+	})
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "profile"))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fresh_create_after_capacity.continue"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "harness changed") {
+		t.Fatalf("expected harness changed, got %v", err)
 	}
 }

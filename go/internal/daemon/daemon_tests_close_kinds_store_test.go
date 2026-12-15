@@ -189,9 +189,8 @@ func TestResumingAStoppedBorrowerWaitsOutARepairOfItsWorkspace(t *testing.T) {
 	}
 }
 
-// A plain Suspend and a Resume of a Windows session say what they are before
-// any admission or host probe, whose answers would read as transient.
-func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T) {
+// Cross-OS resume refuses before changing a recorded Windows session.
+func TestWindowsCrossOSResumeRefusedBeforeAnyProbe(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -200,40 +199,29 @@ func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := core.DefaultConfig()
+	config.Targets["other-posix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
 	session := runtimeTestSession("windows-gates", workspace.ID, core.SessionStateRunning)
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{
-		SSH: core.SshConnection{
-			Host:      "win.test",
-			ExtraArgs: []string{},
-			Os:        core.SshHostOsWindows,
-		},
-		Permissions:     core.PermissionModeGuardian,
-		WorkspacePrefix: ".local/share/hel/workspaces",
-	})
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"})
 	session.TargetRuntime = &settings
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	suspend := state.SuspendSession(ctx, session.ID)
-	if suspend == nil || !strings.Contains(suspend.Error(), "suspend is not yet supported on Windows targets") {
-		t.Fatalf("suspend = %v", suspend)
-	}
-	resume := state.ResumeSession(ctx, client.ResumeSessionRequest{
-		SessionID:        session.ID,
-		WorkspaceID:      workspace.ID,
-		ProfileID:        session.LastProfile,
-		TargetTemplateID: session.TargetTemplateID,
-	})
-	if resume == nil || !strings.HasSuffix(resume.Error(), "resume is not yet supported on Windows targets") {
-		t.Fatalf("resume = %v", resume)
+	err = state.ResumeSession(ctx, client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "other-posix"})
+	if err == nil || !strings.Contains(err.Error(), "#1957") {
+		t.Fatalf("resume = %v", err)
 	}
 	stored, err := store.LoadState()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if current := stored.Sessions.GetShared(session.ID); current == nil || current.State != core.SessionStateRunning {
-		t.Fatalf("the refused calls moved the session: %+v", current)
+		t.Fatalf("refused resume changed session: %+v", current)
 	}
 }
 
@@ -613,5 +601,91 @@ func TestAttentionPersistentDurableFenceDoesNotSpin(t *testing.T) {
 	}
 	if err := parent.channels.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestResumeLocalRefusalsPreserveWorkspaceAndDraft(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	for _, tc := range []struct {
+		name, message string
+	}{
+		{"running_windows_to_posix", "#1957"},
+		{"blocked_ec2", "EC2 Spot host"},
+		{"changed_windows_connection", "connection settings changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, err := store.CreateWorkspace("Resume refusal source " + tc.name)
+			resumeMust(t, err)
+			destination, err := store.CreateWorkspace("Resume refusal destination " + tc.name)
+			resumeMust(t, err)
+			id := "session-" + tc.name
+			originalWin := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`, Permissions: core.PermissionModeGuardian}
+			selectedWin := originalWin
+			if tc.name == "changed_windows_connection" {
+				selectedWin.SSH.ExtraArgs = []string{"-o", "HostName=other.example"}
+			}
+			operation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			identity := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
+			_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				config.Targets["windows"] = selectedWin
+				config.Targets["posix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+				config.Targets["ec2"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "ec2.test", Os: core.SshHostOsPosix, IdentityFile: &identity}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+				return struct{}{}, nil
+			})
+			resumeMust(t, err)
+			session := runtimeTestSession(id, source.ID, core.SessionStateStopped)
+			requestTarget := "windows"
+			if tc.name == "blocked_ec2" {
+				session.TargetTemplateID = "ec2"
+				requestTarget = "ec2"
+			} else {
+				session.TargetTemplateID = "windows"
+				settings := core.TargetRuntimeSettingsFromTemplate(originalWin)
+				session.TargetRuntime = &settings
+			}
+			if tc.name == "running_windows_to_posix" {
+				session.State = core.SessionStateRunning
+				session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + id}
+				requestTarget = "posix"
+			}
+			resumeSaveSession(t, &session)
+			childID := "child-" + tc.name
+			if tc.name == "running_windows_to_posix" {
+				child := runtimeTestSession(childID, source.ID, core.SessionStateStopped)
+				resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, session.ID), true)
+				resumeMust(t, store.SetSubagentResumeWithParent(childID, true))
+			}
+			resumeMust(t, store.SaveTerminalDraft(session.ID, "refusal-test", 42, 1, core.DetachedSessionDraft{Text: "unfinished"}))
+			state, manager := resumeStoreRuntimeWithManager(t, session.ID)
+			if session.State == core.SessionStateRunning {
+				resumeMust(t, manager.publisher.Publish(t.Context(), session.ID, client.ManagedSessionView{Connected: true}))
+				resumeWaitConnected(t, manager, session.ID)
+			}
+			if tc.name == "blocked_ec2" {
+				state.markEc2OperationDead(identity, "ec2", operation, "terminated")
+			}
+			err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: destination.ID, ProfileID: session.LastProfile, TargetTemplateID: requestTarget})
+			if err == nil || !strings.Contains(errorChainText(err), tc.message) {
+				t.Fatalf("resume refusal = %v, want %q", err, tc.message)
+			}
+			current := resumeDurableRecord(t, session.ID)
+			if current.State != session.State || current.WorkspaceID != source.ID {
+				t.Fatalf("refusal changed session: %+v", current)
+			}
+			original, err := store.ListDetachedDrafts(source.ID)
+			resumeMust(t, err)
+			moved, err := store.ListDetachedDrafts(destination.ID)
+			resumeMust(t, err)
+			if len(original) != 1 || original[0].Text != "unfinished" || len(moved) != 0 {
+				t.Fatalf("refusal changed drafts: original=%+v destination=%+v", original, moved)
+			}
+			if tc.name == "running_windows_to_posix" {
+				if currentChild := resumeDurableRecord(t, childID); currentChild.State != core.SessionStateStopped {
+					t.Fatalf("refusal resumed child: %+v", currentChild)
+				}
+			}
+		})
 	}
 }

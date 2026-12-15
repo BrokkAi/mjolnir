@@ -79,6 +79,14 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 	case SettingInputChoice:
 		choice, hasChoice = typed.Value, true
 	}
+	if modelFieldPath(path) {
+		var value any = text
+		if hasChoice {
+			value = choice
+		}
+		_, err := WriteModelSelection(draft, path[:len(path)-1], value)
+		return nil, err
+	}
 	var rewritten *string
 	parent := path[:len(path)-1]
 	parentValue, found := settingsPointer(*draft, Pointer(parent))
@@ -268,6 +276,17 @@ func (s SettingsText) Stage(draft *any, path []string, value any) error {
 			return settingsError(s.loc.T("Settings does not offer this setting here"))
 		}
 	}
+	if modelFieldPath(path) {
+		parsed, err := ParseStagedModelSelection(*draft, path[:len(path)-1], value)
+		if err != nil {
+			return err
+		}
+		changed, err := WriteModelSelection(draft, path[:len(path)-1], parsed)
+		if changed {
+			invalidateModelEfforts(draft, path[:len(path)-1])
+		}
+		return err
+	}
 	if wanted, ok := value.(bool); ok {
 		if held, ok := current.(bool); ok {
 			if held != wanted {
@@ -430,7 +449,7 @@ func (s SettingsText) EditAddEntry(draft *any, collection []string, name *string
 		var entry any
 		switch {
 		case isReviewers || isSubagentList:
-			entry = jsonvalue.Object{{Key: "model", Value: ""}, {Key: "effort", Value: nil}}
+			entry = jsonvalue.Object{{Key: "harness", Value: nil}, {Key: "model", Value: ""}, {Key: "effort", Value: nil}}
 		case len(collection) > 0 && collection[len(collection)-1] == "repositories":
 			entry = RepositoryDefault()
 		default:

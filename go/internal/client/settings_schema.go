@@ -149,7 +149,7 @@ func Defaults(path []string, value any) any {
 			{Key: "oracle", Value: []any{}},
 		}
 	case first == "subagents" && len(path) == 3 && isSettingsTask(path[1]):
-		return jsonvalue.Object{{Key: "model", Value: ""}, {Key: "effort", Value: nil}}
+		return jsonvalue.Object{{Key: "harness", Value: nil}, {Key: "model", Value: ""}, {Key: "effort", Value: nil}}
 	case first == "profiles" && len(path) == 2:
 		return profileDefaults(kindOr("codex"))
 	case first == "machines" && len(path) == 2:
@@ -864,6 +864,9 @@ var choiceLabels = map[string]l10n.Text{
 
 // ChoiceLabel is how value reads as the setting at path's current choice.
 func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
+	if modelFieldPath(path) {
+		return FormatModelSelectionLabel(s.loc, value)
+	}
 	if settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
 		return s.OptionLabel(path, value, draft)
 	}
@@ -956,6 +959,9 @@ func OptionLabel(path []string, value, draft any) string {
 
 // OptionLabel is OptionLabel in s's language.
 func (s SettingsText) OptionLabel(path []string, value, draft any) string {
+	if modelFieldPath(path) {
+		return FormatModelSelectionLabel(s.loc, value)
+	}
 	if settingsPathIs(path, "guardian", "gpu_device") {
 		if value == nil {
 			return s.loc.T("Automatic")
@@ -1015,6 +1021,9 @@ func BuildCacheGigabytesLabel(size string) string {
 }
 
 func Choices(path []string, draft any) []any {
+	if modelFieldPath(path) {
+		return ModelSelectionChoices(draft, path[:len(path)-1])
+	}
 	key := ""
 	if len(path) > 0 {
 		key = path[len(path)-1]
@@ -1028,30 +1037,19 @@ func Choices(path []string, draft any) []any {
 	}
 	task, index, subagent := SubagentOptionsPath(path)
 	reviewer := len(path) == 4 && path[0] == "review" && path[1] == "reviewers"
-	if (subagent || reviewer) && (key == "model" || key == "effort") {
-		var choices []any
-		if key == "model" {
-			current, found := settingsPointer(draft, Pointer(path))
-			model, isString := settingsString(current)
-			if !found || !isString || strings.TrimSpace(model) == "" {
-				choices = []any{""}
-			} else {
-				choices = []any{}
-			}
-		} else {
-			choices = []any{nil}
-		}
+	brief := settingsPathIs(path, "review", "brief_writer", "effort")
+	if (subagent || reviewer || brief) && key == "effort" {
+		choices := []any{nil}
 		var options any
-		if subagent {
+		switch {
+		case subagent:
 			options = settingsPath(draft, "_subagent_options", task, index)
-		} else {
+		case reviewer:
 			options = settingsPath(draft, "_reviewer_options", path[2])
+		case brief:
+			options = settingsPath(draft, "_reviewer_options", "brief_writer")
 		}
-		list := "efforts"
-		if key == "model" {
-			list = "models"
-		}
-		if values, ok := settingsArray(settingsGet(options, list)); ok {
+		if values, ok := settingsArray(settingsGet(options, "efforts")); ok {
 			for _, value := range values {
 				if text, ok := settingsString(settingsGet(value, "value")); ok && text != "adaptive" {
 					choices = append(choices, text)
@@ -1060,6 +1058,7 @@ func Choices(path []string, draft any) []any {
 		}
 		return choices
 	}
+
 	var values []string
 	switch {
 	case key == "language" && len(path) == 1:
@@ -1327,7 +1326,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "archive_after_days":
 		return s.loc.T("Suspended sessions older than this are archived once indexed. Blank keeps every session."), true
 	case last == "subagents":
-		return s.loc.T("Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents."), true
+		return s.loc.T("Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents."), true
 	case last == "primary":
 		return s.loc.T("Optional. Top-level primary sessions (bare `mj new`) and orchestrators."), true
 	case last == "straightforward":

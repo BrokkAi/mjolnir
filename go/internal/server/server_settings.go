@@ -418,8 +418,18 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 			}
 		}
 		reason := any(loc.T("Checking reviewer models…"))
-		if offered := core.DaemonCapabilitiesView(current, &config).Options(nil); offered != nil {
-			_, configurable := core.Autoconfigure(core.MergedModelOffers(offered.Models), func(string) ([]core.SessionConfigChoice, bool) {
+		if offered := core.DaemonCapabilitiesView(current, &config).Options(nil, nil); offered != nil {
+			offers := make([]core.AutoconfigureModelOffer, 0, len(offered.Models))
+			for _, model := range offered.Models {
+				offers = append(offers, core.AutoconfigureModelOffer{
+					Harness:              model.Harness,
+					Choice:               model.SessionConfigChoice,
+					Identity:             core.ChoiceModelID(&model.SessionConfigChoice),
+					Profiles:             1,
+					SubscriptionProfiles: 1,
+				})
+			}
+			_, configurable := core.Autoconfigure(offers, func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) {
 				return nil, false
 			})
 			switch {
@@ -826,7 +836,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 			continue
 		}
 		choices := entry.Choices.Value
-		available = append(available, accounts.AvailableProfile{ID: id, Choices: core.ProfileConfig{
+		available = append(available, accounts.AvailableProfile{ID: id, Harness: profile.Kind, Choices: core.ProfileConfig{
 			Model:      choices.Model,
 			Models:     choices.Models,
 			Efforts:    choices.Efforts,
@@ -837,7 +847,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 	// harness (OpenCode bills per use). A profile the daemon cannot report on,
 	// such as one added in this draft, is classified by its harness alone.
 	usagePriced := map[string]bool{}
-	if candidates, err := backend.ReviewerReadyCandidates(ctx, ""); err == nil {
+	if candidates, err := backend.ReviewerReadyCandidates(ctx, "", nil); err == nil {
 		usagePriced = accounts.UsagePricedProfiles(&candidates)
 	}
 	for id, profile := range config.EnabledProfiles() {
@@ -891,14 +901,17 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 		return settingsEditResponse{}, apiErrorBadRequest(loc.T("Autoconfigure unavailable: no supported models"))
 	}
 	var unknown []string
-	for model, isKnown := range known {
+	unknownModels := map[accounts.ReviewModelKey]bool{}
+	for key, isKnown := range known {
 		if !isKnown {
-			unknown = append(unknown, model)
+			unknownModels[key] = true
+			unknown = append(unknown, core.FormatHarnessModelLabel(key.Model, &key.Harness))
 		}
 	}
 	sort.Strings(unknown)
 	for i := range reviewers {
-		if slices.Contains(unknown, reviewers[i].Model) {
+		key := accounts.ReviewModelKey{Harness: *reviewers[i].Harness, Model: reviewers[i].Model}
+		if unknownModels[key] {
 			reviewers[i].Effort = nil
 		}
 	}
@@ -913,7 +926,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 			if item.Used != nil {
 				used = *item.Used
 			}
-			items[i] = loc.F("%s: %s → %s", item.Model, item.Requested, used)
+			items[i] = loc.F("%s: %s → %s", core.FormatHarnessModelLabel(item.Model, item.Harness), item.Requested, used)
 		}
 		notices = append(notices, loc.F("Adjusted reviewer efforts: %s", strings.Join(items, ", ")))
 	}

@@ -273,6 +273,18 @@ func setupSelectChoice(t testing.TB, dashboard *DashboardState, wanted string) {
 	setupSelectValue(t, dashboard, wanted)
 }
 
+func setupSelectModel(t testing.TB, dashboard *DashboardState, model string) {
+	t.Helper()
+	values, _ := setupOpenChoices(t, setupDialog(t, dashboard))
+	for _, value := range values {
+		if text, ok := setupValueString(setupValueGet(value, "model")); ok && text == model {
+			setupSelectValue(t, dashboard, value)
+			return
+		}
+	}
+	t.Fatalf("model %s is not offered: %s", model, setupValueDisplay(values))
+}
+
 func setupSelectValue(t testing.TB, dashboard *DashboardState, wanted any) {
 	t.Helper()
 	dialog := setupDialog(t, dashboard)

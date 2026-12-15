@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = finishedPinRevision
+const minimumCompatibleVersion int64 = harnessScopedChoicesRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2835,6 +2835,13 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < harnessScopedChoicesRevision {
+		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "model_identity", "ALTER TABLE session_turn_selections DROP COLUMN model_identity;")
+		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "harness_kind", "ALTER TABLE session_turn_selections DROP COLUMN harness_kind;")
+		if version >= finishedPinRevision {
+			schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1")
+		}
+	}
 	if version < sessionNoticeWordsRevision {
 		restorePre194SessionNoticeWords(t, connection)
 	}
@@ -5564,5 +5571,147 @@ func TestAcceptedCommandsForwardMigration(t *testing.T) {
 	schemaTestExec(t, migrated, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('legacy-accepted-command','command',1,'digest')`)
 	if got := schemaTestText(t, migrated, `SELECT command_digest FROM materialized_accepted_commands WHERE session_id='legacy-accepted-command'`); got != "digest" {
 		t.Fatal(got)
+	}
+}
+
+func TestStartupStepsMetadataIndexMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	defer connection.Close()
+	schemaTestExec(t, connection, `INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+VALUES ('session','group','command','{"payload":"preserved"}','failed');
+DROP INDEX startup_steps_session_sequence;
+CREATE INDEX startup_steps_session_sequence ON startup_steps(session_id, sequence);
+DELETE FROM schema_migrations WHERE version > ?1;`, harnessScopedChoicesRevision)
+	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d", harnessScopedChoicesRevision))
+	// Abort after the index replacement to prove DDL and the ledger roll back together.
+	schemaTestExec(t, connection, `CREATE TRIGGER fail_metadata_index_migration BEFORE INSERT ON schema_migrations
+BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
+	if err := migrateSchema(connection, nil); err == nil {
+		t.Fatal("migration unexpectedly succeeded")
+	}
+	columns := func() string {
+		t.Helper()
+		return schemaTestText(t, connection, "SELECT group_concat(name, ',') FROM pragma_index_info('startup_steps_session_sequence')")
+	}
+	if got := columns(); got != "session_id,sequence" {
+		t.Fatalf("index after rollback = %q", got)
+	}
+	schemaTestExpectState(t, schemaTestState(t, connection), harnessScopedChoicesRevision, minimumCompatibleVersion)
+	schemaTestExec(t, connection, "DROP TRIGGER fail_metadata_index_migration")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMust(t, state.ensureSupportedBy(harnessScopedChoicesRevision))
+	if got := columns(); got != "session_id,sequence,group_id,phase" {
+		t.Fatalf("index after migration = %q", got)
+	}
+	if got := schemaTestText(t, connection, "SELECT step_json FROM startup_steps WHERE command_id='command' AND group_id='group' AND phase='failed'"); got != `{"payload":"preserved"}` {
+		t.Fatalf("preserved row = %q", got)
+	}
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}},
+		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}},
+	} {
+		rows, err := connection.Query("EXPLAIN QUERY PLAN " + tc.query)
+		schemaTestMust(t, err)
+		var details []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			schemaTestMust(t, rows.Scan(&id, &parent, &unused, &detail))
+			details = append(details, detail)
+		}
+		schemaTestMust(t, rows.Err())
+		schemaTestMust(t, rows.Close())
+		plan := strings.Join(details, "\n")
+		for _, want := range tc.want {
+			if !strings.Contains(plan, want) {
+				t.Fatalf("query plan missing %q: %s", want, plan)
+			}
+		}
+	}
+}
+
+func TestHarnessScopedChoicesForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	for _, id := range []string{"moved", "deleted", "new"} {
+		schemaTestSaveSession(t, path, session(id, "project"))
+	}
+	stampSchemaVersion(t, path, acceptedCommandsRevision)
+	old := schemaTestOpen(t, path)
+	schemaTestExec(t, old, `INSERT INTO session_turn_selections(session_id, command_id) VALUES ('moved','old'), ('deleted','old');
+		UPDATE sessions SET harness_kind='claude' WHERE session_id IN ('moved','new');
+		DELETE FROM sessions WHERE session_id='deleted';`)
+	schemaTestMust(t, old.Close())
+	forgetVerifiedSchema(path)
+	c := schemaTestWriter(t, path)
+	defer c.Close()
+	state := schemaTestState(t, c)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(acceptedCommandsRevision), harnessScopedChoicesRevision)
+	if got := schemaTestInt(t, c, `SELECT count(*) FROM session_turn_selections WHERE command_id='old' AND harness_kind IS NULL`); got != 2 {
+		t.Fatalf("legacy unknown harness rows = %d", got)
+	}
+	configuration := usageConfiguration(t, map[string]string{"model": "opus"})
+	configuration.ModelIdentity = &core.SessionModelIdentity{Value: "opus", Identity: "claude-opus-5-5"}
+	schemaTestMust(t, recordTurnSelectionAt(c, "new", "new-turn", configuration, nil))
+	if got := schemaTestOptionalText(t, c, `SELECT model_identity FROM session_turn_selections WHERE session_id='new'`); got == nil || *got != "claude-opus-5-5" {
+		t.Fatalf("identity snapshot = %v", got)
+	}
+	if got := schemaTestInt(t, c, `SELECT count(*) FROM session_turn_selections WHERE command_id='old' AND model_identity IS NULL`); got != 2 {
+		t.Fatalf("legacy unknown identities = %d", got)
+	}
+	schemaTestExec(t, c, `UPDATE sessions SET harness_kind='codex' WHERE session_id='new';`)
+	if got := schemaTestOptionalText(t, c, `SELECT harness_kind FROM session_turn_selections WHERE session_id='new'`); got == nil || *got != "claude" {
+		t.Fatalf("snapshot after move = %v", got)
+	}
+	schemaTestExec(t, c, `DELETE FROM sessions WHERE session_id='new';`)
+	if got := schemaTestOptionalText(t, c, `SELECT harness_kind FROM session_turn_selections WHERE session_id='new'`); got == nil || *got != "claude" {
+		t.Fatalf("snapshot after delete = %v", got)
+	}
+
+	kind := core.HarnessKindClaude
+	choice := core.SubagentChoice{Harness: &kind, Model: "model"}
+	choices := []core.SubagentChoice{choice}
+	record := session("qualified", "project")
+	record.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &choice}
+	var review core.SessionReview = core.SessionReviewPush{Reviewers: &choices}
+	record.Review = &review
+	record.OracleChoice = &choice
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	loaded := schemaTestSession(t, schemaTestLoadState(t, path), "qualified")
+	if !reflect.DeepEqual(loaded.Subagents, record.Subagents) || !reflect.DeepEqual(loaded.Review, record.Review) || !reflect.DeepEqual(loaded.OracleChoice, record.OracleChoice) {
+		t.Fatalf("qualified choices did not round trip: %+v", loaded)
+	}
+	encoded, err := json.Marshal(choice)
+	schemaTestMust(t, err)
+	schemaTestExec(t, c, `INSERT INTO oracle_pool_rounds(owner_session_id,request_id,created_at_ms) VALUES ('qualified','request',0)`)
+	schemaTestExec(t, c, `INSERT INTO oracle_pool_members(owner_session_id,request_id,ordinal,choice_json,dispatch_key) VALUES ('qualified','request',0,?1,'dispatch')`, string(encoded))
+	round, found, err := readOraclePoolRound(c, "qualified", "request")
+	schemaTestMust(t, err)
+	if !found || len(round.Members) != 1 || !reflect.DeepEqual(round.Members[0].Choice, choice) {
+		t.Fatalf("qualified pool choice = %+v", round)
+	}
+}
+
+func TestPreparedSpawnHarnessJSON(t *testing.T) {
+	legacy := []byte(`{"profile_id":"p","model":"m","fast_mode":false,"prompt":"task"}`)
+	var spawn PreparedSpawn
+	schemaTestMust(t, json.Unmarshal(legacy, &spawn))
+	if spawn.Harness != nil {
+		t.Fatalf("legacy harness = %v", spawn.Harness)
+	}
+	kind := core.HarnessKindClaude
+	spawn.Harness = &kind
+	encoded, err := json.Marshal(spawn)
+	schemaTestMust(t, err)
+	var restored PreparedSpawn
+	schemaTestMust(t, json.Unmarshal(encoded, &restored))
+	if !reflect.DeepEqual(spawn, restored) {
+		t.Fatalf("restored spawn = %+v, want %+v", restored, spawn)
 	}
 }

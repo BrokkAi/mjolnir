@@ -619,6 +619,9 @@ func (s SettingsText) row(draft any, pagePath []string, parent any, key string, 
 			for i, choice := range typed.Value {
 				choices[i] = SettingsChoice{Value: choice, Label: s.OptionLabel(path, choice, draft)}
 			}
+			if modelFieldPath(path) {
+				value = ReadModelSelection(draft, path[:len(path)-1])
+			}
 			control = SettingsControlChoice{Value: settingsClone(value), Choices: choices}
 		default:
 			_, isNumber := WholeNumberOf(path)

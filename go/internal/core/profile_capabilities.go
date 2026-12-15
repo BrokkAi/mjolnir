@@ -189,15 +189,17 @@ type OrphanedModelUse struct {
 	Profiles []ProfileChange
 	// Section is the Settings page that still selects the model.
 	Section l10n.Message
+	Harness *HarnessKind
 	Model   string
 	Effort  *string
 }
 
 func (u *OrphanedModelUse) selection() l10n.Message {
+	model := FormatHarnessModelLabel(u.Model, u.Harness)
 	if u.Effort != nil {
-		return l10n.Msg("\"%s\" (effort \"%s\")", u.Model, *u.Effort)
+		return l10n.Msg("\"%s\" (effort \"%s\")", model, *u.Effort)
 	}
-	return l10n.Msg("\"%s\"", u.Model)
+	return l10n.Msg("\"%s\"", model)
 }
 
 // OrphanedModelUsesRefusal explains which profile edits must be accompanied
@@ -291,6 +293,8 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 			kind = ProfileChangeKindRemoved
 		case !next.Enabled:
 			kind = ProfileChangeKindDisabled
+		case next.Kind != profile.Kind:
+			kind = ProfileChangeKindRemoved
 		case !modelOffersEqual(next.ModelOffer(), profile.ModelOffer()):
 			kind = ProfileChangeKindRestricted
 		default:
@@ -301,55 +305,58 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 	if len(changed) == 0 {
 		return []OrphanedModelUse{}
 	}
-	// EnabledProfiles walks in id order already (Rust sorts here).
-	// Offers can change without changing the discovery key. Apply the
-	// draft's offer to ready entries, retaining efforts by launch value.
-	var remaining []*ProfileCapabilities
+	type remainingEntry struct {
+		harness HarnessKind
+		entry   *ProfileCapabilities
+	}
+	// EnabledProfiles walks in id order already (Rust sorts here). Offers can
+	// change without changing the discovery key, so apply the draft's offer to
+	// ready entries while retaining efforts by launch value.
+	var remaining []remainingEntry
 	for id, profile := range after.EnabledProfiles() {
-		if previous, found := before.EnabledProfile(id); found {
+		if previous, found := before.EnabledProfile(id); found && previous.Kind == profile.Kind {
 			previousOffer, offer := previous.ModelOffer(), profile.ModelOffer()
 			if offerBroadened(&previousOffer, &offer) {
-				// Cached discovery was filtered by the previous offer.
-				remaining = append(remaining, nil)
+				remaining = append(remaining, remainingEntry{harness: profile.Kind})
 				continue
 			}
 		}
 		entry, ok := afterView.Entry(id)
 		if !ok {
-			remaining = append(remaining, nil)
+			remaining = append(remaining, remainingEntry{harness: profile.Kind})
 			continue
 		}
 		if entry.Choices.Kind == CapabilityStateReady {
 			offer := profile.ModelOffer()
 			entry.Choices.Value = entry.Choices.Value.RestrictedTo(&offer)
 		}
-		remaining = append(remaining, &entry)
+		remaining = append(remaining, remainingEntry{harness: profile.Kind, entry: &entry})
 	}
-	pending := slices.ContainsFunc(remaining, func(entry *ProfileCapabilities) bool {
-		return entry == nil || entry.Choices.Kind == CapabilityStatePending
-	})
 	type readyEntry struct {
+		harness HarnessKind
 		choices ProfileConfig
 		efforts map[string]CapabilityState[[]SessionConfigChoice]
 	}
 	var ready []readyEntry
-	for _, entry := range remaining {
-		if entry != nil && entry.Choices.Kind == CapabilityStateReady {
-			ready = append(ready, readyEntry{choices: entry.Choices.Value, efforts: entry.Efforts})
+	var afterCatalogs []HarnessCatalog
+	for _, remaining := range remaining {
+		if remaining.entry != nil && remaining.entry.Choices.Kind == CapabilityStateReady {
+			entry := readyEntry{harness: remaining.harness, choices: remaining.entry.Choices.Value, efforts: remaining.entry.Efforts}
+			ready = append(ready, entry)
+			afterCatalogs = append(afterCatalogs, HarnessCatalog{Harness: entry.harness, Models: entry.choices.Models})
 		}
 	}
-	var beforeModels []SessionConfigChoice
+	var beforeCatalogs []HarnessCatalog
 	for id, profile := range before.EnabledProfiles() {
 		entry, ok := beforeView.Entry(id)
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			continue
 		}
 		offer := profile.ModelOffer()
-		beforeModels = append(beforeModels, entry.Choices.Value.RestrictedTo(&offer).Models...)
-	}
-	var afterModels []SessionConfigChoice
-	for _, entry := range ready {
-		afterModels = append(afterModels, entry.choices.Models...)
+		beforeCatalogs = append(beforeCatalogs, HarnessCatalog{
+			Harness: profile.Kind,
+			Models:  entry.Choices.Value.RestrictedTo(&offer).Models,
+		})
 	}
 	type selectionUse struct {
 		section l10n.Message
@@ -385,13 +392,16 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 		if strings.TrimSpace(choice.Model) == "" {
 			continue
 		}
-		afterIdentity := ModelID(afterModels, choice.Model)
+		afterIdentity := ResolveHarnessModelID(afterCatalogs, choice.Harness, choice.Model)
 		type matchingOffer struct {
 			offer   ModelCatalogModelOffer
 			efforts map[string]CapabilityState[[]SessionConfigChoice]
 		}
 		var matching []matchingOffer
 		for _, entry := range ready {
+			if choice.Harness != nil && entry.harness != *choice.Harness {
+				continue
+			}
 			if offer, ok := Offer(entry.choices.Models, afterIdentity, choice.Model); ok {
 				matching = append(matching, matchingOffer{offer, entry.efforts})
 			}
@@ -412,12 +422,19 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 			}
 			effort = &requested
 		}
+		pending := slices.ContainsFunc(remaining, func(remaining remainingEntry) bool {
+			return (choice.Harness == nil || remaining.harness == *choice.Harness) &&
+				(remaining.entry == nil || remaining.entry.Choices.Kind == CapabilityStatePending)
+		})
 		if pending {
 			continue
 		}
-		beforeIdentity := ModelID(beforeModels, choice.Model)
+		beforeIdentity := ResolveHarnessModelID(beforeCatalogs, choice.Harness, choice.Model)
 		var profiles []ProfileChange
 		for _, change := range changed {
+			if choice.Harness != nil && change.profile.Kind != *choice.Harness {
+				continue
+			}
 			entry, ok := beforeView.Entry(change.id)
 			if !ok || entry.Choices.Kind != CapabilityStateReady {
 				continue
@@ -449,10 +466,16 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 		if len(profiles) == 0 {
 			continue
 		}
-		orphan := OrphanedModelUse{Profiles: profiles, Section: use.section, Model: choice.Model, Effort: effort}
+		orphan := OrphanedModelUse{
+			Profiles: profiles,
+			Section:  use.section,
+			Harness:  CloneHarness(choice.Harness),
+			Model:    choice.Model,
+			Effort:   effort,
+		}
 		if !slices.ContainsFunc(orphaned, func(previous OrphanedModelUse) bool {
-			return previous.Section.English() == orphan.Section.English() && previous.Model == orphan.Model &&
-				((previous.Effort == nil) == (orphan.Effort == nil)) &&
+			return previous.Section.English() == orphan.Section.English() && HarnessEqual(previous.Harness, orphan.Harness) &&
+				previous.Model == orphan.Model && ((previous.Effort == nil) == (orphan.Effort == nil)) &&
 				(previous.Effort == nil || *previous.Effort == *orphan.Effort)
 		}) {
 			orphaned = append(orphaned, orphan)
@@ -519,16 +542,38 @@ func (o *SubagentOptions) Note(b DiscoveryBlocker) {
 	}
 }
 
-// Options reports choices for the view's bound profile keys.
-func (v ProfileCapabilitiesView) Options(model *string) *SubagentOptions {
-	var identity *string
-	if model != nil {
-		id := v.ModelID(*model)
-		identity = &id
+// Catalogs returns ready catalogs from enabled profiles matching harness.
+func (v ProfileCapabilitiesView) Catalogs(harness *HarnessKind) []HarnessCatalog {
+	var catalogs []HarnessCatalog
+	for id, profile := range v.Config.EnabledProfiles() {
+		if harness != nil && profile.Kind != *harness {
+			continue
+		}
+		entry, ok := v.Entry(id)
+		if ok && entry.Choices.Kind == CapabilityStateReady {
+			catalogs = append(catalogs, HarnessCatalog{Harness: profile.Kind, Models: entry.Choices.Value.Models})
+		}
 	}
-	options := SubagentOptions{Models: []SessionConfigChoice{}, Efforts: []SessionConfigChoice{}, Unavailable: []string{}}
-	completed := false
-	for id := range v.Config.EnabledProfiles() {
+	return catalogs
+}
+
+// Options reports choices for enabled profiles matching harness. No matching
+// profile is known-empty; matching profiles with no completed discovery stay pending.
+func (v ProfileCapabilitiesView) Options(harness *HarnessKind, model *string) *SubagentOptions {
+	options := SubagentOptions{Models: []ModelOption{}, Efforts: []SessionConfigChoice{}, Unavailable: []string{}}
+	type readyEntry struct {
+		id      string
+		choices ProfileConfig
+		efforts map[string]CapabilityState[[]SessionConfigChoice]
+	}
+	var ready []readyEntry
+	var catalogs []HarnessCatalog
+	matched, completed := false, false
+	for id, profile := range v.Config.EnabledProfiles() {
+		if harness != nil && profile.Kind != *harness {
+			continue
+		}
+		matched = true
 		entry, ok := v.Entry(id)
 		if !ok {
 			options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
@@ -542,33 +587,32 @@ func (v ProfileCapabilitiesView) Options(model *string) *SubagentOptions {
 			options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerFailed, Error: entry.Choices.Error})
 		case CapabilityStateReady:
 			completed = true
-			choices := entry.Choices.Value
-			options.Models = append(options.Models, choices.Models...)
-			if identity == nil {
-				continue
-			}
-			preferred := *identity
-			if model != nil {
-				preferred = *model
-			}
-			offer, ok := Offer(choices.Models, *identity, preferred)
-			if !ok {
-				continue
-			}
-			efforts, ok := entry.Efforts[offer.Value]
-			switch {
-			case !ok || efforts.Kind == CapabilityStatePending:
-				options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerEffortPending})
-			case efforts.Kind == CapabilityStateReady:
-				mergeEfforts(&options.Efforts, efforts.Value)
-			case efforts.Kind == CapabilityStateFailed:
-				options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerFailed, Error: efforts.Error})
-			}
+			ready = append(ready, readyEntry{id: id, choices: entry.Choices.Value, efforts: entry.Efforts})
+			catalogs = append(catalogs, HarnessCatalog{Harness: profile.Kind, Models: entry.Choices.Value.Models})
 		}
 	}
-	options.Models = MergedChoices(options.Models)
-	if !completed {
+	options.Models = MergeHarnessChoices(catalogs)
+	if matched && !completed {
 		return nil
+	}
+	if model == nil {
+		return &options
+	}
+	identity := ResolveHarnessModelID(catalogs, harness, *model)
+	for _, entry := range ready {
+		offer, ok := Offer(entry.choices.Models, identity, *model)
+		if !ok {
+			continue
+		}
+		efforts, ok := entry.efforts[offer.Value]
+		switch {
+		case !ok || efforts.Kind == CapabilityStatePending:
+			options.Note(DiscoveryBlocker{Profile: entry.id, Kind: DiscoveryBlockerEffortPending})
+		case efforts.Kind == CapabilityStateReady:
+			mergeEfforts(&options.Efforts, efforts.Value)
+		case efforts.Kind == CapabilityStateFailed:
+			options.Note(DiscoveryBlocker{Profile: entry.id, Kind: DiscoveryBlockerFailed, Error: efforts.Error})
+		}
 	}
 	return &options
 }
@@ -577,12 +621,12 @@ func (v ProfileCapabilitiesView) Options(model *string) *SubagentOptions {
 // value, with usagePriced saying which profiles are billed per use.
 func (v ProfileCapabilitiesView) ModelOffers(usagePriced func(string) bool) []AutoconfigureModelOffer {
 	ready := []AutoconfigureProfileModels{}
-	for id := range v.Config.EnabledProfiles() {
+	for id, profile := range v.Config.EnabledProfiles() {
 		entry, ok := v.Entry(id)
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			continue
 		}
-		ready = append(ready, AutoconfigureProfileModels{Models: entry.Choices.Value.Models, UsagePriced: usagePriced(id)})
+		ready = append(ready, AutoconfigureProfileModels{Harness: profile.Kind, Models: entry.Choices.Value.Models, UsagePriced: usagePriced(id)})
 	}
 	return ModelOffers(ready)
 }
@@ -591,10 +635,13 @@ func (v ProfileCapabilitiesView) ModelOffers(usagePriced func(string) bool) []Au
 // has not finished discovery (it may offer the model), or one that offers the
 // model whose effort discovery is pending or failed. A profile whose own
 // discovery failed is not listed: nothing shows that it offers the model.
-func (v ProfileCapabilitiesView) EffortBlockers(model string) []DiscoveryBlocker {
-	identity := v.ModelID(model)
+func (v ProfileCapabilitiesView) EffortBlockers(harness *HarnessKind, model string) []DiscoveryBlocker {
+	identity := v.ModelID(harness, model)
 	blockers := []DiscoveryBlocker{}
-	for id := range v.Config.EnabledProfiles() {
+	for id, profile := range v.Config.EnabledProfiles() {
+		if harness != nil && profile.Kind != *harness {
+			continue
+		}
 		entry, ok := v.Entry(id)
 		if !ok {
 			blockers = append(blockers, DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
@@ -621,16 +668,9 @@ func (v ProfileCapabilitiesView) EffortBlockers(model string) []DiscoveryBlocker
 	return blockers
 }
 
-// ModelID resolves once over the ready enabled profiles in this publication.
-func (v ProfileCapabilitiesView) ModelID(wanted string) string {
-	models := []SessionConfigChoice{}
-	for id := range v.Config.EnabledProfiles() {
-		entry, ok := v.Entry(id)
-		if ok && entry.Choices.Kind == CapabilityStateReady {
-			models = append(models, entry.Choices.Value.Models...)
-		}
-	}
-	return ModelID(models, wanted)
+// ModelID resolves once over matching ready enabled profiles in this publication.
+func (v ProfileCapabilitiesView) ModelID(harness *HarnessKind, wanted string) string {
+	return ResolveHarnessModelID(v.Catalogs(harness), harness, wanted)
 }
 
 // ForConfig limits a public projection to saved enabled profiles. Draft

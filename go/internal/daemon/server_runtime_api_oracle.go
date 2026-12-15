@@ -116,6 +116,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		held := selection.Reservation
 		reservation = &held
 		selected = store.PreparedSpawn{
+			Harness:   &selection.SelectedHarness,
 			ProfileID: selection.ProfileID,
 			Model:     selection.Model,
 			Effort:    selection.Effort,
@@ -141,6 +142,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		ReviewerLaunch:      nil,
 		ParentSessionID:     primaryID,
 		TaskName:            "oracle",
+		ExpectedHarness:     selected.Harness,
 		ProfileID:           selected.ProfileID,
 		Model:               &model,
 		Effort:              selected.Effort,

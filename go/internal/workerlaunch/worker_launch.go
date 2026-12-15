@@ -1136,6 +1136,7 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 	}
 	launch.Orchestrator = subagent != nil && subagent.Orchestrator
 	launch.OrchestratorsEnabled = subagent == nil && launch.Subagents.OrchestratorsEnabled()
+	launch.Subagents = launch.Subagents.ForWorkerLaunch()
 
 	// The child's harness opens on its spawn model instead of switching
 	// to it from the profile default before the first turn (issue 1217).

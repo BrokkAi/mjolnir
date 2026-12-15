@@ -72,7 +72,7 @@ const (
 type ReviewSettingsValidation struct {
 	reviewers    []core.SubagentChoice
 	legacy       bool
-	models       []core.SessionConfigChoice
+	modelOptions []core.ModelOption
 	modelsKnown  bool
 	efforts      [][]core.SessionConfigChoice
 	effortsKnown []bool
@@ -93,7 +93,7 @@ type ReviewSettingsDialog struct {
 	// pointer, so drawing mutates it in place.
 	form           chat.Dialog[ReviewSettingsFocus]
 	combo          chat.ComboBoxState[ReviewSettingsFocus]
-	models         []core.SessionConfigChoice
+	modelOptions   []core.ModelOption
 	efforts        [][]core.SessionConfigChoice
 	modelsKnown    bool
 	modelsPartial  bool
@@ -137,7 +137,7 @@ func (d *ReviewSettingsDialog) Clone() *ReviewSettingsDialog {
 	clone.review = cloneReviewConfig(d.review)
 	clone.originalReview = cloneReviewConfig(d.originalReview)
 	clone.form = d.form.Clone()
-	clone.models = slices.Clone(d.models)
+	clone.modelOptions = slices.Clone(d.modelOptions)
 	clone.efforts = make([][]core.SessionConfigChoice, len(d.efforts))
 	for index, efforts := range d.efforts {
 		clone.efforts[index] = slices.Clone(efforts)
@@ -181,7 +181,7 @@ func (d *ReviewSettingsDialog) Equal(other *ReviewSettingsDialog) bool {
 		reviewConfigEqual(&d.originalReview, &other.originalReview) &&
 		d.form.Equal(&other.form) &&
 		d.combo == other.combo &&
-		slices.EqualFunc(d.models, other.models, sessionConfigChoiceEqual) &&
+		reflect.DeepEqual(d.modelOptions, other.modelOptions) &&
 		slices.EqualFunc(d.efforts, other.efforts, func(a, b []core.SessionConfigChoice) bool {
 			return slices.EqualFunc(a, b, sessionConfigChoiceEqual)
 		}) &&
@@ -192,7 +192,7 @@ func (d *ReviewSettingsDialog) Equal(other *ReviewSettingsDialog) bool {
 		slices.Equal(d.effortFailures, other.effortFailures) &&
 		suggestedEqual &&
 		slices.EqualFunc(d.suggestedAdjustments, other.suggestedAdjustments, func(a, b core.EffortAdjustment) bool {
-			return a.Model == b.Model && a.Requested == b.Requested && reviewOptionalEqual(a.Used, b.Used)
+			return core.HarnessEqual(a.Harness, b.Harness) && a.Model == b.Model && a.Requested == b.Requested && reviewOptionalEqual(a.Used, b.Used)
 		}) &&
 		pendingEqual &&
 		reviewOptionalEqual(d.effortNotice, other.effortNotice) &&
@@ -210,9 +210,7 @@ func reviewOptionalEqual(a, b *string) bool {
 
 // subagentChoicesEqual is `Vec<SubagentChoice>`'s PartialEq.
 func subagentChoicesEqual(a, b []core.SubagentChoice) bool {
-	return slices.EqualFunc(a, b, func(left, right core.SubagentChoice) bool {
-		return left.Model == right.Model && reviewOptionalEqual(left.Effort, right.Effort)
-	})
+	return slices.EqualFunc(a, b, core.SubagentChoice.Equal)
 }
 
 // sessionConfigChoiceEqual is SessionConfigChoice's PartialEq.
@@ -242,7 +240,7 @@ func adjustedEffortsNotice(adjustments []core.EffortAdjustment) string {
 		if item.Used != nil {
 			used = *item.Used
 		}
-		parts = append(parts, l10n.F("%s: %s → %s", item.Model, item.Requested, used))
+		parts = append(parts, l10n.F("%s: %s → %s", core.FormatHarnessModelLabel(item.Model, item.Harness), item.Requested, used))
 	}
 	return l10n.F("Adjusted reviewer efforts: %s", strings.Join(parts, ", "))
 }
@@ -257,18 +255,21 @@ func (d *ReviewSettingsDialog) prepareDialogState() {
 
 func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core.ProfileCapabilitiesSnapshot, usagePriced map[string]struct{}, keys map[string]string) {
 	view := core.ProfileCapabilitiesView{Snapshot: snapshot, Config: config, Keys: keys}
-	models := view.Options(nil)
+	models := view.Options(nil, nil)
 	offers := view.ModelOffers(func(profile string) bool {
 		_, priced := usagePriced[profile]
 		return priced
 	})
-	efforts := func(model string) ([]core.SessionConfigChoice, bool) {
-		return knownEfforts(view, model)
+	efforts := func(harness core.HarnessKind, model string) ([]core.SessionConfigChoice, bool) {
+		return knownEfforts(view, &harness, model)
 	}
 	d.modelsKnown = models != nil
+	d.modelOptions = nil
+	if models != nil {
+		d.modelOptions = slices.Clone(models.Models)
+	}
 	if models != nil {
 		d.modelsPartial = len(models.Unavailable) > 0
-		d.models = models.Models
 		if configured, ok := core.Autoconfigure(offers, efforts); ok {
 			d.suggestedAdjustments = slices.Clone(configured.Adjusted)
 			reviewers := configured.Reviewers
@@ -278,7 +279,6 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 			d.suggested = nil
 		}
 	} else {
-		d.models = nil
 		d.modelsPartial = false
 		d.suggested = nil
 		d.suggestedAdjustments = nil
@@ -291,8 +291,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 		ready := true
 		for _, choice := range pendingChoices {
 			model := choice.Model
-			options := view.Options(&model)
-			if options == nil || (len(view.EffortBlockers(choice.Model)) != 0 &&
+			options := view.Options(choice.Harness, &model)
+			if options == nil || (len(view.EffortBlockers(choice.Harness, choice.Model)) != 0 &&
 				(choice.Effort == nil || !sessionConfigChoicesOffer(options.Efforts, *choice.Effort))) {
 				ready = false
 				break
@@ -314,8 +314,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 			for index := range resolved {
 				choice := &resolved[index]
 				model := choice.Model
-				offered := view.Options(&model)
-				blockers := view.EffortBlockers(choice.Model)
+				offered := view.Options(choice.Harness, &model)
+				blockers := view.EffortBlockers(choice.Harness, choice.Model)
 				unknown := offered == nil || (len(blockers) != 0 &&
 					(choice.Effort == nil || !sessionConfigChoicesOffer(offered.Efforts, *choice.Effort)))
 				if !unknown {
@@ -356,7 +356,7 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 	d.effortFailures = []string{}
 	for _, reviewer := range d.review.Reviewers {
 		model := reviewer.Model
-		if options := view.Options(&model); options != nil {
+		if options := view.Options(reviewer.Harness, &model); options != nil {
 			d.effortFailures = append(d.effortFailures, strings.Join(options.Unavailable, "; "))
 			d.effortsPartial = append(d.effortsPartial, len(options.Unavailable) > 0)
 			d.efforts = append(d.efforts, options.Efforts)
@@ -414,7 +414,7 @@ func (d *ReviewSettingsDialog) canSave() bool {
 		if strings.TrimSpace(reviewer.Model) == "" {
 			return false
 		}
-		if d.modelsKnown && !d.modelsPartial && !sessionConfigChoicesOffer(d.models, reviewer.Model) {
+		if d.modelsKnown && !d.modelsPartial && !reviewModelsOffer(d.modelOptions, reviewer) {
 			return false
 		}
 		if d.effortUnavailable(index) {
@@ -435,7 +435,7 @@ func (d *ReviewSettingsDialog) validationSnapshot() ReviewSettingsValidation {
 	return ReviewSettingsValidation{
 		reviewers:    slices.Clone(d.review.Reviewers),
 		legacy:       d.review.IsLegacy(),
-		models:       slices.Clone(d.models),
+		modelOptions: slices.Clone(d.modelOptions),
 		modelsKnown:  d.modelsKnown && !d.modelsPartial,
 		efforts:      slices.Clone(d.efforts),
 		effortsKnown: effortsKnown,
@@ -457,7 +457,7 @@ func reviewSettingsDialogValidationError(snapshot *ReviewSettingsValidation, rev
 	}
 	for index, reviewer := range review.Reviewers {
 		if strings.TrimSpace(reviewer.Model) == "" ||
-			(snapshot.modelsKnown && !sessionConfigChoicesOffer(snapshot.models, reviewer.Model)) {
+			(snapshot.modelsKnown && !reviewModelsOffer(snapshot.modelOptions, reviewer)) {
 			return l10n.F("Reviewer %d model is unavailable.", index+1), true
 		}
 		if reviewer.Effort != nil && index < len(snapshot.effortsKnown) && snapshot.effortsKnown[index] &&
@@ -474,15 +474,12 @@ func reviewSettingsDialogValidationError(snapshot *ReviewSettingsValidation, rev
 func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
 	switch id := id.(type) {
 	case ReviewSettingsFocusModel:
-		current := d.review.Reviewers[id].Model
-		values := make([]string, 0, len(d.models)+1)
-		for _, choice := range d.models {
-			values = append(values, choice.Value)
+		choices, selected := d.reviewerModelChoices(int(id))
+		values := make([]string, len(choices))
+		for i, choice := range choices {
+			values[i] = choice.label
 		}
-		if !slices.Contains(values, current) {
-			values = slices.Insert(values, 0, current)
-		}
-		return values, max(slices.Index(values, current), 0)
+		return values, selected
 	case ReviewSettingsFocusEffort:
 		current := d.review.Reviewers[id].Effort
 		values := []string{string(reviewSettingsDefaultEffort)}
@@ -545,7 +542,7 @@ func (d *ReviewSettingsDialog) prepare() {
 		}
 	}
 	form.DeclareWithEnabled(ReviewSettingsFocusAdd{}, chat.ControlKindButton{},
-		editable && len(d.review.Reviewers) < core.MaxReviewers && len(d.models) > 0)
+		editable && len(d.review.Reviewers) < core.MaxReviewers && len(d.modelOptions) > 0)
 	_, suggested := d.suggestedReviewers()
 	form.DeclareWithEnabled(ReviewSettingsFocusAutoconfigure{}, chat.ControlKindButton{}, editable && suggested)
 	form.DeclareWithEnabled(ReviewSettingsFocusBack{}, chat.ControlKindButton{}, true)
@@ -592,11 +589,17 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 	case chat.InteractionComboBoxCommit[ReviewSettingsFocus]:
 		switch id := interaction.ID.(type) {
 		case ReviewSettingsFocusModel:
-			if values, _ := d.choices(id); interaction.Index >= 0 && interaction.Index < len(values) {
-				d.review.Reviewers[id].Model = values[interaction.Index]
-				d.review.Reviewers[id].Effort = nil
-				d.review.ClearLegacy()
-				refresh(config)
+			choices, _ := d.reviewerModelChoices(int(id))
+			if interaction.Index >= 0 && interaction.Index < len(choices) {
+				choice := choices[interaction.Index]
+				reviewer := &d.review.Reviewers[id]
+				if reviewer.Model != choice.model || !core.HarnessEqual(reviewer.Harness, choice.harness) {
+					reviewer.Model = choice.model
+					reviewer.Harness = choice.harness
+					reviewer.Effort = nil
+					d.review.ClearLegacy()
+					refresh(config)
+				}
 			}
 		case ReviewSettingsFocusEffort:
 			if values, _ := d.choices(id); interaction.Index >= 0 && interaction.Index < len(values) {
@@ -612,8 +615,10 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 	case chat.InteractionActivate[ReviewSettingsFocus]:
 		switch id := interaction.ID.(type) {
 		case ReviewSettingsFocusAdd:
-			if len(d.review.Reviewers) < core.MaxReviewers && len(d.models) > 0 {
-				d.review.Reviewers = append(d.review.Reviewers, core.SubagentChoice{Model: d.models[0].Value})
+			if len(d.review.Reviewers) < core.MaxReviewers && len(d.modelOptions) > 0 {
+				harness := d.modelOptions[0].Harness
+				reviewer := core.SubagentChoice{Model: d.modelOptions[0].Value, Harness: &harness}
+				d.review.Reviewers = append(d.review.Reviewers, reviewer)
 				d.review.ClearLegacy()
 				refresh(config)
 			}
@@ -639,11 +644,11 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 				capabilities := dashboard.draftCapabilities(&updated)
 				unknown := slices.ContainsFunc(reviewers, func(choice core.SubagentChoice) bool {
 					model := choice.Model
-					options := capabilities.Options(&model)
+					options := capabilities.Options(choice.Harness, &model)
 					if options == nil {
 						return true
 					}
-					return len(capabilities.EffortBlockers(choice.Model)) != 0 &&
+					return len(capabilities.EffortBlockers(choice.Harness, choice.Model)) != 0 &&
 						choice.Effort != nil && !sessionConfigChoicesOffer(options.Efforts, *choice.Effort)
 				})
 				if unknown {
@@ -841,7 +846,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		{
 			ID:      ReviewSettingsFocusAdd{},
 			Label:   l10n.T("Add reviewer"),
-			Enabled: !dialog.saving && len(dialog.review.Reviewers) < core.MaxReviewers && len(dialog.models) > 0,
+			Enabled: !dialog.saving && len(dialog.review.Reviewers) < core.MaxReviewers && len(dialog.modelOptions) > 0,
 		},
 		{ID: ReviewSettingsFocusAutoconfigure{}, Label: l10n.T("Autoconfigure"), Enabled: !dialog.saving && suggested},
 	})
@@ -892,10 +897,41 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 // knownEfforts is a model's offered efforts, or false while a profile that
 // may offer the model has not reported them. Profiles that do not offer the
 // model are irrelevant to this.
-func knownEfforts(view core.ProfileCapabilitiesView, model string) ([]core.SessionConfigChoice, bool) {
-	options := view.Options(&model)
-	if options == nil || len(view.EffortBlockers(model)) != 0 {
+func knownEfforts(view core.ProfileCapabilitiesView, harness *core.HarnessKind, model string) ([]core.SessionConfigChoice, bool) {
+	options := view.Options(harness, &model)
+	if options == nil || len(view.EffortBlockers(harness, model)) != 0 {
 		return nil, false
 	}
 	return options.Efforts, true
+}
+
+// reviewModelChoice keeps the value paired with its label even for offline entries.
+type reviewModelChoice struct {
+	harness *core.HarnessKind
+	model   string
+	label   string
+}
+
+func (d *ReviewSettingsDialog) reviewerModelChoices(index int) ([]reviewModelChoice, int) {
+	current := d.review.Reviewers[index]
+	var choices []reviewModelChoice
+	for _, option := range d.modelOptions {
+		harness := option.Harness
+		choices = append(choices, reviewModelChoice{&harness, option.Value, core.FormatHarnessModelLabel(option.Value, &harness)})
+	}
+	for i, choice := range choices {
+		if choice.model == current.Model && core.HarnessEqual(choice.harness, current.Harness) {
+			return choices, i
+		}
+	}
+	choices = append([]reviewModelChoice{{current.Harness, current.Model, core.FormatHarnessModelLabel(current.Model, current.Harness)}}, choices...)
+	return choices, 0
+}
+func reviewModelsOffer(options []core.ModelOption, choice core.SubagentChoice) bool {
+	for _, option := range options {
+		if option.Value == choice.Model && (choice.Harness == nil || option.Harness == *choice.Harness) {
+			return true
+		}
+	}
+	return false
 }

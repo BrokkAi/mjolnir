@@ -1979,7 +1979,7 @@ func TestAConfigReloadKeepsTheResolvedProfileHighlightedWhenProfilesAreInsertedB
 	}
 	newWizard(dashboard).expandedProviders[core.QuotaProviderAnthropic{}] = struct{}{}
 	wizard := newWizard(dashboard)
-	items := newWizardProfileItems(dashboard, wizard.effectiveExpandedProviders(dashboard))
+	items := newWizardProfileItems(dashboard, wizard.effectiveExpandedProviders(dashboard), "")
 	selected := wizard.ProfileListSelected(dashboard)
 	if selected < 0 || selected >= len(items) {
 		t.Fatalf("a profile row is highlighted: row %d of %d", selected, len(items))
@@ -3091,7 +3091,7 @@ func TestResumeProfileStepMarksCrossHarnessProfilesAsLossy(t *testing.T) {
 	wzNotContains(t, rendered, "Lossy: text only")
 
 	wizard := resumeWizard(dashboard)
-	initial := wizard.profile
+	initial := wizard.Profile(dashboard)
 	session, ok := dashboard.state.Get().Sessions.Get(wizard.sessionID)
 	if !ok {
 		t.Fatalf("no session %q", wizard.sessionID)
@@ -3102,10 +3102,10 @@ func TestResumeProfileStepMarksCrossHarnessProfilesAsLossy(t *testing.T) {
 	if lossy < 0 {
 		t.Fatal("the fixture offers a cross-harness profile")
 	}
-	resumeWizard(dashboard).profile = lossy
+	resumeWizard(dashboard).SetProfile(dashboard, lossy)
 	terminal.draw(dashboard)
 	wzContains(t, wzBufferSymbols(terminal.buffer), "Lossy: text only; tool calls + reasoning dropped.")
-	resumeWizard(dashboard).profile = initial
+	resumeWizard(dashboard).SetProfile(dashboard, initial)
 
 	readyKey(dashboard, key(tea.KeyEnter))
 	terminal.draw(dashboard)
@@ -3519,7 +3519,7 @@ func TestTakingMovePreparationClosesOnlyAValidConfirmationHandoff(t *testing.T) 
 	// A submission that arrives before preparation is ready must leave the
 	// wizard open so the user can wait or reprepare the move.
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
-	if taken := dashboard.TakeMovePreparation("session-1"); taken != nil {
+	if taken := dashboard.TakeMovePreparation("session-1", nil); taken != nil {
 		t.Fatal("nothing is prepared yet")
 	}
 	if _, ok := dashboard.mode.(ModeResume); !ok {
@@ -3540,7 +3540,7 @@ func TestTakingMovePreparationClosesOnlyAValidConfirmationHandoff(t *testing.T) 
 	}
 
 	// A stale action for another session must not consume the confirmation.
-	if taken := dashboard.TakeMovePreparation("other-session"); taken != nil {
+	if taken := dashboard.TakeMovePreparation("other-session", resumeWizard(dashboard).preparation); taken != nil {
 		t.Fatal("another session's handoff took the preparation")
 	}
 	mode, ok := dashboard.mode.(ModeResume)
@@ -3553,10 +3553,11 @@ func TestTakingMovePreparationClosesOnlyAValidConfirmationHandoff(t *testing.T) 
 
 	// Once ready, one click emits execution directly. The controller then
 	// takes the retained preparation as the lifecycle handoff.
-	if move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession); !ok || move.PreparationRequestID != nil {
+	move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID != nil {
 		t.Fatal("the ready review executes the move")
 	}
-	if taken := dashboard.TakeMovePreparation("session-1"); taken == nil || !wzEqual(*taken, preparation) {
+	if taken := dashboard.TakeMovePreparation("session-1", move.PreparedMove); taken == nil || !wzEqual(*taken, preparation) {
 		t.Fatal("the handoff takes the retained preparation")
 	}
 	wzInDashboard(t, dashboard)
@@ -3628,7 +3629,7 @@ func TestMoveRepreparesAfterFeedDisablesSelectedProfile(t *testing.T) {
 		dashboard := dashboardWithSession(runningSession())
 		requestID := openMoveReview(t, dashboard)
 		stale := movePreparation()
-		selected := resumeWizard(dashboard).destinationProfile(dashboard)
+		selected := resumeWizard(dashboard).destinationProfile()
 		if stale.Selection.ProfileID == nil || *stale.Selection.ProfileID != selected {
 			t.Fatalf("the fixture prepares %v, the wizard selects %q", stale.Selection.ProfileID, selected)
 		}
@@ -3641,13 +3642,25 @@ func TestMoveRepreparesAfterFeedDisablesSelectedProfile(t *testing.T) {
 		profile := configuration.Profiles[selected]
 		profile.Enabled = false
 		configuration.Profiles[selected] = profile
+		other := configuration.Profiles["claude-1"]
+		other.Enabled = false
+		configuration.Profiles["claude-1"] = other
 		dashboard.SetRuntimeConfig(configuration, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
 		if step := resumeWizard(dashboard).step; step != WizardStepProfile {
 			t.Fatalf("step %v, want Profile", step)
 		}
-		replacement := resumeWizard(dashboard).destinationProfile(dashboard)
-		if replacement == selected {
-			t.Fatalf("the disabled profile %q is still the destination", selected)
+		wizard := resumeWizard(dashboard)
+		if wizard.ProfileAdvanceEnabled(dashboard) {
+			t.Fatal("a removed account requires a new choice")
+		}
+		// The only remaining account is reached from the unavailable row by
+		// selecting its provider and expanding it with the keyboard.
+		readyKey(dashboard, key(tea.KeyUp))
+		readyKey(dashboard, key(tea.KeyRight))
+		readyKey(dashboard, key(tea.KeyRight))
+		replacement := wizard.destinationProfile()
+		if replacement != "codex-2" {
+			t.Fatalf("replacement %q, want codex-2", replacement)
 		}
 
 		wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
@@ -6799,7 +6812,11 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 			t.Fatalf("offered targets %v", offered)
 		}
 		state = *dashboard.state.Get()
-		state.EnvironmentOwners.Insert(session.ID, "parent")
+		parent := session
+		parent.ID = "parent"
+		state.Sessions.Insert(parent.ID, parent)
+		state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+		state.EnvironmentOwners.Insert(session.ID, parent.ID)
 		dashboard.SetState(state)
 		dashboard.FocusSessions()
 		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
@@ -6812,6 +6829,9 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		}
 		if move.TargetTemplateID != "localhost" {
 			t.Fatalf("target %q", move.TargetTemplateID)
+		}
+		if move.ExpectedProvider != nil {
+			t.Fatal("named accounts must not carry an automatic provider expectation")
 		}
 		if !wzEqual(move.AdditionalMounts, mounts) {
 			t.Fatalf("mounts %#v", move.AdditionalMounts)
@@ -6874,6 +6894,1482 @@ func TestNewSessionLikeIgnoresProviderDiscovery(t *testing.T) {
 			create := action.(DashboardActionCreateSession)
 			if create.ProfileID != "" || create.Provider != nil || create.ProviderOfProfile != source.LastProfile {
 				t.Fatalf("placement: %+v", create)
+			}
+		})
+	}
+}
+
+func TestMoveProviderSelectionStaysPinnedAndRejectsStaleReplies(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.config.Mut().Targets["localhost"] = core.TargetTemplateLocalBare{}
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	picker := &wizard.picker
+	if got := wizard.destinationProfile(); got != "codex-1" {
+		t.Fatalf("default profile %q", got)
+	}
+	items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), wizard.sessionID)
+	row := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProvider)
+		return ok && p.Provider == (core.QuotaProviderOpenAI{})
+	})
+	if row < 0 {
+		t.Fatal("OpenAI provider missing")
+	}
+	wizard.SelectProfileRow(dashboard, row, false)
+	first, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("provider choice must resolve in background")
+	}
+	if wizard.ProfileAdvanceEnabled(dashboard) {
+		t.Fatal("selection remains pending")
+	}
+	wizard.SelectProfileRow(dashboard, row, false)
+	second, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("changed selection must be retryable")
+	}
+	dashboard.ApplyProviderProfileSelection(first.Generation, "codex-1", nil)
+	if wizard.step != WizardStepProfile || wizard.picker.profileSelectionRequest == nil {
+		t.Fatal("stale reply advanced or cleared current selection")
+	}
+	dashboard.ApplyProviderProfileSelection(second.Generation, "codex-2", nil)
+	if wizard.step != WizardStepTarget || wizard.destinationProfile() != "codex-2" {
+		t.Fatalf("step %v profile %s", wizard.step, wizard.destinationProfile())
+	}
+	action := dashboard.advanceResumeWizard(wizard)
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.ProfileID != "codex-2" {
+		t.Fatalf("preparation must use resolved profile: %#v", action)
+	}
+}
+
+func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	picker := &wizard.picker
+	items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), wizard.sessionID)
+	row := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProvider)
+		return ok && p.Provider == (core.QuotaProviderOpenAI{})
+	})
+	if row < 0 {
+		t.Fatal("OpenAI provider missing")
+	}
+	wizard.SelectProfileRow(dashboard, row, false)
+	selection := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	dashboard.ApplyProviderProfileSelection(selection.Generation, "", errors.New("unavailable"))
+	if wizard.step != WizardStepProfile || !wizard.ProfileAdvanceEnabled(dashboard) {
+		t.Fatal("failure should leave picker ready to retry")
+	}
+	notice, _ := dashboard.notices.Current()
+	wzContains(t, notice, "unavailable")
+	if _, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile); !ok {
+		t.Fatal("retry did not select provider")
+	}
+}
+
+func TestMoveProviderPickerNavigationAndLossyAccount(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(dashboard)
+	rendered := strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "PROVIDER")
+	wzNotContains(t, rendered, "Auto (Primary)")
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyRight))
+	terminal.draw(dashboard)
+	rendered = strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "(lossy: text-only transcript)")
+	readyKey(dashboard, key(tea.KeyRight))
+	wizard := resumeWizard(dashboard)
+	if got := wizard.destinationProfile(); got != "claude-1" {
+		t.Fatalf("explicit profile = %q", got)
+	}
+	terminal.draw(dashboard)
+	wzContains(t, strings.Join(terminal.lines(), "\n"), "Lossy: text only")
+	if _, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile); ok {
+		t.Fatal("explicit account must stay pinned")
+	}
+}
+
+func TestMoveDiscoveryKeepsExplicitAccountUntilProvidersAreKnown(t *testing.T) {
+	source := stoppedSession()
+	source.LastProfile = "claude-1"
+	dashboard := dashboardWithSession(source)
+	dashboard.quotaProviders.tasks = make(map[string]*ProviderTask)
+	for _, id := range []string{"codex-1", "codex-2"} {
+		delete(dashboard.quotaProviders.resolved, id)
+		dashboard.quotaProviders.tasks[id] = &ProviderTask{profile: dashboard.config.Get().Profiles[id], handle: &providerTaskHandle{done: make(chan struct{})}}
+	}
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	terminal := newWizardsTerminal(120, 30)
+	draw := func() {
+		terminal.buffer = uv.NewBuffer(120, 30)
+		renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), dashboard, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(dashboard.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+	}
+	picker := &wizard.picker
+	assertAccount := func(id string) {
+		t.Helper()
+		draw()
+		items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), wizard.sessionID)
+		account, ok := items[wizard.ProfileListSelected(dashboard)].(ProfilePickerItemProfile)
+		if !ok || account.ID != id {
+			t.Fatalf("selected row %#v, want %s", items[wizard.ProfileListSelected(dashboard)], id)
+		}
+	}
+	assertAccount("claude-1")
+	items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), wizard.sessionID)
+	if _, ok := items[0].(ProfilePickerItemProfile); !ok {
+		t.Fatal("unresolved accounts must precede provider groups")
+	}
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyUp))
+	assertAccount("codex-2")
+	readyKey(dashboard, key(tea.KeyLeft))
+	readyKey(dashboard, key(tea.KeyRight))
+	if picker.focusedProvider != nil {
+		t.Fatal("shortcuts must not select a temporary provider")
+	}
+	resolve := func(id string, provider core.QuotaProvider) {
+		profile := dashboard.config.Get().Profiles[id]
+		dashboard.quotaProviders.resolved[id] = ResolvedProvider{Profile: profile, Provider: provider, Generation: dashboard.quotaProviders.generation}
+		delete(dashboard.quotaProviders.tasks, id)
+	}
+	resolve("codex-1", core.QuotaProviderOpenAI{})
+	assertAccount("codex-2")
+	resolve("codex-2", core.QuotaProviderOther{Value: "proxy"})
+	assertAccount("codex-2")
+	if !wizard.form.IsEnabled(WizardControlNext) {
+		t.Fatal("explicit account should be available")
+	}
+	readyKey(dashboard, key(tea.KeyLeft))
+	if picker.focusedProvider != (core.QuotaProviderOther{Value: "proxy"}) {
+		t.Fatal("Left must focus the selected account's provider")
+	}
+	if _, open := picker.effectiveExpandedProviders(dashboard)[picker.focusedProvider]; open {
+		t.Fatal("Left must collapse the selected provider")
+	}
+	selection, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || selection.Request.Provider != (core.QuotaProviderOther{Value: "proxy"}) {
+		t.Fatalf("resolved provider selection %#v", selection)
+	}
+	draw()
+	if wizard.form.IsEnabled(WizardControlNext) {
+		t.Fatal("rendered Next must be disabled while selection is pending")
+	}
+	if action := readyKey(dashboard, key(tea.KeyEnter)); !wizardActionIsNone(action) {
+		t.Fatalf("pending selection advanced: %#v", action)
+	}
+	dashboard.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	if wizard.destinationProfile() != "codex-2" {
+		t.Fatal("resolved account not selected")
+	}
+}
+
+func TestMoveSingleProviderOffersAutomaticSelectionFromCurrentAccount(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	delete(dashboard.config.Mut().Profiles, "claude-1")
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	picker := &wizard.picker
+	items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), wizard.sessionID)
+	selected := wizard.ProfileListSelected(dashboard)
+	account, ok := items[selected].(ProfilePickerItemProfile)
+	if !ok || account.ID != "codex-1" {
+		t.Fatalf("initial row %#v, want current account", items[selected])
+	}
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(dashboard)
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyDown))
+	if picker.focusedProvider != nil || wizard.destinationProfile() != "codex-1" {
+		t.Fatal("moving to the provider header must leave its accounts visible")
+	}
+	readyKey(dashboard, key(tea.KeyUp))
+	selection, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("Up then Enter must choose automatic provider placement")
+	}
+	if selection.Request.Provider != (core.QuotaProviderOpenAI{}) || selection.Request.ProfileID != nil ||
+		selection.Request.MoveSessionID == nil || *selection.Request.MoveSessionID != wizard.sessionID {
+		t.Fatalf("selection %#v", selection.Request)
+	}
+	otherRequest := selection.Request
+	otherID := "another-session"
+	otherRequest.MoveSessionID = &otherID
+	if providerSelectionRequestsEqual(&selection.Request, &otherRequest) {
+		t.Fatal("different Move sessions must not share a selection request")
+	}
+	otherRequest.MoveSessionID = nil
+	if providerSelectionRequestsEqual(&selection.Request, &otherRequest) {
+		t.Fatal("Move and Create selection requests must differ")
+	}
+	dashboard.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	if got := wizard.destinationProfile(); got != "codex-2" {
+		t.Fatalf("resolved profile %q", got)
+	}
+}
+
+func TestMoveKeepsAccountAcrossDirectConfigInsertion(t *testing.T) {
+	for _, beforeProfile := range []bool{true, false} {
+		t.Run(fmt.Sprintf("beforeProfile=%t", beforeProfile), func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			if !beforeProfile {
+				wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+			}
+			config := *d.config.Get()
+			config.Profiles = maps.Clone(config.Profiles)
+			config.Profiles["aaa"] = core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/aaa")
+			d.SetConfig(config)
+			if got := resumeWizard(d).destinationProfile(); got != "codex-1" {
+				t.Fatalf("selected %q", got)
+			}
+			if beforeProfile {
+				wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+			}
+			action := readyKey(d, key(tea.KeyEnter))
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok || move.ProfileID != "codex-1" {
+				t.Fatalf("preparation %#v", action)
+			}
+		})
+	}
+}
+
+func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.T) {
+	for _, scenario := range []struct{ keepMember, allUnavailable bool }{{false, false}, {true, false}, {false, true}} {
+		keepMember, allUnavailable := scenario.keepMember, scenario.allUnavailable
+		t.Run(fmt.Sprintf("keepMember=%t/allUnavailable=%t", keepMember, allUnavailable), func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			w := resumeWizard(d)
+			// The current account is in an expanded OpenAI group; Up selects it.
+			readyKey(d, key(tea.KeyUp))
+			pending, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			if !ok {
+				t.Fatal("provider selection did not start")
+			}
+			if w.destinationProfile() != "" {
+				t.Fatal("provider choice retained an unrelated account")
+			}
+			config := *d.config.Get()
+			config.Profiles = maps.Clone(config.Profiles)
+			for _, id := range []string{"codex-1", "codex-2"} {
+				if allUnavailable {
+					continue
+				}
+				if keepMember && id == "codex-2" {
+					continue
+				}
+				p := config.Profiles[id]
+				p.Enabled = false
+				config.Profiles[id] = p
+			}
+			if allUnavailable {
+				availability := availabilityAnswer(d, nil, nil)
+				for id := range config.Profiles {
+					availability.Profiles[id] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not installed"}
+				}
+				d.SetRuntimeConfig(config, core.NewSharedSnapshot(availability))
+			} else {
+				d.SetConfig(config)
+			}
+			if _, ok := d.mode.(ModeResume); !ok {
+				t.Fatal("Move must remain open without available accounts")
+			}
+			if w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) {
+				t.Fatal("provider choice was discarded")
+			}
+			if keepMember {
+				d.ApplyProviderProfileSelection(pending.Generation, "codex-2", nil)
+				if w.destinationProfile() != "codex-2" {
+					t.Fatal("a valid provider should resolve after the old account disappears")
+				}
+				return
+			}
+			d.ApplyProviderProfileSelection(pending.Generation, "codex-2", nil)
+			if w.step != WizardStepProfile || w.destinationProfile() != "" || w.ProfileAdvanceEnabled(d) {
+				t.Fatal("unavailable provider must remain selected and disabled")
+			}
+			terminal := newWizardsTerminal(120, 30)
+			terminal.draw(d)
+			rendered := strings.Join(terminal.lines(), "\n")
+			wzContains(t, rendered, "(unavailable)")
+			wzContains(t, rendered, "Choose an available profile or provider.")
+			wzNotContains(t, rendered, "Same agent: the conversation continues natively.")
+			items := w.picker.items(d, w.picker.effectiveExpandedProviders(d))
+			if p, ok := items[w.ProfileListSelected(d)].(ProfilePickerItemProvider); !ok || p.Provider != (core.QuotaProviderOpenAI{}) {
+				t.Fatal("unavailable provider is not visibly selected")
+			}
+			if allUnavailable {
+				availability := availabilityAnswer(d, nil, nil)
+				for _, id := range []string{"codex-1", "codex-2"} {
+					availability.Profiles[id] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not installed"}
+				}
+				d.SetRuntimeConfig(config, core.NewSharedSnapshot(availability))
+				if w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) || w.ProfileAdvanceEnabled(d) {
+					t.Fatal("a newly available account must not silently replace the unavailable provider")
+				}
+			}
+			// One remaining provider: Up, Right, Right explicitly picks its account.
+			readyKey(d, key(tea.KeyUp))
+			readyKey(d, key(tea.KeyRight))
+			readyKey(d, key(tea.KeyRight))
+			if w.destinationProfile() != "claude-1" {
+				t.Fatalf("replacement %q", w.destinationProfile())
+			}
+			if !w.ProfileAdvanceEnabled(d) {
+				t.Fatal("replacement should be actionable")
+			}
+		})
+	}
+}
+
+func TestMoveReopensSkippedProfileAfterAccountDisappears(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	for _, id := range []string{"claude-1", "codex-2"} {
+		p := config.Profiles[id]
+		p.Enabled = false
+		config.Profiles[id] = p
+	}
+	d.SetConfig(config)
+	d.FocusSessions()
+	d.beginMove()
+	w := resumeWizard(d)
+	if !w.profileStepSkipped || w.step != WizardStepTarget {
+		t.Fatal("single account must skip its profile page")
+	}
+	config.Profiles = maps.Clone(config.Profiles)
+	p := config.Profiles["codex-1"]
+	p.Enabled = false
+	config.Profiles["codex-1"] = p
+	p = config.Profiles["codex-2"]
+	p.Enabled = true
+	config.Profiles["codex-2"] = p
+	d.SetConfig(config)
+	if w.step != WizardStepProfile || w.profileStepSkipped {
+		t.Fatal("a lost choice must reopen the profile page")
+	}
+	if action := d.startMovePreparation(w); !wizardActionIsNone(action) {
+		t.Fatalf("stale destination prepared: %#v", action)
+	}
+	readyKey(d, key(tea.KeyEscape))
+	if _, ok := d.mode.(ModeDashboard); !ok {
+		t.Fatal("unavailable choice must remain cancellable")
+	}
+}
+
+func TestMoveRetainsUnavailableAccountWhenAllProfilesDisappear(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+	w := resumeWizard(d)
+	if w.step != WizardStepTarget {
+		t.Fatal("expected target page")
+	}
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	for id, profile := range config.Profiles {
+		profile.Enabled = false
+		config.Profiles[id] = profile
+	}
+	d.SetConfig(config)
+	if _, ok := d.mode.(ModeResume); !ok {
+		t.Fatal("Move must remain open")
+	}
+	if w.step != WizardStepProfile || w.destinationProfile() != "codex-1" || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("lost account must remain selected and unavailable")
+	}
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(d)
+	rendered := strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "codex-1")
+	wzContains(t, rendered, "(unavailable)")
+	wzContains(t, rendered, "Choose an available profile or provider.")
+	readyKey(d, key(tea.KeyEscape))
+	if _, ok := d.mode.(ModeDashboard); !ok {
+		t.Fatal("Move must remain cancellable")
+	}
+}
+
+func TestWizardStillClosesWhenRequiredChoicesDisappear(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		moving        bool
+		removeTargets bool
+	}{
+		{name: "resume without profiles"},
+		{name: "move without targets", moving: true, removeTargets: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := dashboardWithSession(stoppedSession())
+			if test.moving {
+				d.FocusSessions()
+				d.beginMove()
+			} else {
+				openResumeWizard(d)
+			}
+			config := *d.config.Get()
+			if test.removeTargets {
+				config.Targets = map[string]core.TargetTemplate{}
+			} else {
+				config.Profiles = maps.Clone(config.Profiles)
+				for id, profile := range config.Profiles {
+					profile.Enabled = false
+					config.Profiles[id] = profile
+				}
+			}
+			d.SetConfig(config)
+			if _, ok := d.mode.(ModeDashboard); !ok {
+				t.Fatal("wizard must close when its required choices disappear")
+			}
+			if notice, ok := d.notices.Current(); !ok || notice == "" {
+				t.Fatal("closing the wizard must explain why")
+			}
+		})
+	}
+}
+
+func TestMoveReviewShowsPreparedCrossHarnessWarningForAutoProvider(t *testing.T) {
+	for _, crossHarness := range []bool{false, true} {
+		t.Run(fmt.Sprintf("crossHarness=%t", crossHarness), func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			for _, id := range []string{"codex-1", "codex-2"} {
+				profile := d.config.Get().Profiles[id]
+				d.quotaProviders.resolved[id] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderAnthropic{}, Generation: d.quotaProviders.generation}
+			}
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			readyKey(d, key(tea.KeyHome))
+			selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			if !ok || selection.Request.Provider != (core.QuotaProviderAnthropic{}) {
+				t.Fatalf("provider selection %#v", selection)
+			}
+			action := d.ApplyProviderProfileSelection(selection.Generation, "claude-1", nil)
+			if _, ok := action.(DashboardActionMoveSession); !ok {
+				action = readyKey(d, key(tea.KeyEnter))
+			}
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok || move.PreparationRequestID == nil || move.ProfileID != "claude-1" {
+				t.Fatalf("preparation request %#v", action)
+			}
+			preparation := movePreparation()
+			preparation.Selection.ProfileID = wzPtr("claude-1")
+			preparation.CrossHarness = crossHarness
+			if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+				t.Fatal("preparation was not accepted")
+			}
+			terminal := newWizardsTerminal(120, 30)
+			terminal.draw(d)
+			rendered := strings.Join(terminal.lines(), "\n")
+			if crossHarness {
+				wzContains(t, rendered, "Lossy: text only; tool calls + reasoning dropped.")
+			} else {
+				wzNotContains(t, rendered, "Lossy: text only; tool calls + reasoning dropped.")
+			}
+		})
+	}
+}
+
+func TestMoveAutoAccountProviderChangeInvalidatesPreparedMove(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("automatic provider selection did not start")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil), DashboardActionNone{})
+	w := resumeWizard(d)
+	if w.picker.profile.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
+		t.Fatal("resolved account lost the provider choice")
+	}
+	action := readyKey(d, key(tea.KeyEnter))
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation did not apply")
+	}
+	// Finish a background provider discovery while the review is open.
+	profile := d.config.Get().Profiles["codex-2"]
+	handle := &providerTaskHandle{done: make(chan struct{}), provider: core.QuotaProviderOther{Value: "proxy"}}
+	close(handle.done)
+	if d.quotaProviders.tasks == nil {
+		d.quotaProviders.tasks = make(map[string]*ProviderTask)
+	}
+	d.quotaProviders.tasks["codex-2"] = &ProviderTask{profile: profile, generation: d.quotaProviders.generation, handle: handle}
+	terminal := newWizardsTerminal(120, 30)
+	renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), d, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(d.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+	if w.step != WizardStepProfile || w.preparation != nil || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("changed provider must invalidate the preparation and require a new selection")
+	}
+	rendered := strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "(unavailable)")
+	wzContains(t, rendered, "Choose an available profile or provider.")
+	if action := d.preflightResumeSessionAction(w); !wizardActionIsNone(action) {
+		t.Fatalf("stale Move confirmed: %#v", action)
+	}
+	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("stale preparation reply must be ignored")
+	}
+	// Even if the old identity returns, an observed reassignment requires an
+	// explicit new choice.
+	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOpenAI{}, Generation: d.quotaProviders.generation}
+	if w.ProfileAdvanceEnabled(d) {
+		t.Fatal("restoring the old provider must not silently restore a discarded choice")
+	}
+	// The same account remains available as a deliberate named choice under
+	// its new provider, separate from the retained unavailable Auto choice.
+	proxy := core.QuotaProviderOther{Value: "proxy"}
+	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: proxy, Generation: d.quotaProviders.generation}
+	if w.picker.expandedProviders == nil {
+		w.picker.expandedProviders = make(map[core.QuotaProvider]struct{})
+	}
+	w.picker.expandedProviders[proxy] = struct{}{}
+	items := w.picker.items(d, w.picker.effectiveExpandedProviders(d))
+	row := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProfile)
+		return ok && p.ID == "codex-2" && !p.Unavailable
+	})
+	if row < 0 {
+		t.Fatal("named account under its new provider is missing")
+	}
+	w.SelectProfileRow(d, row, false)
+	if !w.ProfileAdvanceEnabled(d) || w.destinationProfile() != "codex-2" || w.picker.profile.ExpectedProvider != nil {
+		t.Fatal("explicit replacement must clear the old provider expectation")
+	}
+	wzAction(t, d.advanceResumeWizard(w), DashboardActionNone{})
+	replacement := d.advanceResumeWizard(w)
+	if move, ok := replacement.(DashboardActionMoveSession); !ok || move.ProfileID != "codex-2" {
+		t.Fatalf("replacement preparation %#v", replacement)
+	}
+}
+
+func TestMoveAutoAccountWaitsForProviderRediscovery(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	w := resumeWizard(d)
+	d.quotaProviders.requestRefresh()
+	if w.picker.moveAccountEligible(d) {
+		t.Fatal("a requested refresh must block the old provider reading")
+	}
+	if action := d.startMovePreparation(w); !wizardActionIsNone(action) {
+		t.Fatalf("refreshing provider prepared: %#v", action)
+	}
+	if w.picker.profile.Invalid {
+		t.Fatal("a pending refresh is not evidence of a provider change")
+	}
+	d.quotaProviders.refreshRequested = false
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	profile := config.Profiles["codex-2"]
+	profile.Home = "/profiles/new-codex-two"
+	config.Profiles["codex-2"] = profile
+	d.SetConfig(config)
+	if w.step != WizardStepProfile {
+		t.Fatal("a config refresh with unknown provider must return to Profile")
+	}
+	if w.picker.moveAccountEligible(d) {
+		t.Fatal("an unresolved provider must not validate an automatic choice")
+	}
+	if action := d.startMovePreparation(w); !wizardActionIsNone(action) {
+		t.Fatalf("unresolved provider prepared: %#v", action)
+	}
+	if w.picker.profile.Invalid {
+		t.Fatal("pending discovery is not evidence of a provider change")
+	}
+	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOpenAI{}, Generation: d.quotaProviders.generation}
+	if !w.picker.moveAccountEligible(d) {
+		t.Fatal("the unchanged provider should validate after discovery")
+	}
+}
+
+func TestMoveAutoProviderRefreshInvalidatesReviewUntilDiscovered(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	action := readyKey(d, key(tea.KeyEnter))
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation did not apply")
+	}
+	w := resumeWizard(d)
+	d.quotaProviders.requestRefresh()
+	terminal := newWizardsTerminal(120, 30)
+	renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), d, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(d.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+	if w.step != WizardStepProfile || w.preparation != nil || w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("refresh must discard review and wait for discovery without declaring a provider change")
+	}
+}
+
+func TestMoveAutoAccountDisappearanceDuringRefreshRequiresNewChoice(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	w := resumeWizard(d)
+	d.quotaProviders.requestRefresh()
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	profile := config.Profiles["codex-2"]
+	profile.Enabled = false
+	config.Profiles["codex-2"] = profile
+	d.SetConfig(config)
+	if !w.picker.profile.Invalid {
+		t.Fatal("account disappearance must invalidate the choice even during refresh")
+	}
+	config.Profiles = maps.Clone(config.Profiles)
+	profile.Enabled = true
+	config.Profiles["codex-2"] = profile
+	d.SetConfig(config)
+	d.quotaProviders.refreshRequested = false
+	if w.picker.moveAccountEligible(d) {
+		t.Fatal("returning account must require a fresh choice")
+	}
+}
+
+func TestMoveAutoProviderChangeRejectsPreparationBeforeDraw(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	move := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	profile := d.config.Get().Profiles["codex-2"]
+	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("a preparation for a changed provider must not apply")
+	}
+	w := resumeWizard(d)
+	if w.step != WizardStepProfile || w.preparation != nil || w.preparing || !w.picker.profile.Invalid {
+		t.Fatal("changed provider must invalidate the pending preparation")
+	}
+}
+
+func TestReviewerMoveFiltersProvidersAccountsAndPrediction(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	d.config.Mut().Profiles["kimi-1"] = wzKimiProfile()
+	relation := wzWorkerRelation(&session, "parent")
+	relation.Kind = core.SubagentKindReviewer
+	state := *d.state.Get()
+	state.Subagents.Insert(session.ID, relation)
+	d.SetState(state)
+	// The ineligible Claude account and both eligible Codex accounts share
+	// one provider. The ineligible Kimi account owns another provider alone.
+	for _, id := range []string{"codex-1", "codex-2"} {
+		profile := d.config.Get().Profiles[id]
+		d.quotaProviders.resolved[id] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderAnthropic{}, Generation: d.quotaProviders.generation}
+	}
+	if global, ok := d.predictedProviderProfile(core.QuotaProviderAnthropic{}); !ok || global != "claude-1" {
+		t.Fatalf("fixture global prediction %q (%t)", global, ok)
+	}
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	w := resumeWizard(d)
+	if got := w.destinationProfile(); got != "codex-1" {
+		t.Fatalf("default %q", got)
+	}
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(d)
+	rendered := strings.Join(terminal.lines(), "\n")
+	wzNotContains(t, rendered, "claude-1")
+	wzNotContains(t, rendered, "MOONSHOT")
+	wzNotContains(t, rendered, "kimi-1")
+	wzContains(t, rendered, "codex-1")
+	wzContains(t, rendered, "codex-2")
+	// The provider preview must rank its eligible accounts, not the global
+	// prediction, even while the provider header is selected.
+	readyKey(d, key(tea.KeyUp))
+	terminal.draw(d)
+	lines := terminal.lines()
+	row := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "ANTHROPIC") })
+	if row < 0 || !strings.Contains(lines[row], "codex-1") {
+		t.Fatalf("eligible prediction missing:\n%s", strings.Join(lines, "\n"))
+	}
+	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || selection.Request.MoveSessionID == nil || *selection.Request.MoveSessionID != session.ID {
+		t.Fatalf("selection %#v", selection)
+	}
+	// A late or incorrect daemon response naming an ineligible account cannot
+	// advance the wizard, even when that account shares the chosen provider.
+	d.ApplyProviderProfileSelection(selection.Generation, "claude-1", nil)
+	if w.step != WizardStepProfile || w.destinationProfile() != "" {
+		t.Fatal("ineligible account must not advance Move")
+	}
+	retry, ok := d.advanceResumeWizard(w).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("provider choice should remain retryable")
+	}
+	action := d.ApplyProviderProfileSelection(retry.Generation, "codex-2", nil)
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.ProfileID != "codex-2" || move.TargetTemplateID != session.TargetTemplateID {
+		t.Fatalf("eligible reviewer preparation %#v", action)
+	}
+}
+
+func TestMoveReviewerEligibilityChangeInvalidatesReview(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	w := resumeWizard(d)
+	items := w.picker.items(d, w.picker.effectiveExpandedProviders(d))
+	claudeProvider := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProvider)
+		return ok && p.Provider == (core.QuotaProviderAnthropic{})
+	})
+	if claudeProvider < 0 {
+		t.Fatal("Claude provider missing")
+	}
+	w.SelectProfileRow(d, claudeProvider, true)
+	items = w.picker.items(d, w.picker.effectiveExpandedProviders(d))
+	claudeAccount := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProfile)
+		return ok && p.ID == "claude-1" && !p.Unavailable
+	})
+	if claudeAccount < 0 {
+		t.Fatal("Claude account missing")
+	}
+	w.SelectProfileRow(d, claudeAccount, false)
+	wzAction(t, d.advanceResumeWizard(w), DashboardActionNone{})
+	action := d.advanceResumeWizard(w)
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("claude-1")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation was not accepted")
+	}
+	state := *d.state.Get()
+	relation := wzWorkerRelation(&session, "parent")
+	relation.Kind = core.SubagentKindReviewer
+	state.Subagents.Insert(session.ID, relation)
+	d.SetState(state)
+	if w.step != WizardStepProfile || w.preparation != nil || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("reviewer eligibility change must invalidate the old destination")
+	}
+	if action := d.preflightResumeSessionAction(w); !wizardActionIsNone(action) {
+		t.Fatalf("ineligible destination confirmed: %#v", action)
+	}
+}
+
+func TestMovePickerUsesActualCheckoutForMuseEligibility(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	config := d.config.Mut()
+	config.Profiles["muse-1"] = core.NewHarnessProfile(core.HarnessKindMuse, "/profiles/muse")
+	bundle := config.Bundles["hel"]
+	bundle.Repositories = append(bundle.Repositories, core.ProjectRepository{ID: "second", Destination: "second"})
+	config.Bundles["hel"] = bundle
+	if slices.ContainsFunc(d.moveProfiles(session.ID), func(p CompatibleProfile) bool { return p.ID == "muse-1" }) {
+		t.Fatal("multi-root workspace must exclude Muse ACP")
+	}
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	w := resumeWizard(d)
+	items := w.picker.items(d, w.picker.effectiveExpandedProviders(d))
+	if slices.ContainsFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProfile)
+		return ok && p.ID == "muse-1"
+	}) {
+		t.Fatal("ineligible Muse account must not be offered")
+	}
+	// A session borrowing an attached checkout has one actual root even if
+	// the session record still names a multi-root bundle.
+	parent := runningSession()
+	parent.ID = "parent"
+	parent.ProjectDirectory = wzPtr("/attached/project")
+	state := *d.state.Get()
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	d.SetState(state)
+	if !slices.ContainsFunc(d.moveProfiles(session.ID), func(p CompatibleProfile) bool { return p.ID == "muse-1" }) {
+		t.Fatal("borrowed attached checkout must allow Muse ACP")
+	}
+}
+
+func TestMoveAddMachineRetainsSoleAutomaticChoice(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	w := resumeWizard(d)
+	if w.step != WizardStepTarget {
+		t.Fatal("automatic choice must reach Target")
+	}
+	wzPressAddMachine(t, d)
+	if d.wizardReturn == nil || d.wizardReturn.profileID != nil {
+		t.Fatal("Move must carry one account choice without a duplicate profile ID")
+	}
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	for _, id := range []string{"claude-1", "codex-1"} {
+		p := config.Profiles[id]
+		p.Enabled = false
+		config.Profiles[id] = p
+	}
+	d.SetConfig(config)
+	wzNoWizardReturn(t, d, "Settings owns the modal")
+	for range 3 {
+		readyKey(d, key(tea.KeyEscape))
+	}
+	if _, ok := d.TakeWizardReturn(); !ok {
+		t.Fatal("Move did not reopen after Cancel")
+	}
+	w = resumeWizard(d)
+	if w.step != WizardStepTarget || w.destinationProfile() != "codex-2" || w.picker.profile.ExpectedProvider != (core.QuotaProviderOpenAI{}) || w.picker.profile.Invalid {
+		t.Fatalf("automatic choice was not retained: step %v choice %+v", w.step, w.picker.profile)
+	}
+	profile := config.Profiles["codex-2"]
+	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
+	d.reselectResumeWizard(d.resumeWizardSelection())
+	if w.step != WizardStepProfile || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("provider change after reopening must require a fresh choice")
+	}
+}
+
+func TestMoveAddMachineRetainsUnavailableChoiceWithoutFallback(t *testing.T) {
+	for _, keepAlternative := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alternative=%t", keepAlternative), func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+			wzPressAddMachine(t, d)
+			config := *d.config.Get()
+			config.Profiles = maps.Clone(config.Profiles)
+			for id, p := range config.Profiles {
+				p.Enabled = keepAlternative && id == "codex-2"
+				config.Profiles[id] = p
+			}
+			d.SetConfig(config)
+			if d.wizardReturn == nil || !d.wizardReturn.moveChoice.Invalid {
+				t.Fatal("Settings must latch the removed account")
+			}
+			wzNoWizardReturn(t, d, "Settings owns the modal")
+			for range 3 {
+				readyKey(d, key(tea.KeyEscape))
+			}
+			if _, ok := d.TakeWizardReturn(); !ok {
+				t.Fatal("Move did not reopen")
+			}
+			w := resumeWizard(d)
+			if w.step != WizardStepProfile || w.destinationProfile() != "codex-1" || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+				t.Fatal("unavailable choice must remain on Profile without fallback")
+			}
+			terminal := newWizardsTerminal(120, 30)
+			terminal.draw(d)
+			wzContains(t, strings.Join(terminal.lines(), "\n"), "Choose an available profile or provider.")
+		})
+	}
+}
+
+func TestMoveNamedAccountLossIsStickyWhileActiveAndInSettings(t *testing.T) {
+	for _, dormant := range []bool{false, true} {
+		for _, source := range []string{"config", "availability", "state"} {
+			t.Run(fmt.Sprintf("dormant=%t/%s", dormant, source), func(t *testing.T) {
+				d := dashboardWithSession(runningSession())
+				d.FocusSessions()
+				wzAction(t, d.beginMove(), DashboardActionNone{})
+				wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+				w := resumeWizard(d)
+				if dormant {
+					wzPressAddMachine(t, d)
+				}
+				config := *d.config.Get()
+				switch source {
+				case "config":
+					changed := config
+					changed.Profiles = maps.Clone(config.Profiles)
+					p := changed.Profiles["codex-1"]
+					p.Enabled = false
+					changed.Profiles["codex-1"] = p
+					d.SetConfig(changed)
+					d.SetConfig(config)
+				case "availability":
+					missing := availabilityAnswer(d, nil, nil)
+					missing.Profiles["codex-1"] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not installed"}
+					d.SetRuntimeConfig(config, core.NewSharedSnapshot(missing))
+					available := availabilityAnswer(d, nil, nil)
+					d.SetRuntimeConfig(config, core.NewSharedSnapshot(available))
+				case "state":
+					original := *d.state.Get()
+					missing := original
+					missing.EnvironmentOwners.Remove("session-1")
+					d.SetState(missing)
+					d.SetState(original)
+				}
+				if dormant {
+					if d.wizardReturn == nil || !d.wizardReturn.moveChoice.Invalid {
+						t.Fatal("Settings must retain observed account loss")
+					}
+					wzNoWizardReturn(t, d, "Settings owns the modal")
+					for range 3 {
+						readyKey(d, key(tea.KeyEscape))
+					}
+					if _, ok := d.TakeWizardReturn(); !ok {
+						t.Fatal("Move did not reopen")
+					}
+					w = resumeWizard(d)
+				}
+				if !w.picker.accountOffered(d, "codex-1") {
+					t.Fatal("fixture must restore the same available account")
+				}
+				if w.step != WizardStepProfile || w.destinationProfile() != "codex-1" || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+					t.Fatal("restored account must require a fresh choice")
+				}
+			})
+		}
+	}
+}
+
+func TestMoveFocusedProviderLossRequiresReselection(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	pending := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	w := resumeWizard(d)
+	original := *d.config.Get()
+	changed := original
+	changed.Profiles = maps.Clone(original.Profiles)
+	for _, id := range []string{"codex-1", "codex-2"} {
+		p := changed.Profiles[id]
+		p.Enabled = false
+		changed.Profiles[id] = p
+	}
+	d.SetConfig(changed)
+	if !w.picker.profile.Invalid {
+		t.Fatal("observed provider loss must be latched")
+	}
+	d.SetConfig(original)
+	d.ApplyProviderProfileSelection(pending.Generation, "codex-2", nil)
+	if w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("restored provider must require a new choice")
+	}
+	items := w.picker.items(d, w.picker.effectiveExpandedProviders(d))
+	selected := items[w.ProfileListSelected(d)]
+	if p, ok := selected.(ProfilePickerItemProvider); !ok || !p.Unavailable {
+		t.Fatal("the unavailable provider must remain visibly selected")
+	}
+	capturedDrawn(d, 120, 30)
+	readyKey(d, key(tea.KeyUp))
+	if !w.ProfileAdvanceEnabled(d) {
+		t.Fatal("an explicit fresh selection should recover the picker")
+	}
+}
+
+func TestMoveFocusedProviderDiscoveryDoesNotLatchUnknown(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	w := resumeWizard(d)
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	for _, id := range []string{"codex-1", "codex-2"} {
+		p := config.Profiles[id]
+		p.Home += "-changed"
+		config.Profiles[id] = p
+	}
+	d.SetConfig(config)
+	if w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("unresolved discovery must block without latching a provider loss")
+	}
+	for _, id := range []string{"codex-1", "codex-2"} {
+		p := config.Profiles[id]
+		d.quotaProviders.resolved[id] = ResolvedProvider{Profile: p, Provider: core.QuotaProviderOpenAI{}, Generation: d.quotaProviders.generation}
+	}
+	d.reselectResumeWizard(d.resumeWizardSelection())
+	if w.picker.profile.Invalid || !w.ProfileAdvanceEnabled(d) {
+		t.Fatal("the same provider should be selectable after discovery")
+	}
+}
+
+func TestMoveAddMachineObservesProviderDiscovery(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	wzPressAddMachine(t, d)
+	profile := d.config.Get().Profiles["codex-2"]
+	handle := &providerTaskHandle{done: make(chan struct{}), provider: core.QuotaProviderOther{Value: "proxy"}}
+	close(handle.done)
+	if d.quotaProviders.tasks == nil {
+		d.quotaProviders.tasks = make(map[string]*ProviderTask)
+	}
+	d.quotaProviders.tasks["codex-2"] = &ProviderTask{profile: profile, generation: d.quotaProviders.generation, handle: handle}
+	terminal := newWizardsTerminal(120, 30)
+	renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), d, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(d.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+	if d.wizardReturn == nil || !d.wizardReturn.moveChoice.Invalid {
+		t.Fatal("Settings must latch discovery's changed provider")
+	}
+	wzNoWizardReturn(t, d, "Settings owns the modal")
+	for range 3 {
+		readyKey(d, key(tea.KeyEscape))
+	}
+	if _, ok := d.TakeWizardReturn(); !ok {
+		t.Fatal("Move did not reopen")
+	}
+	w := resumeWizard(d)
+	if w.step != WizardStepProfile || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("changed provider must require a fresh choice after Settings")
+	}
+}
+
+func TestMoveAddMachineDropsOldPreparation(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "local"
+	session.ProjectDirectory = wzPtr("/work/project")
+	d := dashboardWithSession(session)
+	config := *d.config.Get()
+	config.Targets = map[string]core.TargetTemplate{"local": core.TargetTemplateLocalBare{}}
+	d.SetConfig(config)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok && resumeWizard(d).step == WizardStepTarget {
+		action = readyKey(d, key(tea.KeyEnter))
+		move, ok = action.(DashboardActionMoveSession)
+	}
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v at step %v", action, resumeWizard(d).step)
+	}
+	capturedDrawn(d, 120, 30)
+	wzAction(t, d.activateWizardControl(resumeWizard(d), WizardControlAddMachine), DashboardActionNone{})
+	if _, ok := d.mode.(ModeResume); ok {
+		t.Fatal("Add machine did not open Settings")
+	}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	preparation.Selection.TargetTemplateID = wzPtr("local")
+	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("old preparation must be ignored while Settings is open")
+	}
+	for range 3 {
+		readyKey(d, key(tea.KeyEscape))
+	}
+	if _, ok := d.TakeWizardReturn(); !ok {
+		t.Fatal("Move did not reopen")
+	}
+	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("old preparation must be ignored after reopening")
+	}
+}
+
+func TestBorrowedMoveRefreshKeepsLockedTarget(t *testing.T) {
+	for _, alternate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alternate=%t", alternate), func(t *testing.T) {
+			session := runningSession()
+			session.TargetTemplateID = "localhost"
+			d := dashboardWithSession(session)
+			config := standardLocalTargetsConfig()
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "podman": {}, "docker": {}}
+			if alternate {
+				delete(config.DisabledTargets, "docker")
+			}
+			d.SetConfig(config)
+			state := *d.state.Get()
+			parent := session
+			parent.ID = "parent"
+			state.Sessions.Insert(parent.ID, parent)
+			state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+			state.EnvironmentOwners.Insert(session.ID, parent.ID)
+			state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+			d.SetState(state)
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			readyKey(d, key(tea.KeyUp))
+			selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			if !ok {
+				t.Fatal("provider selection did not start")
+			}
+			action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok || move.PreparationRequestID == nil || move.TargetTemplateID != "localhost" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
+				t.Fatalf("preparation %#v", action)
+			}
+			preparation := movePreparation()
+			preparation.Selection.ProfileID = wzPtr("codex-2")
+			preparation.Selection.TargetTemplateID = wzPtr("localhost")
+			if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+				t.Fatal("preparation was not applied")
+			}
+			w := resumeWizard(d)
+			d.SetState(*d.state.Get())
+			availability := availabilityAnswer(d, nil, nil)
+			availability.Targets["localhost"] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not available"}
+			d.SetRuntimeConfig(*d.config.Get(), core.NewSharedSnapshot(availability))
+			profile := d.config.Get().Profiles["codex-1"]
+			handle := &providerTaskHandle{done: make(chan struct{}), provider: core.QuotaProviderOpenAI{}}
+			close(handle.done)
+			if d.quotaProviders.tasks == nil {
+				d.quotaProviders.tasks = make(map[string]*ProviderTask)
+			}
+			d.quotaProviders.tasks["codex-1"] = &ProviderTask{profile: profile, generation: d.quotaProviders.generation, handle: handle}
+			terminal := newWizardsTerminal(120, 30)
+			renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), d, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(d.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+			if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != w {
+				t.Fatal("refresh dismissed the Move")
+			}
+			if w.step != WizardStepReview || !w.targetStepSkipped || w.TargetID(d) != "localhost" || nthKey(d.config.Get().Targets, w.target) != "localhost" || w.preparation == nil {
+				t.Fatal("refresh changed the locked target or discarded valid preparation")
+			}
+			confirmed := d.preflightResumeSessionAction(w)
+			final, ok := confirmed.(DashboardActionMoveSession)
+			if !ok || final.TargetTemplateID != "localhost" || final.ExpectedProvider != (core.QuotaProviderOpenAI{}) || final.PreparedMove != w.preparation {
+				t.Fatalf("confirmation %#v", confirmed)
+			}
+			if got := d.TakeMovePreparation(session.ID, final.PreparedMove); got == nil {
+				t.Fatal("configured locked target must hand off even when unavailable for new sessions")
+			}
+		})
+	}
+}
+
+func TestBorrowedMoveRemovedTargetRefusesWithoutFallback(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	d := dashboardWithSession(session)
+	d.SetConfig(standardLocalTargetsConfig())
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	action := readyKey(d, key(tea.KeyEnter))
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.TargetTemplateID = wzPtr("localhost")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation not applied")
+	}
+	w := resumeWizard(d)
+	config := *d.config.Get()
+	config.Targets = maps.Clone(config.Targets)
+	original := config.Targets["localhost"]
+	delete(config.Targets, "localhost")
+	d.SetConfig(config)
+	if _, ok := d.mode.(ModeResume); !ok || w.step != WizardStepProfile || w.target != -1 || w.TargetID(d) != "localhost" || w.preparation != nil {
+		t.Fatal("removed locked target must not fall back")
+	}
+	notice, _ := d.notices.Current()
+	wzContains(t, notice, "The sub-agent's current target is no longer configured.")
+	capturedDrawn(d, 120, 30)
+	if action := d.advanceResumeWizard(w); !wizardActionIsNone(action) {
+		t.Fatalf("removed target prepared %#v", action)
+	}
+	config.Targets = maps.Clone(config.Targets)
+	config.Targets["localhost"] = original
+	d.SetConfig(config)
+	action = d.advanceResumeWizard(w)
+	retry, ok := action.(DashboardActionMoveSession)
+	if !ok || retry.TargetTemplateID != "localhost" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
+		t.Fatalf("restored target retry %#v", action)
+	}
+}
+
+func TestBorrowedMoveRemovedLastTargetKeepsVisibleRefusal(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "podman"
+	d := dashboardWithSession(session)
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	w := resumeWizard(d)
+	config := *d.config.Get()
+	config.Targets = map[string]core.TargetTemplate{}
+	d.SetConfig(config)
+	if _, ok := d.mode.(ModeResume); !ok || w.target != -1 || w.TargetID(d) != "podman" {
+		t.Fatal("missing locked target must stay visible without fallback")
+	}
+	capturedDrawn(d, 120, 30)
+	if action := d.advanceResumeWizard(w); !wizardActionIsNone(action) {
+		t.Fatalf("missing target prepared %#v", action)
+	}
+	notice, _ := d.notices.Current()
+	wzContains(t, notice, "The sub-agent's current target is no longer configured.")
+}
+
+func TestBorrowedMoveSourceTargetChangeInvalidatesPreparation(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	d := dashboardWithSession(session)
+	d.SetConfig(standardLocalTargetsConfig())
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	d.beginMove()
+	move := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	preparation := movePreparation()
+	preparation.Selection.TargetTemplateID = wzPtr("localhost")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation not applied")
+	}
+	w := resumeWizard(d)
+	state = *d.state.Get()
+	session.TargetTemplateID = "docker"
+	state.Sessions.Insert(session.ID, session)
+	d.SetState(state)
+	if w.step != WizardStepProfile || w.preparation != nil || w.TargetID(d) != "docker" || nthKey(d.config.Get().Targets, w.target) != "docker" {
+		t.Fatal("new locked source target must invalidate the old preparation")
+	}
+	action := d.advanceResumeWizard(w)
+	retry, ok := action.(DashboardActionMoveSession)
+	if !ok || retry.TargetTemplateID != "docker" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
+		t.Fatalf("preparation for changed source target %#v", action)
+	}
+	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("old source target preparation must be ignored")
+	}
+}
+
+func openAutomaticMoveReview(t *testing.T) (*DashboardState, *ResumeWizard) {
+	t.Helper()
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("automatic provider selection did not start")
+	}
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	action := readyKey(d, key(tea.KeyEnter))
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "queued-1", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1}}
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation did not apply")
+	}
+	return d, resumeWizard(d)
+}
+
+func TestMoveAutomaticReviewSubmitsSealedSelection(t *testing.T) {
+	d, w := openAutomaticMoveReview(t)
+	prepared := *w.preparation
+	move, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	if !ok || !wzEqual(*move.PreparedMove, prepared) || move.ProfileID != "codex-2" || move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) || move.Queue == nil || *move.Queue != core.ResumeQueueDispositionDiscard {
+		t.Fatalf("sealed action %#v", move)
+	}
+	other := prepared
+	if d.TakeMovePreparation(w.sessionID, &other) != nil {
+		t.Fatal("different preparation consumed")
+	}
+	if d.TakeMovePreparation(w.sessionID, move.PreparedMove) != move.PreparedMove {
+		t.Fatal("sealed preparation not consumed")
+	}
+}
+
+func TestMoveDeferredSubmissionCannotTakeLaterConfirmation(t *testing.T) {
+	d, w := openAutomaticMoveReview(t)
+	first := d.preflightResumeSessionAction(w).(DashboardActionMoveSession)
+	w.ApplyExtraInteraction(d, chat.InteractionToggle[WizardControl]{ID: WizardControlDiscardQueue})
+	second := d.preflightResumeSessionAction(w).(DashboardActionMoveSession)
+	if first.PreparedMove == second.PreparedMove || *first.Queue == *second.Queue {
+		t.Fatal("each submission must seal its own review")
+	}
+	if d.TakeMovePreparation(w.sessionID, first.PreparedMove) != nil {
+		t.Fatal("old action consumed newer preparation")
+	}
+	if d.TakeMovePreparation(w.sessionID, second.PreparedMove) != second.PreparedMove {
+		t.Fatal("current preparation not consumed")
+	}
+}
+
+func TestMoveHandoffRevalidatesCurrentAccountAndTarget(t *testing.T) {
+	for _, change := range []string{"account", "disabled target", "removed target"} {
+		t.Run(change, func(t *testing.T) {
+			d, w := openAutomaticMoveReview(t)
+			action := readyKey(d, key(tea.KeyEnter))
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok {
+				t.Fatalf("confirmation %#v", action)
+			}
+			config := *d.config.Get()
+			switch change {
+			case "account":
+				config.Profiles = maps.Clone(config.Profiles)
+				p := config.Profiles["codex-2"]
+				p.Enabled = false
+				config.Profiles["codex-2"] = p
+			case "disabled target", "removed target":
+				config.Targets = maps.Clone(config.Targets)
+				source := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+				config.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: source.ContainerTemplate}
+				if change == "disabled target" {
+					config.DisabledTargets = map[string]struct{}{"podman": {}}
+				} else {
+					delete(config.Targets, "podman")
+				}
+			}
+			d.SetConfig(config)
+			if !w.form.SubmissionPending() || w.preparation != move.PreparedMove {
+				t.Fatal("accepted review should remain sealed until handoff")
+			}
+			if got := d.TakeMovePreparation(w.sessionID, move.PreparedMove); got != nil {
+				t.Fatal("changed account or target must not be handed to CLI")
+			}
+			if _, ok := d.mode.(ModeResume); !ok {
+				t.Fatal("wizard must remain usable")
+			}
+			if w.form.SubmissionPending() || w.preparation != nil {
+				t.Fatal("failed handoff must reset its current attempt")
+			}
+			if change == "account" {
+				if w.step != WizardStepProfile || w.ProfileAdvanceEnabled(d) {
+					t.Fatal("lost account must require a fresh choice")
+				}
+			} else {
+				if w.step != WizardStepTarget || w.TargetID(d) != "docker" {
+					t.Fatal("normal Move must return to an available target choice")
+				}
+			}
+		})
+	}
+}
+
+func TestBorrowedMoveHandoffRejectsChangedLockedTarget(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	d := dashboardWithSession(session)
+	d.SetConfig(standardLocalTargetsConfig())
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	d.beginMove()
+	readyKey(d, key(tea.KeyUp))
+	check := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	prepare := d.ApplyProviderProfileSelection(check.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	preparation.Selection.TargetTemplateID = wzPtr("localhost")
+	if !d.ApplyMovePreparation(*prepare.PreparationRequestID, preparation) {
+		t.Fatal("preparation not applied")
+	}
+	w := resumeWizard(d)
+	move := d.preflightResumeSessionAction(w).(DashboardActionMoveSession)
+	state = *d.state.Get()
+	session.TargetTemplateID = "docker"
+	state.Sessions.Insert(session.ID, session)
+	d.SetState(state)
+	if got := d.TakeMovePreparation(session.ID, move.PreparedMove); got != nil {
+		t.Fatal("changed locked source target must not be handed to CLI")
+	}
+	if _, ok := d.mode.(ModeResume); !ok || w.step != WizardStepProfile || w.TargetID(d) != "docker" || w.preparation != nil || w.form.SubmissionPending() {
+		t.Fatal("changed source target must reset the attempt and keep Move usable")
+	}
+}
+
+func TestMoveProviderChangedReopensOnlySameSourceWithoutModal(t *testing.T) {
+	for _, situation := range []string{"same", "modal", "moved", "stopped"} {
+		t.Run(situation, func(t *testing.T) {
+			source := runningSession()
+			d := dashboardWithSession(source)
+			choice := ProfileChoice{ID: "codex-2", ExpectedProvider: core.QuotaProviderOpenAI{}}
+			switch situation {
+			case "modal":
+				d.beginMove()
+			case "moved":
+				state := *d.state.Get()
+				changed := source
+				changed.LastProfile = "another"
+				state.Sessions.Insert(source.ID, changed)
+				d.SetState(state)
+			case "stopped":
+				state := *d.state.Get()
+				state.Sessions.Remove(source.ID)
+				d.SetState(state)
+			}
+			opened := d.ReopenMoveAfterProviderChange(source, choice)
+			if opened != (situation == "same") {
+				t.Fatalf("opened %v", opened)
+			}
+			if opened {
+				w := resumeWizard(d)
+				if w.step != WizardStepProfile || !w.picker.profile.Invalid || w.picker.profile.ID != choice.ID || w.ProfileAdvanceEnabled(d) || !d.quotaProviders.refreshRequested {
+					t.Fatal("fresh profile choice required")
+				}
 			}
 		})
 	}

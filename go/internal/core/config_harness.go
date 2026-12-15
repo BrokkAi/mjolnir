@@ -104,6 +104,54 @@ var AntigravityQuotaPoolAll = [3]AntigravityQuotaPool{
 	AntigravityQuotaPoolGemini, AntigravityQuotaPoolClaude, AntigravityQuotaPoolArgon,
 }
 
+func subagentProviderPoolKey(provider QuotaProvider) string {
+	return fmt.Sprintf("%d/%s", QuotaProviderOrdinal(provider), provider.DisplayName())
+}
+
+// subagentChoiceQuotaPool identifies the one choice a load-balanced category
+// may draw from a quota pool. Unknown opaque models on multi-vendor harnesses
+// carry no pool constraint rather than being guessed into a provider.
+func subagentChoiceQuotaPool(choice SubagentChoice) (key, label string, provider QuotaProvider, constrained bool) {
+	provider = ModelProvider(choice.Model)
+	if choice.Harness == nil {
+		if provider == nil {
+			return "", "", provider, false
+		}
+		return subagentProviderPoolKey(provider), provider.DisplayName(), provider, true
+	}
+	harness := *choice.Harness
+	switch harness {
+	case HarnessKindAntigravity:
+		switch provider.(type) {
+		case QuotaProviderAnthropic, QuotaProviderOpenAI:
+			return "antigravity/claude", "Antigravity (Claude & GPT)", provider, true
+		case QuotaProviderGoogle, QuotaProviderDeepSeek, QuotaProviderMeta,
+			QuotaProviderMoonshot, QuotaProviderOther, QuotaProviderXAI,
+			QuotaProviderZai, nil:
+		}
+		if ModelMatchesScope(choice.Model, "claude,gpt") {
+			return "antigravity/claude", "Antigravity (Claude & GPT)", provider, true
+		}
+		if ModelMatchesScope(choice.Model, "argon,g1-pro") {
+			// Argon is separate on Pro plans but shares Gemini's pool on Ultra.
+			return "antigravity/argon", "Antigravity (Argon)", provider, true
+		}
+		if _, ok := provider.(QuotaProviderGoogle); ok || ModelMatchesScope(choice.Model, "gemini") {
+			return "antigravity/gemini", "Antigravity (Gemini)", provider, true
+		}
+		return "", "", provider, false
+	case HarnessKindOpenCode, HarnessKindCodex:
+		if provider == nil {
+			return "", "", provider, false
+		}
+		return string(harness) + "/" + subagentProviderPoolKey(provider), provider.DisplayName(), provider, true
+	case HarnessKindClaude, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse,
+		HarnessKindMuseNative, HarnessKindDsh, HarnessKindMcode:
+		return string(harness), harness.DisplayName(), provider, true
+	}
+	panic(fmt.Sprintf("unknown harness kind %q", harness))
+}
+
 func (p AntigravityQuotaPool) Label() string { //l10n:ignore a model family's name, the same in every language
 	switch p {
 	case AntigravityQuotaPoolGemini:
@@ -1704,6 +1752,17 @@ func ParseHarnessKind(value string) (HarnessKind, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown harness kind %s", debugString(value))
+}
+
+// ParseHarnessFlag accepts both the configuration spelling and the stable ID.
+func ParseHarnessFlag(text string) (HarnessKind, error) {
+	text = strings.TrimSpace(text)
+	for _, kind := range HarnessKindAll {
+		if strings.EqualFold(text, string(kind)) || strings.EqualFold(text, kind.ID()) {
+			return kind, nil
+		}
+	}
+	return "", fmt.Errorf("unknown harness kind %s", debugString(text))
 }
 
 // QuotaProvider is the company that meters a profile's allowance,

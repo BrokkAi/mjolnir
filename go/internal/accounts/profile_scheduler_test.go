@@ -588,7 +588,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		{"subtle", candidates[1], 16.0, 100},
 		{"straightforward", candidates[0], 0.20, 3},
 	} {
-		telemetry.CellCosts[store.NewCellCostKey(c.category, c.candidate.Model, c.candidate.Effort)] = store.CellCostObservation{
+		telemetry.CellCosts[store.NewHarnessCellCostKey(c.category, c.candidate.Harness, c.candidate.Model, c.candidate.Effort)] = store.CellCostObservation{
 			TotalAPIUsd: float64(c.mean * float64(c.count)),
 			SampleCount: c.count,
 		}
@@ -1007,8 +1007,8 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 	// cheaper model.
 	learnedTelemetry := QuotaTelemetrySnapshot{
 		CellCosts: map[store.CellCostKey]store.CellCostObservation{
-			{Category: "subtle", Model: "cheap-model", Effort: "high", HasEffort: true}:     {TotalAPIUsd: 500.0 * 2.0, SampleCount: 500},
-			{Category: "subtle", Model: "expensive-model", Effort: "high", HasEffort: true}: {TotalAPIUsd: 500.0 * 0.05, SampleCount: 500},
+			{Category: "subtle", Harness: core.HarnessKindDsh, Model: "cheap-model", Effort: "high", HasEffort: true}:     {TotalAPIUsd: 500.0 * 2.0, SampleCount: 500},
+			{Category: "subtle", Harness: core.HarnessKindDsh, Model: "expensive-model", Effort: "high", HasEffort: true}: {TotalAPIUsd: 500.0 * 0.05, SampleCount: 500},
 		},
 	}
 	learnedCtx := SchedulingContext{
@@ -1116,7 +1116,7 @@ func reserveSnapshot(roles, legs []reserveRoleEntry, profilePools []reserveProfi
 	plan := CrossRoleReservePlan{
 		ProfileToPool:         map[ProfilePoolKey]PoolIdentity{},
 		RoleMembership:        map[string]RoleReserveMembership{},
-		ReviewerLegMembership: map[string]RoleReserveMembership{},
+		ReviewerLegMembership: map[ReviewerLegKey]RoleReserveMembership{},
 		Pools:                 map[PoolIdentity]PoolReserveAllocation{},
 	}
 	for _, entry := range profilePools {
@@ -1126,7 +1126,7 @@ func reserveSnapshot(roles, legs []reserveRoleEntry, profilePools []reserveProfi
 		plan.RoleMembership[role.name] = role.membership
 	}
 	for _, leg := range legs {
-		plan.ReviewerLegMembership[leg.name] = leg.membership
+		plan.ReviewerLegMembership[ReviewerLegKey{Model: leg.name}] = leg.membership
 	}
 	for _, entry := range pools {
 		plan.Pools[entry.pool] = entry.allocation
@@ -1428,7 +1428,7 @@ func TestPeerPlacementsOnlyChargeTheScopeTheirModelBelongsTo(t *testing.T) {
 	// A run-away observed Gemini cost makes the peer placement dominate each
 	// window's headroom when it is charged there.
 	telemetry.CellCosts = map[store.CellCostKey]store.CellCostObservation{
-		store.NewCellCostKey("subtle", "gemini-4-neon", nil): {TotalAPIUsd: 1_000_000.0, SampleCount: 1_000},
+		store.NewHarnessCellCostKey("subtle", core.HarnessKindAntigravity, "gemini-4-neon", nil): {TotalAPIUsd: 1_000_000.0, SampleCount: 1_000},
 	}
 	telemetry.RecentPlacements = map[string][]RecentPlacement{
 		"agy-a": {{Category: "subtle", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now}},

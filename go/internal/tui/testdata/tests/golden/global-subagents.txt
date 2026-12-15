@@ -46,7 +46,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│                     │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│                     │ Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir │                     │
 │  Priority — nothin  │ sub-agents.                                                                                  │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Maximum concurrent children       8                                                          │                     │
@@ -134,8 +134,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │     Model                                   Effort                                     Add   │                     │
-│› ■ ACP pretty name  │   1 shared ▾                                high ▾                         Remove            │                     │
-│  Stopped  podman    │   2 smarter ▾                               Default (Harness default) ▾    Remove            │                     │
+│› ■ ACP pretty name  │   1 shared [Claude Code] ▾                  high ▾                         Remove            │                     │
+│  Stopped  podman    │   2 smarter [Claude Code] ▾                 Default (Harness default) ▾    Remove            │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -176,7 +176,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │     Model                                   Effort                                     Add   │                     │
-│› ■ ACP pretty name  │   1 smarter ▾                               high ▾                         Remove            │                     │
+│› ■ ACP pretty name  │   1 smarter [Claude Code] ▾                 high ▾                         Remove            │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
@@ -218,7 +218,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority — nothin  │ before-push review pauses at a check-in.                                                     │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │     Model                                   Effort                                     Add   │                     │
-│› ■ ACP pretty name  │   1 smarter ▾                               high ▾                         Remove            │                     │
+│› ■ ACP pretty name  │   1 smarter [Claude Code] ▾                 high ▾                         Remove            │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
@@ -256,7 +256,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│                     │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│                     │ Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir │                     │
 │  Priority — nothin  │ sub-agents.                                                                                  │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Maximum concurrent children       8                                                          │                     │
@@ -298,7 +298,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│                     │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│                     │ Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir │                     │
 │  Priority — nothin  │ sub-agents.                                                                                  │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Maximum concurrent children       8                                                          │                     │

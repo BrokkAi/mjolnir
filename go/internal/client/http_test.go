@@ -286,6 +286,20 @@ func TestAProviderSelectionRequiresItsProviderAsSerdeDoes(t *testing.T) {
 	if !reflect.DeepEqual(selection, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}}) {
 		t.Fatalf("%#v", selection)
 	}
+	encoded, err := json.Marshal(selection)
+	if err != nil || strings.Contains(string(encoded), "move_session_id") {
+		t.Fatalf("legacy request = %s, %v", encoded, err)
+	}
+	id := "reviewer"
+	selection.MoveSessionID = &id
+	encoded, err = json.Marshal(selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip ProviderProfileSelectionRequest
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil || roundTrip.MoveSessionID == nil || *roundTrip.MoveSessionID != id {
+		t.Fatalf("move request = %#v, %v", roundTrip, err)
+	}
 	if encoded, err := json.Marshal(ProviderProfileSelectionRequest{}); err == nil {
 		t.Fatalf("a selection without a provider encoded as %s", encoded)
 	}

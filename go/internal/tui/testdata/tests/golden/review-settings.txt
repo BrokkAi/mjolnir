@@ -2,9 +2,9 @@
 
 
   ╭ × Settings › Code Review ────────────────────────────────────────────────────────────────────╮
-  │Reviewer 1  gpt-6-terra ▾                                        high ▾               Remove  │
+  │Reviewer 1  gpt-6-terra [Codex] ▾                                high ▾               Remove  │
   │                                                                                              │
-  │Reviewer 2  gpt-6-sol ▾                                          medium ▾             Remove  │
+  │Reviewer 2  gpt-6-sol [Codex] ▾                                  medium ▾             Remove  │
   │                                                                                              │
   │  Add reviewer     Autoconfigure                                                              │
   │Review runs before push when reviewers are set.                                               │
@@ -33,11 +33,11 @@
 
 
   ╭ × Settings › Code Review ────────────────────────────╮
-  │Reviewer 1 model    gpt-6-terra ▾                     │
+  │Reviewer 1 model    gpt-6-terra [Codex] ▾             │
   │Reviewer 1 effort   high ▾                            │
   │  Remove reviewer 1                                   │
   │                                                      │
-  │Reviewer 2 model    gpt-6-sol ▾                       │
+  │Reviewer 2 model    gpt-6-sol [Codex] ▾               │
   │Reviewer 2 effort   medium ▾                          │
   │  Remove reviewer 2                                   │
   │                                                      │
@@ -64,9 +64,9 @@
 
 
   ╭ × Settings › Code Review ────────────────────────────────────────────────────────────────────╮
-  │Reviewer 1  claude-sonnet-5-5 ▾                                  high ▾               Remove  │
+  │Reviewer 1  claude-sonnet-5-5 [Codex] ▾                          high ▾               Remove  │
   │                                                                                              │
-  │Reviewer 2  claude-sonnet-5-5 ▾                                  high ▾               Remove  │
+  │Reviewer 2  claude-sonnet-5-5 [Codex] ▾                          high ▾               Remove  │
   │                                                                                              │
   │  Add reviewer     Autoconfigure                                                              │
   │Review runs before push when reviewers are set.                                               │
@@ -95,9 +95,9 @@
 
 
   ╭ × Settings › Code Review ────────────────────────────────────────────────────────────────────╮
-  │Reviewer 1  google/gemini-3-pro ▾                                high ▾               Remove  │
+  │Reviewer 1  google/gemini-3-pro [Codex] ▾                        high ▾               Remove  │
   │                                                                                              │
-  │Reviewer 2  google/gemini-3-pro ▾                                high ▾               Remove  │
+  │Reviewer 2  google/gemini-3-pro [Codex] ▾                        high ▾               Remove  │
   │                                                                                              │
   │  Add reviewer     Autoconfigure                                                              │
   │Review runs before push when reviewers are set.                                               │

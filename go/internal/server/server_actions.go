@@ -391,6 +391,7 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
+	ExpectedHarness *core.HarnessKind `json:"-"`
 	// RememberLaunchChoices is `#[serde(skip)]`: never on the wire.
 	RememberLaunchChoices bool `json:"-"`
 	// RememberContainerSize saves this session's selected container size as
