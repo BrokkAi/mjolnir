@@ -2280,6 +2280,7 @@
         "internal/daemon/daemon_session_move.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/server/server_actions.go",
+        "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go"
       ]
     },
@@ -2808,6 +2809,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s is a directory project without a committed Git checkout; resume it on a local bare target": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
     "%s is already an attached directory destination.": {
       "in": [
         "internal/tui/wizards.go"
@@ -2910,12 +2916,8 @@
     },
     "%s is not one of %s": {
       "in": [
-        "internal/client/settings_edit.go"
-      ]
-    },
-    "%s is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
+        "internal/client/settings_edit.go",
+        "internal/client/settings_model_choice.go"
       ]
     },
     "%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.": {
@@ -4030,7 +4032,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": {
+    "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -4348,6 +4350,11 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
       ]
     },
     "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": {
@@ -4977,11 +4984,6 @@
         "internal/cli/root.go"
       ]
     },
-    "Cancel deletion": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Cancel import": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -5109,7 +5111,7 @@
         "internal/buildcache/git_cache.go"
       ]
     },
-    "Cannot prepare host-only Git sources %s on the container host. Make sure Git and sh are available and the host has an absolute home directory.": {
+    "Cannot prepare host-only Git sources %s on the container host. Make sure Git is available and the host has an absolute home directory.": {
       "in": [
         "internal/buildcache/git_cache.go"
       ]
@@ -5442,6 +5444,11 @@
     "Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Choose an available profile or provider.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Choose and remember a new account, target, or isolation for this project.": {
@@ -5841,11 +5848,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirm suspending workspace sessions, preserving history, and discarding drafts.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -6052,11 +6054,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Continue working": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Continue? [y/N] ": {
       "in": [
         "internal/cli/main.go"
@@ -6185,11 +6182,6 @@
       ]
     },
     "Could not cancel the Move for %s: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Could not cancel workspace close: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -7131,9 +7123,14 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.": {
+    "Delete %s?\n\nSuspend or close open sessions first.\nResumable histories are preserved.\n%s": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Delete a workspace after its sessions are suspended or closed, preserving history and discarding drafts.": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "Delete session in the command palette removes it for good.": {
@@ -7156,8 +7153,9 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Deleting workspace in the background; reopen Delete workspace to cancel.": {
+    "Deleting workspace…": {
       "in": [
+        "internal/cli/dashboard_io_spawn.go",
         "internal/tui/workspaces.go"
       ]
     },
@@ -8901,6 +8899,29 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Harness for the oracle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the selected model": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Harness for the straightforward sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the subtle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
     "Harness home discovery": {
       "in": [
         "internal/setup/doctor.go"
@@ -10566,6 +10587,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move is not yet supported on Windows targets": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
@@ -11864,6 +11890,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Organize": {
       "in": [
         "internal/tui/palette.go"
@@ -12083,7 +12114,8 @@
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/workspaces.go"
       ]
     },
     "PgUp/PgDn: scroll": {
@@ -13914,9 +13946,19 @@
         "internal/tui/lib.go"
       ]
     },
+    "Resuming a Windows session on another target is not yet supported; resume on its original target": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
@@ -14711,6 +14753,7 @@
     },
     "Select a model": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_schema.go"
       ]
     },
@@ -14771,6 +14814,9 @@
     },
     "Selected profile %s is no longer available. Choose a profile again.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller_move_session_prepare.go",
+        "internal/tui/wizards_dashboard_begin.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -14791,7 +14837,8 @@
     },
     "Selecting profile…": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/tui/wizards_dashboard_new_session.go",
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Send": {
@@ -16098,12 +16145,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Suspend %d session and stop their sub-agents.": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ],
-      "other": "Suspend %d sessions and stop their sub-agents."
-    },
     "Suspend (history only)…": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16217,11 +16258,6 @@
     "Suspending ends that turn, saves a recovery copy, and frees the target.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Suspending sessions · Esc returns to the dashboard": {
-      "in": [
-        "internal/tui/workspaces.go"
       ]
     },
     "Suspending…": {
@@ -16600,6 +16636,7 @@
     },
     "That is not one of this setting's choices.": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_view.go"
       ]
     },
@@ -17158,6 +17195,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The session placement changed during suspension preparation; retry the suspension.": {
+      "in": [
+        "internal/daemon/daemon_close.go"
+      ]
+    },
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -17230,7 +17272,14 @@
     },
     "The sub-agent's current target is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
+      "in": [
+        "internal/controller/controller.go",
+        "internal/daemon/daemon_resume.go"
       ]
     },
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": {
@@ -17646,6 +17695,16 @@
     "This workspace has no detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "This workspace no longer exists. Close this dialog or refresh the workspace list.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
+      ]
+    },
+    "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
       ]
     },
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": {
@@ -18543,11 +18602,6 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Working: deleting workspace": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Working…": {
       "in": [
         "internal/chat/components_dialog_core.go"
@@ -18559,11 +18613,6 @@
       ]
     },
     "Workspace deleted.": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Workspace deletion cancellation requested; completed suspensions cannot be undone.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -20767,9 +20816,19 @@
         "internal/core/config.go"
       ]
     },
+    "harness conflicts with profile_id": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness requires a model": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "harness session started": {
@@ -22642,9 +22701,19 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s does not belong to the selected provider": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
     "profile %s has an empty home path": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s is not eligible for this Move": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
       ]
     },
     "profile %s is unavailable: %s": {
@@ -23631,6 +23700,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "selected profile %s does not use harness %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "send": {
       "in": [
         "internal/chat/chat_active_render.go",
@@ -24112,11 +24186,6 @@
     "susp": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session": {
-      "in": [
-        "internal/daemon/daemon_close.go"
       ]
     },
     "suspend requested before the upgrade needs consent: %s": {
@@ -24875,6 +24944,7 @@
     },
     "this machine": {
       "in": [
+        "internal/client/target.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_github.go"
       ]
@@ -25005,9 +25075,34 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "this session opens %s on %s; resume it on a bare target on that host": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s on the machine it last ran on; resume it on a bare target on that machine": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s on this machine; resume it on a local bare target": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s, a subdirectory of its checkout; resume it on a bare target": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
     "this session records no %s; name one in the request": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session works directly in %s on %s; resume it on a bare target there": {
+      "in": [
+        "internal/client/target.go"
       ]
     },
     "this session's agent offers no settings right now": {
@@ -25018,6 +25113,11 @@
     "this session's worker predates file attachments; restart the session to attach files": {
       "in": [
         "internal/sessionruntime/worker_client_relay.go"
+      ]
+    },
+    "this session's working tree lives on %s; resume it there": {
+      "in": [
+        "internal/client/target.go"
       ]
     },
     "this target's host capacity is not ready yet; refresh the target and retry": {
@@ -25616,11 +25716,6 @@
     "workspace %s  %s": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "workspace close cancellation is unavailable": {
-      "in": [
-        "internal/server/server_api_subagent_backend.go"
       ]
     },
     "workspace close is unavailable": {

@@ -860,3 +860,22 @@ func skipLocalBareOnWindows(t *testing.T) {
 		t.Skip("#1291: records a local bare session in its POSIX form; its Windows fixture is Milestone 5 of .agents/plans/windows-local-sessions.md")
 	}
 }
+
+func TestPreparedSubagentRejectsChangedHarness(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inRegistrationChild(t, "MJ_TEST_EXPECTED_HARNESS_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	controller := registrationController(config)
+	parentID := "0123456789abcdef0123456789abcdef"
+	isolatedParent(t, controller, t.TempDir(), parentID)
+	request := workerRequest(parentID, "test", "changed-harness", "work")
+	expected := core.HarnessKindAntigravity
+	request.ExpectedHarness = &expected
+	if _, err := controller.RegisterSubagent(request); err == nil || !strings.Contains(err.Error(), "harness changed") {
+		t.Fatalf("expected changed harness error, got %v", err)
+	}
+}

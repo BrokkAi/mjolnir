@@ -15,8 +15,9 @@ Mjolnir runtime.
 ## Platforms
 
 Mjolnir runs rootless Podman on Linux hosts, including WSL2 and remote Linux
-hosts reached over SSH. Use a Podman runtime on an SSH machine to run its
-engine directly ([SSH and SSH Podman](/ssh/)). On macOS, use Docker or Apple
+hosts reached over SSH, and on native Windows through a Podman machine (see
+Native Windows below). Use a Podman runtime on an SSH machine to run its engine
+directly ([SSH and SSH Podman](/ssh/)). On macOS, use Docker or Apple
 container.
 
 New session containers run as uid and gid `0:0` in Podman's default rootless
@@ -39,6 +40,31 @@ them. Their inherited Git settings remain in the configured user's global Git
 config. Their worker config includes `/home/hel/.gitconfig` by absolute path,
 so Claude's root login shell can still read those settings. Only new containers
 use the default-map root identity.
+
+## Native Windows
+
+On native Windows, Podman runs containers in a virtual machine, called a Podman
+machine, that uses WSL2. The built-in `podman` target works with it. You need
+no SSH machine and no Linux distribution of your own.
+
+1. Install [Podman Desktop](https://podman-desktop.io/) or Podman for Windows.
+2. Create and start a machine, in Podman Desktop or with `podman machine init`
+   and `podman machine start`.
+3. Run `mj doctor`, then `mj doctor --smoke`. The second command downloads the
+   session image into the machine and runs a test container.
+
+Mjolnir uses the machine's rootless connection, such as
+`podman-machine-default`, even when the machine was created rootful and its
+default connection is `podman-machine-default-root`. It sets
+`CONTAINER_CONNECTION` on the Podman commands that it runs and changes none of
+your Podman settings. To use another machine, set `CONTAINER_CONNECTION` to
+that machine's rootless connection. Leave `CONTAINER_HOST` unset: Mjolnir
+refuses an engine that it cannot match to a Podman machine on this computer.
+
+A directory that you attach to a session is shared into the machine and mounted
+copy-on-write, so changes made in the container do not reach the Windows folder.
+The Git clone cache (described below) is kept on Windows, under
+`.cache\mjolnir\git` in your user profile.
 
 ## How Mjolnir uses Podman
 

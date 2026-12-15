@@ -233,7 +233,6 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
 	// (Rust provides a default body.)
-	CancelWorkspaceClose(id string) error
 	// (Rust provides a default body.)
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
 	// (Rust provides a default body.)
@@ -624,11 +623,6 @@ func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
 // Rust: `ExportRuntime::close_workspace`.
 func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string, admission *core.UpgradeWork) error {
 	return r.CloseWorkspaceWithAdmission(ctx, id, admission)
-}
-
-// Rust: `ExportRuntime::cancel_workspace_close`.
-func (r *RuntimeState) CancelWorkspaceClose(id string) error {
-	return r.cancelWorkspaceClose(id)
 }
 
 // Rust: `ExportRuntime::list_workspace_drafts`.
@@ -1048,7 +1042,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 	return candidates, nil
 }
 
-func (a *ApiBackend) reviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) reviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -1058,6 +1052,9 @@ func (a *ApiBackend) reviewerCandidates(ctx context.Context) (accounts.SubagentC
 		V1 core.HarnessKind
 	}, 0, len(candidates))
 	for _, candidate := range candidates {
+		if len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind) {
+			continue
+		}
 		ids = append(ids, struct {
 			V0 string
 			V1 core.HarnessKind
@@ -5629,15 +5626,7 @@ func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
 // Rust: `SubagentBackend::close_workspace`.
 func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
 	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
-		return server.ApiFailureConflict(alternateText(err))
-	}
-	return nil
-}
-
-// Rust: `SubagentBackend::cancel_workspace_close`.
-func (a *ApiBackend) CancelWorkspaceClose(id string) error {
-	if err := a.exports.CancelWorkspaceClose(id); err != nil {
-		return server.ApiFailureConflict(alternateText(err))
+		return err
 	}
 	return nil
 }
@@ -5699,27 +5688,30 @@ func (a *ApiBackend) ProfileCapabilitiesSnapshot() *core.ProfileCapabilitiesSnap
 }
 
 // Rust: `SubagentBackend::subagent_candidates`.
-func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
+		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+	})
 	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "sub-agent")
 }
 
 // Rust: `SubagentBackend::reviewer_candidates`.
-func (a *ApiBackend) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	return a.reviewerCandidates(ctx)
+func (a *ApiBackend) ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	return a.reviewerCandidates(ctx, harnesses)
 }
 
 // Rust: `SubagentBackend::reviewer_candidates_for_model`.
-func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
 	candidates = slices.DeleteFunc(candidates, func(candidate profilecatalog.ProfileCandidate) bool {
-		return slices.Contains(tried, candidate.ID)
+		return slices.Contains(tried, candidate.ID) || (choice != nil && choice.Harness != nil && candidate.Kind != *choice.Harness)
 	})
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
@@ -5748,12 +5740,16 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model strin
 			return offered
 		}):
 			stop()
-			ready, err := a.ReviewerReadyCandidates(ctx, model)
+			var harness *core.HarnessKind
+			if choice != nil {
+				harness = choice.Harness
+			}
+			ready, err := a.ReviewerReadyCandidates(ctx, model, harness)
 			if err != nil {
 				return accounts.SubagentCandidates{}, err
 			}
 			ready.Offered = slices.DeleteFunc(ready.Offered, func(candidate accounts.SubagentCandidate) bool {
-				return slices.Contains(tried, candidate.ProfileID)
+				return slices.Contains(tried, candidate.ProfileID) || (choice != nil && choice.Harness != nil && candidate.Harness != *choice.Harness)
 			})
 			ready.Unavailable = slices.DeleteFunc(ready.Unavailable, func(entry [2]string) bool {
 				return slices.Contains(tried, entry[0])
@@ -5797,7 +5793,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accou
 	deadline := time.NewTimer(20 * time.Second)
 	defer deadline.Stop()
 	var answered, failed []string
-	var models []core.SessionConfigChoice
+	var profiles []core.AutoconfigureProfileModels
 	timedOut := false
 	for received := 0; received < len(ids) && !timedOut; received++ {
 		var found capabilityAnswer
@@ -5814,10 +5810,12 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accou
 			unavailable = append(unavailable, [2]string{found.id, "its discovery returned nothing"})
 		} else if found.err == nil {
 			for _, choice := range found.choices {
-				models = append(models, choice.Models...)
+				profiles = append(profiles, core.AutoconfigureProfileModels{
+					Harness: config.Profiles[found.id].Kind, Models: choice.Models,
+				})
 			}
 			answered = append(answered, found.id)
-			if _, configured := core.Autoconfigure(core.MergedModelOffers(models), func(string) ([]core.SessionConfigChoice, bool) {
+			if _, configured := core.Autoconfigure(core.ModelOffers(profiles), func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) {
 				return nil, false
 			}); configured {
 				break
@@ -5868,7 +5866,7 @@ func (a *ApiBackend) CachedModelEfforts(profile string, model string) *[]core.Se
 }
 
 // Rust: `SubagentBackend::reviewer_ready_candidates`.
-func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	// Remove refused logins and missing native login files before the
 	// shared selector resolves the requested alias once over the
 	// remaining ready profiles.
@@ -5876,6 +5874,9 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string) 
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	candidates = slices.DeleteFunc(candidates, func(candidate profilecatalog.ProfileCandidate) bool {
+		return harness != nil && candidate.Kind != *harness
+	})
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -5933,11 +5934,14 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string) 
 }
 
 // Rust: `SubagentBackend::session_profile_candidates`.
-func (a *ApiBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.ConfiguredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
+		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+	})
 	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "configured")
 }
 

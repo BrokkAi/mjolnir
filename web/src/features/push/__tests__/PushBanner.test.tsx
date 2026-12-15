@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse, mockFetch } from '../../../test-utils';
 import { PushBanner } from '../PushBanner';
+import { pushSupported } from '../useWebPush';
 
 function browser(permission: NotificationPermission, enabled: boolean, subscribed = false, dismissed = false, error: string | null = null) {
   vi.stubGlobal('isSecureContext', true);
@@ -30,6 +31,21 @@ afterEach(() => {
 });
 
 describe('push banner', () => {
+  it('uses native desktop notifications instead of Web Push', async () => {
+    browser('granted', false);
+    vi.stubGlobal('MjPush', undefined);
+    vi.stubGlobal('mjDesktop', {});
+
+    expect(pushSupported()).toBe(false);
+    const banner = render(<PushBanner variant="banner" />);
+    const settings = render(<PushBanner variant="settings" />);
+    await waitFor(() => {
+      expect(banner.container).toBeEmptyDOMElement();
+      expect(settings.container).toBeEmptyDOMElement();
+      expect(document.head.querySelector('script[src="/push-sync.js"]')).not.toBeInTheDocument();
+    });
+  });
+
   it('hides the banner when enabled', async () => {
     const api = browser('granted', true, true);
     const view = render(<PushBanner />);

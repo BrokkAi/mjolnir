@@ -550,11 +550,10 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	if quotaMove != nil {
 		quotaKey = []any{quotaMove.V0, quotaMove.V1}
 	}
-	encoded, err := core.SerdeJSON([]any{selection, request.Queue, request.AcknowledgeInterruption, quotaKey})
+	key, err := moveLifecycleRequestKey(request, quotaKey)
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	key := string(encoded)
 	sessionID := selection.SessionID
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	origin := core.LifecycleOriginPerson
@@ -658,6 +657,15 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	}
 	r.setLifecycleResumeDestination(sessionID, profileID, targetID)
 	return result, nil
+}
+
+func moveLifecycleRequestKey(request core.MoveSessionRequest, quotaKey any) (string, error) {
+	parts := []any{request.Preparation.Selection, request.Queue, request.AcknowledgeInterruption, quotaKey}
+	if request.ExpectedProvider != nil {
+		parts = append(parts, request.ExpectedProvider)
+	}
+	encoded, err := core.SerdeJSON(parts)
+	return string(encoded), err
 }
 
 func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSessionRequest) (core.MoveOutcome, error) {

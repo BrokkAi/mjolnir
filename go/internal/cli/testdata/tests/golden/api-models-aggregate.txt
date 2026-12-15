@@ -1,13 +1,20 @@
 === mj models text ===
-claude-opus-4-7  Claude Opus 4.7: claude-main, claude-backup
-claude-sonnet-4-6  Claude Sonnet 4.6: claude-main
-gpt-5.3-codex  GPT-5.3 Codex: codex
+claude-opus-4-7 [Claude Code]  Claude Opus 4.7: claude-main, claude-backup
+claude-opus-5-5 [Antigravity]  Opus 5.5: agy
+claude-sonnet-4-5 [Claude Code]  Sonnet 4.5: claude-old
+claude-sonnet-4-6 [Claude Code]  Claude Sonnet 4.6: claude-main, claude-new
+deepseek-flash [DSH]  DeepSeek: dsh
+gpt-5.3-codex [Codex]  GPT-5.3 Codex: codex
+m:minimax:deepseek-flash:v:thinking [MiniMax Code]  DeepSeek: mcode
+opus [Claude Code]  Opus 5.5: claude-new
 grok: profile discovery failed: login expired
 === mj models --json ===
 {
   "models": [
     {
       "value": "claude-opus-4-7",
+      "harness": "claude",
+      "harness_name": "Claude Code",
       "name": "Claude Opus 4.7",
       "profiles": [
         "claude-main",
@@ -15,17 +22,67 @@ grok: profile discovery failed: login expired
       ]
     },
     {
+      "value": "claude-opus-5-5",
+      "harness": "antigravity",
+      "harness_name": "Antigravity",
+      "name": "Opus 5.5",
+      "profiles": [
+        "agy"
+      ]
+    },
+    {
+      "value": "claude-sonnet-4-5",
+      "harness": "claude",
+      "harness_name": "Claude Code",
+      "name": "Sonnet 4.5",
+      "profiles": [
+        "claude-old"
+      ]
+    },
+    {
       "value": "claude-sonnet-4-6",
+      "harness": "claude",
+      "harness_name": "Claude Code",
       "name": "Claude Sonnet 4.6",
       "profiles": [
-        "claude-main"
+        "claude-main",
+        "claude-new"
+      ]
+    },
+    {
+      "value": "deepseek-flash",
+      "harness": "dsh",
+      "harness_name": "DSH",
+      "name": "DeepSeek",
+      "profiles": [
+        "dsh"
       ]
     },
     {
       "value": "gpt-5.3-codex",
+      "harness": "codex",
+      "harness_name": "Codex",
       "name": "GPT-5.3 Codex",
       "profiles": [
         "codex"
+      ]
+    },
+    {
+      "value": "m:minimax:deepseek-flash:v:thinking",
+      "harness": "mcode",
+      "harness_name": "MiniMax Code",
+      "name": "DeepSeek",
+      "profiles": [
+        "mcode"
+      ]
+    },
+    {
+      "value": "opus",
+      "harness": "claude",
+      "harness_name": "Claude Code",
+      "name": "Opus 5.5",
+      "profiles": [
+        "claude-new"
       ]
     }
   ],

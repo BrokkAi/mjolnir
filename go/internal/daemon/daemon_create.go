@@ -151,7 +151,11 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			applyChosenProfile(&request, selected.ProfileID)
 		}
 	}
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil)
+	var expectedHarness *core.HarnessKind
+	if primary != nil {
+		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
+	}
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil, expectedHarness)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -356,6 +360,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		reservation = selected.Reservation
 		chosen := store.PreparedSpawn{
+			Harness:   &selected.SelectedHarness,
 			ProfileID: selected.ProfileID,
 			Model:     selected.Model,
 			Effort:    selected.Effort,
@@ -418,6 +423,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			ReviewerLaunch:      nil,
 			ParentSessionID:     parentID,
 			TaskName:            taskName,
+			ExpectedHarness:     selection.Harness,
 			ProfileID:           selection.ProfileID,
 			Model:               &model,
 			Effort:              selection.Effort,
@@ -782,8 +788,8 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, false)
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind) (client.RegisteredSession, *string, *string, error) {
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, false, expectedHarness)
 }
 
 // What the registration step read before the session exists: the
@@ -803,7 +809,7 @@ type createRegistration struct {
 	reviewNotice *string
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind) (client.RegisteredSession, *string, *string, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -970,6 +976,15 @@ prepareDestination:
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return createRegistration{}, err
+		}
+		if expectedHarness != nil {
+			profile, err := loaded.Config.NamedProfile(request.ProfileID)
+			if err != nil {
+				return createRegistration{}, err
+			}
+			if profile.Kind != *expectedHarness {
+				return createRegistration{}, fmt.Errorf("profile %s harness changed from %s to %s", request.ProfileID, *expectedHarness, profile.Kind)
+			}
 		}
 		if preparedTarget != nil {
 			preparedTarget.apply(&loaded.Config)
@@ -1527,9 +1542,27 @@ func matchesCreateIntent(sessionID, operationID string) (bool, error) {
 	return false, nil
 }
 
+// joinStartupCreateRecovery waits for detached Windows create-recovery tasks
+// to finish, or for ctx to end.
+func (r *RuntimeState) joinStartupCreateRecovery(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		r.startupCreateRecovery.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Recover the bootstrap snapshot once, after startup admission is released.
 func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
+	r.startupCreateRecovery.Add(1)
 	goLogged("recover Windows create", func() {
+		defer r.startupCreateRecovery.Done()
 		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
 			gate := r.sessionGate()
 			changed := gate.Subscribe()
@@ -1604,9 +1637,10 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			if err != nil {
 				return err
 			}
-			started.destroyAdmission.Release()
-			started.result.Close()
-			return nil
+			defer started.destroyAdmission.Release()
+			defer started.result.Close()
+			_, err = runtimeStateWaitLifecycleResult(context.Background(), started.result)
+			return err
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("could not settle interrupted create", "session_id", id, "error", err)

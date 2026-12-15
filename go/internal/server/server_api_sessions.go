@@ -332,6 +332,14 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
+	if request.Harness != nil {
+		if request.ProfileID != nil {
+			return nil, ApiFailureBadRequestf("harness conflicts with profile_id")
+		}
+		if request.Model == nil || strings.TrimSpace(*request.Model) == "" {
+			return nil, ApiFailureBadRequestf("harness requires a model")
+		}
+	}
 	backend, err := backend(state)
 	if err != nil {
 		return nil, err
@@ -359,11 +367,14 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if request.ProfileID == nil {
 		switch {
 		case request.Model != nil:
-			selection, err := resolveSessionModelProfileSelection(ctx, backend, profileHint, *request.Model, request.Effort)
+			selection, err := resolveSessionModelProfileSelection(ctx, backend, profileHint, *request.Model, request.Effort, request.Harness)
 			if err != nil {
 				return nil, err
 			}
 			modelSelection = &selection
+			if request.Harness != nil && selection.SelectedHarness != *request.Harness {
+				return nil, ApiFailureConflictf("selected profile %s does not use harness %s", selection.ProfileID, *request.Harness)
+			}
 		case request.Effort == nil:
 			subagents, err := backend.SubagentConfig(ctx)
 			if err != nil {
@@ -514,6 +525,11 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		ProjectDirectory:      projectDirectory,
 		AdditionalMounts:      nil,
 		DirtyAck:              nil,
+	}
+	if modelSelection != nil {
+		created := action.(ControllerActionNew)
+		created.ExpectedHarness = &modelSelection.SelectedHarness
+		action = created
 	}
 	if err := validateActionLive(ctx, state, action); err != nil {
 		return nil, err

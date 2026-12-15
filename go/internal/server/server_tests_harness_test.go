@@ -337,10 +337,10 @@ func (b *viewerTestBackend) ReadContextFile(ctx context.Context, sessionID, path
 func (*viewerTestBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
 	return core.ProfileConfig{}, errUnused
 }
-func (*viewerTestBackend) ReviewerCandidatesForModel(context.Context, string, []string) (accounts.SubagentCandidates, error) {
+func (*viewerTestBackend) ReviewerCandidatesForModel(context.Context, string, []string, *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errUnused
 }
-func (*viewerTestBackend) ReviewerReadyCandidates(context.Context, string) (accounts.SubagentCandidates, error) {
+func (*viewerTestBackend) ReviewerReadyCandidates(context.Context, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errUnused
 }
 

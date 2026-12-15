@@ -241,23 +241,23 @@ describe('new session wizard', () => {
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {
     let requests = 0;
     mockFetch({
-      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, primary_configured: true, default: { target_id: 't1' } }),
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, profiles: [{ id: 'constructor', harness: 'claude' }], primary_configured: true, default: { target_id: 't1' } }),
       '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
       '/api/v1/profiles/providers': () => ++requests === 1
         ? new Response(JSON.stringify({ error: 'provider service unavailable' }), { status: 503 })
-        : jsonResponse({ providers: { p1: 'Anthropic' } }),
+        : jsonResponse({ providers: { constructor: 'Anthropic' } }),
       '/api/v1/preflight/new': () => jsonResponse(preflight()),
     });
     render(<NewSessionView workspaceId="w1" />);
     const notice = await screen.findByRole('alert');
     expect(notice).toHaveTextContent('Could not load provider groups: provider service unavailable');
     expect(screen.queryByRole('button', { name: /Auto \(Anthropic\)/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
-    expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'constructor (claude)' }));
+    expect(screen.getByRole('button', { name: 'constructor (claude)' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic)' });
     expect(requests).toBe(2);
-    expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('button', { name: 'constructor (claude)' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   // Hard-won: #2010: the one-time defaults replaced the account the user had
@@ -282,6 +282,27 @@ describe('new session wizard', () => {
     // The defaults expand the preferred account's group once they are applied.
     expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: 'Auto (Primary)' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps an explicit account picked while provider discovery is pending', async () => {
+    let releaseProviders: () => void = () => {};
+    const providersReady = new Promise<void>(resolve => { releaseProviders = resolve; });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, profiles: [
+        { id: 'p1', harness: 'claude' }, { id: 'p2', harness: 'codex' },
+      ] }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/profiles/providers': async () => {
+        await providersReady;
+        return jsonResponse({ providers: { p1: 'Anthropic', p2: 'OpenAI' } });
+      },
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'p2 (codex)' }));
+    releaseProviders();
+    expect(await screen.findByRole('button', { name: 'p2 (codex)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('button', { name: 'Auto (OpenAI)' })).toBeInTheDocument();
   });
 
   it('keeps profiles missing from the provider map available for manual selection', async () => {
@@ -320,6 +341,51 @@ describe('new session wizard', () => {
 
   it('formats fractional GiB without gluing the whole and fraction digits together', () => {
     expect([4, 4.5, 0.5, 1.25].map(gib => formatGiB(gib * GIB))).toEqual(['4', '4.5', '0.5', '1.25']);
+  });
+
+  it('scopes Auto Primary delegation models and ignores stale effort responses', async () => {
+    const actions: Record<string, unknown>[] = [];
+    let releaseOld!: (response: Response) => void;
+    const old = new Promise<Response>(resolve => { releaseOld = resolve; });
+    const models = [
+      ['claude', 'Claude Code', 'claude-opus-5-5'], ['antigravity', 'Antigravity', 'claude-opus-5-5'],
+      ['dsh', 'DSH', 'deepseek-flash'], ['mcode', 'Muse', 'deepseek-flash'],
+    ].map(([harness, harness_name, value]) => ({ harness, harness_name, value, name: value, description: null }));
+    const calls = mockFetch({
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, primary_configured: true, default: { target_id: 't1' } }),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+      '/api/v1/actions': (_url, init) => { actions.push(JSON.parse(String(init?.body))); return new Response('', { status: 202 }); },
+      '/api/v1/subagent-options': url => {
+        const query = new URL(url, 'http://localhost').searchParams;
+        if (query.get('harness') === 'claude') return old;
+        return jsonResponse({ models, efforts: query.has('model') ? [{ value: 'high', name: 'High', description: null }] : [], unavailable: [] });
+      },
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    await waitFor(() => expect(launchButton()).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'mjolnir' } });
+    const model = screen.getByLabelText('Straightforward model');
+    await within(model).findByRole('option', { name: 'claude-opus-5-5 [Claude Code]' });
+    expect(within(model).getByRole('option', { name: 'claude-opus-5-5 [Antigravity]' })).toBeInTheDocument();
+    expect(within(model).getByRole('option', { name: 'deepseek-flash [DSH]' })).toBeInTheDocument();
+    expect(within(model).getByRole('option', { name: 'deepseek-flash [Muse]' })).toBeInTheDocument();
+    fireEvent.change(model, { target: { value: JSON.stringify({ harness: 'claude', model: 'claude-opus-5-5' }) } });
+    await waitFor(() => expect(calls.urls().some(url => url.includes('harness=claude'))).toBe(true));
+    fireEvent.change(model, { target: { value: JSON.stringify({ harness: 'antigravity', model: 'claude-opus-5-5' }) } });
+    const effort = screen.getByLabelText('Straightforward effort');
+    await within(effort).findByRole('option', { name: 'High' });
+    fireEvent.change(effort, { target: { value: 'high' } });
+    await act(async () => releaseOld(jsonResponse({ models, efforts: [{ value: 'low', name: 'Low' }], unavailable: [] })));
+    expect(within(effort).queryByRole('option', { name: 'Low' })).not.toBeInTheDocument();
+    fireEvent.change(model, { target: { value: JSON.stringify({ harness: 'dsh', model: 'deepseek-flash' }) } });
+    expect(effort).toHaveValue('');
+    await within(effort).findByRole('option', { name: 'High' });
+    fireEvent.change(effort, { target: { value: 'high' } });
+    fireEvent.click(launchButton());
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({ subagents: { mode: 'mjolnir', straightforward: { harness: 'dsh', model: 'deepseek-flash', effort: 'high' } } });
   });
 
   it('offers Auto (Primary) when primary models are configured and launches with an empty profile_id', async () => {

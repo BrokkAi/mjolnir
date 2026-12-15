@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// Hard-won: #2093: cleanup must wait for startup create recovery before removing its fixture directory.
 func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		for _, oldHost := range []bool{false, true} {
@@ -162,6 +163,28 @@ esac
 					state := testRuntimeStateLoadingTheStore(t)
 					ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 					defer cancel()
+					// Startup create recovery runs in the background and writes
+					// under root during rollback. Cancel it, release any test
+					// hook or fake command holding it, and wait for it before
+					// t.TempDir removal, which runs after cleanup functions.
+					recoveryCtx, cancelRecovery := context.WithCancel(ctx)
+					t.Cleanup(func() {
+						cancelRecovery()
+						for _, name := range []string{
+							"allow",
+							"windows_create_prepared.continue",
+							"windows_create_replay_before_admission.continue",
+							"windows_create_settle_before_admission.continue",
+						} {
+							_ = os.WriteFile(filepath.Join(root, name), nil, 0o600)
+						}
+						waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer waitCancel()
+						if err := state.joinStartupCreateRecovery(waitCtx); err != nil {
+							t.Error("startup create recovery did not settle during cleanup:", err)
+						}
+					})
+					defer cancelRecovery()
 					retryDone := make(chan error, 1)
 					var startup *core.UpgradeWork
 					if replay {
@@ -170,7 +193,7 @@ esac
 							t.Fatal(err)
 						}
 						defer startup.Release()
-						if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
+						if _, err := state.recoverCreatesUsing(recoveryCtx, recoveryCtx, intents, state.startCreateLifecycle); err != nil {
 							t.Fatal(err)
 						}
 						if _, err := os.Stat(filepath.Join(root, "uploads")); !os.IsNotExist(err) {
@@ -576,7 +599,7 @@ esac
 		}
 	})
 	go func() {
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
 		result <- createResult{registered, err}
 	}()
 	pollDaemonTest(t, daemonTestWait, "old host upload", func() bool { _, err := os.Stat(filepath.Join(root, "upload-old")); return err == nil })
@@ -873,7 +896,7 @@ esac
 			}
 			result := make(chan createResult, 1)
 			go func() {
-				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
 				result <- createResult{registered, err}
 			}()
 			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
@@ -1102,7 +1125,7 @@ func TestFreshWindowsCreateRejectsMalformedProjectBeforeHostContact(t *testing.T
 	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(path), ProjectDirectory: &path, TargetTemplateID: "winbox", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: "invalid"}
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
-	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication)
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, nil)
 	if err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("invalid project: %v", err)
 	}

@@ -3,7 +3,7 @@
 
 import { Bell, BellOff, BellRing, X } from 'lucide-react';
 import { t } from '../../l10n';
-import { useWebPush } from './useWebPush';
+import { isDesktopApp, useWebPush } from './useWebPush';
 
 export interface PushBannerProps {
   className?: string;
@@ -12,6 +12,7 @@ export interface PushBannerProps {
 
 export function PushBanner({ className = '', variant = 'banner' }: PushBannerProps) {
   const push = useWebPush();
+  if (isDesktopApp()) return null;
   const healthy = push.enabled && push.subscribed && !push.error;
   const Icon = healthy ? BellRing : Bell;
   if (variant === 'banner' && (push.loading || healthy || push.bannerDismissed)) return null;

@@ -658,7 +658,8 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 		)
 	}
 	title := l10n.T("Rootless Podman")
-	if platform.Kind != targets.ApplePlatformLinux {
+	windows := platform.Kind == targets.ApplePlatformOther && platform.Other == "windows"
+	if platform.Kind != targets.ApplePlatformLinux && !windows {
 		return doctorCheckUnsupported(
 			"runtime.podman",
 			title,

@@ -218,6 +218,7 @@ func (r LifecycleFailureReason) Error() string { return r.String() }
 const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session."
 
 type RegisterSubagentRequest struct {
+	ExpectedHarness     *core.HarnessKind `json:"expected_harness,omitempty"`
 	SpawnWorktree       *core.SpawnWorktree
 	NoGithubCredentials bool
 	Kind                core.SubagentKind

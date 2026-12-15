@@ -96,9 +96,10 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 	line := command.Args[len(command.Args)-1]
 	// A login starts in `$HOME`; the shims directory comes first on PATH.
 	// PATH is set in the script, where `$HOME` is already spelled as the
-	// shell spells it (on Windows, Git's MSYS shell; core.POSIXShell).
+	// shell spells it (on Windows, Git's MSYS shell; core.POSIXShell, where
+	// git is in /cmd rather than /usr/bin).
 	shell := core.NewCommandSpec(hostCacheShell(), []string{"-c",
-		"export PATH=\"$HOME/shims:/usr/bin:/bin\" && cd \"$HOME\" && " + line})
+		"export PATH=\"$HOME/shims:/usr/bin:/bin:/cmd\" && cd \"$HOME\" && " + line})
 	shell.Env = map[string]string{"HOME": l.home}
 	return shell
 }

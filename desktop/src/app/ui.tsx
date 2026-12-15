@@ -45,10 +45,10 @@ export function AttentionGlyph({ attention }: { attention: SessionAttention }) {
 }
 
 export function TargetIcon({ kind, size = 12 }: { kind: string; size?: number }) {
-  if (kind === 'bare' || kind === 'local' || kind === 'localhost') return <Laptop size={size} aria-hidden />;
-  if (kind.includes('ec2') || kind.includes('cloud')) return <Cloud size={size} aria-hidden />;
-  if (kind.includes('ssh') || kind.includes('remote')) return <Server size={size} aria-hidden />;
-  return <Box size={size} aria-hidden />;
+  if (kind === 'bare' || kind === 'local' || kind === 'localhost') return <Laptop size={size} className="shrink-0" aria-hidden />;
+  if (kind.includes('ec2') || kind.includes('cloud')) return <Cloud size={size} className="shrink-0" aria-hidden />;
+  if (kind.includes('ssh') || kind.includes('remote')) return <Server size={size} className="shrink-0" aria-hidden />;
+  return <Box size={size} className="shrink-0" aria-hidden />;
 }
 
 export function Chip({ children, title, tone }: { children: ReactNode; title?: string; tone?: 'warn' | 'danger' | 'ok' | 'accent' }) {

@@ -1583,6 +1583,38 @@ func (d *DashboardState) compatibleProfiles(sessionID string) []CompatibleProfil
 	return profiles
 }
 
+// moveProfileRestrictions derives eligibility from the session's actual checkout.
+func (d *DashboardState) moveProfileRestrictions(sessionID string) (core.MoveProfileRestrictions, bool) {
+	session := d.SessionRecord(sessionID)
+	if session == nil {
+		return core.MoveProfileRestrictions{}, false
+	}
+	checkout, err := d.state.Get().Checkout(sessionID)
+	if err != nil {
+		return core.MoveProfileRestrictions{}, false
+	}
+	reviewer := false
+	if relation := d.state.Get().Subagents.GetShared(sessionID); relation != nil {
+		reviewer = relation.Kind == core.SubagentKindReviewer
+	}
+	return core.MoveProfileEligibility(session, checkout, d.config.Get(), reviewer), true
+}
+
+// moveProfiles is the offered account set allowed for this session's Move.
+func (d *DashboardState) moveProfiles(sessionID string) []CompatibleProfile {
+	restrictions, ok := d.moveProfileRestrictions(sessionID)
+	if !ok {
+		return nil
+	}
+	var profiles []CompatibleProfile
+	for id, profile := range d.offeredProfiles() {
+		if restrictions.Allows(profile.Kind) {
+			profiles = append(profiles, CompatibleProfile{ID: id, Kind: profile.Kind})
+		}
+	}
+	return profiles
+}
+
 // profileChoice is one row of the profile picker tables: a blank indent,
 // the profile id, the harness, and the two quota percentages remaining. The
 // picker pads the cells into aligned columns.
@@ -1681,10 +1713,10 @@ func (d *DashboardState) predictedAutoPrimaryProfile() (string, bool) {
 	}
 	identities := make([]string, len(choices))
 	for index, choice := range choices {
-		identities[index] = view.ModelID(choice.Model)
+		identities[index] = view.ModelID(choice.Harness, choice.Model)
 	}
 	candidates := []string{}
-	for id := range config.EnabledProfiles() {
+	for id, profile := range config.EnabledProfiles() {
 		if _, missing := d.profileMissing(id); missing {
 			continue
 		}
@@ -1699,6 +1731,9 @@ func (d *DashboardState) predictedAutoPrimaryProfile() (string, bool) {
 		models := entry.Choices.Value.Models
 		matchesPrimary := false
 		for index, choice := range choices {
+			if choice.Harness != nil && profile.Kind != *choice.Harness {
+				continue
+			}
 			offer, ok := core.Offer(models, identities[index], choice.Model)
 			if !ok {
 				continue

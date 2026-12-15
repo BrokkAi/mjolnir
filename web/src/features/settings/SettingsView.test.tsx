@@ -47,6 +47,20 @@ async function changeName(value: string) {
 }
 
 describe('SettingsView live settings', () => {
+  it('matches and edits harness model objects independent of key order', async () => {
+    const p = page();
+    p.groups = [{ rows: [{ path: ['subagents', 'subtle', '0', 'model'], label: 'Model', control: 'choice',
+      value: { model: 'opus', harness: 'claude' }, choices: [
+        { value: { harness: 'claude', model: 'opus' }, label: 'opus [Claude Code]' },
+        { value: { harness: 'antigravity', model: 'opus' }, label: 'opus [Antigravity]' },
+      ] }] }];
+    api.getSettings.mockResolvedValue({ ...doc(), page: p });
+    const selected = await (async () => { render(<SettingsView path={[]} />); return screen.findByRole('radio', { name: 'opus [Claude Code]' }); })();
+    expect(selected).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('radio', { name: 'opus [Antigravity]' }));
+    await waitFor(() => expect(api.editSettings).toHaveBeenCalled());
+    expect(api.editSettings.mock.calls[0][2]).toEqual(expect.objectContaining({ kind: 'set', choice: { harness: 'antigravity', model: 'opus' } }));
+  });
   it('ignores synthetic keys and object order, warns on unload, and clears dirty on revert and discard', async () => {
     api.getSettings.mockResolvedValue({ ...doc(), original: { name: 'old' } });
     render(<SettingsView path={[]} />);

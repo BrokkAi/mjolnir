@@ -17,6 +17,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+// fixedMoveTargetID names a sub-agent's source target, which Move cannot edit.
+func (d *DashboardState) fixedMoveTargetID(sessionID string) (string, bool) {
+	if !d.state.Get().Subagents.ContainsKey(sessionID) {
+		return "", false
+	}
+	if session := d.SessionRecord(sessionID); session != nil {
+		return session.TargetTemplateID, true
+	}
+	return "", true
+}
+
 func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) DashboardAction {
 	if wizard.Target(d) != index {
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)
@@ -33,8 +44,8 @@ func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) Dashb
 // wizardReturn names the session wizard that Add machine… left for Settings,
 // so the same wizard can open again once Settings closes.
 //
-// It holds the wizard's identity, not the wizard. A draft indexes into the
-// configuration and is owed answers by background work; one set aside while
+// It holds the wizard's identity and, for Move, its selected account choice,
+// not the wizard. A draft is owed answers by background work; one set aside while
 // Settings rewrites that configuration would come back pointing at other
 // rows and waiting for answers that were dropped. Opening the wizard again
 // from the configuration as it then is cannot go stale that way, and its
@@ -49,8 +60,9 @@ type wizardReturn struct {
 	moving      bool
 	// profileID and targetID are the draft's choices, which an archive has
 	// no record to read again from.
-	profileID *string
-	targetID  *string
+	profileID  *string
+	targetID   *string
+	moveChoice ProfileChoice
 }
 
 // loneRuntimeNote is what a wizard says where its target step would have
@@ -109,6 +121,9 @@ func (d *DashboardState) offersAddMachine(wizard WizardDraft) bool {
 // addMachineFromWizard leaves wizard for Settings' new-machine prompt, and
 // notes which wizard to open again when Settings closes (TakeWizardReturn).
 func (d *DashboardState) addMachineFromWizard(wizard WizardDraft) DashboardAction {
+	if move, ok := wizard.(*ResumeWizard); ok && move.moving {
+		move.picker.observeMoveAccount(d)
+	}
 	back := wizard.Return(d)
 	// As Cancel leaves it, so nothing the draft asked for can land later.
 	d.CancelModal()
@@ -126,6 +141,7 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 	if d.wizardReturn == nil || d.ModalOpen() || d.pendingSetupLogin != nil {
 		return nil, false
 	}
+	d.observeMoveWizardReturn()
 	back := *d.wizardReturn
 	d.wizardReturn = nil
 	// Only while the wizard is opened again, below (loneTarget).
@@ -144,7 +160,7 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 		switch availability := lifecycleOfferFor(d, back.sessionID, moveSessionOffer).(type) {
 		case AvailabilityReady:
 			if record != nil {
-				return d.beginMoveOf(*record), true
+				return d.beginMoveOfWithChoice(*record, &back.moveChoice), true
 			}
 		case AvailabilityBlocked:
 			d.SetNotice(l10n.F("Move is unavailable now: %s.", availability.Reason))
@@ -156,6 +172,26 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 	default:
 		return d.beginResumeInWorkspace(back.sessionID, back.workspaceID), true
 	}
+}
+
+// observeMoveChoices updates an active Move and a Move left in Settings.
+func (d *DashboardState) observeMoveChoices() {
+	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
+		d.reselectResumeWizard(d.resumeWizardSelection())
+	}
+	d.observeMoveWizardReturn()
+}
+
+// observeMoveWizardReturn records facts that changed while Settings owns the
+// modal, without restoring the wizard or its old asynchronous operations.
+func (d *DashboardState) observeMoveWizardReturn() {
+	back := d.wizardReturn
+	if back == nil || !back.moving {
+		return
+	}
+	picker := profilePicker{moveSessionID: back.sessionID, profile: back.moveChoice}
+	picker.observeMoveAccount(d)
+	back.moveChoice = picker.profile
 }
 
 // beginProjectDirectoryChecks starts checks for the local directories of
@@ -252,6 +288,9 @@ func (d *DashboardState) targetRow(target int) int {
 // resume is limited to the profiles compatible with it; an archived session
 // has no record, so every enabled profile can carry its summary.
 func (d *DashboardState) resumeWizardProfiles(wizard *ResumeWizard) []CompatibleProfile {
+	if wizard.moving {
+		return d.moveProfiles(wizard.sessionID)
+	}
 	if wizard.source == ResumeSourceSession {
 		return d.compatibleProfiles(wizard.sessionID)
 	}
@@ -287,6 +326,9 @@ func (d *DashboardState) resumeTargetIncompatibility(sessionID string, targetID 
 		checkout = session.RecordCheckout()
 	}
 	if _, err := client.ResumeCompatibilityWithCheckout(session, checkout, d.config.Get(), targetID); err != nil {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return refusal.MessageIn(l10n.Current()), true
+		}
 		return err.Error(), true
 	}
 	return "", false

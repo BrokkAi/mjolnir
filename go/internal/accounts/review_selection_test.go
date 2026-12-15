@@ -27,7 +27,8 @@ func TestLegacyNamedProfileUsesItsDefaultModelAndValidatesEffort(t *testing.T) {
 	count := 3
 	legacy := core.LegacyReview{Count: &count, Profile: schedulerText("claude"), Effort: schedulerText("xhigh")}
 	available := []AvailableProfile{{
-		ID: "claude",
+		ID:      "claude",
+		Harness: core.HarnessKindClaude,
 		Choices: core.ProfileConfig{
 			Model:      schedulerText("haiku"),
 			Models:     []core.SessionConfigChoice{reviewChoice("haiku", "Haiku")},
@@ -52,7 +53,8 @@ func TestLegacyNamedProfileUsesItsDefaultModelAndValidatesEffort(t *testing.T) {
 func TestLegacyNamedProfileWithUnknownEffortsCannotPersist(t *testing.T) {
 	legacy := core.LegacyReview{Profile: schedulerText("claude"), Effort: schedulerText("high")}
 	available := []AvailableProfile{{
-		ID: "claude",
+		ID:      "claude",
+		Harness: core.HarnessKindClaude,
 		Choices: core.ProfileConfig{
 			Models:     []core.SessionConfigChoice{reviewChoice("haiku", "Haiku")},
 			Efforts:    []core.SessionConfigChoice{},
@@ -84,8 +86,8 @@ func TestLegacyAutoKeepsEffortOfferedByAnyMatchingProfile(t *testing.T) {
 		}
 	}
 	available := []AvailableProfile{
-		{ID: "no-effort", Choices: profile([]core.SessionConfigChoice{})},
-		{ID: "high-effort", Choices: profile([]core.SessionConfigChoice{reviewChoice("xhigh", "Extra high")})},
+		{ID: "no-effort", Harness: core.HarnessKindClaude, Choices: profile([]core.SessionConfigChoice{})},
+		{ID: "high-effort", Harness: core.HarnessKindClaude, Choices: profile([]core.SessionConfigChoice{reviewChoice("xhigh", "Extra high")})},
 	}
 	choices, known := AutoconfigureWithEfforts(context.Background(), available, map[string]bool{}, reviewUnreachableProbe)
 	for _, modelKnown := range known {
@@ -103,7 +105,8 @@ func TestLegacyAutoKeepsEffortOfferedByAnyMatchingProfile(t *testing.T) {
 func TestLegacyAutoKnownEmptyEffortsUseDefaultAndRemainPersistable(t *testing.T) {
 	model := reviewChoice("claude-sonnet-4.5", "Sonnet")
 	available := []AvailableProfile{{
-		ID: "sonnet",
+		ID:      "sonnet",
+		Harness: core.HarnessKindClaude,
 		Choices: core.ProfileConfig{
 			Model:      schedulerText(model.Value),
 			Models:     []core.SessionConfigChoice{model},
@@ -112,7 +115,7 @@ func TestLegacyAutoKnownEmptyEffortsUseDefaultAndRemainPersistable(t *testing.T)
 		},
 	}}
 	configured, known := AutoconfigureWithEfforts(context.Background(), available, map[string]bool{}, reviewUnreachableProbe)
-	if modelKnown, ok := known["claude-sonnet-4.5"]; !ok || !modelKnown {
+	if modelKnown, ok := known[ReviewModelKey{Harness: core.HarnessKindClaude, Model: "claude-sonnet-4.5"}]; !ok || !modelKnown {
 		t.Fatalf("%v", known)
 	}
 	for _, choice := range configured.Reviewers {
@@ -149,12 +152,12 @@ func liveCatalog() []AvailableProfile {
 		"openrouter/anthropic/claude-sonnet-5.5",
 		"openrouter/openai/gpt-5.6-terra",
 	)
-	available := []AvailableProfile{{ID: "openrouter", Choices: openrouter}}
+	available := []AvailableProfile{{ID: "openrouter", Harness: core.HarnessKindOpenCode, Choices: openrouter}}
 	for n := 1; n <= 4; n++ {
-		available = append(available, AvailableProfile{ID: fmt.Sprintf("codex%d", n), Choices: codex})
+		available = append(available, AvailableProfile{ID: fmt.Sprintf("codex%d", n), Harness: core.HarnessKindCodex, Choices: codex})
 	}
 	for n := 1; n <= 6; n++ {
-		available = append(available, AvailableProfile{ID: fmt.Sprintf("claude%d", n), Choices: claude})
+		available = append(available, AvailableProfile{ID: fmt.Sprintf("claude%d", n), Harness: core.HarnessKindClaude, Choices: claude})
 	}
 	return available
 }
@@ -182,7 +185,7 @@ func reviewSet(names ...string) map[string]bool {
 
 func TestOnlyUnclassifiedProfilesOfferingADraftedFamilyBlockTheUpgrade(t *testing.T) {
 	legacy := core.LegacyReview{}
-	available := append(liveCatalog(), AvailableProfile{ID: "other", Choices: catalogProfile("some-unrelated-model")})
+	available := append(liveCatalog(), AvailableProfile{ID: "other", Harness: core.HarnessKindCodex, Choices: catalogProfile("some-unrelated-model")})
 	usagePriced := reviewSet("openrouter")
 	blocked := func(names ...string) []string {
 		return UnclassifiedInDraft(&legacy, available, usagePriced, reviewSet(names...))
@@ -200,8 +203,8 @@ func TestOnlyUnclassifiedProfilesOfferingADraftedFamilyBlockTheUpgrade(t *testin
 	// Generic providers retain separate families: an unrelated provider's
 	// unknown billing cannot delay the selected flagship's upgrade.
 	generic := []AvailableProfile{
-		{ID: "gemini", Choices: catalogProfile("google/gemini-3-pro", "google/gemini-3.5-flash")},
-		{ID: "glm", Choices: catalogProfile("z-ai/glm-5.3")},
+		{ID: "gemini", Harness: core.HarnessKindAntigravity, Choices: catalogProfile("google/gemini-3-pro", "google/gemini-3.5-flash")},
+		{ID: "glm", Harness: core.HarnessKindDsh, Choices: catalogProfile("z-ai/glm-5.3")},
 	}
 	if got := UnclassifiedInDraft(&legacy, generic, map[string]bool{}, reviewSet("gemini", "glm")); !slices.Equal(got, []string{"gemini"}) {
 		t.Fatalf("%v", got)
@@ -256,7 +259,7 @@ func TestAutoEffortProbesShareOneDeadline(t *testing.T) {
 			Efforts:    []core.SessionConfigChoice{},
 			ObservedAt: 1,
 		}
-		available := []AvailableProfile{{ID: "first", Choices: offered}, {ID: "second", Choices: offered}}
+		available := []AvailableProfile{{ID: "first", Harness: core.HarnessKindClaude, Choices: offered}, {ID: "second", Harness: core.HarnessKindClaude, Choices: offered}}
 		start := time.Now()
 		choices, known := AutoconfigureWithEfforts(context.Background(), available, map[string]bool{},
 			func(ctx context.Context, _, _ string) (core.ProfileConfig, error) {
@@ -267,11 +270,34 @@ func TestAutoEffortProbesShareOneDeadline(t *testing.T) {
 		if len(choices.Reviewers) != 2 {
 			t.Fatalf("%+v", choices)
 		}
-		if modelKnown, ok := known["claude-sonnet-4.5"]; !ok || modelKnown {
+		if modelKnown, ok := known[ReviewModelKey{Harness: core.HarnessKindClaude, Model: "claude-sonnet-4.5"}]; !ok || modelKnown {
 			t.Fatalf("%v", known)
 		}
 		if elapsed := time.Since(start); elapsed != 10*time.Second {
 			t.Fatalf("elapsed %v", elapsed)
 		}
 	})
+}
+
+func TestAutoconfigureWithEffortsKeysKnowledgeByHarnessAndModel(t *testing.T) {
+	available := []AvailableProfile{
+		{ID: "claude", Harness: core.HarnessKindClaude, Choices: core.ProfileConfig{
+			Model: schedulerText("opus"), Models: []core.SessionConfigChoice{reviewChoice("opus", "Claude Opus 5.5")},
+			Efforts: []core.SessionConfigChoice{reviewChoice("high", "High")}, ObservedAt: 1,
+		}},
+		{ID: "agy", Harness: core.HarnessKindAntigravity, Choices: core.ProfileConfig{
+			Model: schedulerText("claude-opus-5-5"), Models: []core.SessionConfigChoice{reviewChoice("claude-opus-5-5", "Claude Opus 5.5")},
+			Efforts: []core.SessionConfigChoice{reviewChoice("max", "Max")}, ObservedAt: 1,
+		}},
+	}
+	configured, known := AutoconfigureWithEfforts(context.Background(), available, map[string]bool{}, reviewUnreachableProbe)
+	key := ReviewModelKey{Harness: core.HarnessKindClaude, Model: "opus"}
+	if len(known) != 1 || !known[key] {
+		t.Fatalf("known = %+v", known)
+	}
+	for _, choice := range configured.Reviewers {
+		if choice.Harness == nil || *choice.Harness != core.HarnessKindClaude || choice.Model != "opus" || choice.Effort == nil || *choice.Effort != "high" {
+			t.Fatalf("choice = %+v", choice)
+		}
+	}
 }

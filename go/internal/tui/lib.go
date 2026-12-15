@@ -510,13 +510,15 @@ type DashboardActionResumeSession struct {
 type DashboardActionMoveSession struct {
 	// Subagents is the delegation policy for the destination; nil keeps the
 	// session's.
-	Subagents               *core.SubagentPolicy
-	Oracle                  *bool
-	OracleChoice            *core.SubagentChoice
-	Consent                 core.SuspendConsent
-	SkipKeepPaths           []string
-	SessionID               string
-	ProfileID               string
+	Subagents     *core.SubagentPolicy
+	Oracle        *bool
+	OracleChoice  *core.SubagentChoice
+	Consent       core.SuspendConsent
+	SkipKeepPaths []string
+	SessionID     string
+	ProfileID     string
+	// ExpectedProvider pins an automatic provider choice for preparation and confirmation.
+	ExpectedProvider        core.QuotaProvider
 	TargetTemplateID        string
 	AdditionalMounts        []core.AdditionalMount
 	ResourceAllocation      core.SessionResourceAllocation
@@ -524,7 +526,9 @@ type DashboardActionMoveSession struct {
 	// PreparationRequestID set requests asynchronous preparation; nil
 	// executes the preparation retained by the wizard.
 	PreparationRequestID *uint64
-	Queue                *core.ResumeQueueDisposition
+	// PreparedMove binds a deferred confirmation to the reviewed preparation.
+	PreparedMove *core.MovePreparation
+	Queue        *core.ResumeQueueDisposition
 }
 
 // DashboardActionRetryMove retries a retained Move checkpoint, using the
@@ -898,10 +902,6 @@ type DashboardActionRenameWorkspace struct {
 	Name        string
 }
 
-type DashboardActionCancelWorkspaceClose struct {
-	WorkspaceID string
-}
-
 type DashboardActionCloseWorkspace struct {
 	Generation  uint64
 	WorkspaceID string
@@ -1030,7 +1030,6 @@ func (DashboardActionStopNativeAgent) isDashboardAction()                {}
 func (DashboardActionLoadWorkspaceManagement) isDashboardAction()        {}
 func (DashboardActionCreateWorkspace) isDashboardAction()                {}
 func (DashboardActionRenameWorkspace) isDashboardAction()                {}
-func (DashboardActionCancelWorkspaceClose) isDashboardAction()           {}
 func (DashboardActionCloseWorkspace) isDashboardAction()                 {}
 func (DashboardActionRecoverWorkspaceDraft) isDashboardAction()          {}
 func (DashboardActionDiscardWorkspaceDrafts) isDashboardAction()         {}
@@ -1779,7 +1778,6 @@ type DashboardState struct {
 	// distinguishes its tabs from the pinned manager button.
 	workspaceControlFocus         WorkspaceControlFocus
 	workspaceManagementGeneration uint64
-	closingWorkspaces             map[string]struct{}
 	renderChangeSnapshot          RenderChangeSnapshot
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
@@ -1926,7 +1924,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		workspacePaneSizesModified: map[string]struct{}{},
 		workspaceLayoutsModified:   map[string]struct{}{},
 		workspaceControlFocus:      WorkspaceControlFocusTabs,
-		closingWorkspaces:          map[string]struct{}{},
 	}
 	details := dashboard.sessionDetails.Mut()
 	for id := range dashboard.state.Get().Sessions.Keys() {

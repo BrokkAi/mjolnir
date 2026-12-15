@@ -369,8 +369,8 @@ effort = "medium"
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
-| `brief_writer` | table | no | unset | Optional relation brief writer: `enabled` (boolean, default `false`), `model` (string, required when enabled), and `effort` (optional string). |
-| `reviewers` | array of tables | no | empty | Up to three choices, each with a nonempty `model` and optional `effort`. Each choice is served by an enabled profile offering that model and effort. |
+| `brief_writer` | table | no | unset | Optional relation brief writer: `enabled` (boolean, default `false`), `model` (string, required when enabled), `harness` (optional string), and `effort` (optional string). |
+| `reviewers` | array of tables | no | empty | Up to three choices, each with a nonempty `model` and optional `harness` and `effort`. Each choice is served by an enabled profile offering that model and effort. |
 
 An empty reviewer list means no reviewers are configured. Press **Autoconfigure** in Settings → Code Review to choose reviewers from enabled profiles' advertised models. The first available combination wins: Terra at high effort plus Sol at medium effort; two Sonnet reviewers at high effort; two DeepSeek Pro reviewers at high effort; two Grok reviewers at high effort; or two Kimi reviewers at high effort. Other providers, including Gemini, GLM, and Muse, use two copies of their best advertised full model at high effort. When Terra and Sol are available, Anthropic models are not added. Within a family, full models are preferred over reduced variants such as Flash or Mini, then subscription offerings win over usage-priced offerings, then models offered by more enabled profiles, then the newest advertised version. If no match exists, choose reviewers in **Settings → Code Review**. Reviewers run as hidden child sessions with independent conversations. See [Code review](/turn-review/).
 
@@ -564,6 +564,12 @@ delegation choice. It is also consulted for a second opinion when before-push
 review pauses at a check-in. Legacy singular `[subagents.<category>]` tables still load
 as 1-element lists, and removed `[subagents.yolo.*]` / `use_same_on_all_targets`
 keys are ignored on load and omitted on save.
+
+Each choice can include an optional `harness` to pin the model to that harness.
+Settings uses a combined model value, for example
+`mj ui settings 'subagents.subtle.0.model={"harness":"dsh","model":"deepseek-flash"}'`;
+the separate `.harness` settings path is hidden. `mj models` groups aggregate
+models by harness and displays the harness name.
 
 Each choice requires a non-empty model. Effort is optional and must be offered
 by that model when specified; omitted effort uses the harness default. Adaptive
@@ -1255,7 +1261,8 @@ EXAMPLE = "value"
 
 All common container fields are accepted, and `workspace_storage` supports all
 three Podman variants. A local Podman target runs rootless Podman on Linux,
-including WSL2. On macOS, use Docker or Apple container. On a Linux SSH machine
+including WSL2, and on native Windows through a Podman machine's rootless
+connection. On macOS, use Docker or Apple container. On a Linux SSH machine
 the container and any workspace volume live on that host, so supplemental
 directory sources are paths on it rather than on the controller. It always
 runs the harness unconstrained inside the container boundary. See

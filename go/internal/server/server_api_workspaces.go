@@ -158,27 +158,10 @@ func closeWorkspace(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, ApiFailureHandoff()
 	}
-	// The single admission guard moves into CloseWorkspace, which releases it
-	// right after the member suspensions are dispatched instead of holding
-	// daemon handoff across slow suspensions.
+	// CloseWorkspace owns the admission guard until the transaction finishes.
 	if _, err := runDetached(ctx, "workspace close", func(ctx context.Context) (unit, error) {
 		return unit{}, backend.CloseWorkspace(ctx, id, admission)
 	}); err != nil {
-		return nil, err
-	}
-	return StatusResponse(http.StatusNoContent), nil
-}
-
-// cancelWorkspaceClose is `DELETE /api/v1/workspaces/{workspace_id}/close`.
-func cancelWorkspaceClose(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	backend, err := backend(state)
-	if err != nil {
-		return nil, err
-	}
-	// Cancelling an in-flight close must still work while the upgrade gate is
-	// draining, because the close itself holds an admission guard that blocks
-	// daemon handoff.
-	if err := backend.CancelWorkspaceClose(r.PathValue("workspace_id")); err != nil {
 		return nil, err
 	}
 	return StatusResponse(http.StatusNoContent), nil

@@ -1244,7 +1244,9 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot,
 			[]string{launchInstalled, ownershipInstalled, peerInstalled, profileHome})).
 			WithPurpose("match uploaded files to the worker directory owner"),
-		containerExec("chmod", "-R", "go-rwx", profileHome).
+		// A copy from a Windows computer carries no Unix mode, so the worker
+		// files are restricted here with the profile.
+		containerExec("chmod", "-R", "go-rwx", profileHome, launchInstalled, ownershipInstalled, peerInstalled).
 			WithPurpose("restrict harness profile permissions"),
 	}
 	if ssh != nil {

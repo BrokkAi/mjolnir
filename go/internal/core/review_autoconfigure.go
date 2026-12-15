@@ -12,6 +12,7 @@ import (
 )
 
 type EffortAdjustment struct {
+	Harness   *HarnessKind
 	Model     string
 	Requested string
 	Used      *string
@@ -62,6 +63,7 @@ func FallbackEffort(requested string, choices []SessionConfigChoice) (string, bo
 // AutoconfigureModelOffer is one advertised model value and which enabled
 // profiles offer it. (Rust: `ModelOffer`, prefixed for the collision.)
 type AutoconfigureModelOffer struct {
+	Harness  HarnessKind
 	Choice   SessionConfigChoice
 	Identity string
 	// Profiles is the enabled profiles offering this model identity.
@@ -74,6 +76,7 @@ type AutoconfigureModelOffer struct {
 // AutoconfigureProfileModels is one enabled profile's advertised models and whether it
 // is usage-priced. (Rust passes `(&[SessionConfigChoice], bool)` pairs.)
 type AutoconfigureProfileModels struct {
+	Harness     HarnessKind
 	Models      []SessionConfigChoice
 	UsagePriced bool
 }
@@ -82,19 +85,26 @@ type AutoconfigureProfileModels struct {
 // usage-priced or not, into one offer per distinct identity, in first-seen
 // order.
 func ModelOffers(profiles []AutoconfigureProfileModels) []AutoconfigureModelOffer {
+	type offerKey struct {
+		harness  HarnessKind
+		identity string
+	}
 	offers := []AutoconfigureModelOffer{}
+	indices := map[offerKey]int{}
 	for _, profile := range profiles {
-		seen := map[string]bool{}
+		seen := map[offerKey]bool{}
 		for _, choice := range profile.Models {
 			identity := ChoiceModelID(&choice)
-			if seen[identity] {
+			key := offerKey{harness: profile.Harness, identity: identity}
+			if seen[key] {
 				continue
 			}
-			seen[identity] = true
-			index := slices.IndexFunc(offers, func(offer AutoconfigureModelOffer) bool { return offer.Identity == identity })
-			if index < 0 {
-				offers = append(offers, AutoconfigureModelOffer{Choice: choice, Identity: identity})
-				index = len(offers) - 1
+			seen[key] = true
+			index, found := indices[key]
+			if !found {
+				index = len(offers)
+				indices[key] = index
+				offers = append(offers, AutoconfigureModelOffer{Harness: profile.Harness, Choice: choice, Identity: identity})
 			}
 			offers[index].Profiles++
 			if !profile.UsagePriced {
@@ -102,15 +112,25 @@ func ModelOffers(profiles []AutoconfigureProfileModels) []AutoconfigureModelOffe
 			}
 		}
 	}
-	choices := make([]SessionConfigChoice, 0, len(offers))
-	for _, offer := range offers {
-		choices = append(choices, offer.Choice)
-	}
-	for index, choice := range MergedChoices(choices) {
-		if index >= len(offers) {
-			break
+	groups := map[HarnessKind][]int{}
+	var order []HarnessKind
+	for index := range offers {
+		harness := offers[index].Harness
+		if _, found := groups[harness]; !found {
+			order = append(order, harness)
 		}
-		offers[index].Choice = choice
+		groups[harness] = append(groups[harness], index)
+	}
+	for _, harness := range order {
+		indices := groups[harness]
+		choices := make([]SessionConfigChoice, 0, len(indices))
+		for _, index := range indices {
+			choices = append(choices, offers[index].Choice)
+		}
+		merged := MergedChoices(choices)
+		for index, choice := range merged {
+			offers[indices[index]].Choice = choice
+		}
 	}
 	return offers
 }
@@ -119,25 +139,28 @@ func ModelOffers(profiles []AutoconfigureProfileModels) []AutoconfigureModelOffe
 // unknown: each model counts as offered by one subscription profile. Enough
 // to ask whether autoconfigure has any answer; not to rank values by where
 // they come from.
-func MergedModelOffers(models []SessionConfigChoice) []AutoconfigureModelOffer {
-	return ModelOffers([]AutoconfigureProfileModels{{Models: models, UsagePriced: false}})
+func MergedModelOffers(harness HarnessKind, models []SessionConfigChoice) []AutoconfigureModelOffer {
+	return ModelOffers([]AutoconfigureProfileModels{{Harness: harness, Models: models, UsagePriced: false}})
 }
 
-// OffersDraftedFamily reports whether profileModels includes a model in a
-// family that drafted reviewers use. all is every profile's models merged,
-// which names the identities the families are read from.
-func OffersDraftedFamily(profileModels, all []SessionConfigChoice, drafted []SubagentChoice) bool {
-	family := func(value string) (ReviewModelFamily, bool) {
-		return ReviewModelFamilyForModel(ModelID(all, value))
-	}
+// OffersDraftedFamily reports whether profile includes a model in a family
+// that drafted reviewers use. Drafted identities resolve over catalogs from
+// their own harness; the candidate profile's values resolve in its catalog.
+func OffersDraftedFamily(profile AutoconfigureProfileModels, all []AutoconfigureProfileModels, drafted []SubagentChoice) bool {
 	var draftedFamilies []ReviewModelFamily
 	for _, choice := range drafted {
-		if found, ok := family(choice.Model); ok {
+		var catalogs []SessionConfigChoice
+		for _, candidate := range all {
+			if choice.Harness == nil || candidate.Harness == *choice.Harness {
+				catalogs = append(catalogs, candidate.Models...)
+			}
+		}
+		if found, ok := ReviewModelFamilyForModel(ModelID(catalogs, choice.Model)); ok {
 			draftedFamilies = append(draftedFamilies, found)
 		}
 	}
-	for _, model := range profileModels {
-		if found, ok := family(model.Value); ok && slices.Contains(draftedFamilies, found) {
+	for _, model := range profile.Models {
+		if found, ok := ReviewModelFamilyForModel(ModelID(profile.Models, model.Value)); ok && slices.Contains(draftedFamilies, found) {
 			return true
 		}
 	}
@@ -190,9 +213,9 @@ func fullModel(id string) bool {
 // value offered by more enabled profiles wins, then the newest version.
 // Reviewers are load-balanced only across profiles that offer the same
 // resolved identity, so this keeps reviews on subscriptions and spread over
-// as many profiles as possible. efforts returns a model's offered efforts,
-// or false when unknown.
-func Autoconfigure(offers []AutoconfigureModelOffer, efforts func(model string) ([]SessionConfigChoice, bool)) (Autoconfigured, bool) {
+// as many profiles as possible. efforts returns a harness model's offered
+// efforts, or false when unknown.
+func Autoconfigure(offers []AutoconfigureModelOffer, efforts func(harness HarnessKind, model string) ([]SessionConfigChoice, bool)) (Autoconfigured, bool) {
 	// Each family keeps its best (offer, identity) pair; identities decide
 	// versions, values are what the reviewer is launched with.
 	type pick struct {
@@ -225,6 +248,9 @@ func Autoconfigure(offers []AutoconfigureModelOffer, efforts func(model string) 
 				if order == 0 {
 					order = agentCompareBool(len(newBase) == len(id), len(oldBase) == len(old.id))
 				}
+				if order == 0 {
+					order = cmp.Compare(HarnessKindOrdinal(old.offer.Harness), HarnessKindOrdinal(offer.Harness))
+				}
 				better = order > 0
 			}
 		}
@@ -234,18 +260,19 @@ func Autoconfigure(offers []AutoconfigureModelOffer, efforts func(model string) 
 	}
 	var adjusted []EffortAdjustment
 	choice := func(family ReviewModelFamily, effort string) SubagentChoice {
-		model := selected[family].offer.Choice.Value
+		offer := selected[family].offer
+		model := offer.Choice.Value
 		used := &effort
-		if offered, known := efforts(model); known {
+		if offered, known := efforts(offer.Harness, model); known {
 			used = nil
 			if fallback, ok := FallbackEffort(effort, offered); ok {
 				used = &fallback
 			}
 		}
 		if used == nil || *used != effort {
-			adjusted = append(adjusted, EffortAdjustment{Model: model, Requested: effort, Used: used})
+			adjusted = append(adjusted, EffortAdjustment{Harness: CloneHarness(&offer.Harness), Model: model, Requested: effort, Used: used})
 		}
-		return SubagentChoice{Model: model, Effort: used}
+		return SubagentChoice{Harness: CloneHarness(&offer.Harness), Model: model, Effort: used}
 	}
 	has := func(kind ReviewModelFamilyKind) bool {
 		_, ok := selected[ReviewModelFamily{Kind: kind}]

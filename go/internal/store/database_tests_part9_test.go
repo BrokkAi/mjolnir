@@ -6,8 +6,10 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -289,6 +291,32 @@ func TestWorkspaceCloseRefusesNewActiveSessionsWithoutDiscardingDrafts(t *testin
 	late.ID = "session-too-late"
 	late.State = core.SessionStateProvisioning
 	dtTrue(t, SaveSessionTo(database, &late) != nil, "creation cannot resurrect a removed workspace")
+}
+
+// A session may become active after deletion is requested but before its
+// transaction acquires the writer. The transaction must see that session.
+func TestWorkspaceDeleteTransactionSeesSessionActivatedWhileWaiting(t *testing.T) {
+	database := dtDatabase(t, "delete-race.sqlite3")
+	workspace := dtMust(CreateWorkspaceAt(database, "Race"))
+	record := session("session-race", "project-1")
+	record.WorkspaceID = workspace.ID
+	record.State = core.SessionStateStopped
+	dtOK(t, SaveSessionTo(database, &record))
+	connection := dtMust(open(database))
+	defer connection.Close()
+	tx := dtMust(connection.BeginWith(TransactionImmediate))
+	defer tx.Rollback()
+	requested := make(chan struct{})
+	result := make(chan error, 1)
+	go func() { close(requested); result <- CloseWorkspaceAt(database, workspace.ID) }()
+	<-requested
+	_, err := tx.Exec("UPDATE sessions SET state = 'running' WHERE session_id = ?1", record.ID)
+	dtOK(t, err)
+	dtOK(t, tx.Commit())
+	err = <-result
+	var refusal *WorkspaceOpenSessionsError
+	dtTrue(t, errors.As(err, &refusal), err)
+	dtTrue(t, slices.Equal(refusal.SessionIDs, []string{record.ID}), refusal.SessionIDs)
 }
 
 // Hard-won: 767a0c57: a streamed commit between frontier and transcript reads made a valid projection fail session loading.

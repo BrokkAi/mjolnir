@@ -26,6 +26,54 @@ function unreachable(connections: Connections): Response {
   return failure(502, reason);
 }
 
+/**
+ * Transfer ownership of an upstream response stream to a new ReadableStream.
+ *
+ * Passing `response.body` directly into `new Response(response.body, ...)` leaves
+ * the upstream stream unlocked after `response` falls out of scope. In Undici
+ * (Node's `fetch`), garbage-collecting the original `Response` triggers its
+ * finalizer to cancel an unlocked stream, causing the wrapped `Response` to
+ * fail with `TypeError: Body is unusable`. Locking the stream immediately via
+ * `getReader()` transfers ownership for the lifetime of the returned stream
+ * while preserving streaming, backpressure, error propagation, and cancellation.
+ */
+function transferBody(body: ReadableStream<Uint8Array> | null): ReadableStream<Uint8Array> | null {
+  if (!body) return null;
+  const reader = body.getReader();
+  let released = false;
+  let cancelled = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    reader.releaseLock();
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (cancelled) return;
+        if (done) {
+          controller.close();
+          release();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        release();
+        if (!cancelled) throw error;
+      }
+    },
+    async cancel(reason) {
+      cancelled = true;
+      try {
+        if (!released) await reader.cancel(reason);
+      } finally {
+        release();
+      }
+    },
+  });
+}
+
 export function isDaemonPath(pathname: string): boolean {
   return pathname.startsWith('/api/') || pathname.startsWith('/auth/');
 }
@@ -94,7 +142,9 @@ export async function forward(request: Request, connections: Connections, fetchI
 
   const outgoing = new Headers(response.headers);
   for (const name of DROPPED_RESPONSE_HEADERS) outgoing.delete(name);
-  return new Response(response.status === 204 || response.status === 304 ? null : response.body, {
+  const forwardedBody = response.status === 204 || response.status === 304 ? null : transferBody(response.body);
+  if (!forwardedBody && response.body) void response.body.cancel().catch(() => undefined);
+  return new Response(forwardedBody, {
     status: response.status,
     statusText: response.statusText,
     headers: outgoing,

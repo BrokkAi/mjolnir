@@ -337,10 +337,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnWorkspaceCreate(action.Generation, action.Name, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRenameWorkspace:
 		spawnWorkspaceRename(action.Generation, action.WorkspaceID, action.Name, c.dashboardIoTx, c.criticalOperations)
-	case tui.DashboardActionCancelWorkspaceClose:
-		spawnWorkspaceCloseCancel(action.WorkspaceID, c.dashboardIoTx)
 	case tui.DashboardActionCloseWorkspace:
-		spawnWorkspaceClose(action.Generation, action.WorkspaceID, c.dashboardIoTx)
+		spawnWorkspaceClose(action.Generation, action.WorkspaceID, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRecoverWorkspaceDraft:
 		var failure *string
 		if action.SessionID != nil {
@@ -1101,7 +1099,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 // preparation the wizard retained.
 func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSession) {
 	sessionID := action.SessionID
-	preparation := c.dashboard.TakeMovePreparation(sessionID)
+	preparation := c.dashboard.TakeMovePreparation(sessionID, action.PreparedMove)
 	if preparation == nil {
 		c.dashboard.SetFailureNotice(l10n.T("Move confirmation expired; prepare the move again."))
 		return
@@ -1110,6 +1108,14 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 	operationID := preparation.OperationID
 	c.startupPrompts.beginMove(sessionID, &operationID)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
+	if action.ExpectedProvider != nil {
+		if source := c.dashboard.SessionRecord(sessionID); source != nil {
+			snapshot := *source
+			operation := c.lifecycleOperations[sessionID]
+			operation.moveSource = &snapshot
+			operation.moveChoice = &tui.ProfileChoice{ID: action.ProfileID, ExpectedProvider: action.ExpectedProvider, Invalid: true}
+		}
+	}
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
 	prepared, queue := *preparation, action.Queue
 	spawnLifecycleOperation(request, c.criticalOperations, func(cancelled *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
@@ -1117,6 +1123,7 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 		return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (daemonfeed.LifecycleSuccess, error) {
 			outcome, err := submitAndFollowMove(ctx, cancelled, admission, daemonClient, sessionID, core.MoveSessionRequest{
 				Preparation:             prepared,
+				ExpectedProvider:        action.ExpectedProvider,
 				Queue:                   queue,
 				AcknowledgeInterruption: true,
 			})
@@ -1129,6 +1136,37 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 			return daemonfeed.LifecycleSuccessMoved{Outcome: outcome}, nil
 		})
 	})
+}
+
+// validateMoveProvider checks the automatic choice against the live provider
+// without drawing another account. Named profiles do not need this check.
+func validateMoveProvider(ctx context.Context, api *client.HttpDaemonClient, provider core.QuotaProvider, selection *core.MoveSelection) error {
+	if provider == nil {
+		return nil
+	}
+	if selection.ProfileID == nil {
+		return errors.New(l10n.T("Move confirmation expired; prepare the move again."))
+	}
+	selected, err := api.SelectProviderProfile(ctx, client.ProviderProfileSelectionRequest{
+		Provider:         provider,
+		ProfileID:        selection.ProfileID,
+		TargetTemplateID: selection.TargetTemplateID,
+		MoveSessionID:    &selection.SessionID,
+	})
+	if err != nil {
+		return err
+	}
+	if selected != *selection.ProfileID {
+		return errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", *selection.ProfileID))
+	}
+	return nil
+}
+
+func prepareMoveWithProvider(ctx context.Context, api *client.HttpDaemonClient, provider core.QuotaProvider, selection core.MoveSelection) (core.MovePreparation, error) {
+	if err := validateMoveProvider(ctx, api, provider, &selection); err != nil {
+		return core.MovePreparation{}, err
+	}
+	return api.PrepareMoveSession(ctx, selection)
 }
 
 // startMoveRetry prepares and submits a retried move, or reopens recovery
@@ -1297,7 +1335,7 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 	core.Spawn(func() struct{} {
 		ctx := context.Background()
 		preparation, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.MovePreparation, error) {
-			return api.PrepareMoveSession(ctx, selection)
+			return prepareMoveWithProvider(ctx, api, move.ExpectedProvider, selection)
 		})
 		report("preparing a move", updates, dashboardIoUpdate(dashboardIoUpdateMovePrepared{
 			sessionID: sessionID, requestID: requestID, preparation: preparation, err: err,

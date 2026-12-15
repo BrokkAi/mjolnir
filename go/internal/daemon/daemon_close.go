@@ -23,14 +23,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type suspendInvocation string
 
 const (
 	suspendInvocationStandalone suspendInvocation = "Standalone"
-	suspendInvocationWorkspace  suspendInvocation = "Workspace"
 	suspendInvocationParent     suspendInvocation = "Parent"
 	// A close for good of a sub-agent or an orchestrator.
 	suspendInvocationPermanentClose suspendInvocation = "PermanentClose"
@@ -45,6 +43,7 @@ const (
 // suspend go on.
 var (
 	suspendReservationTestHook     atomic.Pointer[func(context.Context)]
+	suspendPreparedTestHook        atomic.Pointer[func(context.Context)]
 	suspendBeforeEnqueueTestHook   atomic.Pointer[func(context.Context)]
 	suspendAfterClosingTestHook    atomic.Pointer[func(context.Context)]
 	suspendAfterAcceptanceTestHook atomic.Pointer[func(context.Context)]
@@ -379,6 +378,13 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 }
 
 func (r *RuntimeState) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error) {
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return core.SuspendPreflight{}, err
+	}
+	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
+		return core.SuspendPreflight{}, err
+	}
 	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (core.SuspendPreflight, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -512,15 +518,38 @@ func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) 
 	}
 	started, err := r.startSuspendSessionOrigin(ctx, sessionID, consent, NewLifecycleControl(), suspendInvocationRecovery)
 	if err != nil {
-		return err
-	}
-	_, err = waitStartedLifecycle(ctx, started)
-	return err
-}
-
-func (r *RuntimeState) suspendWorkspaceMember(ctx context.Context, sessionID string) error {
-	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationWorkspace)
-	if err != nil {
+		if isUpgradeHandoffRefusal(err) {
+			return err
+		}
+		if isIdleSuspendRefusal(err) {
+			rolledBack, rollbackErr := blocking(ctx, func() (bool, error) {
+				snapshot, e := store.ActorSubmissionCheck(sessionID, nil)
+				if e != nil {
+					return false, e
+				}
+				if !snapshot.AutoSuspended {
+					return false, nil
+				}
+				record, e := store.ReadDurableSessionRecord(sessionID)
+				if e != nil || record == nil {
+					return false, e
+				}
+				record.State = core.SessionStateParked
+				if e := store.RollbackAutoSuspendedClosing(record); e != nil {
+					return false, e
+				}
+				return true, nil
+			})
+			if rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+			if rolledBack {
+				if reloadErr := r.ReloadController(ctx); reloadErr != nil {
+					return errors.Join(err, reloadErr)
+				}
+				r.publishRevision()
+			}
+		}
 		return err
 	}
 	_, err = waitStartedLifecycle(ctx, started)
@@ -545,12 +574,43 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-		if controller.IsWindowsTargetUnsupported(err) {
-			return startedLifecycle{}, core.RefusalUnusablef("suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session", sessionID)
+	if suspendNeedsPreparation(&loaded, sessionID) {
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+			return startedLifecycle{}, err
 		}
-		return startedLifecycle{}, err
 	}
+	recoveryPermanent := false
+	recoveryAutoSuspended := false
+	if invocation == suspendInvocationRecovery {
+		id := sessionID
+		snapshot, err := blocking(ctx, func() (store.ActorSubmissionSnapshot, error) { return store.ActorSubmissionCheck(id, nil) })
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		_, recoveryPermanent = core.RecoverySubagentCloseKind(snapshot.CloseKind, snapshot.IsSubagent, snapshot.ResumeWithParent, snapshot.AutoSuspended)
+		recoveryAutoSuspended = snapshot.AutoSuspended
+	}
+	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
+	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
+	if invocation != suspendInvocationParent {
+		prepared, err = prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, &control, &windowsPreparationCache{})
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+	}
+	if prepared != nil {
+		entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
+		if err != nil {
+			if errors.Is(err, errWindowsCreateDestinationChanged) {
+				return startedLifecycle{}, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+			}
+			return startedLifecycle{}, err
+		}
+		if entry.err != nil {
+			return startedLifecycle{}, entry.err
+		}
+	}
+	runSuspendTestHook(ctx, &suspendPreparedTestHook)
 	origin := core.LifecycleOriginPerson
 	if invocation == suspendInvocationRecovery || invocation == suspendInvocationIdleParked {
 		origin = core.LifecycleOriginAutomatic
@@ -573,19 +633,11 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		start.deferrableAdmission = &label
 		start.requestKey = nil
 	}
-	recoveryPermanent := false
-	if invocation == suspendInvocationRecovery {
-		id := sessionID
-		snapshot, err := blocking(ctx, func() (store.ActorSubmissionSnapshot, error) { return store.ActorSubmissionCheck(id, nil) })
-		if err != nil {
-			return startedLifecycle{}, err
-		}
-		_, recoveryPermanent = core.RecoverySubagentCloseKind(snapshot.CloseKind, snapshot.IsSubagent, snapshot.ResumeWithParent, snapshot.AutoSuspended)
-	}
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		ctx = context.WithValue(ctx, suspendPreparationKey{}, prepared)
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()
-		result, err := state.suspendOriginWork(ctx, sessionID, &sessionAdmission, control, consent, invocation, origin, accepted, episode)
+		result, err := state.suspendOriginWork(ctx, sessionID, &sessionAdmission, control, consent, invocation, recoveryAutoSuspended, origin, accepted, episode)
 		if invocation == suspendInvocationIdleParked && (errors.Is(err, store.ErrIdleParkedNotEligible) || errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)) {
 			return daemonLifecycleResultDone{idleSkipped: true}, nil
 		}
@@ -640,11 +692,42 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 	return nil
 }
 
+// checkPreparedSuspendParticipant needs preparation only for a current Windows host.
+func checkPreparedSuspendParticipant(ctx context.Context, prepared suspendPreparation, sessionID string) (suspendPreparationEntry, error) {
+	hosts, err := suspendPreparationHosts(ctx, sessionID)
+	if err != nil {
+		return suspendPreparationEntry{}, err
+	}
+	if len(hosts) == 0 {
+		return suspendPreparationEntry{}, nil
+	}
+	entry, found := prepared[sessionID]
+	if !found || !reflect.DeepEqual(entry.hosts, hosts) {
+		return suspendPreparationEntry{}, errWindowsCreateDestinationChanged
+	}
+	return entry, nil
+}
+
+// checkSuspendPreparation compares every participant with its admitted placement.
+func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned bool) error {
+	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return err
+	}
+	for _, id := range suspendParticipantIDs(&loaded, sessionID, cascadeOwned) {
+		if _, err := checkPreparedSuspendParticipant(ctx, prepared, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // suspendOriginWork is the lifecycle work of a Suspend: it decides the
 // suspend's admission, makes its intent durable, tells its caller it was
 // accepted, and runs the close. Everything it takes before the close is
 // given back on every way out.
-func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, sessionAdmission *core.SessionAdmission, control LifecycleControl, consent core.SuspendConsent, invocation suspendInvocation, origin core.LifecycleOrigin, accepted *async.WatchSender[*async.Result[struct{}]], episode string) (daemonLifecycleResult, error) {
+func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, sessionAdmission *core.SessionAdmission, control LifecycleControl, consent core.SuspendConsent, invocation suspendInvocation, recoveryAutoSuspended bool, origin core.LifecycleOrigin, accepted *async.WatchSender[*async.Result[struct{}]], episode string) (daemonLifecycleResult, error) {
 	state := r
 	acceptedOrigins := map[string]core.AcceptedOrigin{}
 	if invocation == suspendInvocationRecovery {
@@ -661,10 +744,22 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if loaded.State.Sessions.GetShared(sessionID) == nil {
 		return nil, errors.New("unknown session")
 	}
-	// Before any admission or worker probe, whose answers would read as
-	// transient: a Windows target cannot suspend at all.
-	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
+	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned); err != nil {
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+		}
 		return nil, err
+	}
+	// Recheck the support decision against the admitted session snapshot.
+	if invocation == suspendInvocationIdleParked {
+		if err := idleParkedSupportRefusal(&loaded, loaded.State.Sessions.GetShared(sessionID)); err != nil {
+			return nil, err
+		}
+	} else if suspendNeedsPreparation(&loaded, sessionID) {
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+			return nil, err
+		}
 	}
 	ownsEnvironment, known := loaded.State.OwnsEnvironment(sessionID)
 	if !known {
@@ -859,7 +954,6 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		}
 	}
 	var closeKind core.CloseKind
-	recoveryAutoSuspended := false
 	switch {
 	case invocation == suspendInvocationRecovery:
 		id := sessionID
@@ -868,7 +962,6 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			return nil, err
 		}
 		closeKind, _ = core.RecoverySubagentCloseKind(snapshot.CloseKind, snapshot.IsSubagent, snapshot.ResumeWithParent, snapshot.AutoSuspended)
-		recoveryAutoSuspended = snapshot.AutoSuspended
 	case resumeWithParent != nil && !*resumeWithParent:
 		closeKind = core.CloseKindClose
 	default:
@@ -1474,70 +1567,91 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	joined, err := r.joinAcceptedChildClose(sessionID, string(encoded))
-	if err != nil {
-		return err
-	}
-	if joined != nil {
-		return r.waitChildClose(ctx, *joined)
-	}
-	hosts, err := windowsCleanupHosts(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	for i := range hosts {
-		_, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, true, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
-			return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &hosts[i])
-		})
+	for {
+		joined, err := r.joinAcceptedChildClose(sessionID, string(encoded))
 		if err != nil {
 			return err
 		}
-	}
-	runSuspendTestHook(ctx, &childClosePreparedTestHook)
-	control := NewLifecycleControl()
-	start := lifecycleStartRequest(string(encoded), nil, &control).automatic()
-	label := "subagent close admission"
-	start.deferrableAdmission = &label
-	started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,
-		start,
-		nil,
-		true,
-		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
-			if control.Cancelled.Load() {
-				return nil, core.OperationCancelled("operation cancelled before the session began to stop")
+		if joined != nil {
+			retry, err := r.waitChildClose(ctx, *joined)
+			if retry {
+				continue
 			}
-			runSuspendTestHook(ctx, &childCloseBeforeCommitTestHook)
-			id := sessionID
-			commitControl := &control
-			previous, err := blocking(ctx, func() (core.SessionRecord, error) {
-				return store.RecordPermanentChildCloseIntentWithCommit(id, func() error { return runtimeStateCommitClose(commitControl) })
+			return err
+		}
+		loaded, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return err
+		}
+		if suspendNeedsPreparation(&loaded, sessionID) {
+			if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+				return err
+			}
+		}
+		control := NewLifecycleControl()
+		prepared, err := prepareWindowsSuspendTree(ctx, sessionID, false, &control, &windowsPreparationCache{})
+		if err != nil {
+			return err
+		}
+		if err := prepared[sessionID].err; err != nil {
+			return err
+		}
+		runSuspendTestHook(ctx, &childClosePreparedTestHook)
+		start := lifecycleStartRequest(string(encoded), nil, &control).automatic()
+		label := "subagent close admission"
+		start.deferrableAdmission = &label
+		started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,
+			start,
+			nil,
+			true,
+			func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+				ctx = context.WithValue(ctx, suspendPreparationKey{}, prepared)
+				if control.Cancelled.Load() {
+					return nil, core.OperationCancelled("operation cancelled before the session began to stop")
+				}
+				runSuspendTestHook(ctx, &childCloseBeforeCommitTestHook)
+				if err := checkSuspendPreparation(ctx, sessionID, false); err != nil {
+					if errors.Is(err, errWindowsCreateDestinationChanged) {
+						return daemonLifecycleResultDone{retryPreparation: true}, nil
+					}
+					return nil, err
+				}
+				id := sessionID
+				commitControl := &control
+				previous, err := blocking(ctx, func() (core.SessionRecord, error) {
+					return store.RecordPermanentChildCloseIntentWithCommit(id, func() error { return runtimeStateCommitClose(commitControl) })
+				})
+				if err != nil {
+					return nil, err
+				}
+				runSuspendTestHook(ctx, &childCloseAfterCommitTestHook)
+				if err := state.ReloadController(ctx); err != nil {
+					return nil, err
+				}
+				state.publishRevision()
+				var acceptedRecord *core.SessionRecord
+				if previous.State == core.SessionStateParked {
+					acceptedRecord = &previous
+				}
+				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, core.SuspendConsent{}, acceptedRecord, false, nil, core.CloseKindClose)
 			})
-			if err != nil {
-				return nil, err
-			}
-			runSuspendTestHook(ctx, &childCloseAfterCommitTestHook)
-			if err := state.ReloadController(ctx); err != nil {
-				return nil, err
-			}
-			state.publishRevision()
-			var acceptedRecord *core.SessionRecord
-			if previous.State == core.SessionStateParked {
-				acceptedRecord = &previous
-			}
-			return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, core.SuspendConsent{}, acceptedRecord, false, nil, core.CloseKindClose)
-		})
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		retry, err := r.waitChildClose(ctx, started)
+		if !retry {
+			return err
+		}
 	}
-	return r.waitChildClose(ctx, started)
 }
 
-func (r *RuntimeState) waitChildClose(ctx context.Context, started startedLifecycle) error {
+func (r *RuntimeState) waitChildClose(ctx context.Context, started startedLifecycle) (bool, error) {
 	completed := started.result.Clone()
 	defer completed.Close()
-	_, outcomeErr := waitStartedLifecycle(ctx, started)
+	result, outcomeErr := waitStartedLifecycle(ctx, started)
 	r.removeCompletedLifecycle(completed)
-	return closeLifecycleError(outcomeErr, started)
+	done, ok := result.(daemonLifecycleResultDone)
+	return ok && done.retryPreparation, closeLifecycleError(outcomeErr, started)
 }
 
 // `control` is the operation's own: its executor reads the cancel flag

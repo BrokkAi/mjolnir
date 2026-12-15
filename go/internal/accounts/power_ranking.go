@@ -165,9 +165,6 @@ func (s *PowerRankingSnapshot) Lookup(modelIdentity string, effort *string, harn
 				matched = append(matched, entry)
 			}
 		}
-		if len(matched) > 0 {
-			break
-		}
 	}
 	if len(matched) == 0 {
 		return nil
@@ -288,13 +285,10 @@ func (s *PowerRankingStore) Lookup(modelIdentity string, effort *string, harness
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var entries []PowerRankingEntry
-	found := false
 	for _, alias := range modelAliases(modelIdentity) {
-		if entries, found = s.state.ranked.byModel[alias]; found {
-			break
-		}
+		entries = append(entries, s.state.ranked.byModel[alias]...)
 	}
-	if !found {
+	if len(entries) == 0 {
 		return nil
 	}
 	matched := entriesForHarness(entries, harness)

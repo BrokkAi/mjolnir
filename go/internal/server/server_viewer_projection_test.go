@@ -43,6 +43,27 @@ func reviewChoices(count int) []core.SubagentChoice {
 
 const publicReviewConfig = `{"trigger":"push","reviewers":[{"model":"private-review-model","effort":"private-review-effort"},{"model":"private-review-model","effort":"private-review-effort"}]}`
 
+func TestMoveExcludedHarnessesUseCheckoutAndReviewerLaunch(t *testing.T) {
+	config, state := sampleConfigState()
+	session := *state.Sessions.GetShared("session-1")
+	session.ProjectDirectory = nil
+	session.Project = nil
+	config.Bundles[session.BundleID] = core.ProjectBundle{Repositories: []core.ProjectRepository{{}, {}}}
+	state.Sessions.Insert(session.ID, session)
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	row := snapshot.Sessions.Rows.GetShared(session.ID)
+	if !slices.Contains(row.MoveExcludedHarnesses, core.HarnessKindMuse.ID()) || slices.Contains(row.MoveExcludedHarnesses, core.HarnessKindMuseNative.ID()) {
+		t.Fatalf("multi-root exclusions = %v", row.MoveExcludedHarnesses)
+	}
+	relation := core.SubagentRecord{Kind: core.SubagentKindReviewer, ReviewerLaunch: &core.ReviewerLaunchConfig{}}
+	state.Subagents.Insert(session.ID, core.SubagentMetadataFrom(&relation))
+	snapshot = ViewerSnapshotFromConfigState(&config, &state, 2)
+	row = snapshot.Sessions.Rows.GetShared(session.ID)
+	if slices.Contains(row.MoveExcludedHarnesses, session.HarnessKind.ID()) || !slices.Contains(row.MoveExcludedHarnesses, core.HarnessKindOpenCode.ID()) {
+		t.Fatalf("reviewer exclusions = %v", row.MoveExcludedHarnesses)
+	}
+}
+
 func TestPublicSnapshotOmitsHomesEnvironmentLocatorsAndRawErrors(t *testing.T) {
 	config, state := sampleConfigState()
 	config.Review = core.ReviewConfig{Reviewers: reviewChoices(2)}

@@ -5,6 +5,7 @@ import { routeTitle } from '@/components/shell/routeMeta';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { bridge, connectionName, type ConnectionState } from './bridge';
+import { openNewSession } from './newSession';
 import { Button, withElements } from './ui';
 
 // The web viewer's screens for everything that is not a conversation. They
@@ -24,10 +25,18 @@ export function isPageRoute(route: Route): route is PageRoute {
   return route.name !== 'conversation' && route.name !== 'workspace';
 }
 
-function view(route: PageRoute) {
+function view(route: PageRoute, hasConversation: boolean, onBack: () => void) {
   switch (route.name) {
     case 'priority':
-      return <NotificationsView />;
+      return (
+        <NotificationsView
+          emptyAction={
+            hasConversation
+              ? { label: t('Back'), onClick: onBack }
+              : { label: t('New session'), onClick: () => openNewSession('new') }
+          }
+        />
+      );
     case 'new':
       return <NewSessionView workspaceId={route.workspaceId} />;
     case 'resume':
@@ -45,21 +54,23 @@ function view(route: PageRoute) {
   }
 }
 
-export function Page({ route, onBack }: { route: PageRoute; onBack: () => void }) {
+export function Page({ route, onBack, hasConversation }: { route: PageRoute; onBack: () => void; hasConversation: boolean }) {
   const title = routeTitle(route, () => undefined);
+  // UsageView renders its own <main>; other shared views expect the shell's <main> scrollport.
+  const Body = route.name === 'usage' ? 'div' : 'main';
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-bg" aria-label={title}>
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
         <Button onClick={onBack} title={t('Back to the conversation (Esc)')}><ArrowLeft size={13} aria-hidden /> {t('Back')}</Button>
         <h1 className="truncate text-[14px] font-semibold">{title}</h1>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <Body className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <RouteErrorBoundary resetKey={routeHash(route)}>
           <Suspense fallback={<div className="grid h-full place-items-center text-muted"><LoaderCircle className="size-6 animate-spin" aria-hidden /></div>}>
-            {view(route)}
+            {view(route, hasConversation, onBack)}
           </Suspense>
         </RouteErrorBoundary>
-      </div>
+      </Body>
     </section>
   );
 }

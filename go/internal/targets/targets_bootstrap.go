@@ -117,7 +117,8 @@ func InitializeContainerHome(locator *core.TargetsTargetLocator, executor core.C
 	}
 	script := fmt.Sprintf("set -eu\nmj_home_engine() { %s \"$@\"; }\ncontainer=$1\n", core.EngineShellWords(engine)) +
 		containerHomeInitSteps
-	command := core.NewCommandSpec("sh", []string{"-c", script, "mj-container-home", locator.ContainerID})
+	command := core.NewCommandSpec("sh", []string{"-c", script, "mj-container-home", locator.ContainerID}).
+		WithWindowsHostSteps(core.HostInitHome{Engine: engine, Container: locator.ContainerID})
 	if ssh != nil {
 		command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 	}

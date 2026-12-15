@@ -519,9 +519,22 @@ func podmanContainerRunGated(
 	if ssh != nil {
 		beforeScript += sshPodmanStartedHook()
 	}
+	// The same launch, for a Windows controller's own Podman.
+	windowsLaunch := core.HostLaunch{
+		Session:         sessionID,
+		Container:       name,
+		TemporaryVolume: temporaryVolumeArgument(name, additionalMounts),
+		Run:             runArgs,
+	}
+	if gate == LaunchImageGateSharedPullOnMiss {
+		windowsLaunch.Image = template.Image
+		windowsLaunch.MissingStatus = ImageMissingStatus
+		windowsLaunch.MissingMarker = ImageMissingMarker
+	}
 	var wrapped []string
 	switch workspace.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorHostPath:
+		windowsLaunch.Helper, windowsLaunch.Resource = workspace.Helper, workspace.Resource
 		wrapped = []string{
 			"sh",
 			"-c",
@@ -538,6 +551,7 @@ func podmanContainerRunGated(
 		if workspace.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorVolume {
 			volume = workspace.Name
 		}
+		windowsLaunch.Volume = volume
 		wrapped = []string{
 			"sh",
 			"-c",
@@ -555,7 +569,7 @@ func podmanContainerRunGated(
 	if ssh != nil {
 		command = core.SSHCommandOwned(core.SshTrafficClassControl, ssh, wrapped)
 	} else {
-		command = core.NewCommandSpec(wrapped[0], wrapped[1:])
+		command = core.NewCommandSpec(wrapped[0], wrapped[1:]).WithWindowsHostSteps(windowsLaunch)
 	}
 	layer := workspace.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorContainerLayer
 	var purpose string

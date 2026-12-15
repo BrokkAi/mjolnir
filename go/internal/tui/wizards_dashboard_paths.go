@@ -217,11 +217,7 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 			panic("move mount validation entered review without a resume wizard")
 		}
 		d.mode = ModeDashboard{}
-		profiles := d.compatibleProfiles(mode.sessionID)
-		if mode.profile < 0 || mode.profile >= len(profiles) {
-			panic("move wizard is only opened with a compatible profile")
-		}
-		return d.requestMovePreparationForReview(mode.ResumeWizard, profiles[mode.profile].ID)
+		return d.requestMovePreparationForReview(mode.ResumeWizard)
 	}
 	return DashboardActionNone{}
 }
