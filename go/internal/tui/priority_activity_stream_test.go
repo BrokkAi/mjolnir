@@ -5,8 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -380,5 +382,136 @@ func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) 
 		if key.sessionID == "q1" && key.event.ordinal == 1 {
 			t.Fatal("unpublished discarded key was retained")
 		}
+	}
+}
+
+func TestCollapsedFeedHydratesAllEventsWithoutSelection(t *testing.T) {
+	d := notificationsPaneDashboard()
+	cards := activityStreamCards()
+	i1 := editCard(cards, "i1")
+	i1.Entries = i1.Entries[:1]
+	d.SetNotificationCards(cards)
+	d.notifications.priority = priorityState{}
+	terminal := newRatatuiTestTerminal(120, 60)
+	lines := terminal.drawPriority(d, nil)
+	if !d.notifications.priority.current().collapsed || d.notifications.priority.current().active != nil {
+		t.Fatal("Activity did not open collapsed without a selection")
+	}
+	reads := map[string]bool{}
+	for range 3 {
+		request := d.WantedNotificationMessage()
+		if request == nil {
+			t.Fatal("read sequence ended before all events")
+		}
+		source, ok := request.Source.(NotificationReadSourceItem)
+		if !ok {
+			t.Fatalf("unexpected read source %#v", request.Source)
+		}
+		reads[request.SessionID+":"+source.Value] = true
+		d.SyncNotificationMessageRead(request, true)
+		text := "hydrated " + source.Value
+		if !d.NotificationMessageReadFinished(request, &text) {
+			t.Fatalf("read was not accepted: %#v", request)
+		}
+		lines = terminal.drawPriority(d, nil)
+		if !d.notifications.priority.current().collapsed || d.notifications.priority.current().active != nil {
+			t.Fatal("read or redraw selected a card")
+		}
+	}
+	for _, key := range []string{"q1:first", "q1:third", "i1:second"} {
+		if !reads[key] {
+			t.Fatalf("missing read %q: %v", key, reads)
+		}
+	}
+	if len(reads) != 3 {
+		t.Fatalf("unexpected reads %v", reads)
+	}
+	for _, message := range []string{"hydrated first", "hydrated third", "hydrated second"} {
+		if !anyLineContains(lines, message) {
+			t.Fatalf("missing %q from rendered feed:\n%s", message, strings.Join(lines, "\n"))
+		}
+	}
+	if request := d.WantedNotificationMessage(); request != nil {
+		t.Fatalf("still wants %#v", request)
+	}
+}
+
+func TestActivityProjectionShowsClippedOriginAndSelectsVisibleEvents(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
+	for i := uint64(1); i <= 20; i++ {
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i),
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	terminal := newRatatuiTestTerminal(70, 12)
+	lines := terminal.drawPriority(d, nil)
+	if !strings.Contains(lines[0], "Priority · Newest question") {
+		t.Fatalf("missing offscreen origin:\n%s", strings.Join(lines, "\n"))
+	}
+	visible := d.notifications.visiblePriorityEvents
+	if len(visible) < 2 {
+		t.Fatalf("only %d visible events", len(visible))
+	}
+	event := visible[len(visible)-2]
+	if event.key.event.ordinal <= 1 {
+		t.Fatalf("event is not headerless: %#v", event.key)
+	}
+	selection := chat.NewSelectionState()
+	at := uv.Pos(event.area.Min.X+2, event.area.Min.Y)
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, at), &selection); !handled {
+			t.Fatal("event click was not routed")
+		}
+	}
+	if active := d.notifications.priority.current().active; active == nil || *active != event.key {
+		t.Fatalf("clicked event %v, active %v", event.key, active)
+	}
+	d.notifications.priority.current().collapsed = true
+	d.notifications.priority.current().active = nil
+	d.scrollPriorityTo(0, false)
+	lines = terminal.drawPriority(d, nil)
+	if strings.Contains(lines[0], "Priority · Newest question") {
+		t.Fatalf("title duplicated while run heading visible:\n%s", strings.Join(lines, "\n"))
+	}
+	// Resize while the first run is clipped: hit geometry remains keyed to
+	// the same visible completion, including a partially clipped event.
+	d.scrollPriorityTo(4, false)
+	terminal = newRatatuiTestTerminal(45, 9)
+	lines = terminal.drawPriority(d, nil)
+	if !strings.Contains(lines[0], "Newest question") {
+		t.Fatalf("origin lost after resize:\n%s", strings.Join(lines, "\n"))
+	}
+	visible = d.notifications.visiblePriorityEvents
+	if len(visible) == 0 {
+		t.Fatal("no visible events after resize")
+	}
+	event = visible[0]
+	at = uv.Pos(event.area.Min.X+2, event.area.Min.Y)
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(kind, at), &selection); !handled {
+			t.Fatal("clipped event click was not routed")
+		}
+	}
+	if active := d.notifications.priority.current().active; active == nil || *active != event.key {
+		t.Fatalf("clipped click wanted %v, got %v", event.key, active)
+	}
+}
+
+func TestNarrowActivityDecisionHeaderKeepsSessionTitle(t *testing.T) {
+	d := priorityDashboard()
+	d.notifications.priority = priorityState{}
+	checkin := reviewCheckinCard()
+	checkin.SessionID = "d1"
+	checkin.ReviewRound = 12345
+	checkin.CreatedAtMs = 100
+	checkin.Suspended = true
+	d.SetDecisionCards([]core.DecisionCard{checkin})
+	lines := newRatatuiTestTerminal(28, 14).drawPriority(d, nil)
+	if !anyLineContains(lines, "Decider d1") {
+		t.Fatalf("narrow decision lost session title:\n%s", strings.Join(lines, "\n"))
 	}
 }

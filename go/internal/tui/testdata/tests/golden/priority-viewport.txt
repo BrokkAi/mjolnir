@@ -1,5 +1,5 @@
 === Activity: compact cards and the selected card (120x60) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Important update ─────────────────────────────────────────────────╮
 │ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
@@ -12,14 +12,14 @@
 │  ! Important update                ⋯ │││ Which approach should we take?                                              ▐
 │  Idle  podman [1]  codex-1           │││ The question stays here until you answer or clear it.                       ▐
 │  │ No messages yet                   ││                                                                              ▐
-│  │                                   │││  DECISION  default · Decider d1 · 5m ago                                    ▐
+│  │                                   │││ Decider d1  DECISION  default · 5m ago                                      ▐
 │                                      │││ Which storage backend should the cache use?                                 ▐
 │  ? Newest question                 ⋯ │││ Both pass the load test; they differ in what they cost to run.              ▐
 │  Question  podman [2]  codex-1       │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
 │  │ No messages yet                   │││                                                                             ▐
 │  │                                   │││ Load test…                                                                  ▐
 │                                      ││                                                                              ▐
-│  ? Older question                  ⋯ ││┃  DECISION  default · Decider d2 · 4m ago                                    ▐
+│  ? Older question                  ⋯ ││┃ Decider d2  DECISION  default · 4m ago                                      ▐
 │  Question  podman [3]  codex-1       ││┃ Which storage backend should the cache use?                                 ▐
 │  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              ▐
 │  │                                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
@@ -60,7 +60,7 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Important update ─────────────────────────────────────────────────╮
 │ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
@@ -75,7 +75,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │  │ No messages yet                   ││┃ Quick reply:                                                          Send  ▐
 │  │                                   ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
-│  ? Newest question                 ⋯ │││  DECISION  default · Decider d1 · 5m ago                                    │
+│  ? Newest question                 ⋯ │││ Decider d1  DECISION  default · 5m ago                                      │
 │  Question  podman [2]  codex-1       │││ Which storage backend should the cache use?                                 │
 │  │ No messages yet                   │││ Both pass the load test; they differ in what they cost to run.              │
 │  │                                   │││ Recommendation: Postgres, because it is one fewer service to operate.       │
@@ -172,7 +172,7 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │  │ No messages yet                   │││ Which approach should we take?                                              │
 │  │                                   │││ The question stays here until you answer or clear it.                       │
 │                                      ││                                                                              │
-│  ? Newest question                 ⋯ ││┃  Review check-in (round 3)  mj-1891-worktree · default · Decider d1 · 3m a… │
+│  ? Newest question                 ⋯ ││┃ Decider d1  Review check-in (round 3)  mj-1891-worktree · default · 3m ago  │
 │  Question  podman [2]  codex-1       ││┃ Round 3 is not converging                                                   │
 │  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              │
 │  │                                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
@@ -400,7 +400,7 @@ Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
 │ default ?3                         ≡ ││ Activity (0)   Decisions (1)                             │
 ╰──────────────────────────────────────╯│                                                          │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││  DECISION  default · Decider d1 · <age>                 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ Decider d1  DECISION  default · <age>                   │
 │ Create   Open   Filter: _____________│││ Which storage backend should the cache use?             │
 │                                      │││ A long decision summary needs a compact preview. A long │
 │› Priority  0 updates                 │││ decision summary needs a compact preview. A long        │

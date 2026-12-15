@@ -130,7 +130,7 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 				t.Fatalf("workspace summary = %v, %d, %v", level, count, ok)
 			}
 			notifyRequireTitle(t, dashboard, "mj · 1 waiting")
-			entries := dashboard.notificationEntries()
+			entries := dashboard.priorityDeck()
 			if len(entries) != 1 || entries[0].sessionID != owner {
 				t.Fatalf("entries = %+v", entries)
 			}

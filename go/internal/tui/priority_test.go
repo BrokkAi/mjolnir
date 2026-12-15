@@ -49,6 +49,17 @@ func decisionAt(id, sessionID string, createdAtMs int64) core.DecisionCard {
 	return card
 }
 
+func activePriorityID(dashboard *DashboardState) string {
+	entry := dashboard.activeNotification()
+	if entry == nil {
+		return ""
+	}
+	if entry.decision != nil {
+		return entry.decision.DecisionID
+	}
+	return entry.sessionID
+}
+
 // Activity displays older cards above newer cards, reversing the tie order too.
 func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.T) {
 	dashboard := priorityDashboard()
@@ -58,7 +69,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 		decisionAt("dec_b", "d1", 25), // ties dec_a
 		decisionAt("dec_a", "d2", 25),
 	})
-	want := []string{"dec_z", "i1", "q2", "dec_t", "dec_b", "dec_a", "q1"}
+	want := []string{"i1", "q2", "dec_t", "dec_b", "dec_a", "q1", "dec_z"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q", got, want)
 	}
@@ -80,7 +91,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	// The Decisions tab keeps just the Decision Cards, a session's together,
 	// the newest session first: d1 holds dec_z at 35 ms.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	want = []string{"dec_z", "dec_t", "dec_a", "dec_b"}
+	want = []string{"dec_t", "dec_a", "dec_b", "dec_z"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("Decisions tab %q, want %q", got, want)
 	}
@@ -88,7 +99,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	// both have an unskipped card as new as 25 ms, so the session id breaks
 	// the tie.
 	dashboard.HandleKey(altKey('s'))
-	want = []string{"dec_b", "dec_t", "dec_a", "dec_z"}
+	want = []string{"dec_t", "dec_a", "dec_z", "dec_b"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("Decisions after Skip %q, want %q", got, want)
 	}
@@ -101,7 +112,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 		t.Fatal("Alt+a returns to Activity")
 	}
 	// ...and the skip did not touch Activity's order.
-	if got, want := entryIDs(dashboard), []string{"dec_z", "i1", "q2", "dec_t", "dec_b", "dec_a", "q1"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"i1", "q2", "dec_t", "dec_b", "dec_a", "q1", "dec_z"}; !slices.Equal(got, want) {
 		t.Fatalf("Activity after a skip on Decisions %q, want %q", got, want)
 	}
 }
@@ -116,12 +127,12 @@ func TestAPriorityDecisionCardLeavesTheSessionsOtherCardsAlone(t *testing.T) {
 	checkin.SessionID = "q2"
 	checkin.CreatedAtMs = 50
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_q1", "q1", 60), checkin})
-	want := []string{"dec_q1", "i1", "q2", "q1", "dec_review"}
+	want := []string{"i1", "q2", "q1", "dec_review", "dec_q1"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("Activity %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	if got, want := entryIDs(dashboard), []string{"dec_q1", "dec_review"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_review", "dec_q1"}; !slices.Equal(got, want) {
 		t.Fatalf("Decisions %q, want %q", got, want)
 	}
 }
@@ -273,7 +284,7 @@ func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	dashboard.HandleKey(altKey('['))
 	dashboard.HandleKey(altKey('['))
 	drawn(dashboard, 140, 50)
-	if got := entryIDs(dashboard)[0]; got != "q1" {
+	if got := activePriorityID(dashboard); got != "q1" {
 		t.Fatalf("active %q", got)
 	}
 	var long []string
@@ -304,7 +315,7 @@ func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	drawn(dashboard, 140, 50)
-	if got := entryIDs(dashboard)[0]; got != "q1" {
+	if got := activePriorityID(dashboard); got != "q1" {
 		t.Fatalf("returned to %q", got)
 	}
 	if got := dashboard.notifications.priority.current().scroll; got != scroll {
@@ -324,12 +335,12 @@ func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	dashboard.HandleKey(altKey('['))
 	dashboard.HandleKey(altKey('g'))
 	dashboard.ShowPriority()
-	if dashboard.PriorityTab() != PriorityTabDecisions || entryIDs(dashboard)[0] != "dec_2" {
-		t.Fatalf("the Decisions tab came back on %v at %q", dashboard.PriorityTab(), entryIDs(dashboard)[0])
+	if dashboard.PriorityTab() != PriorityTabDecisions || activePriorityID(dashboard) != "dec_2" {
+		t.Fatalf("the Decisions tab came back on %v at %q", dashboard.PriorityTab(), activePriorityID(dashboard))
 	}
 	dashboard.SetPriorityTab(PriorityTabActivity)
 	drawn(dashboard, 140, 50)
-	if got := entryIDs(dashboard)[0]; got != "q1" || dashboard.notifications.priority.current().scroll != scroll {
+	if got := activePriorityID(dashboard); got != "q1" || dashboard.notifications.priority.current().scroll != scroll {
 		t.Fatalf("Activity came back on %q at %d", got, dashboard.notifications.priority.current().scroll)
 	}
 }
@@ -638,7 +649,7 @@ func TestPriorityCardsAndTabChipsAreClickable(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
 	dashboard.focus = FocusSessions
 	drawn(dashboard, 140, 80)
-	if head := entryIDs(dashboard)[0]; head != "dec_1" {
+	if head := activePriorityID(dashboard); head != "dec_1" {
 		t.Fatalf("head %q", head)
 	}
 	// dec_1, q1, q2, i1 are all on screen: click q2's header.
@@ -647,7 +658,7 @@ func TestPriorityCardsAndTabChipsAreClickable(t *testing.T) {
 		t.Fatal("the third card has no header control")
 	}
 	paneControlsClick(dashboard, uv.Pos(header.Min.X+2, header.Min.Y))
-	if head := entryIDs(dashboard)[0]; head != "q2" || dashboard.focus != FocusNotifications {
+	if head := activePriorityID(dashboard); head != "q2" || dashboard.focus != FocusNotifications {
 		t.Fatalf("head %q focus %v", head, dashboard.focus)
 	}
 	drawn(dashboard, 140, 80)
@@ -716,7 +727,7 @@ func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 	if !sent || reply.SessionID != "q2" || reply.Prompt.Payload.Text != "answer for q2" {
 		t.Fatalf("Send on the second card did %#v", action)
 	}
-	if head := entryIDs(dashboard)[0]; head != "q2" {
+	if head := activePriorityID(dashboard); head != "q2" {
 		t.Fatalf("the clicked card is not active: %q", head)
 	}
 
@@ -734,8 +745,8 @@ func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 	if spec(CommandIdNotificationIgnoreSession).available(dashboard) != (AvailabilityHidden{}) {
 		t.Fatal("Ignore Session is offered")
 	}
-	if got, want := entryIDs(dashboard), []string{"q2", "i1", "q1"}; !slices.Equal(got, want) {
-		// q2 leads: the Send click above made it the active card.
+	if got, want := entryIDs(dashboard), []string{"i1", "q2", "q1"}; !slices.Equal(got, want) {
+		// The Send click above made q2 active without changing deck order.
 		t.Fatalf("deck %q, want %q", got, want)
 	}
 }
@@ -752,7 +763,7 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	}
 	// d1 is muted and holds both an ordinary decision and the check-in; q1 is
 	// muted and holds a prose question.
-	if got, want := entryIDs(dashboard), []string{"dec_review", "i1", "q2"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"i1", "q2", "dec_review"}; !slices.Equal(got, want) {
 		t.Fatalf("All %q, want %q", got, want)
 	}
 	if dashboard.PriorityWaiting() != 0 {
@@ -860,7 +871,7 @@ func TestACardClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
 	// A newer card arrives above q2 before the release.
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "d2", 90), decisionAt("dec_1", "d1", 40)})
 	dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at))
-	if head := entryIDs(dashboard)[0]; head != "q2" {
+	if head := activePriorityID(dashboard); head != "q2" {
 		t.Fatalf("the click focused %q, not the card it pressed", head)
 	}
 
@@ -876,7 +887,7 @@ func TestACardClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
 	dashboard.notificationDismissals.Mut().Insert("i1", core.NotificationDismissalReadThrough{Value: 99})
 	dashboard.state.Mut().Sessions.GetMut("i1").NotificationsIgnored = true
 	dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at))
-	if head := entryIDs(dashboard)[0]; head != "dec_new" {
+	if head := activePriorityID(dashboard); head != "dec_new" {
 		t.Fatalf("a resolved card's click focused %q", head)
 	}
 }
@@ -888,7 +899,7 @@ func TestSkipDefersADecisionOnTheDecisionsTabAndLeavesActivityInOrder(t *testing
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "d1", 90), decisionAt("dec_old", "d1", 5), decisionAt("dec_other", "d2", 50)})
 	dashboard.focus = FocusNotifications
-	activity := []string{"dec_new", "dec_old", "i1", "q2", "q1", "dec_other"}
+	activity := []string{"dec_old", "i1", "q2", "q1", "dec_other", "dec_new"}
 	if got := entryIDs(dashboard); !slices.Equal(got, activity) {
 		t.Fatalf("Activity %q, want %q", got, activity)
 	}
@@ -897,7 +908,7 @@ func TestSkipDefersADecisionOnTheDecisionsTabAndLeavesActivityInOrder(t *testing
 		t.Fatalf("Activity draws a Skip button:\n%s", strings.Join(lines, "\n"))
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	if got, want := entryIDs(dashboard), []string{"dec_new", "dec_other", "dec_old"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_other", "dec_old", "dec_new"}; !slices.Equal(got, want) {
 		t.Fatalf("Decisions %q, want %q", got, want)
 	}
 	lines = drawn(dashboard, 140, 90)
@@ -911,7 +922,7 @@ func TestSkipDefersADecisionOnTheDecisionsTabAndLeavesActivityInOrder(t *testing
 	// dec_new goes behind dec_old inside its session, and d2, whose card is
 	// not skipped, now leads on recency; the active card is the
 	// stream's head again.
-	if got, want := entryIDs(dashboard), []string{"dec_other", "dec_new", "dec_old"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_new", "dec_old", "dec_other"}; !slices.Equal(got, want) {
 		t.Fatalf("Decisions after Skip %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabActivity)
@@ -1489,7 +1500,7 @@ func TestAFailureCardNeverSubmitsOrFillsAReply(t *testing.T) {
 	dashboard.quickReplyMut("broken").editor.SetDraft("stale draft from an earlier question")
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	if head := entryIDs(dashboard)[0]; head != "broken" {
+	if head := activePriorityID(dashboard); head != "broken" {
 		t.Fatalf("head %q", head)
 	}
 	stale := func() string { return dashboard.quickReplyMut("broken").editor.SingleLinePromptText() }
@@ -1508,7 +1519,7 @@ func TestAFailureCardNeverSubmitsOrFillsAReply(t *testing.T) {
 		t.Fatal("Send or Restore is offered on a failure")
 	}
 	// The same through a click on a drawn control.
-	if gesture := dashboard.gestureForNotification(&dashboard.notificationEntries()[0], CommandIdNotificationSend); gesture.text != "" {
+	if gesture := dashboard.gestureForNotification(dashboard.activeNotification(), CommandIdNotificationSend); gesture.text != "" {
 		t.Fatalf("the gesture carries %q", gesture.text)
 	}
 	// Unsent text kept for the session is not offered on the failure either.
@@ -1541,7 +1552,7 @@ func TestTheDecisionsTabStepsFromGroupToGroupAndScrollsToTheTarget(t *testing.T)
 	dashboard.focus = FocusSessions
 	// d1 (dec_a, dec_c) then d2 (dec_b), each decision taller than the window's
 	// third.
-	if got, want := entryIDs(dashboard), []string{"dec_a", "dec_b", "dec_c"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_b", "dec_c", "dec_a"}; !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q", got, want)
 	}
 	terminal := newRatatuiTestTerminal(100, 24)
@@ -1562,7 +1573,7 @@ func TestTheDecisionsTabStepsFromGroupToGroupAndScrollsToTheTarget(t *testing.T)
 		paneControlsClick(dashboard, uv.Pos(area.Min.X, area.Min.Y))
 		lines = terminal.drawPriority(dashboard, chats)
 	}
-	head := func() string { return entryIDs(dashboard)[0] }
+	head := func() string { return activePriorityID(dashboard) }
 	if head() != "dec_a" {
 		t.Fatalf("head %q", head())
 	}
@@ -1598,7 +1609,7 @@ func TestPriorityReturnsToTheCardThatWasExpandedByDefault(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40)})
 	dashboard.focus = FocusNotifications
-	if dashboard.notifications.priority.current().active != nil || entryIDs(dashboard)[0] != "dec_a" {
+	if dashboard.notifications.priority.current().active != nil || activePriorityID(dashboard) != "dec_a" {
 		t.Fatal("the fixture starts on the default head")
 	}
 	dashboard.HandleKey(altKey('g'))
@@ -1607,7 +1618,7 @@ func TestPriorityReturnsToTheCardThatWasExpandedByDefault(t *testing.T) {
 	}
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40), decisionAt("dec_b", "d2", 90)})
 	dashboard.ShowPriority()
-	if head := entryIDs(dashboard)[0]; head != "dec_a" {
+	if head := activePriorityID(dashboard); head != "dec_a" {
 		t.Fatalf("returned to %q, not the card that was left", head)
 	}
 }
@@ -1642,7 +1653,7 @@ func TestThePriorityWheelScrollsTheOneStream(t *testing.T) {
 	dashboard.notifications.priority.current().reveal = true
 	drawn(dashboard, 140, 44)
 	area := *dashboard.notificationsArea
-	if head := entryIDs(dashboard)[0]; head != "n00" {
+	if head := activePriorityID(dashboard); head != "n00" {
 		t.Fatalf("head %q", head)
 	}
 	wheel := func(kind tea.MouseButton, at uv.Position, notches int) {
@@ -1655,8 +1666,8 @@ func TestThePriorityWheelScrollsTheOneStream(t *testing.T) {
 	for _, at := range []uv.Position{uv.Pos(area.Min.X+6, area.Min.Y+3), uv.Pos(area.Min.X+6, area.Max.Y-3)} {
 		before := scroll()
 		wheel(tea.MouseWheelUp, at, 1)
-		if scroll() != before-3 || entryIDs(dashboard)[0] != "n00" {
-			t.Fatalf("scroll %d after %d, head %q", scroll(), before, entryIDs(dashboard)[0])
+		if scroll() != before-3 || activePriorityID(dashboard) != "n00" {
+			t.Fatalf("scroll %d after %d, head %q", scroll(), before, activePriorityID(dashboard))
 		}
 	}
 	// Enough notches reach the last card, and no further.
@@ -1697,9 +1708,9 @@ func TestInputQueuedBehindACardChangeWaitsForTheFrameThatDrawsIt(t *testing.T) {
 	if dashboard.NotificationInputNeedsFrame() {
 		t.Fatal("the drawn card's form is ready for input")
 	}
-	first := entryIDs(dashboard)[0]
+	first := activePriorityID(dashboard)
 	dashboard.HandleKey(altKey('['))
-	if entryIDs(dashboard)[0] == first {
+	if activePriorityID(dashboard) == first {
 		t.Fatal("Alt+] did not change the card")
 	}
 	if !dashboard.NotificationInputNeedsFrame() {
@@ -1771,13 +1782,13 @@ func TestPriorityRemembersTheFallbackCardItLeft(t *testing.T) {
 	// A is active; resolving it leaves nothing to find, so the head, B,
 	// stands in for it.
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_b", "d2", 35)})
-	if head := entryIDs(dashboard)[0]; head != "dec_b" {
+	if head := activePriorityID(dashboard); head != "dec_b" {
 		t.Fatalf("head %q", head)
 	}
 	dashboard.ShowSession()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_b", "d2", 35), decisionAt("dec_c", "d1", 90)})
 	dashboard.ShowPriority()
-	if head := entryIDs(dashboard)[0]; head != "dec_b" {
+	if head := activePriorityID(dashboard); head != "dec_b" {
 		t.Fatalf("returned to %q, not the card that was expanded", head)
 	}
 }
@@ -1799,8 +1810,8 @@ func TestFallbackTimestampsKeepTheirMilliseconds(t *testing.T) {
 	}
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_half", "d1", created.UnixMilli())})
 	// Only these two are at a comparable time; the legacy fixtures are far older.
-	if got := entryIDs(dashboard); len(got) < 2 || got[0] != "broken" || got[len(got)-1] != "dec_half" {
-		t.Fatalf("deck %q: the failure at .900 must sort before the decision at .500", got)
+	if got := entryIDs(dashboard); len(got) < 2 || got[len(got)-1] != "broken" || got[len(got)-2] != "dec_half" {
+		t.Fatalf("deck %q: the failure at .900 must sort after the decision at .500", got)
 	}
 }
 
@@ -2022,7 +2033,7 @@ func TestVisitingDecisionsKeepsActivityMessagesAndSelections(t *testing.T) {
 	if !anyLineContains(lines, text) || dashboard.notifications.priority.current().active == nil || *dashboard.notifications.priority.current().active != key {
 		t.Fatalf("the message index or its text was lost:\n%s", strings.Join(lines, "\n"))
 	}
-	if again := dashboard.notificationReadRequest(&dashboard.notificationEntries()[0]); again != nil {
+	if again := dashboard.notificationReadRequest(dashboard.activeNotification()); again != nil {
 		t.Fatalf("the message is read again: %#v", again)
 	}
 }
@@ -2078,7 +2089,7 @@ func TestScrollingTheActiveCardOffScreenMovesTheKeyboardToACardInView(t *testing
 		dashboard.wheelPriority(-1)
 	}
 	lines := terminal.drawPriority(dashboard, chats)
-	head := entryIDs(dashboard)[0]
+	head := activePriorityID(dashboard)
 	if head == "dec_1" {
 		t.Fatalf("the keyboard stayed on a card that is not in view:\n%s", strings.Join(lines, "\n"))
 	}
@@ -2197,7 +2208,7 @@ func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
 			if !anyLineContains(lines, "Newest question") || anyLineContains(lines, "Decider d1 ·") {
 				t.Fatalf("the window is not at the third card:\n%s", strings.Join(lines, "\n"))
 			}
-			if head := entryIDs(dashboard)[0]; head != "dec_3" && check.anchor == false {
+			if head := activePriorityID(dashboard); head != "dec_3" && check.anchor == false {
 				t.Fatalf("active %q", head)
 			}
 			before := state.scroll
@@ -2210,7 +2221,7 @@ func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
 			// The keyboard takes the topmost card in view: the one that took
 			// the place, or, when the window began in the tail of the card
 			// above it, that card.
-			head := entryIDs(dashboard)[0]
+			head := activePriorityID(dashboard)
 			if head != "dec_4" && head != "dec_2" && !(check.anchor && head == "dec_1") {
 				t.Fatalf("the keyboard is on %q, before %d after %d, lines:\n%s", head, before, state.scroll, strings.Join(lines, "\n"))
 			}
@@ -2230,7 +2241,7 @@ func TestSkipAlternatesWhenEveryDecisionGroupIsDeferred(t *testing.T) {
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	for _, want := range []string{"dec_a", "dec_b", "dec_a", "dec_b"} {
-		if head := entryIDs(dashboard)[0]; head != want {
+		if head := activePriorityID(dashboard); head != want {
 			t.Fatalf("head %q, want %q", head, want)
 		}
 		dashboard.HandleKey(altKey('s'))
@@ -3764,7 +3775,7 @@ func TestPriorityKeepsItsPlaceWhenTheOnlyCardInViewResolves(t *testing.T) {
 func TestPriorityKeepsTheActiveCardInViewWhenACardAboveGrows(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
 	lines := drawn(dashboard, 140, 30)
-	if got := entryIDs(dashboard)[0]; got != "q1" || !anyLineContains(lines, "Newest question") {
+	if got := activePriorityID(dashboard); got != "q1" || !anyLineContains(lines, "Newest question") {
 		t.Fatalf("opened on %q:\n%s", got, strings.Join(lines, "\n"))
 	}
 	var long []string
@@ -3774,7 +3785,7 @@ func TestPriorityKeepsTheActiveCardInViewWhenACardAboveGrows(t *testing.T) {
 	text := strings.Join(long, "\n")
 	(*dashboard.sessionDetails.Mut())["q2"].lastAgentMessage = &text
 	lines = drawn(dashboard, 140, 30)
-	if got := entryIDs(dashboard)[0]; got != "q1" || !anyLineContains(lines, "Newest question") {
+	if got := activePriorityID(dashboard); got != "q1" || !anyLineContains(lines, "Newest question") {
 		t.Fatalf("after the card above grew the keyboard is on %q:\n%s", got, strings.Join(lines, "\n"))
 	}
 }
@@ -4698,18 +4709,18 @@ func TestPriorityClickDeselect(t *testing.T) {
 		clickCard(key)
 	}
 	click(first)
-	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {
+	if !d.notifications.priority.current().collapsed || d.activeNotification() != nil {
 		t.Fatal("click did not deselect")
 	}
 	click(first)
-	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].sessionID != first {
+	if d.notifications.priority.current().collapsed || d.activeNotification().sessionID != first {
 		t.Fatal("click did not select")
 	}
 	click(first)
 	deck := d.priorityDeck()
 	next := deck[d.priorityActiveIndex(deck)+1].key()
 	d.HandleKey(altKey(']'))
-	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].key() != next {
+	if d.notifications.priority.current().collapsed || d.activeNotification().key() != next {
 		t.Fatal("Alt+] did not select next card")
 	}
 	// With no card beyond the collapsed one (a lone card, or the last), the
@@ -4730,7 +4741,7 @@ func TestPriorityClickDeselect(t *testing.T) {
 		t.Fatal("Alt+Down is not offered with nothing selected")
 	}
 	d.HandleKey(altKey(']'))
-	if d.notifications.priority.current().collapsed || d.notificationEntries()[0].key() != last {
+	if d.notifications.priority.current().collapsed || d.activeNotification().key() != last {
 		t.Fatal("Alt+] did not reselect the last card")
 	}
 	// A deselected card that leaves the stream leaves nothing selected.
@@ -4755,13 +4766,13 @@ func TestPriorityClickDeselect(t *testing.T) {
 	clickCard(gone)
 	d.SetDecisionCards(nil)
 	drawn(d, 140, 80)
-	if !d.notifications.priority.current().collapsed || len(d.notificationEntries()) != 0 {
+	if !d.notifications.priority.current().collapsed || d.activeNotification() != nil {
 		t.Fatal("a card was selected when the deselected one left")
 	}
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
 	d.SetPriorityTab(PriorityTabDecisions)
 	click("d1")
-	if d.notifications.priority.current().collapsed || len(d.notificationEntries()) == 0 {
+	if d.notifications.priority.current().collapsed || d.activeNotification() == nil {
 		t.Fatal("decision deselected")
 	}
 }

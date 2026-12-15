@@ -13,6 +13,7 @@ A person watching several agents should see each update arrive at the bottom of 
 - [x] (2026-12-15 04:27Z) Track viewed events independently of session reads in each client.
 - [x] (2026-12-15 04:33Z) Exercise terminal fixtures, browser interactions and desktop builds.
 - [x] (2026-12-15 04:42Z) Keep discarded events out of Activity when newer items disappear and open Activity from an unread badge.
+- [x] (2026-12-15 14:13Z) Project terminal events into visible rows once and use the same event identities for pointer and keyboard actions.
 
 ## Surprises & Discoveries
 
@@ -23,6 +24,8 @@ The desktop app loads the browser's NotificationsView directly. The terminal alr
 On 2026-12-15 Codex chose the existing live Priority sources and client-local view state. The request concerns presentation and a dashboard count. The daemon's conversation receipts would actually remove messages when someone looked at Activity. Preserve existing notification lifetimes, including dismissal, muting and answering. Limit the displayed Activity stream to its latest 1000 events across all sessions. Keep Decisions independent so an old open request remains answerable. A new dashboard starts with no Activity visits. Use event identities to recognize republication and late arrivals even at equal timestamps.
 
 Review on 2026-12-15 confirmed that dismissing Important updates advances the read receipt in go/internal/daemon/daemon_actions.go. Retaining withdrawn notifications would undo dismissals, and go/internal/server/server_handlers.go only serves text for a current card. Keep the existing removal rules. Use the recorded failure generation, or track the observed start of a failure when no generation is published. Route clicks on a badge showing unseen Activity to that tab.
+
+During the design check-in the user asked for a model of events with a display projection and input mapped back to events. The ordered list of NotificationEntry values already represents the events. Keep that list in order. Resolve keyboard actions by the selected event key and map pointer coordinates to the same keys using the visible portions of each event's laid-out rows. A heading is optional presentation. Use the first visible event to identify a session in the terminal panel border if its heading has scrolled away. Preserve dedicated controls, drag selection and inline form gestures.
 
 ## Outcomes & Retrospective
 
@@ -37,6 +40,8 @@ The daemon, Mjolnir's background service, publishes one NotificationCard per ses
 First, expand each notification into its own timed items in go/internal/tui/priority.go and web/src/features/notifications/notificationsLogic.ts. Merge with visible decisions and failures, sort deterministically and take the newest 1000 before comparing neighbors. Key reads, selection and scroll by event. In go/internal/tui/priority_cards.go, go/internal/tui/priority_view.go and the shared React notification components draw one session header per consecutive run. Keep controls on their owning event. Verify with an interleaved fixture and a live append.
 
 Second, track the identities seen on an Activity visit, refreshing them as events arrive while it stays visible. Use go/internal/tui/notifications_pane.go and the shared web stores for the counts. The terminal sidebar splits unseen events into decisions and other updates. The Decisions tab counts all requests still open. Verify the count stays zero live, increments away and resets on return.
+
+Third, remove the selected-first copy of the terminal event list and the special selection controls for headerless cards. In go/internal/tui/priority_view.go project the laid-out event spans into the visible rectangle. Use this mapping in component_events.go when routing clicks. Verify that a continuation can be opened after scrolling or resizing and that expanding an event leaves the order and target of its neighbors intact. Exercise the message reader starting with no selection and verify that all visible summaries appear.
 
 ## Concrete Steps
 
@@ -59,7 +64,7 @@ The projection is rebuilt from the published state. Repeating a frame or receivi
 
 ## Artifacts and Notes
 
-The terminal golden checks, 112 notification and Activity tracking tests, five navigation tests, 35 desktop tests and both production builds passed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
+The merged viewer passed 527 web and 36 desktop tests and both production builds. Terminal fixtures covered scrolling, resizing, selecting a continuation and loading three summaries while Activity stayed collapsed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
 
 ## Interfaces and Dependencies
 
@@ -68,3 +73,5 @@ Reuse existing daemon messages. Add optional created_at_ms to ViewerLaunchFailur
 Plan updated on 2026-12-15 after the first terminal and browser tests. Launch failure alerts needed a timestamp to join the shared display order.
 
 Revised 2026-12-15 after checking the limit against dismissals and late arrivals. Simply slicing a shrinking list can bring back old entries. A timestamp cutoff also hides new failures on sessions with older last activity. Track discarded identities while published and group adjacent launch failures using the same session rule.
+
+Revised 2026-12-15 after the review check-in. Moving the selected event to the front for actions and registering different controls based on header visibility made input depend on presentation. Both inputs should name an event in the same ordered list.

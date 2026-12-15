@@ -32,14 +32,13 @@ import (
 type NotificationsPane struct {
 	scrollbar chat.ScrollbarDrag
 	// priority is the tabs, and each tab's active card and scroll.
-	priority           priorityState
-	failureEpisodes    map[string]priorityFailureEpisode
-	nextFailureEpisode uint64
-	previewTextCards   []priorityPreviewTextCard
-	priorityCardAreas  []priorityCardArea
-	skipped            []SkippedCard
-	errors             map[string]string
-	gesture            *NotificationGesture
+	priority              priorityState
+	failureEpisodes       map[string]priorityFailureEpisode
+	nextFailureEpisode    uint64
+	visiblePriorityEvents []priorityVisibleEvent
+	skipped               []SkippedCard
+	errors                map[string]string
+	gesture               *NotificationGesture
 	// controls are the gestures of the buttons the last frame drew, on every
 	// card in view.
 	controls    []NotificationGesture
@@ -528,11 +527,11 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		d.CycleFocus(key.Mod.Contains(tea.ModShift))
 		return DashboardActionNone{}
 	}
-	entries := d.notificationEntries()
-	if len(entries) == 0 {
+	entry := d.activeNotification()
+	if entry == nil {
 		return nil
 	}
-	sessionID := d.notificationDestination(&entries[0])
+	sessionID := d.notificationDestination(entry)
 	if _, form := d.NotificationFormSession(); form {
 		d.recordEventHandled()
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -540,11 +539,11 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
-	if card := entries[0].decision; card != nil && d.handleDecisionKey(key, card) {
+	if card := entry.decision; card != nil && d.handleDecisionKey(key, card) {
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	}
-	if entries[0].isFailure() {
+	if entry.isFailure() {
 		// A failure has nothing to reply to: its keys are the pane's alone.
 		d.recordEventHandled()
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -552,7 +551,7 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
-	result := d.replyMut(entries[0].identity(), sessionID).editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
+	result := d.replyMut(entry.identity(), sessionID).editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
 	switch action := result.Action.(type) {
 	case chat.ChatActionCycleFocus:
 		d.CycleFocus(action.Reverse)
@@ -581,9 +580,9 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	if _, form := d.NotificationFormSession(); form {
 		return
 	}
-	if entries := d.notificationEntries(); len(entries) > 0 && entries[0].allowsQuickReply() {
-		sessionID := d.notificationDestination(&entries[0])
-		d.replyMut(entries[0].identity(), sessionID).editor.PasteSingleLinePrompt(text)
+	if entry := d.activeNotification(); entry != nil && entry.allowsQuickReply() {
+		sessionID := d.notificationDestination(entry)
+		d.replyMut(entry.identity(), sessionID).editor.PasteSingleLinePrompt(text)
 		d.revealPriorityInput()
 	}
 }
@@ -1124,11 +1123,11 @@ func (d *DashboardState) wrappedNotificationText(key priorityCardKey, text strin
 // DisplayedNotificationSessionID is the session whose content the displayed
 // card needs, including a child form promoted to its parent's row.
 func (d *DashboardState) DisplayedNotificationSessionID() (string, bool) {
-	entries := d.notificationEntries()
-	if !d.ViewingPriority() || len(entries) == 0 {
+	entry := d.activeNotification()
+	if !d.ViewingPriority() || entry == nil {
 		return "", false
 	}
-	return d.notificationDestination(&entries[0]), true
+	return d.notificationDestination(entry), true
 }
 
 // cardFormRequested is whether the card's own form is the item it shows.
@@ -1209,11 +1208,11 @@ func (d *DashboardState) notificationFormDestination(entry *NotificationEntry) s
 // notificationFormContentSession: a card requests a warm chat; only that
 // chat decides which form it shows. Only the active card asks for one.
 func (d *DashboardState) notificationFormContentSession() (string, bool) {
-	entries := d.notificationEntries()
-	if len(entries) == 0 || !d.cardFormRequested(&entries[0]) {
+	entry := d.activeNotification()
+	if entry == nil || !d.cardFormRequested(entry) {
 		return "", false
 	}
-	return d.notificationFormDestination(&entries[0]), true
+	return d.notificationFormDestination(entry), true
 }
 
 // ElicitationSubmissions is the dashboard-wide submission tracker shared by
@@ -1304,8 +1303,8 @@ func (d *DashboardState) notificationPresentationChanged() bool {
 		selectionRevision: d.notifications.selectionRevision,
 		shown:             d.ViewingPriority(),
 	}
-	if entries := d.notificationEntries(); len(entries) > 0 {
-		current.key = entries[0].key()
+	if entry := d.activeNotification(); entry != nil {
+		current.key = entry.key()
 	}
 	return rendered == nil || *rendered != current
 }
@@ -1554,11 +1553,10 @@ func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
 // subscription while its approval is displayed, even when the family is
 // outside the active workspace.
 func (d *DashboardState) DisplayedNotificationParentID() (string, bool) {
-	entries := d.notificationEntries()
-	if !d.ViewingPriority() || len(entries) == 0 {
+	entry := d.activeNotification()
+	if !d.ViewingPriority() || entry == nil {
 		return "", false
 	}
-	entry := &entries[0]
 	if d.notificationDestination(entry) == entry.sessionID {
 		return "", false
 	}
@@ -1820,11 +1818,11 @@ func (d *DashboardState) notificationItemText(session string, card *wiretypes.No
 }
 
 func (d *DashboardState) notificationGesture(command CommandId) *NotificationGesture {
-	entries := d.notificationEntries()
-	if len(entries) == 0 {
+	entry := d.activeNotification()
+	if entry == nil {
 		return nil
 	}
-	gesture := d.gestureForNotification(&entries[0], command)
+	gesture := d.gestureForNotification(entry, command)
 	return &gesture
 }
 
@@ -1984,11 +1982,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		// The card just skipped is behind the rest, and an ignored one is
 		// gone, so the stream's head is the next one.
 		d.clearPriorityActive()
-		if next := d.notificationEntries(); len(next) > 0 {
-			d.syncNotificationSelection(&next[0])
-		} else {
-			d.syncNotificationSelection(nil)
-		}
+		d.syncNotificationSelection(d.activeNotification())
 		if command == CommandIdNotificationIgnoreSession {
 			return DashboardActionSetSessionNotificationsIgnored{
 				SessionID: card.SessionID,
@@ -2006,7 +2000,10 @@ func (d *DashboardState) skippable(identity *CardIdentity) bool {
 	if d.PriorityTab() != PriorityTabDecisions {
 		return false
 	}
-	for _, entry := range d.notificationEntries() {
+	if d.notifications.priority.current().collapsed {
+		return false
+	}
+	for _, entry := range d.priorityDeck() {
 		if entry.matches(identity) {
 			return d.entryIsDecision(&entry)
 		}
@@ -2023,11 +2020,11 @@ func (d *DashboardState) notificationClear() DashboardAction {
 }
 
 func (d *DashboardState) NotificationHasRecoverableReply() bool {
-	entries := d.notificationEntries()
-	if len(entries) == 0 {
+	entry := d.activeNotification()
+	if entry == nil {
 		return false
 	}
-	reply, ok := d.existingReply(&entries[0], d.notificationDestination(&entries[0]))
+	reply, ok := d.existingReply(entry, d.notificationDestination(entry))
 	if !ok {
 		return false
 	}

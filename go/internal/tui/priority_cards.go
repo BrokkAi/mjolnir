@@ -109,7 +109,6 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	state.ensure()
 	card := entry.decision
 	blocked := dashboard.decisionBlocked(card)
-	cardControl := c.cardControl(entry)
 
 	if !chained {
 		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
@@ -143,17 +142,27 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			}
 			age := decisionAge(c.now.UnixMilli(), card.CreatedAtMs)
 			leftWidth := max(row.Dx()-statusWidth, 0)
-			meta := fmt.Sprintf(" %s · %s · %s", where, entry.title, age)
-			badgeStyle := chat.FocusControl()
+			textStyle := chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)
+			var left chat.Line
 			if dashboard.PriorityTab() == PriorityTabActivity {
-				badgeStyle = chat.Style{}.Foreground(palette.Accent).Add(chat.ModifierBold)
+				left = chat.LineFrom(
+					chat.StyledSpan(entry.title+" ", textStyle),
+					chat.StyledSpan(badge, chat.Style{}.Foreground(palette.Accent).Add(chat.ModifierBold)),
+					chat.StyledSpan(fmt.Sprintf(" %s · %s", where, age), textStyle),
+				)
+				// Drop status before it can crowd out the session title.
+				if leftWidth < cellWidth(entry.title)+1 {
+					statusWidth = 0
+					leftWidth = row.Dx()
+				}
+			} else {
+				left = chat.LineFrom(chat.StyledSpan(badge, chat.FocusControl()),
+					chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, age), textStyle))
 			}
-			left := chat.LineFrom(
-				chat.StyledSpan(badge, badgeStyle),
-				chat.StyledSpan(meta, chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
-			)
 			area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
-			c.dashboard.surfaceForm.Register(cardControl, chat.ControlKindButton{}, area, true)
+			if dashboard.PriorityTab() == PriorityTabDecisions {
+				dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+			}
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
 			if statusWidth > 0 {
 				frame.RenderWidget(
@@ -218,7 +227,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		)
 		input := uv.Rect(row.Min.X+labelWidth, row.Min.Y, max(sendArea.Min.X-(row.Min.X+labelWidth+1), 0), 1)
 		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
-		if input.Dx() > 0 && (!active || !c.focused) {
+		if input.Dx() > 0 {
 			dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
 		}
 		c.registerControl(c.notificationControl(entry, CommandIdNotificationSend), entry, sendArea, canSend)
@@ -337,7 +346,6 @@ func (c *streamContext) formStatusText(sessionID string, active, formOpen bool) 
 // Activity card has no header. It returns the quick reply's row, or -1.
 func (c *streamContext) addNotificationCard(stream *priorityStream, index int, entry *NotificationEntry, active, chained bool) int {
 	dashboard := c.dashboard
-	cardControl := c.cardControl(entry)
 	sessionID := dashboard.notificationDestination(entry)
 	formRequested := dashboard.cardFormRequested(entry)
 
@@ -360,9 +368,6 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", entry.marker(), entry.title, entry.project, age))
 			headerWidth := row.Dx()
 			area := uv.Rect(row.Min.X, row.Min.Y, headerWidth, 1)
-			if headerWidth > 0 {
-				dashboard.surfaceForm.Register(cardControl, chat.ControlKindButton{}, area, true)
-			}
 			frame.RenderWidget(
 				chat.NewParagraph(chat.TextFrom(header)).WithStyle(
 					chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
@@ -802,7 +807,7 @@ func (c *streamContext) drawNotificationReply(
 	if reply != nil {
 		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
 	}
-	if input.Dx() > 0 && (!active || !c.focused) {
+	if input.Dx() > 0 {
 		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
 	}
 	c.registerControl(c.notificationControl(entry, CommandIdNotificationSend), entry, sendArea, canSend)

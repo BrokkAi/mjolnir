@@ -116,7 +116,7 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	if decisionCardsEqual(*d.decisionCards.Get(), cards) {
 		return
 	}
-	before := d.notificationEntries()
+	before := d.activeNotification()
 	state := &d.notifications.decisions
 	state.ensure()
 	present := make(map[string]struct{}, len(cards))
@@ -162,10 +162,10 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	})
 	d.decisionSessions = sessions
 	d.decisionCards.Set(slices.Clone(cards))
-	after := d.notificationEntries()
-	if len(before) == 0 || len(after) == 0 {
+	after := d.activeNotification()
+	if before == nil || after == nil {
 		state.qaArmed = false
-	} else if identity := after[0].identity(); !before[0].matches(&identity) {
+	} else if identity := after.identity(); !before.matches(&identity) {
 		state.qaArmed = false
 	}
 }

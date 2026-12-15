@@ -641,7 +641,7 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 	}
 	shown := func(dashboard *DashboardState) []shownCard {
 		var result []shownCard
-		for _, entry := range dashboard.notificationEntries() {
+		for _, entry := range dashboard.priorityDeck() {
 			if entry.published == nil {
 				t.Fatalf("%s has no published card", entry.sessionID)
 			}
@@ -651,7 +651,7 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 	}
 	dashboard := notificationsPaneDashboard()
 	dashboard.SetNotificationCards(cards())
-	if got, want := shown(dashboard), []shownCard{{"q1", 2, 10}, {"q1", 2, 10}, {"i1", 1, 10}}; !slices.Equal(got, want) {
+	if got, want := shown(dashboard), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
 		t.Fatalf("shown %+v, want %+v", got, want)
 	}
 
@@ -685,7 +685,7 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 		t.Fatalf("shown %+v, want %+v", got, expected)
 	}
 	behind.SetConversationsOnScreen(nil)
-	if got, want := shown(behind), []shownCard{{"q1", 2, 10}, {"q1", 2, 10}, {"i1", 1, 10}}; !slices.Equal(got, want) {
+	if got, want := shown(behind), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
 		t.Fatalf("a conversation that is no longer drawn owes its entries again: %+v", got)
 	}
 }
@@ -796,7 +796,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	projection := materializedSessionFor("q1", []*core.TranscriptItem{stored})
 	projection.AppliedEventOrdinal = 4
 	dashboard.ApplyMaterializedSession(&projection)
-	if dashboard.notificationReadRequest(&dashboard.notificationEntries()[0]) != nil {
+	if dashboard.notificationReadRequest(dashboard.activeNotification()) != nil {
 		t.Fatal("loaded message needs no read")
 	}
 
@@ -908,7 +908,7 @@ func TestUpdatedCardKeepsViewportPosition(t *testing.T) {
 		CompletedOrdinal: 9,
 	}})
 	drawn(dashboard, 140, 50)
-	if dashboard.notificationEntries()[0].sessionID != "q1" {
+	if dashboard.activeNotification().sessionID != "q1" {
 		t.Fatal("q1 stays the top card")
 	}
 	if dashboard.notifications.priority.current().scroll != scroll {
@@ -952,7 +952,7 @@ func notificationsSkipTo(t *testing.T, dashboard *DashboardState, sessionID stri
 
 func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
-	front := func(dashboard *DashboardState) string { return dashboard.notificationEntries()[0].sessionID }
+	front := func(dashboard *DashboardState) string { return dashboard.activeNotification().sessionID }
 	// Newest first, and the keyboard steps down the stream.
 	for _, want := range []string{"q1", "q2", "i1"} {
 		if front(dashboard) != want {
@@ -975,7 +975,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		t.Fatal("q2 leads after the dismissal")
 	}
 	dashboard.NotificationDismissalFinished(dismissal.SessionID, dismissal.Target, 0, errors.New("Worker disconnected"))
-	if !slices.ContainsFunc(dashboard.notificationEntries(), func(entry NotificationEntry) bool { return entry.sessionID == "q1" }) {
+	if !slices.ContainsFunc(dashboard.priorityDeck(), func(entry NotificationEntry) bool { return entry.sessionID == "q1" }) {
 		t.Fatal("a failed dismissal restores the card")
 	}
 	if dashboard.notifications.errors["q1"] != "Worker disconnected" {
@@ -990,11 +990,11 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		Target:    core.NotificationDismissalReadThrough{Value: 5},
 	})
 	allWaiting := func() bool {
-		return !slices.ContainsFunc(dashboard.notificationEntries(), func(entry NotificationEntry) bool {
+		return !slices.ContainsFunc(dashboard.priorityDeck(), func(entry NotificationEntry) bool {
 			return entry.level != AttentionLevelWaiting
 		})
 	}
-	if len(dashboard.notificationEntries()) != 2 || !allWaiting() {
+	if len(dashboard.priorityDeck()) != 2 || !allWaiting() {
 		t.Fatal("only the two questions remain")
 	}
 	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelIdle {
@@ -1615,7 +1615,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	replies.HandleKey(altKey('['))
 	typeText(replies, "other draft")
 	replies.HandleKey(altKey(']'))
-	if replies.notificationEntries()[0].sessionID != "q1" {
+	if replies.activeNotification().sessionID != "q1" {
 		t.Fatal("q1 leads")
 	}
 	sent, ok := replies.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
@@ -1673,7 +1673,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatal("a receipt belongs to its own session")
 	}
 	replies.HandleKey(altKey('['))
-	if replies.notificationEntries()[0].sessionID != "q2" {
+	if replies.activeNotification().sessionID != "q2" {
 		t.Fatal("q2 leads")
 	}
 	if !replies.NotificationReplyFinished("q1", prompt.CommandID, errors.New("refused")) {
@@ -1959,7 +1959,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if dashboard.focus != FocusPrompt {
 		t.Fatalf("focus %v", dashboard.focus)
 	}
-	if len(dashboard.notificationEntries()) != 3 {
+	if len(dashboard.priorityDeck()) != 3 {
 		t.Fatal("opening keeps every card")
 	}
 	dashboard.focus = FocusSessions
@@ -2097,7 +2097,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if len(deck) != 1 || !family.focusPriorityCard(deck[0].key()) {
 		t.Fatal("child form is selectable")
 	}
-	entries := family.notificationEntries()
+	entries := family.priorityDeck()
 	if len(entries) != 1 || entries[0].sessionID != parent {
 		t.Fatalf("entries %d", len(entries))
 	}

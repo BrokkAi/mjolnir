@@ -619,33 +619,35 @@ func (d *DashboardState) priorityActiveIndex(deck []NotificationEntry) int {
 	if active == nil {
 		return max(len(deck)-1, 0)
 	}
-	if index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.key() == *active }); index >= 0 {
+	if index := priorityCardIndex(deck, *active); index >= 0 {
 		return index
 	}
 	return max(len(deck)-1, 0)
 }
 
-// notificationEntries is the deck with the active card first. Every reader
-// that acts on "the displayed card" reads entries[0], so the selection has
-// one owner.
-func (d *DashboardState) notificationEntries() []NotificationEntry {
-	deck := d.priorityDeck()
+// activeNotification returns the displayed card, or nil when the tab is collapsed.
+func (d *DashboardState) activeNotification() *NotificationEntry {
 	if d.notifications.priority.current().collapsed {
 		return nil
 	}
-	if active := d.priorityActiveIndex(deck); active > 0 {
-		head := deck[active]
-		copy(deck[1:active+1], deck[:active])
-		deck[0] = head
+	deck := d.priorityDeck()
+	if len(deck) == 0 {
+		return nil
 	}
-	return deck
+	return &deck[d.priorityActiveIndex(deck)]
 }
 
-// focusPriorityCard makes the card the keyboard's. False when the card is no
-// longer in the deck. It does not scroll: a click lands on what is in view.
+func priorityCardIndex(deck []NotificationEntry, key priorityCardKey) int {
+	return slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.key() == key })
+}
+
+// focusPriorityCard makes the card the keyboard's if it is still in the deck.
 func (d *DashboardState) focusPriorityCard(key priorityCardKey) bool {
-	deck := d.priorityDeck()
-	if !slices.ContainsFunc(deck, func(entry NotificationEntry) bool { return entry.key() == key }) {
+	return d.focusPriorityCardInDeck(d.priorityDeck(), key)
+}
+
+func (d *DashboardState) focusPriorityCardInDeck(deck []NotificationEntry, key priorityCardKey) bool {
+	if priorityCardIndex(deck, key) < 0 {
 		return false
 	}
 	state := d.notifications.priority.current()
@@ -665,7 +667,7 @@ func (d *DashboardState) movePriorityCard(delta int) {
 		return
 	}
 	target := min(max(d.priorityActiveIndex(deck)+delta, 0), len(deck)-1)
-	if d.focusPriorityCard(deck[target].key()) {
+	if d.focusPriorityCardInDeck(deck, deck[target].key()) {
 		d.notifications.priority.current().reveal = true
 	}
 }
@@ -721,7 +723,7 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			d.focus = FocusNotifications
 			return DashboardActionNone{}
 		}
-		if d.focusPriorityCard(key) {
+		if d.focusPriorityCardInDeck(deck, key) {
 			state := d.notifications.priority.current()
 			state.reveal = true
 			state.revealInput = control.Index == priorityCardReply

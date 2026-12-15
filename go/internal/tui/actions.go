@@ -1978,7 +1978,7 @@ func priorityStreamAvailable(dashboard *DashboardState) Availability {
 }
 
 func notificationAvailable(dashboard *DashboardState) Availability {
-	if len(dashboard.notificationEntries()) == 0 {
+	if dashboard.activeNotification() == nil {
 		return AvailabilityHidden{}
 	}
 	return AvailabilityReady{}
@@ -2010,14 +2010,14 @@ func notificationReplyAvailable(dashboard *DashboardState) Availability {
 // notificationSendAvailable is notificationReplyAvailable for the commands
 // that submit text. A failure card has nothing to submit it to.
 func notificationSendAvailable(dashboard *DashboardState) Availability {
-	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+	if entry := dashboard.activeNotification(); entry != nil && !entry.allowsQuickReply() {
 		return AvailabilityHidden{}
 	}
 	return notificationReplyAvailable(dashboard)
 }
 
 func notificationRestoreAvailable(dashboard *DashboardState) Availability {
-	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+	if entry := dashboard.activeNotification(); entry != nil && !entry.allowsQuickReply() {
 		return AvailabilityHidden{}
 	}
 	if _, ok := dashboard.NotificationFormSession(); !ok && dashboard.NotificationHasRecoverableReply() {
@@ -2030,18 +2030,18 @@ func notificationRestoreAvailable(dashboard *DashboardState) Availability {
 // dismissed, as an explicit answer that selects no option. Ordinary
 // Activity cards are a feed and clear nothing.
 func notificationClearAvailable(dashboard *DashboardState) Availability {
-	entries := dashboard.notificationEntries()
-	if len(entries) == 0 || entries[0].decision == nil {
+	entry := dashboard.activeNotification()
+	if entry == nil || entry.decision == nil {
 		return AvailabilityHidden{}
 	}
 	// A review check-in has no dismissal.
-	if entries[0].decision.IsReviewCheckin() {
+	if entry.decision.IsReviewCheckin() {
 		return AvailabilityHidden{}
 	}
-	if entries[0].decision.Suspended {
+	if entry.decision.Suspended {
 		return AvailabilityBlocked{Reason: l10n.T(decisionSuspendedHint)}
 	}
-	if dashboard.decisionBlocked(entries[0].decision) {
+	if dashboard.decisionBlocked(entry.decision) {
 		return AvailabilityHidden{}
 	}
 	return AvailabilityReady{}

@@ -264,6 +264,16 @@ func (f *Form[K]) Focus(id K) {
 	f.core.Focus(id)
 }
 
+// ControlAt returns the topmost control at a point, using the same ordering as mouse dispatch.
+func (f *Form[K]) ControlAt(x, y int) (K, bool) {
+	hit, ok := f.core.hit(x, y)
+	if !ok || hit.kind != pointerHitControl {
+		var zero K
+		return zero, false
+	}
+	return keyOf[K](hit.id), true
+}
+
 // Contains reports whether the given point is in any active control hitbox.
 func (f *Form[K]) Contains(x, y int) bool {
 	return f.core.Contains(x, y)

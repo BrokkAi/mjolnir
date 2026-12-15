@@ -88,7 +88,7 @@ func decisionFixtureDashboard() *DashboardState {
 
 func entryIDs(dashboard *DashboardState) []string {
 	var ids []string
-	for _, entry := range dashboard.notificationEntries() {
+	for _, entry := range dashboard.priorityDeck() {
 		if entry.decision != nil {
 			ids = append(ids, entry.decision.DecisionID)
 		} else {
@@ -108,7 +108,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
 	got := entryIDs(dashboard)
-	want := []string{"dec_1", "f1", "i1", "q1", "q1", "dec_2"}
+	want := []string{"f1", "i1", "q1", "q1", "dec_2", "dec_1"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
 	}
@@ -123,7 +123,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	dashboard.HandleKey(altKey('s'))
 	// q1's published elicitation sits on Decisions too, in its own session
 	// group; the skipped dec_1 falls behind every unskipped group.
-	if got, want := entryIDs(dashboard), []string{"dec_2", "dec_1", "q1"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_1", "q1", "dec_2"}; !slices.Equal(got, want) {
 		t.Fatalf("after Skip on Decisions %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabActivity)
@@ -133,7 +133,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	muted := decisionFixtureCard("dec_2", "d2")
 	muted.HiddenInPriority = true
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), muted})
-	if got := entryIDs(dashboard); !slices.Equal(got, []string{"dec_1", "f1", "i1", "q1", "q1"}) {
+	if got := entryIDs(dashboard); !slices.Equal(got, []string{"f1", "i1", "q1", "q1", "dec_1"}) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}
 }

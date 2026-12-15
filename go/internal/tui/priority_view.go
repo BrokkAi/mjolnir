@@ -16,6 +16,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -46,14 +47,38 @@ func priorityTabChips(width, waiting, decisions int) [2]string {
 	return [2]string{" " + PriorityTabActivity.label() + " ", " " + PriorityTabDecisions.label() + " "}
 }
 
-type priorityPreviewTextCard struct {
-	area uv.Rectangle
-	key  priorityPreviewKey
+// priorityVisibleEvent is an event's clipped viewport projection.
+type priorityVisibleEvent struct {
+	area    uv.Rectangle
+	key     priorityCardKey
+	preview *priorityPreviewKey
+	reply   uv.Rectangle
 }
 
-type priorityCardArea struct {
-	area uv.Rectangle
-	key  priorityCardKey
+// projectPriorityEvents clips the stream spans to the viewport once, for
+// both pointer targeting and the title of a run whose heading scrolled away.
+func projectPriorityEvents(deck []NotificationEntry, stream *priorityStream, area uv.Rectangle, width, top int, activity bool) ([]priorityVisibleEvent, string) {
+	var events []priorityVisibleEvent
+	origin := ""
+	for index, span := range stream.spans {
+		first, last := max(span.start, top), min(span.end, top+area.Dy())
+		if first >= last {
+			continue
+		}
+		visible := priorityVisibleEvent{key: deck[index].key(), area: uv.Rect(area.Min.X, area.Min.Y+first-top, width+priorityRailWidth, last-first)}
+		if key, ok := stream.previews[index]; ok {
+			visible.preview = &key
+		}
+		if span.reply >= top && span.reply < top+area.Dy() {
+			visible.reply = uv.Rect(area.Min.X, area.Min.Y+span.reply-top, width+priorityRailWidth, 1)
+		}
+
+		events = append(events, visible)
+		if len(events) == 1 && activity && (span.start < top || (index > 0 && deck[index-1].sessionID == deck[index].sessionID)) {
+			origin = core.SanitizeTerminalLine(deck[index].title)
+		}
+	}
+	return events, origin
 }
 
 // streamRow is one row of the virtual stream.
@@ -286,21 +311,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		} else {
 			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
 		}
-		if chained {
-			// A continuation has no header, so its first row owns the card
-			// control. Controls painted by that row may replace it.
-			if len(stream.rows) == start {
-				stream.add(index, "", nil)
-			}
-			paint := stream.rows[start].paint
-			control := c.cardControl(entry)
-			stream.rows[start].paint = func(frame *chat.Frame, row uv.Rectangle) {
-				dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, row, true)
-				if paint != nil {
-					paint(frame, row)
-				}
-			}
-		}
+
 		stream.spans[index] = streamSpan{start: start, end: len(stream.rows), reveal: reveal, reply: reply}
 	}
 	return stream
@@ -543,9 +554,17 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			clearing++
 		}
 	}
+	pane.visiblePriorityEvents = nil
+	origin := ""
+	if stream != nil {
+		pane.visiblePriorityEvents, origin = projectPriorityEvents(deck, stream, streamArea, context.width, top, dashboard.PriorityTab() == PriorityTabActivity)
+	}
 	name := l10n.T("Priority")
 	if clearing > 0 {
 		name = l10n.T("Priority · clearing…")
+	}
+	if origin != "" {
+		name += " · " + origin
 	}
 	block := chat.Panel(focused).WithTitle(chat.RawLine(" " + name + " "))
 	if context != nil {
@@ -638,21 +657,10 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		pane.formText = nil
 	}
 	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, streamArea.Min.Y, context.width, height), top)
-	for index, span := range stream.spans {
-		first, last := max(span.start, top), min(span.end, top+height)
-		if first < last {
-			if dashboard.PriorityTab() == PriorityTabActivity && index > 0 && deck[index-1].sessionID == deck[index].sessionID && (first > span.start || (stream.block != nil && stream.block.start == span.start && live)) {
-				rail := uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, priorityRailWidth, last-first)
-				dashboard.surfaceForm.Register(context.cardControl(&deck[index]), chat.ControlKindButton{}, rail, true)
-			}
-			pane.priorityCardAreas = append(pane.priorityCardAreas, priorityCardArea{area: uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, context.width+priorityRailWidth, last-first), key: deck[index].key()})
-		}
-	}
-	for index, key := range stream.previews {
-		span := stream.spans[index]
-		first, last := max(span.start, top), min(span.end, top+height)
-		if first < last {
-			pane.previewTextCards = append(pane.previewTextCards, priorityPreviewTextCard{area: uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, context.width+priorityRailWidth, last-first), key: key})
+	if dashboard.PriorityTab() == PriorityTabActivity {
+		for _, visible := range pane.visiblePriorityEvents {
+			key := visible.key
+			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}, chat.ControlKindButton{}, visible.area, true)
 		}
 	}
 	for offset := range min(height, total-top) {
