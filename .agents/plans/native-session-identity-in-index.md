@@ -19,7 +19,7 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 ## Progress
 
 - [x] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.
-- [x] Milestone 2: one background pass in `sessionwiki` fills `native_id` from the importer (`mjimport.NativeSessionIDFromPath`) for new, changed and pre-existing rows; drop `import_listing`. Unblocked 2026-12-15 by the picker-owned membership decision.
+- [x] Milestone 2: the index sync fills `native_id` for new, changed and unchanged NULL rows through each adapter's definitive native-ID function; the separate background pass and `import_listing` are removed.
 - [x] Milestone 3: search, the Import join and the other consumers read the stored ID; harness-qualified child identity.
 - [x] Milestone 4: the dashboard sends its Import list's `(harness, native ID)` pairs with Import and Archived tab searches; the daemon admits Import rows only from that set.
 - [ ] Milestone 5: end-to-end check in an isolated instance, measurements, issue closed.
@@ -170,6 +170,8 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 
 ## Artifacts and Notes
+
+Muse native-ID lookup now checks `Lstat` and reads only regular files; a symlink and FIFO are not opened. The index and SessionWiki suites, daemon wiki/ResumeCandidates/SessionText, client/server wiki routes, TUI Resume/Golden, cross-platform vet, gofmt and lint passed after this change. No daemon or instance was started.
 
 The tabbed request now includes Import keys only for Import and Archived, and its route allows 16,384 entries at 128 bytes each plus the standard envelope. A 2,500-entry request above 128 KiB passes the in-process route test; an empty Suspended request and legacy untabbed GET remain valid.
 

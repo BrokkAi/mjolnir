@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestOpencodeMultiFileSession(t *testing.T) {
@@ -177,6 +179,18 @@ func TestMusePrivateCopiesResolveRecordedStreamID(t *testing.T) {
 	}
 	if !ocTestOptEqual(session.RawCwd, musePtr("/Muse/Root ")) {
 		t.Fatalf("got %v", session.RawCwd)
+	}
+	linkedDir := filepath.Join(tmp, "linked")
+	if err := os.MkdirAll(linkedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(linkedDir, "session.jsonl")
+	if _, err := core.InstallObstructingLink(path, linked); err != nil {
+		t.Fatal(err)
+	}
+	id, ok, definitive := adapter.NativeIDDefinitive(linked)
+	if !ok || id != "linked" || definitive {
+		t.Fatalf("linked source: %q, %v, %v", id, ok, definitive)
 	}
 	gone := filepath.Join(tmp, "Archived-MuSE/session.jsonl")
 	if got := ocNativeID(adapter, gone); !ocTestOptEqual(got, musePtr("Archived-MuSE")) {

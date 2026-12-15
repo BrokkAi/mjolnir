@@ -145,6 +145,10 @@ func (a *Muse) NativeIDDefinitive(key string) (string, bool, bool) {
 		return "", false, true
 	}
 	parent, parentOK := directoryName(parentPath)
+	info, err := os.Lstat(key)
+	if err != nil || !info.Mode().IsRegular() {
+		return parent, parentOK, false
+	}
 	id, found, err := firstStream(key)
 	if found {
 		return id, true, true
