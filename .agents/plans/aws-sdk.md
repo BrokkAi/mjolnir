@@ -23,7 +23,7 @@ The S3 v1.119.0 decoder lost the first version and delete marker when a listing 
 
 ## Decision Log
 
-On 2026-12-15 Codex chose to use the SDK in a private invocation of mj for the profile-specific Bedrock environment. The existing subprocess boundary isolates that environment. Ordinary cloud operations use the SDK directly. The host cache must use the host instance role alone. Keep the Spot warning probe on the remote host via SSH because controller-local metadata describes a different machine. User scripts and examples of operator commands are outside this product change.
+On 2026-12-15 Codex chose to use the SDK in a private invocation of mj for the profile-specific Bedrock environment. The existing subprocess boundary isolates that environment. Ordinary cloud operations use the SDK directly. Profiles that include credential_process resolve credentials in the same isolated helper because the SDK connects the provider’s stderr to the process running it. Mjolnir captures both streams and only returns the credentials or a safe diagnostic. The host cache must use the host instance role alone. Keep the Spot warning probe on the remote host via SSH because controller-local metadata describes a different machine. User scripts and examples of operator commands are outside this product change.
 
 On 2026-12-15 Codex pinned service/s3 at v1.114.3. This keeps deletion complete without maintaining an XML parser. The regression test guards future updates. SDK requests in cleanup also share executor cancellation through core.CommandExecutorContext, adapting the existing worker download mechanism.
 
@@ -32,6 +32,8 @@ On 2026-12-15 Codex kept the SDK profile boundary. The AWS CLI can reuse a priva
 On 2026-12-15 Codex retained the AWS CLI default of 60 seconds of read inactivity using the SDK HTTP transport. EC2 ingress calls use the Move or migration context. Cancelling a Move must still allow rollback of its temporary rules. The daemon owns startup reconciliation until shutdown.
 
 On 2026-12-15 the owner selected a focused fix for the third review. Set a default STS region before loading credentials in the isolated helper so nested roles get a signing region. Leave EC2 region selection unchanged. At batch start, ask the SDK to renew cached credentials with less than two minutes left before applying the existing 30-second signing margin. Disable automatic retries for CreateMultipartUpload so an uncertain result preserves the existing cleanup request.
+
+On 2026-12-15 Codex placed the Nitro role’s startup probe and S3 client behind one SDK credentials cache. The SDK caps the expiration it reports and applies backoff on failed refreshes. S3 decides whether the previous credentials remain usable. EC2 mutation handling now checks the service and operation of a direct refusal before changing an uncertain launch or retrying without a cache role.
 
 ## Outcomes & Retrospective
 

@@ -26,15 +26,46 @@ import (
 // `mj ec2` owns.
 const ec2Manager = "mj-ec2"
 
-// Only a refusal of the EC2 operation itself can settle an uncertain
-// launch or allocation. A transport or credential-provider error cannot.
-func ec2Refusal(err error) (string, smithy.APIError) {
-	var op *smithy.OperationError
-	var api smithy.APIError
-	if !errors.As(err, &op) || op.ServiceID != ec2.ServiceID || !errors.As(op.Err, &api) {
-		return "", nil
+// awsServiceFailure recognizes the service's own API response, never an error
+// from a nested operation used by its credential provider.
+func awsServiceFailure(err error, service string) (string, smithy.APIError) {
+	var operation *smithy.OperationError
+	for err != nil {
+		switch failure := err.(type) {
+		case *smithy.OperationError:
+			if operation != nil || failure.ServiceID != service {
+				return "", nil
+			}
+			operation = failure
+		case smithy.APIError:
+			if operation != nil {
+				return operation.OperationName, failure
+			}
+			return "", nil
+		}
+		err = errors.Unwrap(err)
 	}
-	return op.OperationName, api
+	return "", nil
+}
+
+func ec2Refusal(err error) (string, smithy.APIError) {
+	return awsServiceFailure(err, ec2.ServiceID)
+}
+
+func awsOperationCode(err error, service, operation, code string) bool {
+	found, api := awsServiceFailure(err, service)
+	return found == operation && api != nil && api.ErrorCode() == code
+}
+
+func awsPermissionDenied(api smithy.APIError) bool {
+	if api == nil {
+		return false
+	}
+	switch api.ErrorCode() {
+	case "AccessDenied", "AccessDeniedException", "UnauthorizedOperation":
+		return true
+	}
+	return false
 }
 
 // Ec2PlacementUnavailable is a placement that cannot work, found before
@@ -325,12 +356,8 @@ func Ec2Tags(record *Ec2Record, resource types.ResourceType) types.TagSpecificat
 }
 
 func Ec2AwsErrorCode(err error, code string) bool {
-	var api smithy.APIError
-	return errors.As(err, &api) && api.ErrorCode() == code
-}
-
-func Ec2AwsPermissionDenied(err error) bool {
-	return Ec2AwsErrorCode(err, "AccessDenied") || Ec2AwsErrorCode(err, "AccessDeniedException") || Ec2AwsErrorCode(err, "UnauthorizedOperation")
+	_, api := ec2Refusal(err)
+	return api != nil && api.ErrorCode() == code
 }
 
 // Keep one set of clients and credentials across the account check and

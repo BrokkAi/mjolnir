@@ -3,14 +3,20 @@
 package microvm
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
 func TestMbxS3UsesInstanceRoleAndEscapesKeys(t *testing.T) {
@@ -27,7 +33,7 @@ func TestMbxS3UsesInstanceRoleAndEscapesKeys(t *testing.T) {
 	}
 	token := "instance-token"
 	remote := MicrovmMbxRemote{Bucket: "bucket", Prefix: "prefix"}
-	store, err := microvmNewMbxS3(remote, "us-east-1", microvmNewInstanceRoleCredentials(endpoint), microvmTemporaryCredentials{Credentials: microvmS3Credentials{AccessKeyID: "instance-id", SecretAccessKey: "secret", SessionToken: &token}, ExpiresAt: time.Now().Add(time.Hour)}, endpoint)
+	store, err := microvmNewMbxS3(remote, "us-east-1", aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("instance-id", "secret", token)), endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,15 +79,15 @@ func TestMbxIMDSRoleSelection(t *testing.T) {
 			}))
 			defer server.Close()
 			endpoint, _ := url.Parse(server.URL)
-			role, err := microvmNewInstanceRoleCredentials(endpoint).fetch()
+			role, err := microvmNewInstanceRoleCredentials(endpoint).cache.Retrieve(context.Background())
 			if tc.noRole {
 				if !errors.Is(err, errMicrovmIMDSNoRole) {
 					t.Fatalf("expected no role, got %v", err)
 				}
 				return
 			}
-			if err != nil || role.Credentials.AccessKeyID != "instance-id" {
-				t.Fatalf("credentials %#v: %v", role.Credentials, err)
+			if err != nil || role.AccessKeyID != "instance-id" {
+				t.Fatalf("credentials %#v: %v", role, err)
 			}
 		})
 	}
@@ -98,7 +104,7 @@ func TestMbxS3MissingAndDenied(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
-	store, err := microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", microvmNewInstanceRoleCredentials(endpoint), microvmTemporaryCredentials{Credentials: microvmS3Credentials{AccessKeyID: "id", SecretAccessKey: "secret"}, ExpiresAt: time.Now().Add(time.Hour)}, endpoint)
+	store, err := microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("id", "secret", "")), endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +129,117 @@ func TestMbxIMDSDoesNotFallBackToV1(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
-	_, err := microvmNewInstanceRoleCredentials(endpoint).fetch()
+	_, err := microvmNewInstanceRoleCredentials(endpoint).cache.Retrieve(context.Background())
 	if err == nil || requests == 0 {
 		t.Fatalf("token failure should be visible: %v, requests=%d", err, requests)
+	}
+}
+
+func TestMbxIMDSCacheRetainsCredentialsOnRefreshFailure(t *testing.T) {
+	var unavailable atomic.Bool
+	var listings atomic.Int32
+	var signed atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest/api/token":
+			w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+			_, _ = io.WriteString(w, "token")
+		case "/latest/meta-data/iam/security-credentials/":
+			listings.Add(1)
+			if unavailable.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, "fixture-role")
+		case "/latest/meta-data/iam/security-credentials/fixture-role":
+			expiry := time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339)
+			_, _ = fmt.Fprintf(w, `{"Code":"Success","AccessKeyId":"instance-id","SecretAccessKey":"secret","Token":"token","Expiration":%q}`, expiry)
+		default:
+			if strings.Contains(r.Header.Get("Authorization"), "Credential=instance-id/") {
+				signed.Add(1)
+			}
+			_, _ = io.WriteString(w, "cached")
+		}
+	}))
+	defer server.Close()
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := microvmNewInstanceRoleCredentials(endpoint)
+	if _, err := provider.cache.Retrieve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	unavailable.Store(true)
+	store, err := microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", provider.cache, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		response, err := store.get("namespace", "/object")
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+	}
+	if signed.Load() != 2 || listings.Load() != 2 {
+		t.Fatalf("signed requests=%d role lookups=%d", signed.Load(), listings.Load())
+	}
+}
+
+func TestMbxIMDSInitialCredentialErrorIsSanitized(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest/api/token":
+			w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+			_, _ = io.WriteString(w, "token")
+		case "/latest/meta-data/iam/security-credentials/":
+			_, _ = io.WriteString(w, "role")
+		case "/latest/meta-data/iam/security-credentials/role":
+			_, _ = io.WriteString(w, `{"Code":"Failure","Message":"sensitive-fixture"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = microvmNewInstanceRoleCredentials(endpoint).cache.Retrieve(context.Background())
+	if err == nil || strings.Contains(err.Error(), "sensitive-fixture") {
+		t.Fatalf("unsanitized initial failure: %v", err)
+	}
+}
+
+func TestMbxIMDSRejectsExpiredAndSanitizesInvalidExpiration(t *testing.T) {
+	for _, tc := range []struct{ name, expiration, want string }{
+		{"expired", "2000-01-01T00:00:00Z", "credentials have expired"},
+		{"invalid", "sensitive-invalid-timestamp", "invalid expiration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/latest/api/token":
+					w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+					_, _ = io.WriteString(w, "token")
+				case "/latest/meta-data/iam/security-credentials/":
+					_, _ = io.WriteString(w, "role")
+				case "/latest/meta-data/iam/security-credentials/role":
+					_, _ = fmt.Fprintf(w, `{"Code":"Success","AccessKeyId":"id","SecretAccessKey":"secret","Expiration":%q}`, tc.expiration)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			endpoint, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = microvmNewInstanceRoleCredentials(endpoint).cache.Retrieve(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "sensitive-invalid-timestamp") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }

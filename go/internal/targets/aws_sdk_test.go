@@ -23,6 +23,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == AWSHelperArg {
+		os.Exit(RunAWSHelper(os.Stdin, os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
 func TestAWSHelperUsesSelectedProfileAndAssumesRole(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "config")
@@ -271,12 +278,26 @@ func TestAWSCredentialProcessFixture(t *testing.T) {
 		if os.WriteFile(marker, []byte("ran"), 0600) != nil {
 			os.Exit(1)
 		}
-		_, _ = io.WriteString(os.Stdout, `{"Version":1,"AccessKeyId":"DUMMY_ACCESS_23","SecretAccessKey":"DUMMY_SECRET_23","Extra":"DUMMY_EXTRA_23",}`)
+		if release := os.Getenv("MJ_TEST_AWS_PROCESS_RELEASE"); release != "" {
+			for {
+				if _, err := os.Stat(release); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		_, _ = io.WriteString(os.Stderr, "DUMMY_STDERR_23")
+		if os.Getenv("MJ_TEST_AWS_PROCESS_SUCCESS") == "1" {
+			_, _ = io.WriteString(os.Stdout, `{"Version":1,"AccessKeyId":"sourcekey","SecretAccessKey":"sourcesecret","SessionToken":"token","Expiration":"2099-01-01T00:00:00Z"}`)
+		} else {
+			_, _ = io.WriteString(os.Stdout, `{"Version":1,"AccessKeyId":"DUMMY_ACCESS_23","SecretAccessKey":"DUMMY_SECRET_23","Extra":"DUMMY_EXTRA_23",}`)
+		}
 		os.Exit(0)
 	}
 }
 
-func TestAWSCredentialProcessErrorsAreRedacted(t *testing.T) {
+func awsProcessFixtureConfig(t *testing.T) (string, string) {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -287,46 +308,145 @@ func TestAWSCredentialProcessErrorsAreRedacted(t *testing.T) {
 	}
 	command += " -test.run=^TestAWSCredentialProcessFixture$"
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config")
-	credentialsPath := filepath.Join(dir, "credentials")
-	text := "[profile process]\ncredential_process = " + command + "\n[profile role]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = process\n"
-	if err := os.WriteFile(configPath, []byte(text), 0600); err != nil {
+	configPath, credentialsPath := filepath.Join(dir, "config"), filepath.Join(dir, "credentials")
+	data := "[profile process]\ncredential_process = " + command + "\n[profile role]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = process\n"
+	if err := os.WriteFile(configPath, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(credentialsPath, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for key, value := range map[string]string{
-		"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath,
-		"AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "",
-		"AWS_SESSION_TOKEN": "", "AWS_ENDPOINT_URL_STS": "http://127.0.0.1:1",
-	} {
-		t.Setenv(key, value)
+	return configPath, credentialsPath
+}
+
+// The parent captures this process's stderr as well as the returned SDK error.
+func TestAWSCredentialProcessScenario(t *testing.T) {
+	profile := os.Getenv("MJ_TEST_AWS_SCENARIO")
+	if profile == "" {
+		return
+	}
+	cfg, err := LoadAWSConfig(context.Background(), &profile, "eu-west-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := profile
+	profile = "changed-after-load"
+	if os.Getenv("MJ_TEST_AWS_PROCESS_SUCCESS") == "1" {
+		credentials, err := cfg.Credentials.Retrieve(context.Background())
+		want := "sourcekey"
+		if original == "role" {
+			want = "rolekey"
+		}
+		if err != nil || credentials.AccessKeyID != want {
+			t.Fatalf("credentials access key = %q, error = %v", credentials.AccessKeyID, err)
+		}
+		return
+	}
+	_, err = sts.NewFromConfig(cfg).GetCallerIdentity(context.Background(), &sts.GetCallerIdentityInput{})
+	if err == nil || !strings.Contains(err.Error(), "credential_process") {
+		t.Fatalf("expected credential_process failure: %v", err)
+	}
+	var providerError *processcreds.ProviderError
+	if errors.As(err, &providerError) {
+		t.Fatal("credential process provider error remains in the error chain")
+	}
+	for _, secret := range []string{"DUMMY_ACCESS_23", "DUMMY_SECRET_23", "DUMMY_EXTRA_23", "DUMMY_STDERR_23", `"Version"`, `"AccessKeyId"`} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("credential_process output leaked in error: %v", err)
+		}
+	}
+}
+
+func TestAWSCredentialProcessIsolation(t *testing.T) {
+	configPath, credentialsPath := awsProcessFixtureConfig(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Authorization"), "/eu-west-2/sts/aws4_request") {
+			t.Errorf("wrong STS signing region: %s", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = io.WriteString(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>rolekey</AccessKeyId><SecretAccessKey>rolesecret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
+	}))
+	defer server.Close()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, profile := range []string{"process", "role"} {
-		t.Run(profile, func(t *testing.T) {
-			marker := filepath.Join(t.TempDir(), "ran")
-			t.Setenv("MJ_TEST_MALFORMED_AWS_PROCESS", marker)
-			cfg, err := LoadAWSConfig(context.Background(), &profile, "us-east-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = sts.NewFromConfig(cfg).GetCallerIdentity(context.Background(), &sts.GetCallerIdentityInput{})
-			if err == nil || !strings.Contains(err.Error(), "credential_process") {
-				t.Fatalf("expected credential_process failure: %v", err)
-			}
-			if _, statErr := os.Stat(marker); statErr != nil {
-				t.Fatalf("credential process did not run: %v", statErr)
-			}
-			var providerError *processcreds.ProviderError
-			if errors.As(err, &providerError) {
-				t.Fatal("credential process provider error remains in the error chain")
-			}
-			for _, secret := range []string{"DUMMY_ACCESS_23", "DUMMY_SECRET_23", "DUMMY_EXTRA_23", `"Version"`, `"AccessKeyId"`} {
-				if strings.Contains(err.Error(), secret) {
-					t.Errorf("credential_process output leaked in error: %v", err)
+		for _, success := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/success=%t", profile, success), func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "ran")
+				cmd := core.NewCommandSpec(executable, []string{"-test.run=^TestAWSCredentialProcessScenario$"})
+				cmd.ClearEnv = true
+				cmd.Env = map[string]string{
+					"PATH": os.Getenv("PATH"), "AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath,
+					"AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL_STS": server.URL,
+					"MJ_TEST_MALFORMED_AWS_PROCESS": marker, "MJ_TEST_AWS_SCENARIO": profile,
 				}
-			}
-		})
+				if success {
+					cmd.Env["MJ_TEST_AWS_PROCESS_SUCCESS"] = "1"
+				}
+				// Windows needs SystemRoot to launch cmd.exe for credential_process.
+				if runtime.GOOS == "windows" {
+					cmd.Env["SystemRoot"] = os.Getenv("SystemRoot")
+				}
+				out, err := (core.ProcessExecutor{}).Execute(&cmd)
+				if err != nil || out.Status != 0 {
+					t.Fatalf("scenario failed: %v, status %d, stdout %s, stderr %s", err, out.Status, out.Stdout, out.Stderr)
+				}
+				if bytes.Contains(out.Stderr, []byte("DUMMY_STDERR_23")) {
+					t.Fatal("credential process stderr escaped")
+				}
+				if _, err := os.Stat(marker); err != nil {
+					t.Fatalf("credential process did not run: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestAWSCredentialProcessCancelledWait(t *testing.T) {
+	configPath, credentialsPath := awsProcessFixtureConfig(t)
+	dir := t.TempDir()
+	marker, release := filepath.Join(dir, "ran"), filepath.Join(dir, "release")
+	for key, value := range map[string]string{"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath, "AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": "", "MJ_TEST_MALFORMED_AWS_PROCESS": marker, "MJ_TEST_AWS_PROCESS_SUCCESS": "1", "MJ_TEST_AWS_PROCESS_RELEASE": release} {
+		t.Setenv(key, value)
+	}
+	profile := "process"
+	cfg, err := LoadAWSConfig(context.Background(), &profile, "us-east-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.WriteFile(release, nil, 0600) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := cfg.Credentials.Retrieve(ctx); done <- err }()
+	deadline := time.After(10 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("credential process did not start")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled wait: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled wait did not return promptly")
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Join the SDK's shared refresh before removing fixture files.
+	if _, err := cfg.Credentials.Retrieve(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

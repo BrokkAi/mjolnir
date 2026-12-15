@@ -9,7 +9,9 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -17,11 +19,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/aws/smithy-go"
-	"github.com/aws/smithy-go/middleware"
 )
 
 // ErrAWSProfileMFA identifies a profile that requires an interactive MFA token.
@@ -31,7 +31,19 @@ const awsHelperMFAExit = 21
 
 // LoadAWSConfig loads the host credential chain, optionally selecting a profile and region.
 func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Config, error) {
-	return loadAWSConfig(ctx, profile, region)
+	cfg, err := loadAWSConfig(ctx, profile, region)
+	if err != nil {
+		return cfg, err
+	}
+	if sources, ok := cfg.Credentials.(aws.CredentialProviderSource); ok && slices.Contains(sources.ProviderSources(), aws.CredentialSourceProcess) {
+		var selected *string
+		if profile != nil {
+			value := *profile
+			selected = &value
+		}
+		cfg.Credentials = aws.NewCredentialsCache(&awsProcessProvider{profile: selected, region: cfg.Region, sources: slices.Clone(sources.ProviderSources())})
+	}
+	return cfg, nil
 }
 
 func loadAWSConfig(ctx context.Context, profile *string, region string, extra ...func(*config.LoadOptions) error) (aws.Config, error) {
@@ -39,7 +51,6 @@ func loadAWSConfig(ctx context.Context, profile *string, region string, extra ..
 	// reads even during startup recovery, without limiting a whole transfer.
 	options := []func(*config.LoadOptions) error{
 		config.WithHTTPClient(awshttp.NewBuildableClient().WithReadTimeout(time.Minute)),
-		config.WithAPIOptions([]func(*middleware.Stack) error{redactCredentialProcess}),
 	}
 	options = append(options, extra...)
 	if profile != nil {
@@ -56,30 +67,40 @@ func loadAWSConfig(ctx context.Context, profile *string, region string, extra ..
 	return cfg, err
 }
 
-// A processcreds parse error includes the command's entire stdout. Remove it
-// from the error chain of every SDK operation, including nested AssumeRole.
-func redactCredentialProcess(stack *middleware.Stack) error {
-	redact := func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
-		out, meta, err := next.HandleInitialize(ctx, in)
-		var failure *processcreds.ProviderError
-		if errors.As(err, &failure) {
-			if safe := safeAWSHelperError(err); safe != nil {
-				return out, meta, safe
-			}
-			err = errors.New("AWS credential_process failed (details withheld)")
-		}
-		return out, meta, err
+// awsProcessProvider keeps credential_process output inside the private helper.
+type awsProcessProvider struct {
+	profile *string
+	region  string
+	sources []aws.CredentialSource
+}
+
+func (p *awsProcessProvider) ProviderSources() []aws.CredentialSource { return p.sources }
+
+func (p *awsProcessProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+	out, err := runAWSHelper(awsHelperRequest{Profile: p.profile, Region: p.region, SDKCredentials: true}, nil, executor)
+	if safe := safeAWSHelperError(err); safe != nil {
+		return aws.Credentials{}, safe
 	}
-	return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("RedactCredentialProcess", redact), middleware.Before)
+	if err != nil || out.Status != 0 {
+		return aws.Credentials{}, errors.New("AWS credential_process failed (details withheld)")
+	}
+	var credentials aws.Credentials
+	if json.Unmarshal(out.Stdout, &credentials) != nil || !credentials.HasKeys() {
+		return aws.Credentials{}, errors.New("AWS credential_process returned invalid credentials")
+	}
+	return credentials, nil
 }
 
 const AWSHelperArg = "--internal-aws-credentials"
 
 type awsHelperRequest struct {
-	Profile     *string             `json:"profile,omitempty"`
-	Role        *core.AwsRoleConfig `json:"role,omitempty"`
-	SessionName string              `json:"session_name,omitempty"`
-	Identity    bool                `json:"identity,omitempty"`
+	Profile        *string             `json:"profile,omitempty"`
+	Region         string              `json:"region,omitempty"`
+	SDKCredentials bool                `json:"sdk_credentials,omitempty"`
+	Role           *core.AwsRoleConfig `json:"role,omitempty"`
+	SessionName    string              `json:"session_name,omitempty"`
+	Identity       bool                `json:"identity,omitempty"`
 }
 
 // RunAWSHelper runs in a separate mj process so each request's environment,
@@ -91,7 +112,7 @@ func RunAWSHelper(input io.Reader, output, stderr io.Writer) int {
 		return 1
 	}
 	ctx := context.Background()
-	cfg, err := loadAWSConfig(ctx, request.Profile, "", config.WithDefaultRegion("us-east-1"))
+	cfg, err := loadAWSConfig(ctx, request.Profile, request.Region, config.WithDefaultRegion("us-east-1"))
 	if errors.Is(err, ErrAWSProfileMFA) {
 		return awsHelperMFAExit
 	}
@@ -141,6 +162,12 @@ func RunAWSHelper(input io.Reader, output, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "could not resolve AWS credentials")
 		return 1
+	}
+	if request.SDKCredentials {
+		if json.NewEncoder(output).Encode(c) != nil {
+			return 1
+		}
+		return 0
 	}
 	result := map[string]any{"Version": 1, "AccessKeyId": c.AccessKeyID, "SecretAccessKey": c.SecretAccessKey}
 	if c.SessionToken != "" {

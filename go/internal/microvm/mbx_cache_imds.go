@@ -28,18 +28,43 @@ const microvmIMDSHopLimitHint = "the metadata service accepted the connection bu
 
 var errMicrovmIMDSNoRole = errors.New("the instance has no IAM role attached")
 
-type microvmS3Credentials struct {
-	AccessKeyID     string
-	SecretAccessKey string
-	SessionToken    *string
-}
-type microvmTemporaryCredentials struct {
-	Credentials microvmS3Credentials
-	ExpiresAt   time.Time
-}
 type microvmInstanceRoleCredentials struct {
-	client   *imds.Client
-	provider *ec2rolecreds.Provider
+	client *imds.Client
+	cache  *aws.CredentialsCache
+}
+
+// roleProvider preserves the SDK lifecycle while keeping credential responses
+// out of diagnostics emitted by the SDK cache.
+type roleProvider struct{ *ec2rolecreds.Provider }
+
+func (p roleProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	creds, err := p.Provider.Retrieve(ctx)
+	if err != nil {
+		if errors.Is(err, errMicrovmIMDSNoRole) {
+			return aws.Credentials{}, errMicrovmIMDSNoRole
+		}
+		var api smithy.APIError
+		if errors.As(err, &api) {
+			return aws.Credentials{}, errors.New("the metadata service refused the instance role credentials request")
+		}
+		var invalidTime *time.ParseError
+		if errors.As(err, &invalidTime) {
+			return aws.Credentials{}, errors.New("the instance role's credentials document has an invalid expiration")
+		}
+		var timeout interface{ Timeout() bool }
+		var operation *net.OpError
+		if errors.As(err, &timeout) && timeout.Timeout() && !(errors.As(err, &operation) && operation.Op == "dial") {
+			return aws.Credentials{}, fmt.Errorf("%s: %w", microvmIMDSHopLimitHint, err)
+		}
+		return aws.Credentials{}, err
+	}
+	if !creds.HasKeys() || creds.Expires.IsZero() {
+		return aws.Credentials{}, errors.New("the instance role's credentials document is missing fields")
+	}
+	if !creds.Expires.After(time.Now()) {
+		return aws.Credentials{}, errors.New("the instance role's credentials have expired")
+	}
+	return creds, nil
 }
 
 // roleMetadata identifies a missing role only on the role-list request, not
@@ -71,7 +96,8 @@ func microvmNewInstanceRoleCredentials(endpoint *url.URL) *microvmInstanceRoleCr
 	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: microvmIMDSRequestTimeout}).DialContext}
 	client := &http.Client{Transport: transport, Timeout: 2 * microvmIMDSRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	metadata := imds.New(imds.Options{Endpoint: endpoint.String(), HTTPClient: client, EnableFallback: aws.FalseTernary})
-	return &microvmInstanceRoleCredentials{client: metadata, provider: ec2rolecreds.New(func(o *ec2rolecreds.Options) { o.Client = roleMetadata{client: metadata} })}
+	provider := ec2rolecreds.New(func(o *ec2rolecreds.Options) { o.Client = roleMetadata{client: metadata} })
+	return &microvmInstanceRoleCredentials{client: metadata, cache: aws.NewCredentialsCache(roleProvider{Provider: provider})}
 }
 func microvmInstanceRoleCredentialsFromEnv() (*microvmInstanceRoleCredentials, error) {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("AWS_EC2_METADATA_DISABLED")), "true") {
@@ -102,29 +128,6 @@ func microvmParseAbsoluteURL(text string) (*url.URL, error) {
 		parsed.Path = "/"
 	}
 	return parsed, nil
-}
-func (p *microvmInstanceRoleCredentials) fetch() (microvmTemporaryCredentials, error) {
-	creds, err := p.provider.Retrieve(context.Background())
-	if err != nil {
-		var api smithy.APIError
-		if errors.As(err, &api) {
-			return microvmTemporaryCredentials{}, fmt.Errorf("the metadata service reported %s for the instance role", api.ErrorCode())
-		}
-		var timeout interface{ Timeout() bool }
-		var operation *net.OpError
-		if errors.As(err, &timeout) && timeout.Timeout() && !(errors.As(err, &operation) && operation.Op == "dial") {
-			return microvmTemporaryCredentials{}, fmt.Errorf("%s: %w", microvmIMDSHopLimitHint, err)
-		}
-		return microvmTemporaryCredentials{}, err
-	}
-	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" || creds.Expires.IsZero() {
-		return microvmTemporaryCredentials{}, errors.New("the instance role's credentials document is missing fields")
-	}
-	var token *string
-	if creds.SessionToken != "" {
-		token = &creds.SessionToken
-	}
-	return microvmTemporaryCredentials{Credentials: microvmS3Credentials{AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: token}, ExpiresAt: creds.Expires}, nil
 }
 func (p *microvmInstanceRoleCredentials) region() (string, error) {
 	result, err := p.client.GetMetadata(context.Background(), &imds.GetMetadataInput{Path: "placement/region"})

@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -27,32 +26,15 @@ import (
 )
 
 const (
-	// microvmMbxRenewalMargin: AWS instance-profile credentials begin
-	// rotating five minutes before expiry. Use the same refresh margin as
-	// mbx-cache-core's S3 client.
-	microvmMbxRenewalMargin = 5 * time.Minute
-	// microvmMbxRenewalRetry: IMDS can return the same credentials during
-	// the renewal margin. Match mbx-cache-core's renewal backoff instead of
-	// fetching on each cache request.
-	microvmMbxRenewalRetry = 30 * time.Second
 	// microvmMbxS3Inactivity matches mbx's default connect and response
 	// inactivity deadlines.
 	microvmMbxS3Inactivity = 30 * time.Second
 )
 
 type microvmMbxS3 struct {
-	bucket   string
-	prefix   string
-	client   *s3.Client
-	provider *microvmInstanceRoleCredentials
-	roleMu   sync.Mutex
-	role     microvmMbxRole
-}
-
-type microvmMbxRole struct {
-	temporary    microvmTemporaryCredentials
-	refreshAfter time.Time
-	lastError    *string
+	bucket string
+	prefix string
+	client *s3.Client
 }
 
 // microvmMbxS3Error is an S3 refusal: its HTTP status and the error code
@@ -93,7 +75,7 @@ func microvmMbxS3Connect(remote MicrovmMbxRemote) (*microvmMbxS3, error) {
 	if provider == nil {
 		return nil, nil
 	}
-	role, err := provider.fetch()
+	_, err = provider.cache.Retrieve(context.Background())
 	if err != nil {
 		if errors.Is(err, errMicrovmIMDSNoRole) {
 			return nil, nil
@@ -112,10 +94,10 @@ func microvmMbxS3Connect(remote MicrovmMbxRemote) (*microvmMbxS3, error) {
 			return nil, err
 		}
 	}
-	return microvmNewMbxS3(remote, region, provider, role, endpoint)
+	return microvmNewMbxS3(remote, region, provider.cache, endpoint)
 }
 
-func microvmNewMbxS3(remote MicrovmMbxRemote, region string, provider *microvmInstanceRoleCredentials, role microvmTemporaryCredentials, endpoint *url.URL) (*microvmMbxS3, error) {
+func microvmNewMbxS3(remote MicrovmMbxRemote, region string, credentials *aws.CredentialsCache, endpoint *url.URL) (*microvmMbxS3, error) {
 	valid := region != ""
 	for i := 0; i < len(region); i++ {
 		c := region[i]
@@ -151,18 +133,8 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, provider *microvmIn
 			return http.ErrUseLastResponse
 		},
 	}
-	store := &microvmMbxS3{bucket: remote.Bucket, prefix: remote.Prefix, provider: provider, role: microvmMbxRole{refreshAfter: role.ExpiresAt.Add(-microvmMbxRenewalMargin), temporary: role}}
-	store.client = s3.New(s3.Options{Region: region, HTTPClient: client, Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-		credentials, err := store.credentials()
-		if err != nil {
-			return aws.Credentials{}, err
-		}
-		token := ""
-		if credentials.SessionToken != nil {
-			token = *credentials.SessionToken
-		}
-		return aws.Credentials{AccessKeyID: credentials.AccessKeyID, SecretAccessKey: credentials.SecretAccessKey, SessionToken: token, Source: "EC2RoleProvider"}, nil
-	}), Retryer: aws.NopRetryer{}, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
+	store := &microvmMbxS3{bucket: remote.Bucket, prefix: remote.Prefix}
+	store.client = s3.New(s3.Options{Region: region, HTTPClient: client, Credentials: credentials, Retryer: aws.NopRetryer{}, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
 		if endpoint == nil {
 			return nil
 		}
@@ -184,37 +156,6 @@ func (c *microvmInactivityConn) Read(buffer []byte) (int, error) {
 		return 0, err
 	}
 	return c.Conn.Read(buffer)
-}
-
-func (s *microvmMbxS3) credentials() (microvmS3Credentials, error) {
-	s.roleMu.Lock()
-	defer s.roleMu.Unlock()
-	role := &s.role
-	if !role.refreshAfter.After(time.Now()) {
-		fresh, err := s.provider.fetch()
-		if err == nil {
-			role.temporary = fresh
-			role.lastError = nil
-		} else {
-			message := err.Error()
-			if role.lastError == nil {
-				fmt.Fprintf(os.Stderr, "could not refresh the EC2 instance role credentials: %s\n", message)
-			}
-			role.lastError = &message
-		}
-		role.refreshAfter = role.temporary.ExpiresAt.Add(-microvmMbxRenewalMargin)
-		if retry := time.Now().Add(microvmMbxRenewalRetry); retry.After(role.refreshAfter) {
-			role.refreshAfter = retry
-		}
-	}
-	if !role.temporary.ExpiresAt.After(time.Now()) {
-		suffix := ""
-		if role.lastError != nil {
-			suffix = ": " + *role.lastError
-		}
-		return microvmS3Credentials{}, fmt.Errorf("EC2 instance role credentials have expired%s", suffix)
-	}
-	return role.temporary.Credentials, nil
 }
 
 // get reads an object; a nil response means S3 does not hold it. The

@@ -26,7 +26,6 @@ import (
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
-	"github.com/aws/smithy-go"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -206,9 +205,9 @@ func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity *sts.GetCallerIdenti
 	}
 	role, err := clients.iam.GetRole(cloud.ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
 	created := false
-	if Ec2AwsErrorCode(err, "NoSuchEntity") {
+	if awsOperationCode(err, iam.ServiceID, "GetRole", "NoSuchEntity") {
 		_, err = clients.iam.CreateRole(cloud.ctx, &iam.CreateRoleInput{RoleName: aws.String(name), Description: aws.String(description), AssumeRolePolicyDocument: aws.String(string(trust))})
-		if Ec2AwsErrorCode(err, "EntityAlreadyExists") {
+		if awsOperationCode(err, iam.ServiceID, "CreateRole", "EntityAlreadyExists") {
 			role, err = clients.iam.GetRole(cloud.ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
 		} else {
 			created = err == nil
@@ -240,9 +239,9 @@ func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity *sts.GetCallerIdenti
 	}
 	lookup := &iam.GetInstanceProfileInput{InstanceProfileName: aws.String(name)}
 	profile, err := clients.iam.GetInstanceProfile(cloud.ctx, lookup)
-	if Ec2AwsErrorCode(err, "NoSuchEntity") {
+	if awsOperationCode(err, iam.ServiceID, "GetInstanceProfile", "NoSuchEntity") {
 		made, createErr := clients.iam.CreateInstanceProfile(cloud.ctx, &iam.CreateInstanceProfileInput{InstanceProfileName: aws.String(name)})
-		if Ec2AwsErrorCode(createErr, "EntityAlreadyExists") {
+		if awsOperationCode(createErr, iam.ServiceID, "CreateInstanceProfile", "EntityAlreadyExists") {
 			profile, err = clients.iam.GetInstanceProfile(cloud.ctx, lookup)
 		} else {
 			err = createErr
@@ -256,7 +255,7 @@ func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity *sts.GetCallerIdenti
 	}
 	if profile.InstanceProfile != nil && len(profile.InstanceProfile.Roles) == 0 {
 		_, err = clients.iam.AddRoleToInstanceProfile(cloud.ctx, &iam.AddRoleToInstanceProfileInput{InstanceProfileName: aws.String(name), RoleName: aws.String(name)})
-		if Ec2AwsErrorCode(err, "LimitExceeded") {
+		if awsOperationCode(err, iam.ServiceID, "AddRoleToInstanceProfile", "LimitExceeded") {
 			observed, lookupErr := clients.iam.GetInstanceProfile(cloud.ctx, lookup)
 			if lookupErr != nil {
 				return "", lookupErr
@@ -296,8 +295,9 @@ func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request *ec2.RunIns
 		if err == nil {
 			return launched, true, nil
 		}
+		operation, failure := ec2Refusal(err)
 		switch {
-		case Ec2AwsPermissionDenied(err):
+		case operation == "RunInstances" && awsPermissionDenied(failure):
 			request.IamInstanceProfile = nil
 			instance, retryErr := clients.ec2.RunInstances(ctx, request)
 			if retryErr != nil {
@@ -305,7 +305,7 @@ func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request *ec2.RunIns
 			}
 			ec2Progress(progress, l10n.F("Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s", *profile, *profile, err))
 			return instance, false, nil
-		case Ec2AwsErrorCode(err, "InvalidParameterValue") && strings.Contains(err.Error(), "Invalid IAM Instance Profile"):
+		case operation == "RunInstances" && failure != nil && failure.ErrorCode() == "InvalidParameterValue" && strings.Contains(failure.ErrorMessage(), "Invalid IAM Instance Profile"):
 			for {
 				ec2Progress(progress, l10n.F("EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.", *profile, ec2DurationDebug(backoff)))
 				timer := time.NewTimer(backoff)
@@ -326,7 +326,7 @@ func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request *ec2.RunIns
 					}
 					return nil, false, l10n.Errorf("IAM instance profile %s has an unexpected role", *profile)
 				}
-				if Ec2AwsErrorCode(err, "NoSuchEntity") {
+				if awsOperationCode(err, iam.ServiceID, "GetInstanceProfile", "NoSuchEntity") {
 					continue
 				}
 				return nil, false, err
@@ -640,15 +640,11 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		var profile *string
 		if args.mbxRemote != nil {
 			name, err := ec2PrepareMbxInstanceProfile(cloud, identity, *args.mbxRemote)
+			action, failure := awsServiceFailure(err, iam.ServiceID)
 			switch {
 			case err == nil:
 				profile = &name
-			case Ec2AwsPermissionDenied(err):
-				var operation *smithy.OperationError
-				action := ""
-				if errors.As(err, &operation) {
-					action = operation.Operation()
-				}
+			case awsPermissionDenied(failure):
 				ec2Progress(args.progress, l10n.F("Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.", err, action))
 			default:
 				return Ec2Record{}, err
