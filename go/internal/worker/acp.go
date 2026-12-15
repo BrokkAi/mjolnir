@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1480,6 +1481,11 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	}
 	if err := finalizeSessionBridge(&launch); err != nil {
 		return nil, err
+	}
+	if runtime.GOOS == "windows" && launch.Harness == core.HarnessKindOpenCode && launch.ImportedLogins != nil {
+		if err := importOpencodeLogins(ctx, &launch, launch.ImportedLogins.path); err != nil {
+			return nil, err
+		}
 	}
 	var instructionFile string
 	if launch.Harness == core.HarnessKindMcode {
