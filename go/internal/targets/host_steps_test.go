@@ -225,6 +225,149 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		}},
 	}
 
+	checkHostStepsTranscript(t, scenarios, hostStepsTranscript{
+		golden: "podman-host-steps",
+		tools:  map[string]string{"podman": fakeHostPodman, "mj-test-helper": fakeWorkspaceHelper},
+	})
+}
+
+// fakeHostDocker is fakeHostPodman as `docker`: Docker has no `image exists`,
+// and its `stop` and `rm` have no `--ignore`.
+var fakeHostDocker = strings.NewReplacer(
+	"printf 'podman'", "printf 'docker'",
+	"fake podman: unknown", "fake docker: unknown",
+).Replace(fakeHostPodman)
+
+// A Windows controller's own Docker must do what the host scripts do: the same
+// changes to the engine, the same status and the same state left. This is the
+// launch that failed with `sh: command not found` when it had no Windows form.
+func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
+	const session = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	name := mustResourceName(t, session)
+	temporary := ContainerTemporaryVolumeName(name)
+	// The cleanup of a session also removes its Git cache snapshot, from the
+	// home directory both forms find.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	runArgs := []string{`--annotation=note=a "quoted" \value\`, "--annotation=empty="}
+	template := containerTemplate("example.test/session:1", core.ImagePullPolicyMissing, runArgs,
+		core.TargetsPodmanWorkspaceStorage{})
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
+	ours, foreign := "true|"+session, "true|someone-else"
+	full := map[string]string{"container-" + name: ours, "volume-" + temporary: ours}
+
+	launch := func(template *core.TargetsContainerTemplate) func(*testing.T) []core.CommandSpec {
+		return func(t *testing.T) []core.CommandSpec {
+			command, err := dockerContainerRun(template, name, session, "test-instance", nil, "/workspace")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []core.CommandSpec{command}
+		}
+	}
+	stop := func(t *testing.T) []core.CommandSpec {
+		plan, err := StopContainerPlan(locator, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan.Commands
+	}
+	closing := func(t *testing.T) []core.CommandSpec {
+		plan, err := ClosePlan(locator, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands, err := plan.CommandsWithoutStaging()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return commands
+	}
+	// The absence check and the home directory are run through the code that
+	// builds them, which returns a verdict and not the command.
+	captured := func(run func(core.CommandExecutor) error) func(*testing.T) []core.CommandSpec {
+		return func(t *testing.T) []core.CommandSpec {
+			var command core.CommandSpec
+			executor := &testExecutor{execute: func(spec *core.CommandSpec) (core.CommandOutput, error) {
+				command = spec.Clone()
+				return core.CommandOutput{}, nil
+			}}
+			if err := run(executor); err != nil {
+				t.Fatal(err)
+			}
+			return []core.CommandSpec{command}
+		}
+	}
+	absence := captured(func(executor core.CommandExecutor) error {
+		_, err := CleanupTargetIsConfirmedAbsent(locator, session, executor)
+		return err
+	})
+	homeDirectory := captured(func(executor core.CommandExecutor) error {
+		return InitializeContainerHome(locator, executor)
+	})
+	exists := func(t *testing.T) []core.CommandSpec {
+		plan, err := TargetRecoveryPlan(locator, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []core.CommandSpec{plan.Exists}
+	}
+
+	scenarios := []hostStepsScenario{
+		{name: "launch", commands: launch(&template)},
+		{name: "launch whose run fails", environment: map[string]string{"FAKE_FAIL": "run"}, commands: launch(&template)},
+		{name: "launch over a foreign volume", seed: map[string]string{"volume-" + temporary: foreign}, commands: launch(&template)},
+		{name: "launch with a secret", commands: func(t *testing.T) []core.CommandSpec {
+			secretTemplate := template
+			secretTemplate.ExtraRunArgs = append(slices.Clone(runArgs), "--env", "MJ_TEST_SECRET")
+			plan := core.CommandPlan{Commands: launch(&secretTemplate)(t)}
+			target := containerTarget(core.TargetsTargetTemplateLocalDocker, secretTemplate)
+			if err := plan.ProvideTargetEnvironmentSecret(target, "MJ_TEST_SECRET", `s3cret "é" $x`); err != nil {
+				t.Fatal(err)
+			}
+			return plan.Commands
+		}},
+		{name: "home directory", commands: homeDirectory},
+		{name: "stop", seed: full, commands: stop},
+		{name: "stop a foreign container", seed: map[string]string{"container-" + name: foreign}, commands: stop},
+		{name: "stop what is not there", commands: stop},
+		{name: "close", seed: full, commands: closing},
+		{name: "close a foreign container", seed: map[string]string{"container-" + name: foreign, "volume-" + temporary: ours}, commands: closing},
+		// Not here: a foreign temporary volume, which both forms refuse and leave,
+		// but with status 1 from the sh script and 2 from the shared PowerShell
+		// step. The Podman transcript covers the step.
+		{name: "close what is not there", commands: closing},
+		{name: "absent", commands: absence},
+		{name: "absent with a container left", seed: map[string]string{"container-" + name: ours}, commands: absence},
+		{name: "absent with a volume left", seed: map[string]string{"volume-" + temporary: ours}, commands: absence},
+		{name: "exists", seed: full, commands: exists},
+		{name: "does not exist", commands: exists},
+	}
+	checkHostStepsTranscript(t, scenarios, hostStepsTranscript{
+		golden:               "docker-host-steps",
+		tools:                map[string]string{"docker": fakeHostDocker},
+		compareEngineChanges: true,
+	})
+}
+
+// hostStepsTranscript says how checkHostStepsTranscript compares the two forms
+// of a host operation.
+type hostStepsTranscript struct {
+	golden string
+	// tools are the fake programs the operations meet, by name.
+	tools map[string]string
+	// compareEngineChanges leaves out what a command printed and the engine
+	// calls that only read, so that two forms that word their refusals and look
+	// before they act differently are compared on what they did: their status,
+	// every call that changes the engine, and what is left.
+	compareEngineChanges bool
+}
+
+// checkHostStepsTranscript runs each scenario's commands in their sh form, and
+// on Windows in their PowerShell form too, and compares both with one golden
+// transcript.
+func checkHostStepsTranscript(t *testing.T, scenarios []hostStepsScenario, transcriptOptions hostStepsTranscript) {
 	// The sh form runs on every platform. A Windows controller runs the
 	// PowerShell form, which must produce the same transcript.
 	forms := []string{"sh"}
@@ -232,8 +375,9 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		forms = append(forms, "powershell")
 	}
 	tools := t.TempDir()
-	core.InstallFakeCommand(tools, "podman", fakeHostPodman)
-	core.InstallFakeCommand(tools, "mj-test-helper", fakeWorkspaceHelper)
+	for name, script := range transcriptOptions.tools {
+		core.InstallFakeCommand(tools, name, script)
+	}
 	path := tools + string(os.PathListSeparator) + os.Getenv("PATH")
 	if runtime.GOOS == "windows" {
 		shell, err := core.POSIXShell()
@@ -249,6 +393,8 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 	for _, form := range forms {
 		t.Run(form, func(t *testing.T) {
 			trace := filepath.Join(tools, form+"-listings")
+			// A form that never lists containers leaves nothing to read.
+			writeFile(t, trace, "")
 			t.Setenv("FAKE_TRACE", filepath.ToSlash(trace))
 			var transcript strings.Builder
 			for _, scenario := range scenarios {
@@ -275,10 +421,16 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 						t.Fatalf("%s: %v", scenario.name, err)
 					}
 					transcript.WriteString("-- " + command.Purpose + ": status " + strconv.Itoa(output.Status) + "\n")
-					transcript.WriteString(labelledLines("out", string(output.Stdout)))
-					transcript.WriteString(labelledLines("err", string(output.Stderr)))
+					if !transcriptOptions.compareEngineChanges {
+						transcript.WriteString(labelledLines("out", string(output.Stdout)))
+						transcript.WriteString(labelledLines("err", string(output.Stderr)))
+					}
 				}
-				transcript.WriteString(readFile(t, log))
+				calls := readFile(t, log)
+				if transcriptOptions.compareEngineChanges {
+					calls = engineChanges(calls)
+				}
+				transcript.WriteString(calls)
 				entries, err := os.ReadDir(state)
 				if err != nil {
 					t.Fatal(err)
@@ -290,9 +442,22 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 				}
 			}
 			t.Log("what the container listings matched:\n" + readFile(t, trace))
-			core.AssertGolden(t, "testdata", "podman-host-steps", transcript.String())
+			core.AssertGolden(t, "testdata", transcriptOptions.golden, transcript.String())
 		})
 	}
+}
+
+// engineChanges is the calls in a fake engine's log that can change something:
+// every call but an inspection, a listing and a health check.
+func engineChanges(log string) string {
+	var changes strings.Builder
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, " [inspect]") || strings.Contains(line, " [ls]") || strings.Contains(line, " [info]") {
+			continue
+		}
+		changes.WriteString(line)
+	}
+	return changes.String()
 }
 
 // labelledLines puts label before each line of text.
