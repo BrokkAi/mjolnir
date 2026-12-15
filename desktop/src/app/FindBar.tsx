@@ -29,7 +29,7 @@ function refresh(matches: Range[], previous: Results | null): Results {
     range.endContainer === selected.endContainer && range.endOffset === selected.endOffset,
   ) : -1;
   const active = kept >= 0 ? kept : Math.min(previous?.active ?? 0, Math.max(0, matches.length - 1));
-  return { matches, active, reveal: !selected };
+  return { matches, active, reveal: kept < 0 };
 }
 
 /** Scroll inside out. An ellipsis hides the tail of a line even though its
@@ -184,7 +184,7 @@ export function FindBar() {
         aria-label={t('Find in page')} placeholder={t('Find in page')} value={query}
         onChange={event => { setResults(null); setQuery(event.target.value); }}
         className="w-64 min-w-0 rounded border border-line bg-bg px-2 py-1 text-fg outline-none focus:border-accent" />
-      <span role="status" aria-label={count || undefined} className="whitespace-nowrap px-1 text-xs text-muted tabular-nums">{count}</span>
+      <span role="status" aria-label={count || undefined} className="min-w-24 whitespace-nowrap px-1 text-center text-xs text-muted tabular-nums">{count}</span>
       <button type="button" title={t('Previous match')} aria-label={t('Previous match')} disabled={!matches?.length} onClick={() => step(-1)} className="rounded p-1 hover:bg-raised disabled:opacity-40"><ChevronUp size={16} aria-hidden /></button>
       <button type="button" title={t('Next match')} aria-label={t('Next match')} disabled={!matches?.length} onClick={() => step(1)} className="rounded p-1 hover:bg-raised disabled:opacity-40"><ChevronDown size={16} aria-hidden /></button>
       <button type="button" title={t('Close')} aria-label={t('Close')} onClick={() => close(true)} className="rounded p-1 hover:bg-raised"><X size={16} aria-hidden /></button>

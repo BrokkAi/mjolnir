@@ -160,8 +160,11 @@ test('the app signs in to the local daemon and follows it across a restart', { s
         '<pre><code><span class="hljs-keyword">const</span>  <span class="hljs-title">raven</span> = 1;\nnext line</code></pre>' +
         '<details><summary class="block truncate">' +
         'A long transcript summary with many words before the hidden needleinellipsis</summary></details>' +
-        '<p>jknword jknword</p>';
+        '<div id="find-scroll"><p>jknword</p><p>jknword</p></div>';
       fixture.querySelector('summary')!.style.width = '140px';
+      const scroller = fixture.querySelector<HTMLElement>('#find-scroll')!;
+      scroller.style.cssText = 'height:64px;overflow:auto';
+      scroller.querySelector<HTMLElement>('p:last-child')!.style.marginTop = '200px';
       document.body.append(fixture);
     });
     const clipped = await page.locator('#e2e-find-rendered summary').evaluate(element => {
@@ -209,6 +212,14 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '2 of 2');
     await page.keyboard.press('Shift+Enter');
     await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 2');
+    // When the first hit disappears, the remaining hit must scroll into view.
+    await page.locator('#find-scroll p').first().evaluate(element => { element.textContent = 'updated'; });
+    await page.waitForFunction(() => {
+      const box = document.querySelector('#find-scroll')!.getBoundingClientRect();
+      const hit = document.querySelector('#find-scroll p:last-child')!.getBoundingClientRect();
+      return document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1' &&
+        hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
+    });
     await page.keyboard.press('Escape');
     await find.waitFor({ state: 'detached' });
     assert.equal(await newSession.evaluate(element => element === document.activeElement), true);

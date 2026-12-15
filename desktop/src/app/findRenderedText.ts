@@ -36,51 +36,65 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
   const expression = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
   const matches: Range[] = [];
   let block: Element | null = null;
-  let text = '';
+  let chunks: string[] = [];
+  let length = 0;
+  let lastChar = '';
   let runs: TextRun[] = [];
   let pending: { startNode: Text; startOffset: number; endNode: Text; endOffset: number } | null = null;
   let sliceStart = performance.now();
-  async function yieldIfNeeded() {
-    if (performance.now() - sliceStart < 8) return;
+  async function yieldSlice() {
     await new Promise<void>(resolve => setTimeout(resolve, 0));
     sliceStart = performance.now();
   }
-  function append(node: Text, start: number, end: number) {
-    if (pending && text && !text.endsWith('\n')) {
-      runs.push({ start: text.length, end: text.length + 1, ...pending, collapsed: true });
-      text += ' ';
+  function append(node: Text, data: string, start: number, end: number) {
+    if (pending && length && lastChar !== '\n') {
+      runs.push({ start: length, end: length + 1, ...pending, collapsed: true });
+      chunks.push(' ');
+      length++;
     }
     pending = null;
-    runs.push({ start: text.length, end: text.length + end - start, startNode: node, startOffset: start, endNode: node, endOffset: end, collapsed: false });
-    text += node.data.slice(start, end);
+    if (end === start) return;
+    runs.push({ start: length, end: length + end - start, startNode: node, startOffset: start, endNode: node, endOffset: end, collapsed: false });
+    chunks.push(data.slice(start, end));
+    length += end - start;
+    lastChar = data[end - 1];
   }
-  async function appendText(node: Text) {
-    const whiteSpace = style(node.parentElement!).whiteSpace;
+  async function appendText(node: Text, data: string, whiteSpace: string) {
     if (whiteSpace === 'pre' || whiteSpace === 'pre-wrap' || whiteSpace === 'break-spaces') {
-      append(node, 0, node.length);
+      append(node, data, 0, data.length);
       return;
     }
     // In pre-line, line breaks remain visible but the other whitespace folds.
-    const pieces = whiteSpace === 'pre-line' ? /[ \t\r\f]+|\n|[^ \t\r\n\f]+/g : /[ \t\r\n\f]+|[^ \t\r\n\f]+/g;
+    const pieces = whiteSpace === 'pre-line' ? /[ \t\r\f]+|\n/g : /[ \t\r\n\f]+/g;
+    let cursor = 0;
     let piece: RegExpExecArray | null;
-    while ((piece = pieces.exec(node.data)) !== null) {
+    while ((piece = pieces.exec(data)) !== null) {
       const start = piece.index;
       const end = start + piece[0].length;
+      // An interior single space is already rendered as-is: keep it in the
+      // surrounding run instead of allocating separate mappings for words.
+      if (piece[0] === ' ' && start > cursor && end < data.length) {
+        if (performance.now() - sliceStart >= 8) await yieldSlice();
+        if (cancelled()) return;
+        continue;
+      }
+      if (start > cursor) append(node, data, cursor, start);
       if (whiteSpace === 'pre-line' && piece[0] === '\n') {
         pending = null;
-        append(node, start, end);
-      } else if (/^[ \t\r\n\f]/.test(piece[0])) {
+        append(node, data, start, end);
+      } else {
         if (pending) { pending.endNode = node; pending.endOffset = end; }
         else pending = { startNode: node, startOffset: start, endNode: node, endOffset: end };
-      } else {
-        append(node, start, end);
       }
-      await yieldIfNeeded();
+      cursor = end;
+      if (performance.now() - sliceStart >= 8) await yieldSlice();
       if (cancelled()) return;
     }
+    if (cursor < data.length) append(node, data, cursor, data.length);
   }
   async function flush() {
-    if (text) {
+    if (length) {
+      const text = chunks.join('');
       expression.lastIndex = 0;
       let match: RegExpExecArray | null;
       let first = 0;
@@ -101,11 +115,13 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
           range.setEnd(endRun.endNode, endOffset);
           matches.push(range);
         }
-        await yieldIfNeeded();
+        if (performance.now() - sliceStart >= 8) await yieldSlice();
         if (cancelled()) return;
       }
     }
-    text = '';
+    chunks = [];
+    length = 0;
+    lastChar = '';
     runs = [];
     pending = null;
   }
@@ -118,10 +134,14 @@ export async function findRenderedText(query: string, bar: HTMLElement, cancelle
       if (nextBlock) {
         if (nextBlock !== block) { await flush(); block = nextBlock; }
         if (cancelled()) return [];
-        await appendText(node);
+        const parent = node.parentElement;
+        if (parent && node.isConnected && blockOf(node) === nextBlock) {
+          const data = node.data;
+          await appendText(node, data, style(parent).whiteSpace);
+        }
       }
     }
-    await yieldIfNeeded();
+    if (performance.now() - sliceStart >= 8) await yieldSlice();
     if (cancelled()) return [];
   }
   await flush();
