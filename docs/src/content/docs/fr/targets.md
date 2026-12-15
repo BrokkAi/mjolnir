@@ -295,7 +295,7 @@ et réutilisent, dans le cache de l'utilisateur distant, la version exacte du
 harness épinglée par Mjolnir ; un `dsh-acp` compatible déjà présent dans `PATH`
 peut aussi être réutilisé. Les harness basés sur Node réutilisent une
 installation Node.js compatible de l'hôte ; DSH exige Node.js 24.9 ou une
-version plus récente, et Mjolnir fournit un Node.js 24.22.1 géré si nécessaire.
+version plus récente, et Mjolnir fournit un Node.js 24.24.0 géré si nécessaire.
 Kimi, Grok, Muse et OpenCode s'installent à partir d'artefacts téléchargés par
 Mjolnir et vérifiés par somme de contrôle ; ils ne nécessitent ni `curl`, ni
 `tar`, ni programme d'installation d'éditeur basé sur un shell. Mjolnir n'utilise jamais

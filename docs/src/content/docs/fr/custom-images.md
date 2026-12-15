@@ -50,7 +50,7 @@ Codex, Claude Code et DSH utilisent `npm ci` ; les autres harness utilisent leur
 directs ou des paquets épinglés. Mjolnir réutilise un Node.js et un npm compatibles présents dans
 l'image, ou télécharge et vérifie son Node.js épinglé dans le cache de l'utilisateur avec
 son propre client HTTPS. DSH nécessite Node.js 24.9 ou une version plus récente ; lorsque l'image n'a pas
-d'environnement d'exécution compatible, Mjolnir fournit un Node.js 24.22.1 géré. L'installation
+d'environnement d'exécution compatible, Mjolnir fournit un Node.js 24.24.0 géré. L'installation
 des harness ne nécessite ni `curl`, ni `tar`, ni un programme d'installation d'éditeur basé sur le shell.
 Codex utilise aussi l'installation épinglée lorsque la version du pont dans l'image diffère
 de l'épinglage de Mjolnir. Le choix et l'installation se terminent avant que le worker ne démarre
@@ -67,7 +67,7 @@ L'image de session par défaut de Mjolnir intègre `@brokkai/dsh-acp@0.8.4`. Sur
 personnalisée, Mjolnir réutilise un `dsh-acp` compatible présent dans `PATH` lorsqu'il est disponible ;
 sinon, il installe le paquet npm épinglé dans son cache de harness géré.
 Le paquet contient les binaires de la version et l'environnement d'exécution DSH épinglé, et nécessite
-Node.js 24.9 ou une version plus récente. Mjolnir fournit un Node.js 24.22.1 géré lorsque l'image
+Node.js 24.9 ou une version plus récente. Mjolnir fournit un Node.js 24.24.0 géré lorsque l'image
 n'a pas d'environnement d'exécution compatible. Linux nécessite glibc 2.34 ou une version plus récente : les images musl
 comme Alpine ne peuvent donc pas exécuter DSH.
 

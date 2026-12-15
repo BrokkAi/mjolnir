@@ -1396,7 +1396,7 @@ DSH é a exceção e nunca é instalado; veja abaixo.
 Para o Codex, o Claude e o Muse, o Mjolnir usa o Node.js 22 ou mais recente com
 npm e npx quando o `PATH` da sessão já fornece essa pilha. A alternativa via npx
 do DSH precisa do Node.js 24.9 ou mais recente. Caso contrário, o Mjolnir baixa
-a distribuição fixada do Node.js 24.22.1 com o cliente HTTPS interno dele,
+a distribuição fixada do Node.js 24.24.0 com o cliente HTTPS interno dele,
 verifica a soma de verificação SHA-256 publicada e a instala em
 `$XDG_CACHE_HOME/mjolnir/node` (ou `$HOME/.cache/mjolnir/node`). O diretório
 `bin` gerenciado é colocado no início do PATH do harness e dos processos filhos
@@ -1419,7 +1419,7 @@ O Mjolnir gerencia o `@brokkai/dsh-acp@0.8.4` no cache de harness dele e o
 inclui nas imagens de sessão. Um `dsh-acp` compatível que já esteja no `PATH` do
 destino pode ser reutilizado; caso contrário, o Mjolnir instala o pacote fixado.
 Ele precisa do Node.js 24.9 ou mais recente. O Mjolnir reutiliza um Node.js
-compatível do sistema ou fornece o Node.js 24.22.1 gerenciado dele quando
+compatível do sistema ou fornece o Node.js 24.24.0 gerenciado dele quando
 necessário. O pacote npm empacota a ponte nativa e o ambiente de execução
 fixado do DSH. Linux e macOS, em x86-64 e ARM64, são compatíveis. No Linux, é
 necessária a glibc 2.34 ou mais recente, portanto distribuições musl como a

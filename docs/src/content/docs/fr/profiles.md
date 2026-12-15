@@ -1272,7 +1272,7 @@ que le chemin absolu qui en résulte — jamais un exécutable compatible quelco
 
 Pour Codex, Claude et Muse, Mjolnir utilise Node.js 22 ou une version plus récente avec npm et npx
 lorsque le `PATH` de la session fournit déjà cette pile. Le repli npx de DSH nécessite
-Node.js 24.9 ou une version plus récente. Sinon, Mjolnir télécharge la distribution Node.js 24.22.1 épinglée
+Node.js 24.9 ou une version plus récente. Sinon, Mjolnir télécharge la distribution Node.js 24.24.0 épinglée
 avec son client HTTPS interne, vérifie sa somme de contrôle SHA-256
 publiée et l'installe sous `$XDG_CACHE_HOME/mjolnir/node` (ou
 `$HOME/.cache/mjolnir/node`). Le répertoire `bin` géré est placé en tête de PATH pour le
@@ -1294,7 +1294,7 @@ Mjolnir gère `@brokkai/dsh-acp@0.8.4` dans son cache de harness et l'intègre a
 images de session. Un `dsh-acp` compatible déjà présent dans le `PATH` de la cible peut être
 réutilisé ; sinon, Mjolnir installe le paquet épinglé. Il nécessite Node.js 24.9 ou une
 version plus récente. Mjolnir réutilise un Node.js système compatible ou fournit son Node.js géré
-24.22.1 si nécessaire. Le paquet npm contient le pont natif et l'environnement d'exécution DSH
+24.24.0 si nécessaire. Le paquet npm contient le pont natif et l'environnement d'exécution DSH
 épinglé. Linux et macOS, en x86-64 et ARM64, sont pris en charge. Linux nécessite glibc
 2.34 ou une version plus récente : les distributions musl comme Alpine ne peuvent donc pas l'exécuter.
 Mjolnir signale un prérequis manquant et laisse le worker existant intact ; il
