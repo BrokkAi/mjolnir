@@ -333,7 +333,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		row.Totals = s.Totals
 		row.Coverage = s.Coverage
 		row.TurnCostUsdTicks = s.TurnCostUsdTicks
-		row.HasKnownCost = s.Coverage.ProviderCostTurns+s.Coverage.EstimatedCostTurns > 0
+		row.HasKnownCost = s.Coverage.HasKnownCost()
 		row.IsLowerBound = s.Coverage.HasCostGaps()
 		row.Valuation = *s.Valuation
 		report.SessionCount++
@@ -347,7 +347,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	report.Coverage = total.Coverage
 	report.TurnCostUsdTicks = total.TurnCostUsdTicks
-	report.HasKnownCost = total.Coverage.ProviderCostTurns+total.Coverage.EstimatedCostTurns > 0
+	report.HasKnownCost = total.Coverage.HasKnownCost()
 	report.IsLowerBound = total.Coverage.HasCostGaps()
 	report.Valuation = *total.Valuation
 	slices.SortFunc(report.Sessions, func(a, b core.UsageRollupSession) int {

@@ -131,6 +131,19 @@ func TestHistoryActionsWikiListAndCursor(t *testing.T) {
 		t.Fatal("accepted tampered cursor")
 	}
 	q.Cursor = &cursor
+	scopedIDs := []string{"one", "new-session"}
+	scoped := core.HistoryQueryQueryActions{Limit: 1, SessionIDs: &scopedIDs}
+	scopedPage, err := run(scoped, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopedCursor := testJSONString(t, testJSONAt(testJSONOf(t, scopedPage), "next_cursor"))
+	// A global cursor remains valid as unrelated sessions enter the index.
+	searchTestAdd(t, db, "new-session", "unrelated")
+	scoped.Cursor = &scopedCursor
+	if _, err = run(scoped, nil); err == nil {
+		t.Fatal("scoped cursor accepted a changed resolved scope")
+	}
 	v, err = run(q, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +151,9 @@ func TestHistoryActionsWikiListAndCursor(t *testing.T) {
 	actions = testJSONArray(t, testJSONAt(testJSONOf(t, v), "actions"))
 	if len(actions) != 1 || testJSONAt(actions[0], "stable_id") != "b" {
 		t.Fatalf("second: %#v", actions)
+	}
+	if _, err = run(q, actionPtr("different-caller")); err == nil {
+		t.Fatal("cursor accepted different caller")
 	}
 	q.Tool = actionPtr("different")
 	if _, err = run(q, nil); err == nil {
@@ -164,6 +180,12 @@ func TestHistoryActionsWikiListAndCursor(t *testing.T) {
 	value = testJSONOf(t, v)
 	if testJSONAt(value, "total_matched") != int64(1) {
 		t.Fatalf("self exclusion: %#v", value)
+	}
+	// Even with a matching query, the cursor's stable action must still exist.
+	historyExec(t, db, `DELETE FROM mj_tool_actions WHERE session_id='one' AND stable_id='a'`)
+	q = core.HistoryQueryQueryActions{Limit: 1, Cursor: &cursor}
+	if _, err = run(q, nil); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("missing stable action accepted: %v", err)
 	}
 }
 

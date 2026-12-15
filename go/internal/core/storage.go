@@ -1018,6 +1018,11 @@ func (c *UsageCoverage) HasCostGaps() bool {
 	return c.MissingCostTurns > 0 || c.IsPartial()
 }
 
+// HasKnownCost reports whether any turn has a provider or estimated cost.
+func (c *UsageCoverage) HasKnownCost() bool {
+	return c.ProviderCostTurns > 0 || c.EstimatedCostTurns > 0
+}
+
 type UsageCostSources struct {
 	ProviderUsdTicks  uint64 `json:"provider_usd_ticks"`
 	EstimatedUsdTicks uint64 `json:"estimated_usd_ticks"`

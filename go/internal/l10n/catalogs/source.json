@@ -1727,6 +1727,11 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "$%s USD%s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%.0f%% left": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -2350,17 +2355,17 @@
         "internal/cli/history_commands.go"
       ]
     },
+    "%s  %s  %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "%s  %s  %s  %s  %s": {
       "in": [
         "internal/cli/history_commands.go"
       ]
     },
     "%s  %s  (choices: %s)": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
-    "%s  %s%s  %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -18560,7 +18565,7 @@
         "internal/tui/dialogs.go"
       ]
     },
-    "Usage (%s): %d turns, %d full-turn reports; priced cost %s USD": {
+    "Usage (%s): %d turns, %d full-turn reports; priced cost %s": {
       "in": [
         "internal/cli/history_commands.go"
       ]

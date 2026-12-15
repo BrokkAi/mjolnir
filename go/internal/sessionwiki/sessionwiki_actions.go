@@ -333,7 +333,11 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	}
 	slices.SortFunc(matched, historyActionCompare)
 	summary := historySummarizeActions(matched)
-	fingerprint, err := historyActionsFingerprint(q, caller, scope)
+	var fingerprintScope []string
+	if !global {
+		fingerprintScope = scope
+	}
+	fingerprint, err := historyActionsFingerprint(q, caller, fingerprintScope)
 	if err != nil {
 		return nil, err
 	}

@@ -555,7 +555,9 @@ mj new --workspace eval --bundle product --target builder \
   the split message with `Next` and save `Earlier` for the preceding page.
   `--aggregate` summarizes the selected messages instead. `mj history summary`
   returns that structural summary directly, with optional slice and role
-  filters.
+  filters. When a summary includes usage, it shows an unknown cost if no
+  turn has a price. If only some turns have prices, the subtotal is a lower
+  bound.
 - `mj history actions` lists tool calls across retained sessions, or scopes
   them with repeatable `--session` or `--parent` (the parent includes retained
   descendants). Filter with `--project`, `--tool`, `--command`, `--search`,

@@ -752,15 +752,8 @@ func usageRollupLines(report *core.UsageRollupReport) []string {
 			report.UnresolvedProjectRoots))
 	}
 	for _, row := range report.Sessions {
-		cost := l10n.T("unknown")
-		if row.HasKnownCost {
-			cost = "$" + turnCostUSD(row.TurnCostUsdTicks)
-		}
-		suffix := ""
-		if row.IsLowerBound {
-			suffix = l10n.T(" [lower bound]")
-		}
-		lines = append(lines, l10n.F("%s  %s%s  %s", core.SanitizeTerminalText(row.SessionID), cost, suffix, core.SanitizeTerminalText(row.Title)))
+		cost := usageCostText(row.TurnCostUsdTicks, row.HasKnownCost, row.IsLowerBound)
+		lines = append(lines, l10n.F("%s  %s  %s", core.SanitizeTerminalText(row.SessionID), cost, core.SanitizeTerminalText(row.Title)))
 	}
 	return lines
 }
@@ -802,6 +795,17 @@ func modelUsageLines(groups []core.UsageModelTotal) []string {
 // turnCostUSD is a priced turn cost in USD ticks as text.
 func turnCostUSD(ticks uint64) string {
 	return core.ProviderTurnCostFromUsdTicks(ticks, false).Usd
+}
+
+func usageCostText(ticks uint64, known, lower bool) string {
+	if !known {
+		return l10n.T("unknown")
+	}
+	suffix := ""
+	if lower {
+		suffix = l10n.T(" [lower bound]")
+	}
+	return l10n.F("$%s USD%s", turnCostUSD(ticks), suffix)
 }
 
 // usageTreeLines is what `mj usage --parent` prints without `--json`.

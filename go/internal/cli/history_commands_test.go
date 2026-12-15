@@ -119,13 +119,50 @@ func TestHistorySummaryAliasAggregatesAndRendersUsage(t *testing.T) {
 		"message_counts":{"user":1,"assistant":1,"tool":0,"total":2},
 		"actions_coverage":"complete","actions":{"total":1,"errors":0,"with_exit_code":1,"non_zero_exit":0,"total_duration_ms":12,"unknown_duration":0,"by_tool":[{"tool":"shell","calls":1,"errors":0,"total_duration_ms":12,"max_duration_ms":12}]},
 		"observations":[{"kind":"slow_actions","count":1,"samples":[{"i":1,"action_id":"a","tool":"shell","preview":"sleep","duration_ms":12}]}],
-		"session_usage":{"root_usage":{"scope":"session_total","totals":{"input_tokens":{"tokens":10,"reported_turns":1}},"coverage":{"recorded_turns":1,"full_turn_reports":1},"turn_cost_usd_ticks":42000000},"valuation":{"pricing_schedule":"test","cost_sources":{},"assumptions":{}}}
+		"session_usage":{"root_usage":{"scope":"session_total","totals":{"input_tokens":{"tokens":10,"reported_turns":1}},"coverage":{"recorded_turns":1,"full_turn_reports":1,"provider_cost_turns":1},"turn_cost_usd_ticks":42000000},"valuation":{"pricing_schedule":"test","cost_sources":{},"assumptions":{}}}
 	},"index_state":"ready"}`)}}
 	output := captureStdout(t, func() error { return historyExecute(context.Background(), api, command) })
 	for _, want := range []string{"Messages: 2 total", "Actions: 1 total", "shell  1", "slow_actions", "Action", "a  shell", "Usage (session_total)", "10 tokens", "0.0042", "Assumptions:"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("output missing %q:\n%s", want, output)
 		}
+	}
+}
+
+func TestHistorySummaryCostCoverage(t *testing.T) {
+	tests := []struct {
+		name, want string
+		root, tree *historyUsage
+	}{
+		{
+			name: "unknown root cost",
+			root: &historyUsage{Scope: "root", Coverage: core.UsageCoverage{RecordedTurns: 1, FullTurnReports: 1}, TurnCostUsdTicks: 42000000},
+			want: "Usage (root): 1 turns, 1 full-turn reports; priced cost unknown",
+		},
+		{
+			name: "known zero tree cost",
+			tree: &historyUsage{Scope: "tree", Coverage: core.UsageCoverage{RecordedTurns: 1, FullTurnReports: 1, ProviderCostTurns: 1}},
+			want: "Usage (tree): 1 turns, 1 full-turn reports; priced cost $0.0000000000 USD",
+		},
+		{
+			name: "partial root cost is a lower bound",
+			root: &historyUsage{Scope: "root", Coverage: core.UsageCoverage{RecordedTurns: 2, FullTurnReports: 2, ProviderCostTurns: 1, MissingCostTurns: 1}, TurnCostUsdTicks: 12000000},
+			want: "Usage (root): 2 turns, 2 full-turn reports; priced cost $0.0012000000 USD [lower bound]",
+		},
+		{
+			name: "partial tree cost is a lower bound",
+			tree: &historyUsage{Scope: "tree", Coverage: core.UsageCoverage{RecordedTurns: 2, FullTurnReports: 2, EstimatedCostTurns: 1, MissingCostTurns: 1}, TurnCostUsdTicks: 12000000},
+			want: "Usage (tree): 2 turns, 2 full-turn reports; priced cost $0.0012000000 USD [lower bound]",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := &historyReadResponse{SessionUsage: &historySessionUsage{RootUsage: test.root, TreeUsage: test.tree}}
+			output := strings.Join(historySummaryLines(response), "\n")
+			if !strings.Contains(output, test.want) {
+				t.Errorf("summary missing %q:\n%s", test.want, output)
+			}
+		})
 	}
 }
 

@@ -664,8 +664,9 @@ func historyActionSummaryLines(coverage string, summary *historyActionSummary) [
 }
 
 func historyUsageLines(usage *historyUsage) []string {
+	cost := usageCostText(usage.TurnCostUsdTicks, usage.Coverage.HasKnownCost(), usage.Coverage.HasCostGaps())
 	lines := []string{
-		l10n.F("Usage (%s): %d turns, %d full-turn reports; priced cost %s USD", historyCell(usage.Scope), usage.Coverage.RecordedTurns, usage.Coverage.FullTurnReports, turnCostUSD(usage.TurnCostUsdTicks)),
+		l10n.F("Usage (%s): %d turns, %d full-turn reports; priced cost %s", historyCell(usage.Scope), usage.Coverage.RecordedTurns, usage.Coverage.FullTurnReports, cost),
 	}
 	if usage.SubagentCount > 0 {
 		lines = append(lines, l10n.F("Sub-agents included: %d", usage.SubagentCount))
