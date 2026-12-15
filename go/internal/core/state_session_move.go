@@ -578,17 +578,39 @@ func (s *SkipKeepSize) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(tuple[1], &s.Bytes)
 }
 
+// MoveProviderChangedCode identifies a Move refused before acceptance because
+// the selected account no longer belongs to its chosen provider.
+const MoveProviderChangedCode = "move_provider_changed"
+
 type MoveSessionRequest struct {
 	Preparation             MovePreparation         `json:"preparation"`
 	Queue                   *ResumeQueueDisposition `json:"queue"`
 	AcknowledgeInterruption bool                    `json:"acknowledge_interruption"`
+	ExpectedProvider        QuotaProvider           `json:"expected_provider,omitempty"`
 }
 
 func (r *MoveSessionRequest) UnmarshalJSON(data []byte) error {
-	type plain MoveSessionRequest
+	var decoded struct {
+		Preparation             MovePreparation         `json:"preparation"`
+		Queue                   *ResumeQueueDisposition `json:"queue"`
+		AcknowledgeInterruption bool                    `json:"acknowledge_interruption"`
+		ExpectedProvider        json.RawMessage         `json:"expected_provider,omitempty" serde:"nullable"`
+	}
 	// serde requires preparation and acknowledge_interruption and refuses
-	// null for them; only queue is an Option.
-	return serdejson.Decode(data, (*plain)(r), serdejson.Options{Deny: true, RejectNull: true})
+	// null for them; queue and expected_provider are optional.
+	if err := serdejson.Decode(data, &decoded, serdejson.Options{Deny: true, RejectNull: true}); err != nil {
+		return err
+	}
+	var provider QuotaProvider
+	if len(decoded.ExpectedProvider) != 0 && !bytes.Equal(bytes.TrimSpace(decoded.ExpectedProvider), []byte("null")) {
+		var err error
+		provider, err = UnmarshalQuotaProviderJSON(decoded.ExpectedProvider)
+		if err != nil {
+			return fmt.Errorf("field `expected_provider`: %w", err)
+		}
+	}
+	*r = MoveSessionRequest{Preparation: decoded.Preparation, Queue: decoded.Queue, AcknowledgeInterruption: decoded.AcknowledgeInterruption, ExpectedProvider: provider}
+	return nil
 }
 
 type MoveOutcome struct {

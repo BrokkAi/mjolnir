@@ -391,8 +391,15 @@ func renderCombinedWithThemeAndSymbols(frame *chat.Frame, dashboard *DashboardSt
 	// for the process, not for this draw, because key handling between
 	// draws words notices and matches command names in it too.
 	l10n.Configure(string(dashboard.config.Get().Language))
+	providerReady := dashboard.quotaProviders.ready() || dashboard.quotaProviders.refreshRequested
 	if failure, ok := dashboard.quotaProviders.poll(dashboard.config.Get()); ok {
 		dashboard.notices.Set(failure)
+	}
+	if providerReady {
+		dashboard.observeMoveWizardReturn()
+	}
+	if mode, ok := dashboard.mode.(ModeResume); providerReady && ok && mode.moving && (mode.picker.profile.ExpectedProvider != nil || mode.picker.focusedProvider != nil) {
+		dashboard.reselectResumeWizard(dashboard.resumeWizardSelection())
 	}
 	clear(dashboard.renderedFailureDismissals)
 	var drawn []string

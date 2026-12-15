@@ -78,6 +78,10 @@ func valuesQueryMap[T any](conn Queryer, query string, args []any, scan func(row
 	if err != nil {
 		return nil, err
 	}
+	return valuesScanRows(rows, scan)
+}
+
+func valuesScanRows[T any](rows *sql.Rows, scan func(rows *sql.Rows) (T, error)) ([]T, error) {
 	var collected []T
 	for rows.Next() {
 		value, err := scan(rows)

@@ -174,6 +174,30 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
 func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
+	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
+		wizard, picker := mode.ResumeWizard, &mode.picker
+		stamp := picker.profileSelectionRequest
+		if stamp == nil || stamp.Generation != generation {
+			return DashboardActionNone{}
+		}
+		picker.profileSelectionRequest = nil
+
+		if generation != d.SessionPreflightGeneration() || wizard.step != WizardStepProfile || picker.effectiveFocusedProvider(d) != stamp.Request.Provider || !picker.providerOffered(d, stamp.Request.Provider) {
+			return DashboardActionNone{}
+		}
+		profiles := d.resumeWizardProfiles(wizard)
+		index := slices.IndexFunc(profiles, func(p CompatibleProfile) bool { return p.ID == profileID })
+		if err == nil && (index < 0 || newWizardProviderForProfile(d, profileID) != stamp.Request.Provider) {
+			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
+		}
+		if err != nil {
+			d.notices.Set(l10n.F("Could not select profile: %s", err))
+			return DashboardActionNone{}
+		}
+		picker.setProfileChoice(ProfileChoice{ID: profileID, ExpectedProvider: stamp.Request.Provider})
+		d.notices.Clear()
+		return d.advanceResumeWizard(wizard)
+	}
 	// The reply to the request in flight settles it, whatever the draft asks
 	// now; a reply to any other request is refused.
 	wizard, ok := d.mode.(ModeNew)
@@ -376,8 +400,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			action = d.preflightCreateSessionAction(mode.NewWizard)
 		case ModeResume:
 			d.mode = ModeDashboard{}
-			profile := mode.destinationProfile(d)
-			action = d.preflightResumeSessionAction(mode.ResumeWizard, profile)
+			action = d.preflightResumeSessionAction(mode.ResumeWizard)
 		default:
 		}
 		if wizardActionIsNone(action) {

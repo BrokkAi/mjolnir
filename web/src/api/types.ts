@@ -656,6 +656,7 @@ export interface ViewerSession {
   prompt_images_supported: boolean;
   incompatible_resume_targets?: string[];
   compatible_resume_targets?: string[];
+  move_excluded_harnesses?: string[];
   project_label?: string;
   project_key?: string;
   display_location: string;
@@ -796,6 +797,7 @@ export interface ViewerQuota {
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
 
 export interface ProviderProfileSelectionRequest {
+  move_session_id?: string;
   provider: QuotaProvider;
   profile_id: string | null;
   target_template_id: string | null;
@@ -1469,6 +1471,7 @@ export interface MovePreparation {
 }
 
 export interface MoveSessionRequest {
+  expected_provider?: QuotaProvider;
   preparation: MovePreparation;
   queue?: ResumeQueueDisposition | null;
   acknowledge_interruption: boolean;

@@ -346,11 +346,6 @@ func (w *NewWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
 // ActivateExtra: the bundle creator and the project directory belong to
 // creation alone. Back is handed back so the shared step machine runs it.
 func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
-	if w.step == WizardStepProfile && (id == WizardControlProfileList || id == WizardControlNext) {
-		if provider := w.effectiveFocusedProvider(dashboard); provider != nil && newWizardIsResolvingProvider(provider) {
-			return dashboard.keep(w), true
-		}
-	}
 	if w.step == WizardStepReview && w.subagents.activate(id) {
 		return dashboard.keep(w), true
 	}
@@ -517,6 +512,10 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 	if focused, ok := w.form.Focused(); w.step != WizardStepProfile || !ok || focused != WizardControlProfileList {
 		return
 	}
+	w.handleProviderShortcut(dashboard, key)
+}
+
+func (w *profilePicker) handleProviderShortcut(dashboard *DashboardState, key tea.KeyMsg) {
 	press, ok := key.(tea.KeyPressMsg)
 	if !ok {
 		return
@@ -527,14 +526,14 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 		if provider == nil {
 			return
 		}
-		if _, expanded := w.expandedProviders[provider]; !expanded {
+		if _, expanded := w.effectiveExpandedProviders(dashboard)[provider]; !expanded {
 			if w.expandedProviders == nil {
 				w.expandedProviders = map[core.QuotaProvider]struct{}{}
 			}
 			w.expandedProviders[provider] = struct{}{}
 			return
 		}
-		items := newWizardProfileItems(dashboard, w.expandedProviders)
+		items := w.items(dashboard, w.effectiveExpandedProviders(dashboard))
 		position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			header, ok := item.(ProfilePickerItemProvider)
 			return ok && header.Provider == provider
@@ -549,6 +548,9 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 			delete(w.expandedProviders, provider)
 		} else if provider := w.providerOfChoice(dashboard); provider != nil {
 			delete(w.expandedProviders, provider)
+			if w.moveSessionID != "" {
+				w.profile = ProfileChoice{}
+			}
 			w.focusedProvider = provider
 		}
 	}
@@ -558,12 +560,12 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 // has focus, the selected profile's provider while its group is collapsed:
 // Rust's `focused_provider.clone().or_else(..)` in the toggle and Right
 // handlers.
-func (w *NewWizard) focusedOrCollapsedProvider(dashboard *DashboardState) core.QuotaProvider {
+func (w *profilePicker) focusedOrCollapsedProvider(dashboard *DashboardState) core.QuotaProvider {
 	if w.focusedProvider != nil {
 		return w.focusedProvider
 	}
 	provider := w.providerOfChoice(dashboard)
-	if _, expanded := w.expandedProviders[provider]; expanded {
+	if _, expanded := w.effectiveExpandedProviders(dashboard)[provider]; expanded {
 		return nil
 	}
 	return provider
@@ -575,23 +577,30 @@ func (w *NewWizard) ProfileCount(dashboard *DashboardState) int {
 
 func (w *NewWizard) ReconcileProfilePicker(dashboard *DashboardState) {
 	if w.step == WizardStepProfile {
-		w.focusedProvider = w.effectiveFocusedProvider(dashboard)
+		w.profilePicker.reconcile(dashboard)
+	}
+}
+
+func (w *profilePicker) reconcile(dashboard *DashboardState) {
+	w.focusedProvider = w.effectiveFocusedProvider(dashboard)
+	if w.moveSessionID == "" {
 		w.expandedProviders = w.effectiveExpandedProviders(dashboard)
 	}
 }
 
-func (w *NewWizard) ProfileListLen(dashboard *DashboardState) int {
-	return len(newWizardProfileItems(dashboard, w.effectiveExpandedProviders(dashboard)))
+func (w *profilePicker) ProfileListLen(dashboard *DashboardState) int {
+	return len(w.items(dashboard, w.effectiveExpandedProviders(dashboard)))
 }
 
-func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
+func (w *profilePicker) ProfileListSelected(dashboard *DashboardState) int {
 	focused := w.effectiveFocusedProvider(dashboard)
 	expanded := w.effectiveExpandedProviders(dashboard)
-	items := newWizardProfileItems(dashboard, expanded)
+	items := w.items(dashboard, expanded)
 	if focused != nil {
+		unavailable := w.moveSessionID != "" && (w.profile.Invalid || !w.providerOffered(dashboard, focused))
 		if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			header, ok := item.(ProfilePickerItemProvider)
-			return ok && header.Provider == focused
+			return ok && header.Provider == focused && header.Unavailable == unavailable
 		}); position >= 0 {
 			return position
 		}
@@ -603,9 +612,10 @@ func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
 			return ok
 		})
 	} else {
+		unavailable := w.moveSessionID != "" && !w.moveAccountEligible(dashboard)
 		chosen = slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			profile, ok := item.(ProfilePickerItemProfile)
-			return ok && profile.ID == w.profile.ID
+			return ok && profile.ID == w.profile.ID && profile.Unavailable == unavailable
 		})
 	}
 	if chosen >= 0 {
@@ -622,16 +632,25 @@ func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
 	return 0
 }
 
-func (w *NewWizard) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
+func (w *profilePicker) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 	provider := w.effectiveFocusedProvider(dashboard)
-	return w.profileSelectionRequest == nil &&
-		(provider == nil || !newWizardIsResolvingProvider(provider))
+	if w.profileSelectionRequest != nil {
+		return false
+	}
+	if w.moveSessionID != "" {
+		if provider != nil {
+			return !w.profile.Invalid && !newWizardIsResolvingProvider(provider) && w.providerOffered(dashboard, provider)
+		}
+		return w.moveAccountEligible(dashboard)
+	}
+	return provider == nil || !newWizardIsResolvingProvider(provider)
 }
 
-func (w *NewWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
+func (w *profilePicker) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
 	w.profileSelectionRequest = nil
 	w.resolvedProfile = nil
-	items := newWizardProfileItems(dashboard, w.expandedProviders)
+	expanded := w.effectiveExpandedProviders(dashboard)
+	items := w.items(dashboard, expanded)
 	if row < 0 || row >= len(items) {
 		return
 	}
@@ -640,9 +659,19 @@ func (w *NewWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleP
 		w.focusedProvider = nil
 		w.profile = profileChoiceAutoPrimary()
 	case ProfilePickerItemProfile:
+		if item.Unavailable {
+			return
+		}
 		w.focusedProvider = nil
 		w.profile = profileChoiceProfile(item.ID)
 	case ProfilePickerItemProvider:
+		if item.Unavailable {
+			return
+		}
+		w.expandedProviders = expanded
+		if w.moveSessionID != "" {
+			w.profile = ProfileChoice{}
+		}
 		w.focusedProvider = item.Provider
 		if toggleProvider {
 			w.toggleProvider(item.Provider)
@@ -757,14 +786,33 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 	return ready && !w.remotePreflightInFlight && !subagentError
 }
 
-func (w *ResumeWizard) Step() WizardStep                        { return w.step }
-func (w *ResumeWizard) SetStep(step WizardStep)                 { w.step = step }
-func (w *ResumeWizard) Profile(_ *DashboardState) int           { return w.profile }
-func (w *ResumeWizard) SetProfile(_ *DashboardState, index int) { w.profile = index }
-func (w *ResumeWizard) SelectionPending() bool                  { return false }
-func (w *ResumeWizard) Target(_ *DashboardState) int            { return w.target }
-func (w *ResumeWizard) SetTarget(_ *DashboardState, index int)  { w.target = index }
+func (w *ResumeWizard) Step() WizardStep { return w.step }
+func (w *ResumeWizard) SetStep(step WizardStep) {
+	if w.step != step {
+		w.expireMoveHandoff()
+	}
+	w.step = step
+}
+func (w *ResumeWizard) Profile(d *DashboardState) int {
+	return slices.IndexFunc(d.resumeWizardProfiles(w), func(p CompatibleProfile) bool { return p.ID == w.picker.profile.ID })
+}
+func (w *ResumeWizard) SetProfile(d *DashboardState, index int) {
+	profiles := d.resumeWizardProfiles(w)
+	if index >= 0 && index < len(profiles) {
+		w.picker.setProfileChoice(profileChoiceProfile(profiles[index].ID))
+	}
+}
+func (w *ResumeWizard) SelectionPending() bool {
+	return w.moving && w.picker.profileSelectionRequest != nil
+}
+func (w *ResumeWizard) Target(_ *DashboardState) int           { return w.target }
+func (w *ResumeWizard) SetTarget(_ *DashboardState, index int) { w.target = index }
 func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
+	if w.moving {
+		if id, locked := dashboard.fixedMoveTargetID(w.sessionID); locked {
+			return id
+		}
+	}
 	return nthKey(dashboard.config.Get().Targets, w.target)
 }
 
@@ -781,8 +829,12 @@ func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
 		moving:      w.moving,
 		targetID:    &targetID,
 	}
-	if profiles := dashboard.resumeWizardProfiles(w); w.profile >= 0 && w.profile < len(profiles) {
-		back.profileID = &profiles[w.profile].ID
+	if w.moving {
+		back.moveChoice = w.picker.profile
+	}
+	if !w.moving && w.picker.profile.ID != "" {
+		id := w.picker.profile.ID
+		back.profileID = &id
 	}
 	return back
 }
@@ -846,13 +898,13 @@ func (w *ResumeWizard) ReenterReview(dashboard *DashboardState) DashboardAction 
 	if w.SkipsReview() {
 		w.step = WizardStepLaunching
 		if !w.moving {
-			return dashboard.preflightResumeSessionAction(w, w.destinationProfile(dashboard))
+			return dashboard.preflightResumeSessionAction(w)
 		}
 	}
 	if !w.moving {
 		return dashboard.keep(w)
 	}
-	return dashboard.requestMovePreparationForReview(w, w.destinationProfile(dashboard))
+	return dashboard.requestMovePreparationForReview(w)
 }
 
 // ReviewBackStep: resume has no bundle or project step, so Back returns to
@@ -879,7 +931,7 @@ func (w *ResumeWizard) NoteDraftChange(dashboard *DashboardState, change DraftCh
 }
 
 func (w *ResumeWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
-	return dashboard.preflightResumeSessionAction(w, w.destinationProfile(dashboard))
+	return dashboard.preflightResumeSessionAction(w)
 }
 
 func (w *ResumeWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
@@ -922,6 +974,7 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 		}
 	}
 	if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlDiscardQueue {
+		w.expireMoveHandoff()
 		w.discardQueue = !w.discardQueue
 	}
 }
@@ -929,8 +982,20 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 // HandleExtraShortcut: `q` on the review toggles whether queued work is
 // discarded, but only when there is queued work to decide about.
 func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMsg) {
+	if w.moving && w.step == WizardStepProfile {
+		if focused, ok := w.form.Focused(); ok && focused == WizardControlProfileList {
+			picker := &w.picker
+			oldChoice, oldFocus := picker.profile, picker.focusedProvider
+			picker.handleProviderShortcut(dashboard, key)
+			if oldChoice != picker.profile || oldFocus != picker.focusedProvider {
+				picker.profileSelectionRequest = nil
+				w.noteDestinationChange()
+			}
+		}
+	}
 	press, ok := key.(tea.KeyPressMsg)
 	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview && w.hasQueuedWork(dashboard) {
+		w.expireMoveHandoff()
 		w.discardQueue = !w.discardQueue
 	}
 }
@@ -939,21 +1004,42 @@ func (w *ResumeWizard) ProfileCount(dashboard *DashboardState) int {
 	return len(dashboard.resumeWizardProfiles(w))
 }
 
-func (w *ResumeWizard) ReconcileProfilePicker(dashboard *DashboardState) {}
+func (w *ResumeWizard) ReconcileProfilePicker(dashboard *DashboardState) {
+	if w.moving && w.step == WizardStepProfile {
+		picker := &w.picker
+		if picker.profileSelectionRequest != nil && picker.profileSelectionRequest.Generation != dashboard.SessionPreflightGeneration() {
+			picker.profileSelectionRequest = nil
+		}
+		picker.reconcile(dashboard)
+	}
+}
 
 func (w *ResumeWizard) ProfileListLen(dashboard *DashboardState) int {
+	if w.moving {
+		return w.picker.ProfileListLen(dashboard)
+	}
 	return w.ProfileCount(dashboard)
 }
 
 func (w *ResumeWizard) ProfileListSelected(dashboard *DashboardState) int {
-	return w.profile
+	if w.moving {
+		return w.picker.ProfileListSelected(dashboard)
+	}
+	return w.Profile(dashboard)
 }
 
 func (w *ResumeWizard) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
+	if w.moving {
+		return w.picker.ProfileAdvanceEnabled(dashboard)
+	}
 	return true
 }
 
 func (w *ResumeWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
+	if w.moving {
+		w.picker.SelectProfileRow(dashboard, row, toggleProvider)
+		return
+	}
 	w.SetProfile(dashboard, row)
 }
 
@@ -992,7 +1078,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 		w.subagents.declare(form)
 	}
 	config := dashboard.config.Get()
-	target := config.Targets[nthKey(config.Targets, w.target)]
+	target := config.Targets[w.TargetID(dashboard)]
 	if core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}
@@ -1001,7 +1087,14 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	}
 	_, subagentError := w.subagents.error()
 	return (w.subagentChange(dashboard) == nil || !subagentError) &&
-		(!w.moving || w.preparation != nil || w.preparationError != nil)
+		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
+}
+
+// expireMoveHandoff expires a deferred handoff when the draft changes.
+func (w *ResumeWizard) expireMoveHandoff() {
+	if w.moving {
+		w.form.SetSubmissionPending(false)
+	}
 }
 
 func (w *ResumeWizard) noteDestinationChange() {
@@ -1009,13 +1102,7 @@ func (w *ResumeWizard) noteDestinationChange() {
 }
 
 // destinationProfile is the profile this resume or move lands on.
-func (w *ResumeWizard) destinationProfile(dashboard *DashboardState) string {
-	profiles := dashboard.resumeWizardProfiles(w)
-	if w.profile < 0 || w.profile >= len(profiles) {
-		panic("resume wizard is only opened with a compatible profile")
-	}
-	return profiles[w.profile].ID
-}
+func (w *ResumeWizard) destinationProfile() string { return w.picker.profile.ID }
 
 // keep puts a wizard draft back on screen unchanged.
 func (d *DashboardState) keep(wizard WizardDraft) DashboardAction {

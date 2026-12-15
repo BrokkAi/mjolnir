@@ -1039,3 +1039,11 @@ func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveProviderChangedRefusalRetainsCode(t *testing.T) {
+	refusal := client.DaemonRefusal{Code: core.MoveProviderChangedCode, Message: "destination changed"}
+	failure := dashboardLifecycleFailureFrom(fmt.Errorf("submit: %w", refusal))
+	if failure.code != core.MoveProviderChangedCode || failure.kind != dashboardLifecycleFailed {
+		t.Fatalf("failure %#v", failure)
+	}
+}

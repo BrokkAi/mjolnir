@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,6 +50,27 @@ func TestViewerCookieReachesProfileQueryBackend(t *testing.T) {
 			}
 		}
 		requireJSONEqual(t, response.Body.String(), route.expected)
+	}
+}
+
+func TestViewerProviderSelectionForMoveChecksSession(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{profileBackend: true}, func(snapshot *ViewerSnapshot) {
+		snapshot.Sessions.Rows.GetMut("session-1").Capabilities.MoveSession = true
+	})
+	cookie := loginCookie(t, app)
+	for _, tc := range []struct {
+		id     string
+		status int
+	}{
+		{"session-1", http.StatusOK},
+		{"missing", http.StatusNotFound},
+		{"../bad", http.StatusBadRequest},
+	} {
+		body := `{"provider":"OpenAI","profile_id":null,"target_template_id":null,"move_session_id":` + strconv.Quote(tc.id) + `}`
+		response := request(app, http.MethodPost, "/api/v1/profiles/select", map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, body)
+		if response.Code != tc.status {
+			t.Fatalf("session %q: status = %d, want %d: %s", tc.id, response.Code, tc.status, response.Body.String())
+		}
 	}
 }
 

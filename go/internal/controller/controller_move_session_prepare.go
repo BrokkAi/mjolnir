@@ -184,7 +184,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if !(subagentRecord == nil || subagentRecord.ReviewerLaunch == nil || profile.Kind == source.HarnessKind) {
+	checkout, err := c.State.Checkout(source.ID)
+	if err != nil {
+		return none, err
+	}
+	eligibility := core.MoveProfileEligibility(source, checkout, &c.Config, subagentRecord != nil && subagentRecord.Kind == core.SubagentKindReviewer)
+	if eligibility.Rejection(profile.Kind) == core.MoveProfileReviewerHarness {
 		return none, core.RefusalPreconditionf("reviewer sessions cannot move to a different harness")
 	}
 	nonOrchestrator := isSubagent && !(subagentRecord != nil && subagentRecord.Orchestrator)
@@ -223,12 +228,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if err := c.validateMuseResumeDestination(source, profile.Kind, targetID); err != nil {
-		return none, err
-	}
-	checkout, err := c.State.Checkout(source.ID)
-	if err != nil {
-		return none, err
+	if eligibility.Rejection(profile.Kind) == core.MoveProfileMuseWorkspace {
+		return none, fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", profile.Kind.DisplayName())
 	}
 	if _, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID); err != nil {
 		return none, err
@@ -497,6 +498,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		none := core.MoveOutcome{}
 		prepared := &request.Preparation
 		id := prepared.Selection.SessionID
+		if _, err := validateMoveExpectedProvider(&c.Config, &prepared.Selection, request.ExpectedProvider); err != nil {
+			return none, err
+		}
 		started := time.Now()
 		executor.NotifyNotice("Checking destination")
 		// The Move's hold on the source relay is released on every exit
@@ -636,7 +640,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
 		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
-			if err := store.AcceptUnchangedMove(&checked.Selection); err != nil {
+			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
+				return store.AcceptUnchangedMove(&checked.Selection)
+			}); err != nil {
 				return none, err
 			}
 			latest, err := store.LoadSessionRecord(id)
@@ -674,9 +680,6 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				case core.RetryRefusalQueueChanged:
 					return none, errors.New("queued work may already have run; retry with the original queue choice on the same destination")
 				}
-			}
-			if err := store.ClearMoveCancellationForRetry(id); err != nil {
-				return none, err
 			}
 			fingerprint, err := c.moveConfigurationFingerprint(&checked.Selection)
 			if err != nil {
@@ -723,7 +726,14 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source)
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := store.AcceptMoveOperation(&operation, retry == nil); err != nil {
+		if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
+			if retry != nil {
+				if err := store.ClearMoveCancellationForRetry(id); err != nil {
+					return err
+				}
+			}
+			return store.AcceptMoveOperation(&operation, retry == nil)
+		}); err != nil {
 			return none, err
 		}
 		onAccepted()
@@ -753,6 +763,44 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		executed := c.ExecuteMove(ctx, admission, &operation, &checked, executor, manager, moved)
 		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, async.Result[struct{}]{Err: executed}, executor, manager)
 	})
+}
+
+func validateMoveExpectedProvider(config *core.Config, selection *core.MoveSelection, expected core.QuotaProvider) (core.HarnessProfile, error) {
+	if expected == nil {
+		return core.HarnessProfile{}, nil
+	}
+	id := ""
+	if selection.ProfileID != nil {
+		id = *selection.ProfileID
+	}
+	profile, enabled := config.EnabledProfile(id)
+	if selection.ProfileID == nil || !enabled || profile.QuotaProvider() != expected {
+		return core.HarnessProfile{}, core.RefusalPreconditionf("Selected profile %s is no longer available. Choose a profile again.", id).WithCode(core.MoveProviderChangedCode)
+	}
+	return profile, nil
+}
+
+func (c *Controller) acceptMoveWithExpectedProvider(selection *core.MoveSelection, expected core.QuotaProvider, accept func() error) error {
+	if expected == nil {
+		return accept()
+	}
+	// Settings writes use this lock too. Keep it through acceptance so the
+	// selected profile cannot change after validation.
+	config, owner, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
+	}
+	defer owner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
+	profile, err := validateMoveExpectedProvider(&config, selection, expected)
+	if err != nil {
+		return err
+	}
+	id := *selection.ProfileID
+	prepared, ok := c.Config.EnabledProfile(id)
+	if !ok || !profile.Equal(prepared) {
+		return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+	}
+	return accept()
 }
 
 // Rust: `Option<String>::clone`.

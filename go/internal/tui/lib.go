@@ -510,13 +510,15 @@ type DashboardActionResumeSession struct {
 type DashboardActionMoveSession struct {
 	// Subagents is the delegation policy for the destination; nil keeps the
 	// session's.
-	Subagents               *core.SubagentPolicy
-	Oracle                  *bool
-	OracleChoice            *core.SubagentChoice
-	Consent                 core.SuspendConsent
-	SkipKeepPaths           []string
-	SessionID               string
-	ProfileID               string
+	Subagents     *core.SubagentPolicy
+	Oracle        *bool
+	OracleChoice  *core.SubagentChoice
+	Consent       core.SuspendConsent
+	SkipKeepPaths []string
+	SessionID     string
+	ProfileID     string
+	// ExpectedProvider pins an automatic provider choice for preparation and confirmation.
+	ExpectedProvider        core.QuotaProvider
 	TargetTemplateID        string
 	AdditionalMounts        []core.AdditionalMount
 	ResourceAllocation      core.SessionResourceAllocation
@@ -524,7 +526,9 @@ type DashboardActionMoveSession struct {
 	// PreparationRequestID set requests asynchronous preparation; nil
 	// executes the preparation retained by the wizard.
 	PreparationRequestID *uint64
-	Queue                *core.ResumeQueueDisposition
+	// PreparedMove binds a deferred confirmation to the reviewed preparation.
+	PreparedMove *core.MovePreparation
+	Queue        *core.ResumeQueueDisposition
 }
 
 // DashboardActionRetryMove retries a retained Move checkpoint, using the

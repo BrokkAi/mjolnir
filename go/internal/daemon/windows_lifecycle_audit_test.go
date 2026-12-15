@@ -481,7 +481,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		t.Fatal("real worker did not stop after suspend")
 	}
 
-	store.TestGit(localCheckout, []string{"commit", "--allow-empty", "-m", "edited while stopped"})
+	store.TestGit(localCheckout, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "edited while stopped"})
 	t.Setenv("MJ_TEST_WINDOWS_AUDIT_HEAD", store.TestGit(localCheckout, []string{"rev-parse", "HEAD"}))
 	t.Setenv("MJ_TEST_WINDOWS_AUDIT_BRANCH", store.TestGit(localCheckout, []string{"symbolic-ref", "HEAD"}))
 	t.Setenv("MJ_TEST_WINDOWS_AUDIT_BRANCH_NAME", store.TestGit(localCheckout, []string{"branch", "--show-current"}))
