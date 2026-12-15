@@ -137,7 +137,11 @@ func TestMjToolActionsSurviveStandaloneArchiveAndCacheRebuild(t *testing.T) {
 	if err := conn.QueryRow("SELECT value FROM meta WHERE key = 'durable_version'").Scan(&durable); err != nil || durable != "2" {
 		t.Fatalf("durable_version = %q, %v", durable, err)
 	}
-	if err := restoreUnchanged(conn, []string{key}); err != nil {
+	observed, err := readKnownKey(conn, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreUnchanged(conn, []existingKey{observed}); err != nil {
 		t.Fatal(err)
 	}
 	if actionCount(t, conn, session.ID) != 1 {
@@ -325,7 +329,11 @@ func TestMjToolActionRefreshStatusUpgradeAndArchive(t *testing.T) {
 	if err := conn.QueryRow(`SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&partial); err != nil || partial != 1 {
 		t.Fatalf("rebuild partial: %d, %v", partial, err)
 	}
-	if err := restoreUnchanged(conn, []string{session.Path}); err != nil {
+	observed, err := readKnownKey(conn, session.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreUnchanged(conn, []existingKey{observed}); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.QueryRow(`SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&partial); err != nil || partial != 1 {

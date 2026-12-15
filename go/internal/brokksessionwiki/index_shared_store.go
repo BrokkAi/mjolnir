@@ -119,9 +119,6 @@ func syncAliased(
 		var old existingKey
 		if previous != nil {
 			old = known[previous.key]
-			if err := setRefreshFailure(conn, old, entry.Token, 0, false); err != nil {
-				return 0, err
-			}
 		}
 		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
 		if err != nil {
@@ -145,7 +142,7 @@ func syncAliased(
 			session, err := ParseSessionKey(adapter, key)
 			if err != nil {
 				failed++
-				if err := setRefreshFailure(conn, src.old, token, 0, true); err != nil {
+				if err := markRefreshFailure(conn, src.old); err != nil {
 					return 0, err
 				}
 				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, key, err)
@@ -208,13 +205,16 @@ func claimAndIndex(
 		return err
 	}
 	if hasCurrent && current.state.mtime == token && current.state.size == 0 {
+		if parsed != nil && !aliases.unchangedSinceSnapshot(key, current) {
+			return tx.Commit()
+		}
 		if current.state.archived {
 			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(tx, current.key)
 			if err != nil {
 				return err
 			}
 			if witnessCurrent && !syncForced(adapter) {
-				if err := restoreUnchanged(tx, []string{current.key}); err != nil {
+				if err := restoreUnchanged(tx, []existingKey{current}); err != nil {
 					return err
 				}
 			} else if parsed != nil {
@@ -271,13 +271,10 @@ func syncStore(
 	storePresent := hasRoot && pathExists(root)
 	seen := make([]string, 0, len(shared.Keys))
 	var pending []sharedKey
-	var restore []string
+	var restore []existingKey
 	for _, entry := range shared.Keys {
 		var previous *existingKey
 		if row, found := known[entry.Key]; found {
-			if err := setRefreshFailure(conn, row, entry.Token, 0, false); err != nil {
-				return 0, err
-			}
 			previous = &row
 		}
 		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
@@ -297,7 +294,7 @@ func syncStore(
 			}
 			pending = append(pending, sharedKey{entry.Key, entry.Token, old})
 		} else if previous != nil && previous.state.archived {
-			restore = append(restore, entry.Key)
+			restore = append(restore, *previous)
 		}
 		seen = append(seen, entry.Key)
 	}
@@ -357,7 +354,7 @@ func indexSharedPending(
 		session, resume, err := ParseSessionKeyResuming(adapter, item.key, committed)
 		if err != nil {
 			failed++
-			if err := recordParseFailure(tx, tool, item.key, item.old, item.token, 0, known); err != nil {
+			if err := recordParseFailure(tx, tool, item.key, item.old, known); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
@@ -374,7 +371,7 @@ func indexSharedPending(
 			session, resume, err = ParseSessionKeyResuming(adapter, item.key, nil)
 			if err != nil {
 				failed++
-				if err := recordParseFailure(tx, tool, item.key, item.old, item.token, 0, known); err != nil {
+				if err := recordParseFailure(tx, tool, item.key, item.old, known); err != nil {
 					return err
 				}
 				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)

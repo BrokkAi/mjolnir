@@ -189,13 +189,13 @@ func mjActionArchiveMetadataSQL(archiveAlias, witnessAlias string) string {
 func liveMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
 	return queryBool(conn, `SELECT EXISTS(
 		SELECT 1 FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-		WHERE f.path = ?1 AND f.archived_at IS NULL AND (f.kind = 'sub' OR (`+MjToolActionsValidConditionSQL("f", "w")+`))
+		WHERE f.path = ?1 AND f.archived_at IS NULL AND (f.kind = 'sub' OR (w.refresh_failed = 0 AND `+MjToolActionsValidConditionSQL("f", "w")+`))
 	)`, key)
 }
 
 func archivedMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
 	return queryBool(conn, `SELECT EXISTS(
 		SELECT 1 FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND (f.kind = 'sub' OR (`+MjToolActionsValidConditionSQL("f", "w")+`
+		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND (f.kind = 'sub' OR (w.refresh_failed = 0 AND `+MjToolActionsValidConditionSQL("f", "w")+`
 		  AND w.mtime = f.mtime AND w.size = f.size)))`, key)
 }

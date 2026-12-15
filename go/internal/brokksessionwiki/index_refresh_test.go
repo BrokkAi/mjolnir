@@ -78,7 +78,7 @@ func TestRefreshFailureFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustSync(t, c, []Adapter{a}, nil)
-	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
 		t.Fatalf("returned=%d", got)
 	}
 	if archivedAtOf(t, c, path) == nil {
@@ -128,10 +128,16 @@ func TestRefreshFailureShared(t *testing.T) {
 	}
 	base.keys[0].Token = 42
 	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
-	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='sess-a'"); got != 0 {
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='sess-a'"); got != 1 {
 		t.Fatalf("returned=%d", got)
 	}
+	a.fail = false
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='sess-a'"); got != 0 {
+		t.Fatalf("repaired original=%d", got)
+	}
 	base.keys[0].Token = 43
+	a.fail = true
 	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	a.fail = false
 	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
@@ -261,7 +267,11 @@ func TestRefreshFailureStat(t *testing.T) {
 		t.Run(fmt.Sprintf("archived=%t", archived), func(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, "session.jsonl")
-			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			data := `{"type":"session_meta","payload":{"cwd":"/repo"}}` + "\n" +
+				`{"type":"event_msg","payload":{"type":"user_message","message":"run it"}}` + "\n" +
+				`{"type":"response_item","payload":{"type":"function_call","call_id":"tool:one","name":"shell","arguments":"{\"cmd\":\"cargo test\"}"}}` + "\n" +
+				`{"type":"response_item","payload":{"type":"function_call_output","call_id":"tool:one","output":"failed"}}` + "\n"
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(path)
@@ -269,7 +279,7 @@ func TestRefreshFailureStat(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := memoryIndex(t)
-			session := actionTestSession("stat-session", path)
+			session := actionTestSession(ShortID(path), path)
 			session.Tool = "codex"
 			tx, err := c.Begin()
 			if err != nil {

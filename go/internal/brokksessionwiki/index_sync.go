@@ -63,7 +63,7 @@ func indexParsed(tx store.Queryer, session *Session, key string, mtime, size int
 			return false, err
 		}
 		if valid {
-			return true, setRefreshStatus(tx, known[key], true, nil)
+			return true, markRefreshFailure(tx, known[key])
 		}
 		if session.Tool == "codex" {
 			preserved, err := preserveMovedSnapshot(tx, key, known)
@@ -233,7 +233,7 @@ func insertMessages(tx store.Queryer, sessionID string, rows []messageRow) error
 // indexed before it was mistakenly archived. Its searchable rows are still
 // present, so restoring the live marker needs no transcript parse or FTS
 // rewrite.
-func restoreUnchanged(conn store.Queryer, keys []string) error {
+func restoreUnchanged(conn store.Queryer, keys []existingKey) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -243,25 +243,42 @@ func restoreUnchanged(conn store.Queryer, keys []string) error {
 	db := conn
 	var tx *store.Transaction
 	if connection, ok := conn.(interface {
-		Begin() (*store.Transaction, error)
+		BeginWith(store.TransactionBehavior) (*store.Transaction, error)
 	}); ok {
-		begun, err := connection.Begin()
+		begun, err := connection.BeginWith(store.TransactionImmediate)
 		if err != nil {
 			return err
 		}
 		tx, db = begun, begun
 		defer tx.Rollback()
 	}
-	for _, key := range keys {
-		if _, err := db.Exec(
-			"DELETE FROM archive WHERE session_id = (SELECT session_id FROM files WHERE path = ?1)", key); err != nil {
+	for _, old := range keys {
+		current, err := readKnownKey(db, old.key)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if _, err := db.Exec("UPDATE files SET archived_at = NULL WHERE path = ?1", key); err != nil {
+		if current.sessionID != old.sessionID || current.rowid != old.rowid || current.state != old.state {
+			continue
+		}
+		eligible, err := archivedMjToolActionsWitnessCurrent(db, old.key)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			continue
+		}
+		if _, err := db.Exec(
+			"DELETE FROM archive WHERE session_id = (SELECT session_id FROM files WHERE path = ?1)", old.key); err != nil {
+			return err
+		}
+		if _, err := db.Exec("UPDATE files SET archived_at = NULL WHERE path = ?1", old.key); err != nil {
 			return err
 		}
 		if _, err := db.Exec(`UPDATE mj_tool_actions_sessions SET archived = 0
-			WHERE session_id = (SELECT session_id FROM files WHERE path = ?1)`, key); err != nil {
+			WHERE session_id = (SELECT session_id FROM files WHERE path = ?1)`, old.key); err != nil {
 			return err
 		}
 	}
@@ -372,15 +389,15 @@ func preserveMovedSnapshot(tx store.Queryer, key string, known map[string]existi
 			continue
 		}
 		old.state.archived = candidate.archived
-		if err := setRefreshStatus(tx, old, true, nil); err != nil {
+		if err := markRefreshFailure(tx, old); err != nil {
 			return false, err
 		}
 	}
 	return preserved, nil
 }
 
-func recordParseFailure(tx store.Queryer, tool, key string, old existingKey, mtime, size int64, known map[string]existingKey) error {
-	if err := setRefreshFailure(tx, old, mtime, size, true); err != nil {
+func recordParseFailure(tx store.Queryer, tool, key string, old existingKey, known map[string]existingKey) error {
+	if err := markRefreshFailure(tx, old); err != nil {
 		return err
 	}
 	if tool == "codex" {
@@ -569,29 +586,17 @@ type pendingFile struct {
 	old   existingKey
 }
 
-// setRefreshFailure changes only the witness belonging to the observed row.
+// markRefreshFailure changes only the witness belonging to the observed row.
 // A successful concurrent index replaces that row.
-func setRefreshFailure(conn store.Queryer, old existingKey, mtime, size int64, failed bool) error {
-	return setRefreshStatus(conn, old, failed, &refreshSource{mtime, size})
-}
-
-type refreshSource struct{ mtime, size int64 }
-
-func setRefreshStatus(conn store.Queryer, old existingKey, failed bool, source *refreshSource) error {
-	if old.sessionID == "" || (!failed && !old.refreshFailed) {
+func markRefreshFailure(conn store.Queryer, old existingKey) error {
+	if old.sessionID == "" {
 		return nil
 	}
-	var mtime, size any
-	if source != nil {
-		mtime, size = source.mtime, source.size
-	}
-	_, err := conn.Exec(`UPDATE mj_tool_actions_sessions SET refresh_failed = ?1
-		WHERE session_id = ?2 AND path = ?3 AND refresh_failed != ?1
-		AND ((?1 = 1 AND (?4 IS NULL OR mtime != ?4 OR size != ?5)) OR (?1 = 0 AND mtime = ?4 AND size = ?5))
-		AND EXISTS (SELECT 1 FROM files f WHERE f.path = ?3 AND f.session_id = ?2
-		AND f.rowid = ?6 AND f.mtime = ?7 AND f.size = ?8 AND (f.archived_at IS NOT NULL) = ?9
-		AND (?1 = 1 OR `+MjToolActionsValidConditionSQL("f", "mj_tool_actions_sessions")+`))`,
-		failed, old.sessionID, old.key, mtime, size, old.rowid, old.state.mtime, old.state.size, old.state.archived)
+	_, err := conn.Exec(`UPDATE mj_tool_actions_sessions SET refresh_failed = 1
+		WHERE session_id = ?1 AND path = ?2 AND refresh_failed = 0
+		AND EXISTS (SELECT 1 FROM files f WHERE f.path = ?2 AND f.session_id = ?1
+		AND f.rowid = ?3 AND f.mtime = ?4 AND f.size = ?5 AND (f.archived_at IS NOT NULL) = ?6)`,
+		old.sessionID, old.key, old.rowid, old.state.mtime, old.state.size, old.state.archived)
 	return err
 }
 
@@ -626,7 +631,7 @@ func markUnobserved(conn *store.Connection, adapter Adapter, known map[string]ex
 	}
 	defer tx.Rollback()
 	for _, old := range pending {
-		if err := setRefreshStatus(tx, old, true, nil); err != nil {
+		if err := markRefreshFailure(tx, old); err != nil {
 			return err
 		}
 	}
@@ -704,7 +709,7 @@ func syncAdapter(
 	discovered := adapter.Discover()
 	seen := make([]string, 0, len(discovered.Files))
 	var pending []pendingFile
-	var restore []string
+	var restore []existingKey
 	for _, file := range discovered.Files {
 		info, err := os.Stat(file)
 		if err != nil {
@@ -712,7 +717,7 @@ func syncAdapter(
 			// keep it in `seen` (dropping it would let reconciliation archive
 			// a live session) and mark its witness unverified.
 			if old, found := known[file]; found {
-				if err := setRefreshStatus(conn, old, true, nil); err != nil {
+				if err := markRefreshFailure(conn, old); err != nil {
 					return 0, err
 				}
 			}
@@ -727,11 +732,6 @@ func syncAdapter(
 		size := info.Size()
 		key := file
 		old, found := known[key]
-		if found {
-			if err := setRefreshFailure(conn, old, mtime, size, false); err != nil {
-				return 0, err
-			}
-		}
 		retryMove := false
 		if !found && since != nil && mtime < *since {
 			var err error
@@ -747,7 +747,7 @@ func syncAdapter(
 				return 0, err
 			}
 			if witnessCurrent {
-				restore = append(restore, key)
+				restore = append(restore, old)
 			} else {
 				pending = append(pending, pendingFile{file, mtime, size, old})
 			}
@@ -809,7 +809,7 @@ func indexPendingFiles(
 		session, err := ParseSession(adapter, file.path)
 		if err != nil {
 			failed++
-			if err := recordParseFailure(tx, tool, file.path, file.old, file.mtime, file.size, known); err != nil {
+			if err := recordParseFailure(tx, tool, file.path, file.old, known); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, file.path, err)
@@ -1031,7 +1031,7 @@ func hasMessages(conn store.Queryer, sid string) (bool, error) {
 // are left in place so search keeps working; the archive copy is the
 // rebuild-survival backup (replayed by rehydrate_archive after a schema bump).
 func archiveSession(conn store.Queryer, path, sid string) error {
-	witnessCurrent, err := liveMjToolActionsWitnessCurrent(conn, path)
+	witnessCurrent, err := hasValidActionWitness(conn, path)
 	if err != nil {
 		return err
 	}

@@ -681,8 +681,10 @@ JSONL transcript or Codex history database with `partial` coverage.
 Once a snapshot exists, a malformed record can delay newer messages and
 actions until the source is repaired. This also applies when Codex moves
 a conversation into its archive directory or history database. Incremental
-sync retries changed indexed sources regardless of age. A successful
-refresh or a verified return of the original source clears the warning.
+sync retries changed indexed sources regardless of age. After a failed
+refresh, Mjolnir reads the affected source again from the beginning,
+even if its size and timestamp match the original. The warning clears
+when Mjolnir successfully saves the new results.
 
 For very large native transcripts, Mjolnir may read tool calls only from
 the beginning and end of the file. Dialogue from the middle can still
