@@ -412,10 +412,10 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
 func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
-	live := r.liveSessionIDs()
+	hasSession := r.sessionRecords().ContainsKey
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, live, false, userOnly)
+		return sessionwiki.QueryRows(query, limit, hasSession, false, userOnly)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
@@ -425,9 +425,9 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 
 // Search the live sessions from the index as it stands.
 func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly bool) (client.SessionTextSearchPage, error) {
-	live := r.liveSessionIDs()
+	hasSession := r.sessionRecords().ContainsKey
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
-		return sessionwiki.SessionTextMatches(query, live, userOnly)
+		return sessionwiki.SessionTextMatches(query, hasSession, userOnly)
 	})
 	if err != nil {
 		return client.SessionTextSearchPage{}, err
@@ -469,7 +469,7 @@ func (r *RuntimeState) WikiHits(ctx context.Context, wikiID string, query string
 func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.WikiSessionInfo, bool, error) {
 	// A session with a record here is one `mj resume` can take; anything
 	// else has to be restored or imported first.
-	known := r.liveSessionIDs()
+	known := r.sessionRecords().ContainsKey
 	info, err := blocking(ctx, func() (*client.WikiSessionInfo, error) {
 		return sessionwiki.WikiSession(wikiID, known)
 	})
@@ -592,16 +592,6 @@ func (r *RuntimeState) wikiRestoreAllocation(ctx context.Context, request client
 func (r *RuntimeState) sessionRecords() core.SnapshotMap[string, core.SessionRecord] {
 	return withOwner(r, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
 		return owner.controller().State.Sessions
-	})
-}
-
-func (r *RuntimeState) liveSessionIDs() map[string]struct{} {
-	return withOwner(r, func(owner *runtimeStateOwner) map[string]struct{} {
-		ids := map[string]struct{}{}
-		for id := range owner.controller().State.Sessions.Keys() {
-			ids[id] = struct{}{}
-		}
-		return ids
 	})
 }
 

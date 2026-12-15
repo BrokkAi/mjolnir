@@ -609,7 +609,7 @@ func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibilit
 		}, callerSessionID, visibility)
 	case core.HistoryQuerySearchSessions:
 		count := historyLimit(historyInt(query.Limit))
-		rows, err := queryRowsFrom(conn, query.Query, count, map[string]struct{}{}, true, false, visibility)
+		rows, err := queryRowsFrom(conn, query.Query, count, func(string) bool { return false }, true, false, visibility)
 		if err != nil {
 			return nil, err
 		}
