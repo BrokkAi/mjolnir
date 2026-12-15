@@ -31,11 +31,61 @@ func (r *RuntimeState) ProfileProviders(ctx context.Context) (map[string]core.Qu
 
 // Rust: `DashboardBackend::select_provider_profile`.
 func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client.ProviderProfileSelectionRequest) (string, error) {
-	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
+	type selectionContext struct {
+		config      core.Config
+		eligibility core.MoveProfileRestrictions
+	}
+	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
+		ctl := owner.controller()
+		result := selectionContext{config: ctl.Config}
+		if request.MoveSessionID == nil {
+			return result, nil
+		}
+		session := ctl.State.Sessions.GetShared(*request.MoveSessionID)
+		if session == nil {
+			return result, fmt.Errorf("unknown session %s", *request.MoveSessionID)
+		}
+		checkout, err := ctl.State.Checkout(session.ID)
+		if err != nil {
+			return result, err
+		}
+		meta := ctl.State.Subagents.GetShared(session.ID)
+		result.eligibility = core.MoveProfileEligibility(session, checkout, &ctl.Config, meta != nil && meta.Kind == core.SubagentKindReviewer)
+		return result, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	config := current.config
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
 		if _, configured := config.Targets[id]; !configured {
 			return "", fmt.Errorf("target %s is no longer configured", id)
+		}
+	}
+	if request.MoveSessionID != nil {
+		profiles := make(map[string]core.HarnessProfile)
+		for id, profile := range config.EnabledProfiles() {
+			if current.eligibility.Allows(profile.Kind) {
+				profiles[id] = profile
+			}
+		}
+		config.Profiles = profiles
+		if request.ProfileID != nil {
+			profile, ok := config.EnabledProfile(*request.ProfileID)
+			if !ok {
+				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
+			}
+			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
+				return profile.QuotaProvider(), nil
+			})
+			if err != nil {
+				return "", err
+			}
+			if provider != request.Provider {
+				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
+			}
+			return *request.ProfileID, nil
 		}
 	}
 	if request.ProfileID != nil {

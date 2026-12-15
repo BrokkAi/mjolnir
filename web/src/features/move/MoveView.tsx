@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
-import { prepareMove } from '../../api/client';
+import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
   isSummaryRow,
   normalizeMountAccess,
@@ -18,6 +18,7 @@ import { t, tc, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
+import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
 import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
 
@@ -99,6 +100,22 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
+  const eligibleProfiles = useMemo(() => {
+    const excluded = new Set(detail?.move_excluded_harnesses ?? []);
+    return (meta?.profiles ?? []).filter(profile => !excluded.has(profile.harness_kind));
+  }, [meta?.profiles, detail?.move_excluded_harnesses]);
+  const profiles = useMemo(
+    () => eligibleProfiles.map(profile => ({ id: profile.id, harness: profile.harness_kind })),
+    [eligibleProfiles],
+  );
+  const catalogRevision = useMemo(() => JSON.stringify(eligibleProfiles
+    .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
+    .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
+  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
+  const { profileOffered, actionReady: profileValid } = picker;
+  const choiceKey = JSON.stringify([sessionId, targetId, profileId, catalogRevision, picker.autoProvider, profileValid]);
+  const currentChoice = useRef(choiceKey);
+  currentChoice.current = choiceKey;
   const [clearAllocation, setClearAllocation] = useState(false);
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
@@ -114,10 +131,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [acknowledge, setAcknowledge] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState('');
+  const [reviewStale, setReviewStale] = useState(false);
 
   const initialized = useRef('');
   const allocationTarget = useRef('');
   const prepareController = useRef<AbortController | null>(null);
+  const submitting = useRef(false);
 
   useEffect(() => {
     initialized.current = '';
@@ -125,26 +144,27 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setPreparation(null);
     setPrepareError('');
     setMoveError('');
+    setReviewStale(false);
     setAcknowledge(false);
     setSkipKeepPaths([]);
   }, [sessionId]);
 
   useEffect(() => {
-    if (!detail || initialized.current === detail.id) return;
+    if (!detail || !meta || initialized.current === detail.id) return;
     initialized.current = detail.id;
     const compatible = detail.compatible_resume_targets ?? [];
     setTargetId(
       compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
     );
-    setProfileId(
-      meta?.profiles.some(profile => profile.id === detail.profile_id)
+    picker.chooseProfile(
+      profiles.some(profile => profile.id === detail.profile_id)
         ? detail.profile_id
-        : (meta?.profiles[0]?.id ?? ''),
+        : (profiles[0]?.id ?? ''),
     );
     setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
     setSubagentMode(normalizeSubagents(detail.subagents));
     setQueueChoice('discard');
-  }, [detail, meta]);
+  }, [detail, meta, profiles]);
 
   const destinationTarget = useMemo(
     () => meta?.targets.find(target => target.id === targetId),
@@ -209,11 +229,38 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
+    if (submitting.current) {
+      setReviewStale(true);
+      return;
+    }
+    setReviewStale(false);
     setPreparation(null);
     setPrepareError('');
     setSkipKeepPaths([]);
     setAcknowledge(false);
   }, []);
+
+  useEffect(() => {
+    if (!profileValid) invalidate();
+  }, [profileValid, invalidate]);
+
+  const validateAutoSelection = useCallback(async (controller: AbortController, expectedChoice: string) => {
+    if (!picker.autoProvider) return;
+    try {
+      const selected = await selectProviderProfile({
+        provider: picker.autoProvider,
+        profile_id: profileId,
+        target_template_id: targetId,
+        move_session_id: sessionId,
+      }, controller.signal);
+      if (selected !== profileId) throw new Error(t('The selected account is no longer available.'));
+    } catch (error) {
+      if (!controller.signal.aborted && currentChoice.current === expectedChoice) {
+        picker.rejectSelection(describe(error));
+      }
+      throw error;
+    }
+  }, [picker.autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
 
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
@@ -259,8 +306,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const runPrepare = useCallback(
     async (skip: string[]) => {
-      if (!detail) return;
-      if (!targetId || !profileId) {
+      if (!detail || submitting.current) return;
+      if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
       }
@@ -277,14 +324,19 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       prepareController.current = controller;
       setPreparing(true);
       setPrepareError('');
+      setMoveError('');
+      const expectedChoice = choiceKey;
       try {
+        await validateAutoSelection(controller, expectedChoice);
+        if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         const next = await prepareMove(buildSelection(skip), controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         setPreparation(next);
+        setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         setAcknowledge(false);
       } catch (error) {
-        if (!controller.signal.aborted) setPrepareError(describe(error));
+        if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
         if (prepareController.current === controller) {
           prepareController.current = null;
@@ -292,11 +344,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileId, allocationError, mountsIncomplete, buildSelection],
+    [detail, targetId, profileValid, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
     (path: string, skipped: boolean) => {
+      if (submitting.current) return;
       const next = skipped
         ? [...new Set([...skipKeepPaths, path])]
         : skipKeepPaths.filter(item => item !== path);
@@ -307,6 +360,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   );
 
   const addSkip = useCallback(() => {
+    if (submitting.current) return;
     const path = skipInput.trim();
     if (!path) return;
     const next = [...new Set([...skipKeepPaths, path])];
@@ -316,8 +370,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [skipInput, skipKeepPaths, runPrepare]);
 
   const confirm = useCallback(async () => {
-    if (!preparation || moving) return;
+    if (!preparation || submitting.current || preparing || reviewStale || !profileValid) return;
     if (preparation.active && !acknowledge) return;
+    submitting.current = true;
     setMoving(true);
     setMoveError('');
     const queue: ResumeQueueDisposition | null =
@@ -330,35 +385,37 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           preparation,
           queue,
           acknowledge_interruption: preparation.active ? acknowledge : false,
+          ...(picker.autoProvider ? { expected_provider: picker.autoProvider } : {}),
         },
       });
       pushToast('success', tf('Moving %s.', detail?.title || sessionId));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
+      if (error instanceof ApiError && error.code === 'move_provider_changed') {
+        setPreparation(null);
+        setReviewStale(false);
+        setAcknowledge(false);
+        picker.rejectSelection(describe(error));
+      }
       setMoveError(describe(error));
     } finally {
+      submitting.current = false;
       setMoving(false);
     }
   }, [
-    preparation,
-    moving,
-    acknowledge,
-    queueChoice,
-    dispatchAction,
-    pushToast,
-    detail,
-    sessionId,
-    navigate,
+    preparation, preparing, profileValid, reviewStale, acknowledge, queueChoice, picker.autoProvider,
+    picker.rejectSelection, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
 
   const canPrepare =
     Boolean(detail) &&
     Boolean(targetId) &&
-    Boolean(profileId) &&
+    profileValid &&
     !preparing &&
+    !moving &&
     !allocationError &&
     !mountsIncomplete;
-  const canConfirm = Boolean(preparation) && !preparing && !moving && (!preparation?.active || acknowledge);
+  const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -442,32 +499,27 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             )}
           </article>
 
-          <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+          <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
             <h2 className="text-sm font-semibold text-fg">{t('Destination')}</h2>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-xs text-muted">
+              <div className="flex flex-col gap-1 text-xs text-muted">
                 <span>{t('Profile')}</span>
-                <select
-                  value={profileId}
-                  onChange={event => {
-                    setProfileId(event.target.value);
-                    invalidate();
-                  }}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  {!meta?.profiles.length && <option value="">{t('No profiles configured')}</option>}
-                  {meta?.profiles.map(profile => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.id} ({profile.harness_kind})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                {profiles.length === 0 && (
+                  <p>{meta?.profiles.length ? t('No eligible profiles available.') : t('No profiles configured')}</p>
+                )}
+                {!picker.autoProvider && profileId && picker.choiceInvalid && (
+                  <p role="alert" className="text-danger">
+                    {profileId}: {profileOffered ? t('Select this account again to continue.') : t('The selected account is no longer available.')}
+                  </p>
+                )}
+                <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
+              </div>
               <label className="flex flex-col gap-1 text-xs text-muted">
                 <span>{t('Target')}</span>
                 <select
                   value={targetId}
                   onChange={event => {
+                    picker.targetChanging();
                     setTargetId(event.target.value);
                     invalidate();
                   }}
@@ -608,10 +660,16 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {preparing && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
               {t('Prepare move')}
             </button>
-          </div>
+          </fieldset>
 
+          {moveError && (
+            <p className="text-sm text-danger" role="alert">{moveError}</p>
+          )}
+          {reviewStale && (
+            <p className="text-sm text-warn">{t('The destination changed. Prepare the move again.')}</p>
+          )}
           {preparation && (
-            <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+            <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
               <h2 className="text-sm font-semibold text-fg">{t('Preparation')}</h2>
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
@@ -848,11 +906,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </label>
               )}
 
-              {moveError && (
-                <p className="text-sm text-danger" role="alert">
-                  {moveError}
-                </p>
-              )}
               <button
                 type="button"
                 disabled={!canConfirm}
@@ -863,7 +916,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {t('Confirm move')}
               </button>
               </>}
-            </div>
+            </fieldset>
           )}
 
           <p className="text-xs text-muted">

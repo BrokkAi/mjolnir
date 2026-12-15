@@ -82,14 +82,13 @@ func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.
 		d.availability.snapshot.Equal(availability, func(a, b *wiretypes.RuntimeAvailability) bool {
 			return reflect.DeepEqual(a, b)
 		}) {
+		d.observeMoveChoices()
 		return
 	}
 	selected := d.resumeWizardSelection()
 	d.availability.snapshot = availability
-	d.SetConfig(config)
-	d.reselectResumeWizard(selected)
-	// Availability alone can change what a draft may choose.
-	d.reconcileNewWizard()
+	d.installConfig(config)
+	d.reconcileWizardConfig(selected)
 	d.reportAwaitedMachines()
 }
 
@@ -243,24 +242,24 @@ func (d *DashboardState) missingProfileLines() []string {
 // resumeWizardSelection is the (profile id, target id) an open resume wizard
 // has chosen, so an answer that removes one can move the wizard off it. The
 // new-session draft keeps its choices by id and reconciles itself; see
-// reconcileNewWizard. Nil when no resume wizard is open; the profile id is
-// nil when the wizard's profile index names no offered profile.
+// reconcileNewWizard. Nil when no resume wizard is open; profile is nil
+// while a Move provider is selected.
 func (d *DashboardState) resumeWizardSelection() *wiretypes.DaemonPair[*string, string] {
 	if mode, ok := d.mode.(ModeResume); ok {
 		var profile *string
-		if profiles := d.resumeWizardProfiles(mode.ResumeWizard); mode.profile >= 0 && mode.profile < len(profiles) {
-			id := profiles[mode.profile].ID
+		if mode.picker.profile.ID != "" {
+			id := mode.picker.profile.ID
 			profile = &id
 		}
-		return &wiretypes.DaemonPair[*string, string]{First: profile, Second: nthKey(d.config.Get().Targets, mode.target)}
+		return &wiretypes.DaemonPair[*string, string]{First: profile, Second: mode.TargetID(d)}
 	}
 	return nil
 }
 
 // reselectResumeWizard keeps an open resume wizard on the profile and
-// runtime it had chosen, by id. One that is no longer offered gives way to
-// the first that is, and the wizard returns to that step so the change is
-// seen before anything launches. A launch already submitted keeps its
+// runtime it had chosen, by id. Resume replaces an unavailable profile;
+// Move retains it until the user chooses another. The wizard returns to the
+// affected step before anything launches. A launch already submitted keeps its
 // choices and is left to its own preflight. A wizard left with nothing to
 // offer, before it launches, closes with the reason.
 func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*string, string]) {
@@ -276,10 +275,18 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
 		profiles = append(profiles, profile.ID)
 	}
-	launching := mode.step == WizardStepLaunching
+	launching := mode.step == WizardStepLaunching || (mode.moving && mode.form.SubmissionPending())
 	targetKeys := availabilityTargetKeys(d.config.Get())
 	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
-	if !launching && (len(profiles) == 0 || firstTarget < 0) {
+	sourceTarget, lockedTarget := "", false
+	if mode.moving {
+		sourceTarget, lockedTarget = d.fixedMoveTargetID(mode.sessionID)
+	}
+	previousTarget := targetID
+	if lockedTarget {
+		targetID = sourceTarget
+	}
+	if !launching && ((!mode.moving && len(profiles) == 0) || (!lockedTarget && firstTarget < 0)) {
 		d.closeWizardWithoutChoices(profileID, targetID, len(profiles) == 0)
 		return
 	}
@@ -287,28 +294,51 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	if profileID != nil {
 		profile = slices.Index(profiles, *profileID)
 	}
+	profileGone := profile < 0
+	if mode.moving {
+		mode.picker.observeMoveAccount(d)
+		if mode.picker.focusedProvider != nil {
+			profileGone = mode.picker.profile.Invalid || !mode.picker.providerOffered(d, mode.picker.focusedProvider)
+		} else {
+			profileGone = !mode.picker.moveAccountEligible(d)
+		}
+	}
 	targetIndex := slices.Index(targetKeys, targetID)
 	target := -1
-	if targetIndex >= 0 && d.targetOffered(targetID) {
+	if targetIndex >= 0 && (lockedTarget || d.targetOffered(targetID)) {
 		target = targetIndex
 	}
-	lastProfile := max(len(profiles)-1, 0)
-	var gone *WizardStep
-	if !launching && (profile < 0 || target < 0) {
-		mode.noteDestinationChange()
+	if lockedTarget && !launching && target < 0 {
+		invalidateMovePreparation(mode.ResumeWizard)
+		mode.picker.profileSelectionRequest = nil
+		mode.target = -1
+		mode.step = WizardStepProfile
+		mode.profileStepSkipped = false
+		mode.form.Focus(WizardControlProfileList)
+		d.notices.Set(subagentMoveTargetMissing.T())
+		return
 	}
-	if launching {
-		// Keep pointing at the same choices; the launch carries them.
-		if profile >= 0 {
-			mode.profile = profile
-		} else {
-			mode.profile = min(mode.profile, lastProfile)
+	if lockedTarget && !launching && previousTarget != targetID {
+		invalidateMovePreparation(mode.ResumeWizard)
+		mode.picker.profileSelectionRequest = nil
+		mode.step = WizardStepProfile
+		mode.profileStepSkipped = false
+		mode.form.Focus(WizardControlProfileList)
+	}
+	var gone *WizardStep
+	if !launching && (profileGone || target < 0) {
+		if profileGone {
+			mode.profileStepSkipped = false
 		}
-		if targetIndex >= 0 {
-			mode.target = targetIndex
+		mode.noteDestinationChange()
+		if mode.moving && profileGone {
+			mode.picker.profileSelectionRequest = nil
 		}
-	} else {
-		mode.profile = max(profile, 0)
+	}
+	if !launching {
+		if !mode.moving && profileGone && len(profiles) > 0 {
+			mode.picker.setProfileChoice(profileChoiceProfile(profiles[0]))
+		}
 		switch {
 		case target >= 0:
 			mode.target = target
@@ -317,10 +347,13 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 		default:
 			mode.target = 0
 		}
-		if returned, moved := returnToChangedStep(&mode.step, profile < 0, target < 0); moved {
+		if returned, moved := returnToChangedStep(&mode.step, profileGone, target < 0); moved {
 			gone = &returned
 		}
+	} else if targetIndex >= 0 {
+		mode.target = targetIndex
 	}
+
 	if gone != nil {
 		var id string
 		if profileID != nil {

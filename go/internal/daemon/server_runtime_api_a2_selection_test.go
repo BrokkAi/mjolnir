@@ -585,14 +585,19 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 	profile := config.Profiles["selected"]
 	profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"}})
 	config.Profiles["selected"] = profile
-	started := make(chan struct{})
+	// Releasing the blocked probe fails it, and the catalog retries that
+	// failure a second later, so the probe may run again after the test.
+	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	defer close(release)
 	base := modelsProbe(map[string][]string{"selected": {"luna"}, "unrelated": {"luna"}})
 	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
 		if id == "unrelated" {
 			return func(ctx context.Context) (core.ProfileConfig, error) {
-				close(started)
+				select {
+				case started <- struct{}{}:
+				default:
+				}
 				select {
 				case <-release:
 					return core.ProfileConfig{}, errors.New("released")

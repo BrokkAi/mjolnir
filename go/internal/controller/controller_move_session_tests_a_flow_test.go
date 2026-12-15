@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,7 +24,126 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
+
+type moveProviderChangeExecutor struct {
+	*RecordingProcessExecutor
+	change func()
+}
+
+func (e *moveProviderChangeExecutor) StageStarted(stage core.ProvisionStage) {
+	if stage.Kind == core.ProvisionStageVerifying {
+		e.change()
+	}
+	e.RecordingProcessExecutor.StageStarted(stage)
+}
+
+func TestMoveRejectsChangedProviderAfterPreflightBeforeAcceptance(t *testing.T) {
+	testMoveRejectsChangedProviderAfterPreflight(t, "provider")
+}
+
+func TestMoveRejectsDisabledProfileAfterPreflightBeforeAcceptance(t *testing.T) {
+	testMoveRejectsChangedProviderAfterPreflight(t, "disabled")
+}
+
+func TestMoveRejectsChangedProfileHomeAfterPreflightBeforeAcceptance(t *testing.T) {
+	testMoveRejectsChangedProviderAfterPreflight(t, "home")
+}
+
+func testMoveRejectsChangedProviderAfterPreflight(t *testing.T, changeKind string) {
+	t.Helper()
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_MOVE_PROVIDER_CONFIRMATION_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
+	defer fixture.Drop()
+	controller := &fixture.Controller
+	requireNoError(t, controller.Config.Save())
+	profile := controller.Config.Profiles[InPlaceDestinationProfile]
+	configPath := filepath.Join(profile.Home, "config.toml")
+	requireNoError(t, os.WriteFile(configPath, []byte(""), 0o600))
+	selection := InPlaceOperation(controller, InPlaceDestinationProfile).Selection
+	requireProviderRefusal := func(selection *core.MoveSelection) {
+		t.Helper()
+		_, err := validateMoveExpectedProvider(&controller.Config, selection, core.QuotaProviderOpenAI{})
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatal("expected provider refusal")
+		}
+		if code, ok := refusal.Code(); !ok || code != core.MoveProviderChangedCode {
+			t.Fatalf("refusal code %q, present %t", code, ok)
+		}
+	}
+	missing := selection
+	missing.ProfileID = nil
+	requireProviderRefusal(&missing)
+	disabled := controller.Config.Profiles[InPlaceDestinationProfile]
+	disabled.Enabled = false
+	controller.Config.Profiles[InPlaceDestinationProfile] = disabled
+	requireProviderRefusal(&selection)
+	controller.Config.Profiles[InPlaceDestinationProfile] = profile
+	catalog := profilecatalog.NewProfileCatalog(ctx)
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, nil)
+	requireNoError(t, err)
+	before, err := store.ReadDurableSessionRecord(selection.SessionID)
+	requireNoError(t, err)
+	change := func() {
+		if changeKind == "provider" {
+			requireNoError(t, os.WriteFile(configPath, []byte("model_provider = \"ollama\"\n"), 0o600))
+			return
+		}
+		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			profile := config.Profiles[InPlaceDestinationProfile]
+			if changeKind == "disabled" {
+				profile.Enabled = false
+			} else {
+				profile.Home = t.TempDir()
+			}
+			config.Profiles[InPlaceDestinationProfile] = profile
+			return struct{}{}, nil
+		})
+		requireNoError(t, err)
+	}
+	executor := &moveProviderChangeExecutor{RecordingProcessExecutor: NewRecordingProcessExecutor(WorkerCheckpoint{}), change: change}
+	admission := store.SessionAdmission(selection.SessionID)
+	defer admission.Release()
+	channels := StartSourceRelayManager(ctx, worker.SeedSourceRelay(fixture.WorkerRoot))
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	accepted := false
+	_, err = controller.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
+		Preparation: preparation, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true,
+	}, nil, executor, &channels.Control, func() { accepted = true })
+	if changeKind == "home" {
+		if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
+			t.Fatalf("expected reprepare refusal, got %v", err)
+		}
+	} else {
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatalf("expected coded refusal, got %v", err)
+		}
+		if code, ok := refusal.Code(); !ok || code != core.MoveProviderChangedCode {
+			t.Fatalf("refusal code %q, present %t", code, ok)
+		}
+	}
+	if accepted {
+		t.Fatal("changed provider was accepted")
+	}
+	operation, err := store.LoadMoveOperation(selection.SessionID)
+	requireNoError(t, err)
+	if operation != nil || executor.MoveStopCallsField.Load() != 0 {
+		t.Fatalf("refused Move mutated state: operation=%+v stop_calls=%d", operation, executor.MoveStopCallsField.Load())
+	}
+	after, err := store.ReadDurableSessionRecord(selection.SessionID)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("refused Move changed its session: before=%+v after=%+v", before, after)
+	}
+}
 
 func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	if !taInChild(t, "MJ_BARE_EXPLICIT_SIZE_CHILD", core.TestWorkerExecutable()) {
@@ -258,6 +378,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	}
 
 	reviewer := relation
+	reviewer.Kind = core.SubagentKindReviewer
 	launch, err := controller.ReviewerLaunchConfig(session.ID, "source", 0, []core.ReviewMcpServer{})
 	requireNoError(t, err)
 	reviewer.ReviewerLaunch = &launch

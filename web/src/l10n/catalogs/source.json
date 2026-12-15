@@ -447,7 +447,7 @@
     },
     "%d account": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ],
       "other": "%d accounts"
     },
@@ -1236,6 +1236,11 @@
         "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
+    "Add to dictionary": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
     "Additional mounts": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx",
@@ -1407,22 +1412,22 @@
     },
     "Auto (%s)": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Auto (%s) · Resolving…": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Auto (%s) → %s": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Auto (Primary)": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Automatic review: before every push": {
@@ -1897,7 +1902,7 @@
     },
     "Collapse %s accounts": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Collapse preview": {
@@ -2093,6 +2098,7 @@
     },
     "Copy": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/components/MarkdownContent.tsx"
@@ -2101,6 +2107,16 @@
     "Copy code": {
       "in": [
         "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy image": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
+    "Copy link": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
       ]
     },
     "Copy on write": {
@@ -2198,7 +2214,7 @@
     },
     "Could not load provider groups: %s": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Could not load settings: %s": {
@@ -2306,7 +2322,7 @@
     },
     "Could not select an account: %s": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Could not sign out: %s": {
@@ -2370,6 +2386,7 @@
     },
     "Cut": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -2819,7 +2836,7 @@
     },
     "Expand %s accounts": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Expand preview": {
@@ -3476,6 +3493,11 @@
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
+    "Loading providers…": {
+      "in": [
+        "web/src/features/profile-picker/ProfilePicker.tsx"
+      ]
+    },
     "Loading question…": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
@@ -3698,6 +3720,11 @@
     "Mjolnir on this computer is too old to update itself from this app. Run `mj` in a terminal once and accept the update it offers.": {
       "in": [
         "desktop/electron/updates.ts"
+      ]
+    },
+    "Mjolnir stopped unexpectedly": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Mjolnir this window shows: choose to switch to Mjolnir on another computer": {
@@ -3999,6 +4026,11 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "No eligible profiles available.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "No history available yet.": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
@@ -4058,7 +4090,7 @@
     },
     "No provider returned for %s.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "No quota has been reported for this profile.": {
@@ -4114,6 +4146,11 @@
     "No sessions yet. Start one with New.": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "No spelling suggestions": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
       ]
     },
     "No sub-agents or reviewers.": {
@@ -4320,6 +4357,11 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "Open link": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
     "Open menu": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
@@ -4446,6 +4488,7 @@
     },
     "Paste": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -4582,7 +4625,7 @@
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx",
         "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/resume/WikiPanel.tsx",
         "web/src/features/usage/UsageView.tsx"
@@ -4801,6 +4844,11 @@
         "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
+    "Reason: %s (exit code %d).": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Recent directories": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -4823,6 +4871,7 @@
     },
     "Redo": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -5157,6 +5206,7 @@
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx",
         "web/src/features/push/PushBanner.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
@@ -5369,6 +5419,7 @@
     },
     "Select All": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -5395,6 +5446,12 @@
     "Select at most %d.": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Select this account again to continue.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Selected bundle": {
@@ -6138,6 +6195,11 @@
         "desktop/electron/installer.ts"
       ]
     },
+    "The Mjolnir window stopped unexpectedly.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "The Web UI could not start on %s: %s": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
@@ -6198,6 +6260,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "The destination changed. Prepare the move again.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "The destination uses a different harness or model service. Harness-private state is rebuilt from the canonical transcript.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -6246,6 +6313,17 @@
     "The recording failed.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The selected account is no longer available.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx"
+      ]
+    },
+    "The selected provider is no longer available.": {
+      "in": [
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "The server reports that this replacement is not currently available.": {
@@ -6757,6 +6835,7 @@
     },
     "Undo": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },

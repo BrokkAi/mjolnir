@@ -484,7 +484,7 @@ func continuationClaim(state *RuntimeState, session string) claim {
 		child, isChild := current.State.Subagents.Get(session)
 		if lifecycle == nil && current.Config.QuotaRecoveryEnabled() &&
 			current.State.Sessions.ContainsKey(session) &&
-			(!isChild || child.Kind == core.SubagentKindWorker) {
+			(!isChild || child.Kind.RecoversQuota()) {
 			return claimAllowed
 		}
 		return claimBlocked

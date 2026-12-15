@@ -5461,6 +5461,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Choose an available profile or provider.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Choose and remember a new account, target, or isolation for this project.": {
       "in": [
         "internal/tui/actions.go"
@@ -14844,6 +14849,9 @@
     },
     "Selected profile %s is no longer available. Choose a profile again.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller_move_session_prepare.go",
+        "internal/tui/wizards_dashboard_begin.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -14864,7 +14872,8 @@
     },
     "Selecting profile…": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/tui/wizards_dashboard_new_session.go",
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Send": {
@@ -17313,6 +17322,7 @@
     },
     "The sub-agent's current target is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
@@ -22746,9 +22756,19 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s does not belong to the selected provider": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
     "profile %s has an empty home path": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s is not eligible for this Move": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
       ]
     },
     "profile %s is unavailable: %s": {

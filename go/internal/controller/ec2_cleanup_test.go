@@ -11,8 +11,21 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func ec2CleanupTestPaths(t *testing.T) (root, configPath string) {
+	t.Helper()
+	// Retiring the host snapshot cache looks for an existing database in
+	// the current data directory, independently of the EC2 record path (#2142).
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	isolateConfigDirectory(t)
+	config := core.CurrentConfigLayout()
+	if err := os.WriteFile(config.ConfigTOML(), []byte("version = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return config.EC2Dir(), config.ConfigTOML()
+}
+
 func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
-	root := t.TempDir()
+	root, configPath := ec2CleanupTestPaths(t)
 	record := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "us-east-1", Account: "123", State: Ec2RecordStateActive}
 	if err := Ec2SaveAttempt(record, root); err != nil {
 		t.Fatal(err)
@@ -22,7 +35,7 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 		"describe-addresses":       `{"Addresses":[]}`,
 		"describe-security-groups": "ERROR:AccessDenied",
 	}}
-	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, "", NewEc2Cloud(nil, nil, executor), record, true); err == nil {
+	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, NewEc2Cloud(nil, nil, executor), record, true); err == nil {
 		t.Fatal("cloud failure was ignored")
 	}
 	saved, _, err := LoadEc2Record(root, record.Operation)
@@ -31,10 +44,6 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 	}
 	if saved == nil || !saved.ReplacementTombstone || saved.State != Ec2RecordStateActive {
 		t.Fatalf("partial cleanup lost active tombstone: %+v", saved)
-	}
-	configPath := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(configPath, []byte("version = 1\n"), 0o600); err != nil {
-		t.Fatal(err)
 	}
 	executor.responses["describe-security-groups"] = `{"SecurityGroups":[]}`
 	executor.responses["describe-key-pairs"] = `{"KeyPairs":[]}`
@@ -50,7 +59,7 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 func TestEc2CleanupPendingAllocation(t *testing.T) {
 	for _, found := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unresolved", true: "released"}[found], func(t *testing.T) {
-			root := t.TempDir()
+			root, cfg := ec2CleanupTestPaths(t)
 			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", Account: "123", State: Ec2RecordStateActive, EipAllocationPending: true, ReplacementTombstone: true}
 			if err := Ec2SaveAttempt(rec, root); err != nil {
 				t.Fatal(err)
@@ -67,10 +76,6 @@ func TestEc2CleanupPendingAllocation(t *testing.T) {
 				addresses = fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, rec.Operation)
 			}
 			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[]}`, "describe-addresses": addresses, "release-address": `{}`, "describe-security-groups": `{"SecurityGroups":[]}`, "describe-key-pairs": `{"KeyPairs":[]}`}}
-			cfg := filepath.Join(t.TempDir(), "config.toml")
-			if err := os.WriteFile(cfg, []byte("version = 1\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
 			err = Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), rec, true)
 			saved, exists, e := LoadEc2Record(root, rec.Operation)
 			if e != nil || !exists {
@@ -103,13 +108,13 @@ func TestEc2DestroyValidatesBeforeDisarming(t *testing.T) {
 		{name: "region", region: ptrEc2Test("wrong")}, {name: "profile", profile: ptrEc2Test("wrong")}, {name: "account", account: "999"}, {name: "cleanup", account: "123", wantMarked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
+			root, cfg := ec2CleanupTestPaths(t)
 			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", Account: "123", State: Ec2RecordStateActive, Spot: true, AutoReplace: true}
 			if err := Ec2SaveAttempt(rec, root); err != nil {
 				t.Fatal(err)
 			}
 			exec := &spotFixtureExecutor{responses: map[string]string{"get-caller-identity": `{"Account":"` + tc.account + `"}`, "describe-addresses": `{"Addresses":[]}`, "describe-security-groups": "ERROR:AccessDenied"}}
-			err := Ec2Destroy(t.Context(), root, "", rec.Operation, NewEc2Cloud(tc.region, tc.profile, exec))
+			err := Ec2Destroy(t.Context(), root, cfg, rec.Operation, NewEc2Cloud(tc.region, tc.profile, exec))
 			if err == nil {
 				t.Fatal("expected failure")
 			}
@@ -183,13 +188,9 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 		{name: "retagged", retagged: true, wantErr: "without expected ownership tags"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
+			root, cfg := ec2CleanupTestPaths(t)
 			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", State: Ec2RecordStateActive, ReplacementTombstone: true, EipAllocationPending: true}
 			if err := Ec2SaveAttempt(rec, root); err != nil {
-				t.Fatal(err)
-			}
-			cfg := filepath.Join(t.TempDir(), "config.toml")
-			if err := os.WriteFile(cfg, []byte("version = 1\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			exec := &replayAddressExecutor{t: t, root: root, operation: rec.Operation, failGroup: true, foreign: tc.foreign, retagged: tc.retagged}

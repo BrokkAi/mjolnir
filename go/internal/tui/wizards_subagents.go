@@ -392,7 +392,7 @@ func (d *DashboardState) reviewSubagentDraft() (draft *SubagentDraft, profile st
 	if !resuming || mode.step != WizardStepReview || !mode.subagentChoiceApplies(d) {
 		return nil, "", false
 	}
-	return mode.subagents, mode.destinationProfile(d), true
+	return mode.subagents, mode.destinationProfile(), true
 }
 
 func (d *DashboardState) takeSubagentDiscovery() DashboardAction {

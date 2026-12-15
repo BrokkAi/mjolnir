@@ -181,9 +181,9 @@ func missingProfileHelp(dashboard *DashboardState) []chat.Line {
 	return lines
 }
 
-func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []PickerChoice {
+func newWizardProfileRows(dashboard *DashboardState, wizard *profilePicker, sessionHarness ...core.HarnessKind) []PickerChoice {
 	expandedProviders := wizard.effectiveExpandedProviders(dashboard)
-	items := newWizardProfileItems(dashboard, expandedProviders)
+	items := wizard.items(dashboard, expandedProviders)
 	predictedCells := func(id string, predicted bool) (PickerCell, PickerCell, PickerCell) {
 		if !predicted {
 			return pickerCellStyled(chat.ThemeGlyphs().None, chat.Muted()), pickerCellBlank(), pickerCellBlank()
@@ -218,19 +218,26 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []Picker
 			if !expanded && wizard.effectiveFocusedProvider(dashboard) == nil &&
 				wizard.providerOfChoice(dashboard) == item.Provider {
 				profileID, predicted = wizard.profile.ID, !wizard.profile.AutoPrimary
+			} else if wizard.moveSessionID != "" {
+				profileID, predicted = dashboard.predictedProfileForCandidates(item.Candidates)
 			} else {
 				profileID, predicted = dashboard.predictedProviderProfile(item.Provider)
 			}
 			profileCell, weekly, fiveHour := predictedCells(profileID, predicted)
-			rows = append(rows, pickerChoiceTable([]PickerCell{
-				pickerCellBlank(),
-				pickerCellStyled(arrow+" "+strings.ToUpper(item.Provider.DisplayName()), headingStyle),
-				profileCell,
-				weekly,
-				fiveHour,
-			}))
+			choice := pickerChoiceTable([]PickerCell{pickerCellBlank(), pickerCellStyled(arrow+" "+strings.ToUpper(item.Provider.DisplayName()), headingStyle), profileCell, weekly, fiveHour})
+			if wizard.moveSessionID != "" && (item.Unavailable || len(item.Candidates) == 0) {
+				choice = choice.withNote(l10n.T("(unavailable)"))
+			}
+			rows = append(rows, choice)
 		case ProfilePickerItemProfile:
-			rows = append(rows, dashboard.newWizardProfileChoice(item.ID))
+			choice := dashboard.newWizardProfileChoice(item.ID)
+			if item.Unavailable {
+				choice = choice.withNote(l10n.T("(unavailable)"))
+			}
+			if profile, ok := dashboard.config.Get().Profiles[item.ID]; ok && len(sessionHarness) > 0 && profile.Kind != sessionHarness[0] {
+				choice = choice.withNote(l10n.T("(lossy: text-only transcript)"))
+			}
+			rows = append(rows, choice)
 		}
 	}
 	return newWizardProfileTable(rows)
@@ -439,7 +446,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	switch wizard.step {
 	case WizardStepProfile:
 		title = l10n.F(" New session · %s profile ", stepCounter(1, 4, targetHidden, wizard))
-		choices = newWizardProfileRows(dashboard, wizard)
+		choices = newWizardProfileRows(dashboard, &wizard.profilePicker)
 		selected = wizard.ProfileListSelected(dashboard)
 		control = WizardControlProfileList
 	case WizardStepBundle:
@@ -819,6 +826,7 @@ type ReviewWizardView struct {
 	preparationError   PreparationIssue
 	submitEnabled      bool
 	activeInterruption bool
+	crossHarness       bool
 	// inPlaceMove is true when the prepared move keeps the environment and
 	// replaces only the harness and profile, so the review must not promise a
 	// fresh environment.
@@ -906,6 +914,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			chat.StyledSpan(l10n.T("Compute:")+" ", muted),
 			chat.RawSpan(resourceAllocationDescription(view.allocation)),
 		),
+	}
+	if moving && view.crossHarness {
+		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
 	}
 	if view.addMachineNote != "" {
 		lines = append(lines, blank, chat.StyledLine(view.addMachineNote, muted))
@@ -1584,18 +1595,31 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		// Only a change of harness hands over a text transcript. The
 		// footnote describes the selected profile, so a same-harness resume
 		// is not warned about a loss it does not have.
-		selectedIsLossy := wizard.profile >= 0 && wizard.profile < len(profiles) &&
-			sessionHarness != nil && *sessionHarness != profiles[wizard.profile].Kind
-		if selectedIsLossy {
+		profileIndex := wizard.Profile(dashboard)
+		selectedIsLossy := profileIndex >= 0 && profileIndex < len(profiles) &&
+			sessionHarness != nil && *sessionHarness != profiles[profileIndex].Kind
+		providerFocused := wizard.moving && wizard.picker.effectiveFocusedProvider(dashboard) != nil
+		unavailable := wizard.moving && ((providerFocused && (wizard.picker.profile.Invalid || !wizard.picker.providerOffered(dashboard, wizard.picker.focusedProvider))) || (!providerFocused && !wizard.picker.moveAccountEligible(dashboard)))
+		if unavailable {
+			help = append(help, pickerHelp(l10n.T("Choose an available profile or provider.")))
+		} else if selectedIsLossy && !providerFocused {
 			help = append(help, pickerHelp(l10n.T("Lossy: text only; tool calls + reasoning dropped.")))
-		} else if sessionHarness != nil {
+		} else if sessionHarness != nil && !providerFocused {
 			help = append(help, pickerHelp(l10n.T("Same agent: the conversation continues natively.")))
 		}
 		help = append(help, missingProfileHelp(dashboard)...)
 		step := l10n.F("%s profile (cross-harness supported)", stepCounter(1, 3, targetHidden, wizard))
 		title = resumeWizardTitle(wizard, step, step)
 		choices = profileTable(rows)
-		selected = wizard.profile
+		selected = profileIndex
+		if wizard.moving {
+			if sessionHarness != nil {
+				choices = newWizardProfileRows(dashboard, &wizard.picker, *sessionHarness)
+			} else {
+				choices = newWizardProfileRows(dashboard, &wizard.picker)
+			}
+			selected = wizard.ProfileListSelected(dashboard)
+		}
 		control = WizardControlProfileList
 	case WizardStepTarget:
 		choices, help, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
@@ -1611,8 +1635,10 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		help = append([]chat.Line{pickerHelp(l10n.F("Restoring: %s", wizard.title))}, help...)
 	}
 	var moreActions []chat.ButtonSpec[WizardControl]
+	nextEnabled := wizard.ProfileAdvanceEnabled(dashboard)
 	if wizard.step == WizardStepTarget {
 		moreActions = targetStepActions()
+		nextEnabled = targetAdvanceEnabled(dashboard, wizard)
 	}
 	renderPicker(
 		frame,
@@ -1625,7 +1651,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			hasBack:     wizard.HasBack(),
 			selected:    selected,
 			control:     control,
-			nextEnabled: wizard.step != WizardStepTarget || targetAdvanceEnabled(dashboard, wizard),
+			nextEnabled: nextEnabled,
 			moreActions: moreActions,
 		},
 		form,
@@ -1638,17 +1664,16 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 // arm of Rust's render_resume_wizard).
 func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, wizard *ResumeWizard, surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
-	profiles := dashboard.resumeWizardProfiles(wizard)
 	profileID := l10n.T("unknown")
-	if wizard.profile >= 0 && wizard.profile < len(profiles) {
-		profileID = profiles[wizard.profile].ID
+	if wizard.destinationProfile() != "" {
+		profileID = wizard.destinationProfile()
 	}
 	session := dashboard.SessionRecord(wizard.sessionID)
 	bundleID := l10n.T("unknown")
 	if session != nil {
 		bundleID = session.BundleID
 	}
-	targetID := nthKey(config.Targets, wizard.target)
+	targetID := wizard.TargetID(dashboard)
 	var reusedProjectDirectory *string
 	if session != nil {
 		checkout, err := dashboard.state.Get().Checkout(session.ID)
@@ -1744,12 +1769,13 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			preparing:        wizard.preparing,
 			preparationError: wizard.preparationError,
 			submitEnabled: (wizard.subagentChange(dashboard) == nil || !subagentError) &&
-				(!wizard.moving || preparation != nil || wizard.preparationError != nil),
+				(!wizard.moving || (wizard.picker.profileSelectionRequest == nil && wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(dashboard) && (preparation != nil || wizard.preparationError != nil))),
 			sourceUnavailable:  preparation != nil && preparation.SourceUnavailable,
 			sourceRecovery:     sourceRecoveryOf(preparation),
 			subagents:          subagents,
 			stoppedSubagents:   stoppedSubagents,
 			activeInterruption: activeInterruption,
+			crossHarness:       preparation != nil && preparation.CrossHarness,
 			destinationChecksPending: preparation != nil &&
 				preparation.DestinationChecks == core.DestinationChecksAfterProvisioning,
 			inPlaceMove:             preparation != nil && preparation.InPlace,
