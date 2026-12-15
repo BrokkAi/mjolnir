@@ -14,10 +14,39 @@ export async function findRenderedText(
   query: string,
   bar: HTMLElement,
   cancelled: () => boolean,
-  onMatch: (range: Range) => void,
+  onMatch: (range: Range, isCurrent: () => boolean) => void,
 ): Promise<boolean> {
   if (!query || cancelled()) return !cancelled();
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  // Search can yield between reading a node and building a range. Check
+  // only the selected hit, including intervening syntax-highlight spans.
+  const snapshots = new WeakMap<Text, { data: string; ordinal: number }>();
+  let ordinal = 0;
+  function validator(range: Range): () => boolean {
+    const start = range.startContainer;
+    const end = range.endContainer;
+    const startOffset = range.startOffset;
+    const endOffset = range.endOffset;
+    return () => {
+      if (!(start instanceof Text) || !(end instanceof Text) ||
+          range.startContainer !== start || range.endContainer !== end ||
+          range.startOffset !== startOffset || range.endOffset !== endOffset ||
+          !document.body.contains(start) || !document.body.contains(end)) return false;
+      if (start === end) return snapshots.get(start)?.data === start.data;
+      const current = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      current.currentNode = start;
+      let node: Node | null = start;
+      let previous: number | undefined;
+      while (node instanceof Text) {
+        const snapshot = snapshots.get(node);
+        if (!snapshot || snapshot.data !== node.data || (previous !== undefined && snapshot.ordinal !== previous + 1)) return false;
+        if (node === end) return true;
+        previous = snapshot.ordinal;
+        node = current.nextNode();
+      }
+      return false;
+    };
+  }
   const styles = new Map<Element, CSSStyleDeclaration>();
   const style = (element: Element) => {
     let value = styles.get(element);
@@ -117,7 +146,7 @@ export async function findRenderedText(
           const range = document.createRange();
           range.setStart(startRun.startNode, startOffset);
           range.setEnd(endRun.endNode, endOffset);
-          onMatch(range);
+          onMatch(range, validator(range));
         }
         if (performance.now() - sliceStart >= 8) await yieldSlice();
         if (cancelled()) return;
@@ -132,6 +161,7 @@ export async function findRenderedText(
   let node: Node | null;
   while ((node = walker.nextNode())) {
     const parent = node.parentNode;
+    if (node instanceof Text) snapshots.set(node, { data: node.data, ordinal: ordinal++ });
     if (node instanceof HTMLBRElement) {
       if (blockOf(node)) { await flush(); block = null; }
     } else if (node instanceof Text && node.data) {
@@ -141,7 +171,7 @@ export async function findRenderedText(
         if (cancelled()) return false;
         const element = node.parentElement;
         if (element && node.isConnected && blockOf(node) === nextBlock) {
-          const data = node.data;
+          const data = snapshots.get(node)!.data;
           await appendText(node, data, style(element).whiteSpace);
         }
       }

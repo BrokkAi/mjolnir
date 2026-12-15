@@ -1,4 +1,4 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useUiStore, type Route } from '@/stores/useUiStore';
@@ -16,18 +16,24 @@ export function openFind(): void {
   window.dispatchEvent(new Event(OPEN_FIND));
 }
 
+interface Match {
+  range: Range;
+  isCurrent: () => boolean;
+}
+
 interface Results {
-  matches: Range[];
+  matches: Match[];
   // -1 leaves matches unselected until the reader steps to one.
   active: number;
   selected: StaticRange | null;
+  reveal: boolean;
 }
 
-function select(matches: Range[], active: number): Results {
+function select(matches: Match[], active: number, reveal = true): Results {
   // A live Range loses its offsets when React updates a text node in place.
-  const range = matches[active];
-  if (!range || range.collapsed) return { matches, active: -1, selected: null };
-  return { matches, active, selected: new StaticRange(range) };
+  const range = matches[active]?.range;
+  if (!range || range.collapsed) return { matches, active: -1, selected: null, reveal: false };
+  return { matches, active, selected: new StaticRange(range), reveal };
 }
 
 function samePosition(a: AbstractRange, b: AbstractRange): boolean {
@@ -35,17 +41,16 @@ function samePosition(a: AbstractRange, b: AbstractRange): boolean {
     a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 }
 
-function refresh(matches: Range[], previous: Results | null): Results {
+function refresh(matches: Match[], previous: Results | null): Results {
   if (!previous) return select(matches, 0);
   if (!previous.selected) return select(matches, -1);
   // Incremental edits can shift a live range. Replacing nodeValue instead
   // collapses it, in which case the saved endpoints still identify the hit.
-  const live = previous.matches[previous.active];
+  const live = previous.matches[previous.active].range;
   const selected = live.collapsed ? previous.selected : live;
-  const kept = matches.findIndex(range => samePosition(range, selected));
-  // A rescan can retain the selection, never transfer it to another pane.
-  if (kept < 0) return select(matches, -1);
-  return { matches, active: kept, selected: previous.selected };
+  const kept = matches.findIndex(match => samePosition(match.range, selected));
+  // Remember the current offsets without revealing the result again.
+  return select(matches, kept, false);
 }
 
 const SCROLLABLE = /auto|scroll|hidden/;
@@ -139,9 +144,9 @@ export function FindBar() {
           // Add ranges in the scanner's cancellable slices. Publish the
           // complete highlight once, without a second pass over the page.
           const all = new Highlight();
-          const matches: Range[] = [];
-          const complete = await findRenderedText(query, currentBar, () => cancelled, range => {
-            matches.push(range);
+          const matches: Match[] = [];
+          const complete = await findRenderedText(query, currentBar, () => cancelled, (range, isCurrent) => {
+            matches.push({ range, isCurrent });
             all.add(range);
           });
           if (cancelled) return;
@@ -180,29 +185,19 @@ export function FindBar() {
 
   useLayoutEffect(() => {
     if (!results?.selected) return;
-    const range = results.matches[results.active];
+    // A streaming update can replace text while the search yields, even
+    // when the old offsets still fit. Never pause for a stale result.
+    const { range, isCurrent } = results.matches[results.active];
+    if (!isCurrent()) return;
     const active = new Highlight(range);
     active.priority = 1;
     CSS.highlights.set(ACTIVE_MATCH, active);
+    if (results.reveal && canNavigate() && range.getClientRects().length) {
+      range.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
+      revealMatch(range);
+    }
     return () => { CSS.highlights.delete(ACTIVE_MATCH); };
   }, [results]);
-
-  // Only an edit or a step creates a selection. A rescan can update the
-  // live range without moving the reader or pausing another conversation.
-  const selected = results?.selected;
-  const reveal = useEffectEvent(() => {
-    const range = results?.matches[results.active];
-    // Streaming can remove the hit between scanning and committing. A live
-    // range may then point at a surviving ancestor instead of the text.
-    if (!range || range.collapsed || !range.startContainer.isConnected ||
-        !(range.startContainer instanceof Text) || !(range.endContainer instanceof Text) ||
-        !range.getClientRects().length || !canNavigate()) return;
-    range.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
-    revealMatch(range);
-  });
-  useLayoutEffect(() => {
-    if (selected) reveal();
-  }, [selected]);
 
   // Let the focused control handle Escape first, then dismiss Find before
   // the window shortcut can navigate away from the current page.

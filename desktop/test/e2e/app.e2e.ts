@@ -234,8 +234,8 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     }
     assert.equal(await page.locator('#find-hidden-row').evaluate(element => element.scrollLeft), clipOffsets[0]);
     assert.equal(await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft), summaryOffset);
-    // Updating the selected text node resets live DOM ranges. Adding an
-    // earlier match at the same time must not select that earlier occurrence.
+    // First move the live range and rescan; a later nodeValue replacement
+    // resets the live range but must retain the same shifted occurrence.
     const selectedPreview = await page.evaluateHandle(() => {
       const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
       return { node: range.startContainer, offset: range.startOffset };
@@ -247,12 +247,21 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       earlier.style.position = 'absolute';
       earlier.textContent = 'quartzpreviewneedle';
       element.insertBefore(earlier, pre);
-      pre.firstChild!.nodeValue += ' suffix';
+      (pre.firstChild as Text).insertData(0, 'prefix ');
     });
     await page.waitForFunction(previous => {
       const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
       return document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '2 of 2' &&
-        range?.startContainer === previous.node && range.startOffset === previous.offset;
+        range?.startContainer === previous.node && range.startOffset === previous.offset + 'prefix '.length;
+    }, selectedPreview);
+    await page.locator('#find-hidden-preview').evaluate(element => {
+      element.querySelector('pre')!.firstChild!.nodeValue += ' suffix';
+      element.querySelector('#find-earlier-preview')!.textContent += ' quartzpreviewneedle';
+    });
+    await page.waitForFunction(previous => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '3 of 3' &&
+        range?.startContainer === previous.node && range.startOffset === previous.offset + 'prefix '.length;
     }, selectedPreview);
     await page.locator('#find-earlier-preview').evaluate(element => element.remove());
     await page.locator('#find-hidden-preview pre').evaluate(element => {

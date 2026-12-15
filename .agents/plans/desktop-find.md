@@ -22,6 +22,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:48Z) End Find scrolling on explicit resume. Observe scrolling viewports without treating ordinary growth of clipped messages as a resize.
 - [x] (2026-12-15 15:51Z) Drop the selection when its occurrence disappears. Leave the remaining matches highlighted for explicit navigation. Preserve automatic tall-reply disclosure behavior separately from Find's pause.
 - [x] (2026-12-15 16:04Z) Adopt one scroll per Find action. Remove automatic recentering, validate the hit before pausing and handle Escape after focus moves into the page.
+- [x] (2026-12-15 16:07Z) Refresh saved offsets when a live match moves. Check the source text before using a result from a scan that yielded while messages were changing.
 
 
 ## Surprises & Discoveries
@@ -91,6 +92,6 @@ The earlier implementation was removed by 104606314 and preserved in issue #2157
 ## Interfaces and Dependencies
 
 
-App.tsx invokes openFind. The scanner takes the literal query, the control to skip, a cancellation check and a callback. The callback receives each browser range while the scan is still running. No new packages are needed.
+App.tsx invokes openFind. The scanner takes the literal query, the control to skip, a cancellation check and a callback. The callback receives each browser range and a way to check whether the text is still current. No new packages are needed.
 
 Initial plan recorded on 2026-12-15 for #2157.
