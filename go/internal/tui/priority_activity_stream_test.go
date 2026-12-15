@@ -1165,3 +1165,80 @@ func TestActivityWorkCompleteBodyClickSelectsAndExpandsCard(t *testing.T) {
 		t.Fatalf("preview-gesture click on work-complete gave active=%v collapsed=%v, want %+v expanded", state.active, state.collapsed, *workKey)
 	}
 }
+
+func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
+	d := decisionCardOnlyDashboard()
+	now := decisionFixtureNow.UnixMilli()
+	// Add an open Decision Card on q1, a GLiDE prose question on d2, and a Work
+	// Complete card on d1 so Decisions has all three card kinds visible.
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_open", "q1", now-1_000)})
+	qCard := wiretypes.NotificationCard{
+		SinceMs: now - 5_000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedOrdinal: 3,
+			CompletedAtMs:    now - 5_000,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageNone{},
+		}},
+		Dismissal: core.NotificationDismissalStack{Revision: 3},
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("d2", qCard)
+	d.publishedCards = &cards
+	attn := core.NewSnapshotMap[string, core.SessionAttention]()
+	for id, level := range d.servedAttention.Get().All() {
+		attn.Insert(id, *level)
+	}
+	attn.Insert("d2", core.SessionAttentionNeedsInput)
+	d.SetSessionAttention(attn)
+
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-header-1", IdleSinceMs: now - 10_000}
+	d.setSessionVerdict("d1", v)
+
+	d.SetPriorityTab(PriorityTabDecisions)
+	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
+
+	deck := d.priorityDeck()
+	var workKey, questionKey, decisionKey *priorityCardKey
+	for i := range deck {
+		k := deck[i].key()
+		switch {
+		case deck[i].workComplete != nil:
+			workKey = &k
+		case deck[i].decision != nil:
+			decisionKey = &k
+		case deck[i].sessionID == "d2":
+			questionKey = &k
+		}
+	}
+	if workKey == nil || questionKey == nil || decisionKey == nil {
+		t.Fatalf("expected decision, question, and work-complete cards in Decisions deck: %+v", deck)
+	}
+
+	// Start with the Decision Card selected, then click the Work Complete header.
+	if !d.focusPriorityCard(*decisionKey) {
+		t.Fatalf("could not focus decision card %+v", *decisionKey)
+	}
+	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
+	workHeader, ok := d.surfaceForm.ControlArea(priorityCardControl(*workKey))
+	if !ok {
+		t.Fatalf("Work Complete Decisions header missing clickable control for key %+v", *workKey)
+	}
+	paneControlsClick(d, uv.Pos(workHeader.Min.X, workHeader.Min.Y))
+	if active := d.notifications.priority.current().active; active == nil || *active != *workKey {
+		t.Fatalf("clicking Work Complete Decisions header gave active=%v, want %+v", active, *workKey)
+	}
+
+	// Now click the inactive GLiDE prose-question header.
+	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
+	questionHeader, ok := d.surfaceForm.ControlArea(priorityCardControl(*questionKey))
+	if !ok {
+		t.Fatalf("prose-question Decisions header missing clickable control for key %+v", *questionKey)
+	}
+	paneControlsClick(d, uv.Pos(questionHeader.Min.X, questionHeader.Min.Y))
+	if active := d.notifications.priority.current().active; active == nil || *active != *questionKey {
+		t.Fatalf("clicking prose-question Decisions header gave active=%v, want %+v", active, *questionKey)
+	}
+}

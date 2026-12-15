@@ -372,6 +372,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", prefix, entry.title, entry.project, age))
 			headerWidth := row.Dx()
 			area := uv.Rect(row.Min.X, row.Min.Y, headerWidth, 1)
+			if !activity {
+				dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+			}
 			frame.RenderWidget(
 				chat.NewParagraph(chat.TextFrom(header)).WithStyle(
 					chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
