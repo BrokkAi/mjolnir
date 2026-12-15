@@ -697,8 +697,6 @@ func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, 
 		return "", false
 	}
 	switch harness {
-	case HarnessKindOpenCode:
-		return "OpenCode sessions are not yet supported on Windows targets: its launcher imports the login before it starts", true
 	case HarnessKindAntigravity:
 		return "Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory", true
 	case HarnessKindDsh:
