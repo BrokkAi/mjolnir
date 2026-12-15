@@ -337,7 +337,7 @@ export function retainActivity(
   }
   const arrivals = Array.from(byId.values());
   arrivals.sort((a, b) =>
-    (previous ? Number(isFailureActivity(a)) - Number(isFailureActivity(b)) : 0) || compareActivity(a, b),
+    (previous ? Number(isUndatedFailureActivity(a)) - Number(isUndatedFailureActivity(b)) : 0) || compareActivity(a, b),
   );
   entries.push(...arrivals);
   const overflow = Math.max(0, entries.length - 1000);
@@ -345,8 +345,8 @@ export function retainActivity(
   return { entries: entries.slice(overflow), discarded };
 }
 
-function isFailureActivity(entry: ActivityEntry): boolean {
-  return entry.kind === 'launch' ||
+function isUndatedFailureActivity(entry: ActivityEntry): boolean {
+  return (entry.kind === 'launch' && entry.timestampMs <= 0) ||
     (entry.kind === 'notification' && entry.part === 'fallback' && isFailedSession(entry.item.row));
 }
 

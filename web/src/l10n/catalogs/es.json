@@ -218,10 +218,6 @@
       "one": "%d de %d bundle",
       "other": "%d de %d bundles"
     },
-    "%d other item needs you.": {
-      "one": "%d elemento más te necesita.",
-      "other": "%d elementos más te necesitan."
-    },
     "%d pending question": {
       "one": "%d pregunta pendiente",
       "other": "%d preguntas pendientes"
@@ -1590,7 +1586,6 @@
     "Use the launch default": "Usar el valor predeterminado del inicio",
     "Version %s installs when you restart or quit Mjolnir.": "La versión %s se instalará cuando reinicies o cierres Mjolnir.",
     "Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.": "La versión %s de esta aplicación está descargada. Al reiniciar se instala. Tus sesiones siguen en ejecución.",
-    "View Activity (%d)": "Ver la actividad (%d)",
     "Virtual machines": "Máquinas virtuales",
     "Wait for every attachment to finish uploading.": "Espera a que terminen de subirse todos los archivos adjuntos.",
     "Waiting for the destination check.": "Esperando la comprobación del destino.",

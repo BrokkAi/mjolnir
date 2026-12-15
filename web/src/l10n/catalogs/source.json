@@ -554,12 +554,6 @@
       ],
       "other": "%d of %d bundles"
     },
-    "%d other item needs you.": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
-      ],
-      "other": "%d other items need you."
-    },
     "%d pending question": {
       "in": [
         "web/src/features/conversation/ConversationView.tsx"
@@ -7111,11 +7105,6 @@
     "Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.": {
       "in": [
         "desktop/src/app/Chrome.tsx"
-      ]
-    },
-    "View Activity (%d)": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Virtual machines": {

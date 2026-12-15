@@ -1012,3 +1012,30 @@ func TestActivityFailureKeepsPositionDuringUnrelatedDismissal(t *testing.T) {
 		t.Fatalf("accepted matching dismissal did not hide failure: %+v", deck)
 	}
 }
+
+func TestEmptyDecisionsHintDoesNotDescribeSeenActivityAsWaiting(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	terminal := newRatatuiTestTerminal(120, 30)
+	terminal.drawPriority(d, nil)
+	d.SetPriorityTab(PriorityTabDecisions)
+	check := func(wantUnseen int) {
+		t.Helper()
+		lines := terminal.drawPriority(d, nil)
+		if !anyLineContains(lines, "Choose Activity (Alt+a) to see updates.") || anyLineContains(lines, "updates need you") || anyLineContains(lines, "update needs you") {
+			t.Fatalf("misleading empty Decisions hint:\n%s", strings.Join(lines, "\n"))
+		}
+		if got := d.PriorityWaiting(); got != wantUnseen {
+			t.Fatalf("unseen updates = %d, want %d", got, wantUnseen)
+		}
+	}
+	check(0)
+	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	check(1)
+}

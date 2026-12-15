@@ -140,7 +140,7 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view �
 │ default ?2                         ≡ ││ Activity (0)   Decisions (0)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│No decisions or questions are waiting                                         │
-│ Create   Open   Filter: _____________▐│Other updates need you; choose Activity (Alt+a) to see them.                  │
+│ Create   Open   Filter: _____________▐│Choose Activity (Alt+a) to see updates.                                       │
 │                                      ▐│                                                                              │
 │› Priority  0 updates                 ▐│                                                                              │
 │                                      ▐│                                                                              │

@@ -5393,6 +5393,16 @@
         "internal/tui/setup_events.go"
       ]
     },
+    "Choose Activity (%s) to see updates.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
+    "Choose Activity to see updates.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
     "Choose Create session from Commands to start.": {
       "in": [
         "internal/tui/welcome.go"
@@ -11554,18 +11564,6 @@
       "in": [
         "internal/cli/ui_command.go"
       ]
-    },
-    "One other update needs you; choose Activity (%s) to see them.": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ],
-      "other": "Other updates need you; choose Activity (%s) to see them."
-    },
-    "One other update needs you; choose Activity to see them.": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ],
-      "other": "Other updates need you; choose Activity to see them."
     },
     "Only entries of a list can be removed.": {
       "in": [

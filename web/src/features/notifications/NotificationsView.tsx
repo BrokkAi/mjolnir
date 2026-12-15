@@ -442,8 +442,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     [dispatchAction],
   );
 
-  const activityCount = entries.length;
   const activitySinceViewed = useActivitySinceViewed();
+  const activityLabel = tf('Activity (%d)', activitySinceViewed);
+  const decisionsLabel = tf('Decisions (%d)', decisionCount);
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
@@ -490,8 +491,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         <div role="tablist" aria-label={t('Priority views')} className="flex min-w-0 flex-wrap items-center gap-2">
           {(
             [
-              ['activity', tf('Activity (%d)', activitySinceViewed)],
-              ['decisions', tf('Decisions (%d)', decisionCount)],
+              ['activity', activityLabel],
+              ['decisions', decisionsLabel],
             ] as [PriorityTab, string][]
           ).map(([value, label]) => (
             <button
@@ -540,7 +541,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         )}
       </div>
 
-      {activityCount === 0 && decisionCount === 0 ? (
+      {entries.length === 0 && decisionCount === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
@@ -560,15 +561,12 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           {decisionCount === 0 ? (
             <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
               <h2 className="text-lg font-semibold text-fg">{t('No decisions waiting')}</h2>
-              <p className="max-w-sm text-sm text-muted">
-                {tn(activityCount, '%d other item needs you.', '%d other items need you.', activityCount)}
-              </p>
               <button
                 type="button"
                 onClick={() => setTab('activity')}
                 className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
               >
-                {tf('View Activity (%d)', activityCount)}
+                {activityLabel}
               </button>
             </section>
           ) : (
@@ -641,7 +639,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         </div>
       ) : (
         <div role="tabpanel" aria-label={t('Activity')} className="flex min-w-0 flex-col gap-3">
-          {activityCount === 0 ? (
+          {entries.length === 0 ? (
             <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
               <CheckCircle2 className="size-9 text-ok" aria-hidden />
               <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
@@ -650,7 +648,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                 onClick={() => setTab('decisions')}
                 className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
               >
-                {tf('Decisions (%d)', decisionCount)}
+                {decisionsLabel}
               </button>
             </section>
           ) : (

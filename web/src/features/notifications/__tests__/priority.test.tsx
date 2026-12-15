@@ -9,6 +9,7 @@ import { attentionCount } from '../../../stores/selectors';
 import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, activityEntries } from '../notificationsLogic';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
+import { installActivitySinceViewed } from '../../../stores/activitySinceViewed';
 import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
 import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
@@ -229,7 +230,7 @@ describe('Priority feed', () => {
     expect(useUiStore.getState().priorityTab).toBe('decisions');
     expect(screen.getByText('No decisions waiting')).toBeInTheDocument();
     expect(screen.queryByText('Failure')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'View Activity (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Activity (0)' }));
     expect(useUiStore.getState().priorityTab).toBe('activity');
     expect(screen.getByText('Failure')).toBeInTheDocument();
 
@@ -241,6 +242,26 @@ describe('Priority feed', () => {
     expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByText('Decide d')).toBeInTheDocument();
     expect(screen.queryByText('Failure')).not.toBeInTheDocument();
+  });
+
+  it('uses unseen Activity for the empty Decisions button and clears it on return', () => {
+    hydrate([liveRow('s1', { title: 'Viewed', attention: 'failed' })], []);
+    const stop = installActivitySinceViewed();
+    try {
+      const view = render(<NotificationsView />);
+      fireEvent.click(screen.getByRole('tab', { name: 'Decisions (0)' }));
+      expect(screen.getByRole('button', { name: 'Activity (0)' })).toBeInTheDocument();
+      act(() => useSessionStore.setState(state => ({ sessionsById: {
+        ...state.sessionsById, s2: liveRow('s2', { title: 'Unseen', attention: 'failed' }),
+      } })));
+      expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Activity (1)' }));
+      expect(screen.getByText('Unseen')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('tab', { name: 'Decisions (0)' }));
+      expect(screen.getByRole('button', { name: 'Activity (0)' })).toBeInTheDocument();
+      expect(screen.queryByText(/other items? needs? you/)).not.toBeInTheDocument();
+      view.unmount();
+    } finally { stop(); }
   });
 
   it('keeps a session’s prose question beside its open Decision Card and hides it under Decisions', () => {

@@ -1362,6 +1362,8 @@
     "Choose 1 or 2 [1]: ": "Escolha 1 ou 2 [1]: ",
     "Choose 1 or 2 [2]: ": "Escolha 1 ou 2 [2]: ",
     "Choose 1–3 reviewers for automatic review.": "Escolha de 1 a 3 revisores para a revisão automática.",
+    "Choose Activity (%s) to see updates.": "Escolha Atividade (%s) para ver as atualizações.",
+    "Choose Activity to see updates.": "Escolha Atividade para ver as atualizações.",
     "Choose Create session from Commands to start.": "Escolha Criar sessão em Comandos para começar.",
     "Choose a model for %s entry %d, or remove it.": "Escolha um modelo para a entrada %[2]d de %[1]s ou remova-a.",
     "Choose a name for the new entry.": "Escolha um nome para a nova entrada.",
@@ -2627,14 +2629,6 @@
     "On · sends turn text for classification": "Ligado · envia o texto dos turnos para classificação",
     "On · utility/ACP only": "Ligado · somente utility/ACP",
     "One or more settings to stage, each as PATH=VALUE": "Uma ou mais configurações a preparar, cada uma no formato PATH=VALUE",
-    "One other update needs you; choose Activity (%s) to see them.": {
-      "one": "Outra atualização precisa de você; escolha Atividade (%s) para vê-la.",
-      "other": "Outras atualizações precisam de você; escolha Atividade (%s) para vê-las."
-    },
-    "One other update needs you; choose Activity to see them.": {
-      "one": "Outra atualização precisa de você; escolha Atividade para vê-la.",
-      "other": "Outras atualizações precisam de você; escolha Atividade para vê-las."
-    },
     "Only entries of a list can be removed.": "Somente entradas de uma lista podem ser removidas.",
     "Only the harness and profile are replaced; the environment and workspace are kept.": "Somente o harness e o perfil são substituídos; o ambiente e o espaço de trabalho são mantidos.",
     "Opaque task id from `mj sessions --session <id> --json`": "ID de tarefa opaco obtido de `mj sessions --session <id> --json`",

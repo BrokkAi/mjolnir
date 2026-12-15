@@ -641,7 +641,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if stream == nil {
 		if len(deck) == 0 && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
 			all, _ := dashboard.priorityCounts()
-			renderPriorityEmpty(frame, streamArea, dashboard, all)
+			renderPriorityEmpty(frame, streamArea, dashboard, all > 0)
 		}
 		return
 	}
@@ -750,7 +750,7 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 
 // renderPriorityEmpty says why the stream is empty, and when only the tab
 // hides cards, how to see them.
-func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *DashboardState, waiting int) {
+func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *DashboardState, hasActivity bool) {
 	lines := []chat.Line{chat.RawLine(l10n.T("Nothing needs you"))}
 	// With no live session the main area used to say how to start one, and
 	// a person who lands here has the same need.
@@ -763,19 +763,13 @@ func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *Dashb
 		}
 		lines = append(lines, chat.Line{}, chat.RawLine(l10n.T("No live session in this workspace.")), chat.RawLine(advice))
 	}
-	if dashboard.PriorityTab() == PriorityTabDecisions && waiting > 0 {
+	if dashboard.PriorityTab() == PriorityTabDecisions && hasActivity {
 		lines = []chat.Line{chat.RawLine(l10n.T("No decisions or questions are waiting"))}
-		// The count is of the other updates, which the sentence does not
-		// number: it picks the singular or the plural.
 		var hint string
 		if key, ok := dashboard.FirstKeyLabel(CommandIdPriorityFilter); ok {
-			hint = l10n.Count(waiting,
-				"One other update needs you; choose Activity (%s) to see them.",
-				"Other updates need you; choose Activity (%s) to see them.", key)
+			hint = l10n.F("Choose Activity (%s) to see updates.", key)
 		} else {
-			hint = l10n.Count(waiting,
-				"One other update needs you; choose Activity to see them.",
-				"Other updates need you; choose Activity to see them.")
+			hint = l10n.T("Choose Activity to see updates.")
 		}
 		lines = append(lines, chat.StyledLine(hint, chat.Muted()))
 	}

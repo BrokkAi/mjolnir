@@ -100,3 +100,5 @@ The mute write only changes a flag. The first unmuted snapshot can also contain 
 Activity controls summary order, retention and seen state. Send & Next uses the full set of pending work because dropping a summary leaves its underlying task open. In the terminal, match a pending dismissal to its target so dismissing a message keeps a separate failure in its original position.
 
 On 2026-12-15 the user chose to keep only the Activity and Decisions counts on desktop and web. Remove the independent “awaiting you” total from the heading. It counted muted launch failures even when both tabs were empty. Test that a muted launch leaves the view caught up and that reading Activity leaves open decisions counted.
+
+Use the same tab labels for navigation from empty views. Retained summaries determine whether there is anything to display, and only unseen events contribute to the Activity badge. The terminal shortcut hint can point to previously viewed updates without saying they need attention. Within one incoming batch, launch failures with a published timestamp sort alongside other timestamped events. Failures with no occurrence time follow them.

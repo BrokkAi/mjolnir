@@ -1362,6 +1362,8 @@
     "Choose 1 or 2 [1]: ": "Choisissez 1 ou 2 [1] : ",
     "Choose 1 or 2 [2]: ": "Choisissez 1 ou 2 [2] : ",
     "Choose 1–3 reviewers for automatic review.": "Choisissez de 1 à 3 relecteurs pour la relecture automatique.",
+    "Choose Activity (%s) to see updates.": "Choisissez Activité (%s) pour voir les mises à jour.",
+    "Choose Activity to see updates.": "Choisissez Activité pour voir les mises à jour.",
     "Choose Create session from Commands to start.": "Choisissez Créer une session dans Commandes pour commencer.",
     "Choose a model for %s entry %d, or remove it.": "Choisissez un modèle pour l'entrée %[2]d de %[1]s, ou retirez-la.",
     "Choose a name for the new entry.": "Choisissez un nom pour la nouvelle entrée.",
@@ -2627,14 +2629,6 @@
     "On · sends turn text for classification": "Activé · envoie le texte des tours pour classification",
     "On · utility/ACP only": "Activé · utility/ACP uniquement",
     "One or more settings to stage, each as PATH=VALUE": "Un ou plusieurs paramètres à préparer, chacun sous la forme PATH=VALUE",
-    "One other update needs you; choose Activity (%s) to see them.": {
-      "one": "Une autre mise à jour vous attend ; choisissez Activité (%s) pour la voir.",
-      "other": "D'autres mises à jour vous attendent ; choisissez Activité (%s) pour les voir."
-    },
-    "One other update needs you; choose Activity to see them.": {
-      "one": "Une autre mise à jour vous attend ; choisissez Activité pour la voir.",
-      "other": "D'autres mises à jour vous attendent ; choisissez Activité pour les voir."
-    },
     "Only entries of a list can be removed.": "Seules les entrées d'une liste peuvent être retirées.",
     "Only the harness and profile are replaced; the environment and workspace are kept.": "Seuls le harness et le profil sont remplacés ; l'environnement et l'espace de travail sont conservés.",
     "Opaque task id from `mj sessions --session <id> --json`": "ID de tâche opaque issu de `mj sessions --session <id> --json`",

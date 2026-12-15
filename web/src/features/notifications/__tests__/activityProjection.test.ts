@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import type { DecisionCard, NotificationCard } from '../../../api/types';
 import { liveRow } from '../../../test-utils';
-import { activityEntries } from '../notificationsLogic';
+import { activityEntries, projectActivity, retainActivity } from '../notificationsLogic';
 
 describe('Activity projection', () => {
+  it('orders dated simultaneous launch arrivals by event time and undated failures last', () => {
+    const row = liveRow('s', { notification_card: {
+      badge: 'important', holder: null, dismissal: null, form: null,
+      entries: [{ completed_ordinal: 1, completed_at_ms: 20, kind: 'important', message: 'none' }],
+    } });
+    const first = retainActivity(projectActivity([], [], [{ id: 'first', workspace_id: 'w', created_at_ms: 100 }]));
+    const launches = [
+      { id: 'first', workspace_id: 'w', created_at_ms: 100 },
+      { id: 'after', workspace_id: 'w', created_at_ms: 30 },
+      { id: 'before', workspace_id: 'w', created_at_ms: 10 },
+      { id: 'undated', workspace_id: 'w' },
+    ];
+    const next = retainActivity(projectActivity([row, liveRow('failed', { attention: 'failed' })], [], launches), first);
+    expect(next.entries.map(entry => entry.id)).toEqual([
+      'launch-failure:first', 'launch-failure:before', 'completion:s:1', 'launch-failure:after',
+      'launch-failure:undated', 'failure:failed:observed:0',
+    ]);
+    const later = retainActivity(projectActivity([row], [], [...launches, { id: 'late', workspace_id: 'w', created_at_ms: 1 }]), next);
+    expect(later.entries.at(-1)?.id).toBe('launch-failure:late');
+  });
   it('interleaves each completion, form, decision and launch failure by event time', () => {
     const card: NotificationCard = {
       badge: 'needs_input', holder: 'holder', dismissal: null, since_ms: 1,
