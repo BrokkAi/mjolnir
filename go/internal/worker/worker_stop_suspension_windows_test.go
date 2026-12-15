@@ -191,7 +191,7 @@ func testWindowsSuspendJobWorker(t *testing.T, exe, root string) {
 		t.Fatal(err)
 	}
 	fenced := false
-	request, err := requestQuiescenceOnHost(root, capture.Operation, capture.Checkout, nil, func(value bool) { fenced = value })
+	request, err := requestQuiescenceOnHost(root, core.RelayRequestRequestQuiesce{Operation: capture.Operation, Checkout: capture.Checkout}, func(value bool) { fenced = value })
 	if err != nil || request == nil || !fenced {
 		t.Fatalf("request: %+v fenced %v: %v", request, fenced, err)
 	}

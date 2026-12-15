@@ -131,8 +131,8 @@ func PostStopError(
 
 // SourceCutMachineRequiredProtocol selects the strongest worker capability needed by
 // this cut; false when none is.
-func SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, skipCheckoutHolders bool) (uint32, bool) {
-	if skipCheckoutHolders {
+func SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, idleSuspend, skipCheckoutHolders bool) (uint32, bool) {
+	if idleSuspend || skipCheckoutHolders {
 		return RelaySkipCheckoutHoldersProtocol, true
 	}
 	if quotaMove {

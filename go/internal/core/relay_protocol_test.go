@@ -733,6 +733,18 @@ func TestQuiescenceRequestRequiresProtocol107(t *testing.T) {
 }
 
 func TestAtomicSuspendWireAndProtocolVersion(t *testing.T) {
+	stop := RelayRequestRequestQuiesce{IdleSuspend: true, ChildSessions: []string{}}
+	if RelayRequestSupportedAt(stop, 120) || !RelayRequestSupportedAt(stop, 121) {
+		t.Fatal("idle stop requires protocol 121")
+	}
+	wire, err := json.Marshal(stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotStop, err := UnmarshalRelayRequestJSON(wire)
+	if err != nil || !reflect.DeepEqual(gotStop, stop) {
+		t.Fatalf("idle stop decoded as %#v: %v", gotStop, err)
+	}
 	request := RelayRequestReserveSuspendIdle{CommandID: "c"}
 	if got := RelayRequestMethodName(request); got != "reserve_suspend_idle" {
 		t.Fatalf("method %q", got)

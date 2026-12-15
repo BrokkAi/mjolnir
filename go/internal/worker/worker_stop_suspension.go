@@ -91,13 +91,6 @@ func RequestSuspend(root string, operation string, checkout string, childSession
 	return err
 }
 
-// requestQuiescenceOnHost is the managed checkout quiescence a
-// request_quiesce asks for: the suspend request is published without waking
-// the worker, which the caller does once its admission is closed.
-func requestQuiescenceOnHost(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error) {
-	return requestWithGate(root, operation, checkout, childSessions, true, false, setQuiesced)
-}
-
 // disappeared treats a process that is already gone as signalled.
 func disappeared(err error) error {
 	if errors.Is(err, syscall.ESRCH) {

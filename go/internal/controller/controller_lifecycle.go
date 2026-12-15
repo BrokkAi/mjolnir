@@ -395,10 +395,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				// loss of the old daemon connection or worker replacement.
 				idleOnly := owningSuspend && !interrupt
 				stopped := func() error {
-					if attempt.skipCheckoutHolders && manager == nil {
-						return errors.New("attached checkout suspend requires a session manager to verify worker protocol")
+					if (idleOnly || attempt.skipCheckoutHolders) && manager == nil {
+						return errors.New("suspend requires a session manager to verify worker protocol")
 					}
-					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, attempt.skipCheckoutHolders)
+					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, idleOnly, attempt.skipCheckoutHolders)
 					capable, err := attempt.workerCapable(executor)
 					if err != nil {
 						return err
@@ -473,7 +473,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
-					if idleOnly && reservation == nil && manager != nil {
+					if idleOnly && reservation == nil {
 						// Return a plain protocol probe lease before asking the
 						// actor for atomic admission on the current worker.
 						if probe := takeHeldRelay(heldRelay); probe != nil {
@@ -509,17 +509,28 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 						message := "upgraded worker does not support final live sync"
 						if requiredProtocol == core.RelaySkipCheckoutHoldersProtocol {
-							message = "upgraded worker does not support attached checkout quiescence"
+							message = "upgraded worker does not support the required suspend protocol"
 						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
 						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend)
 					}
-					if quotaMove && *heldRelay == nil {
-						return errors.New("quota Move requires a relay for cut-checked quiescence")
-					}
-					if *heldRelay != nil {
-						if quotaMove {
+					if idleOnly || quotaMove {
+						if *heldRelay == nil {
+							return errors.New("cut-checked quiescence requires a relay")
+						}
+						request := core.RelayRequestRequestQuiesce{IdleSuspend: idleOnly}
+						if idleOnly {
+							// The actor waited for this exact barrier before
+							// handing over the lease. The worker checks it again
+							// while closing admission to new work.
+							state := controllerRelayLeaseConnectionMut(heldRelay).Operational.Get()
+							if !sessionruntime.CheckpointBarrierReadyOn(state, reservation.barrierCommandID) {
+								return core.RefusalPrecondition("the idle suspend reservation is no longer held")
+							}
+							request.BarrierCommandID = reservation.barrierCommandID
+							request.Expected = *state.CheckpointReady
+						} else {
 							snapshot, barrierCommandID, err := beginCloseBarrier(
 								ctx, admission, heldRelay, sessionID, previous.HarnessKind, exclusivity,
 								checkpointBarrierTimeout, nil,
@@ -527,20 +538,17 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if err != nil {
 								return err
 							}
-							expected := core.RelayCursor{
+							request.BarrierCommandID = barrierCommandID
+							request.Expected = core.RelayCursor{
 								Ordinal: snapshot.Operational.Get().LatestOrdinal,
 								Digest:  snapshot.Operational.Get().LatestDigest,
 							}
-							if err := attempt.requestCutCheckedStop(ctx, admission, heldRelay, barrierCommandID, expected, executor); err != nil {
-								return err
-							}
-						} else if reservation != nil {
-							// Execution can still be idle after background work
-							// spoiled the cut. Ask the worker about this exact ID.
-							if err := reservation.ConfirmIdle(ctx); err != nil {
-								return deferBusySuspend(err)
-							}
-						} else {
+						}
+						if err := attempt.requestCutCheckedStop(ctx, admission, heldRelay, request, executor); err != nil {
+							return err
+						}
+					} else {
+						if *heldRelay != nil {
 							snapshot, err := controllerRelayLeaseSyncSnapshot(ctx, heldRelay)
 							if err != nil {
 								return err
@@ -555,8 +563,6 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								}
 							}
 						}
-					}
-					if !quotaMove {
 						if err := attempt.requestStop(executor); err != nil {
 							return err
 						}

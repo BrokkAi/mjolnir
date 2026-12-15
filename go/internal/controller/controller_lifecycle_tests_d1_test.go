@@ -607,7 +607,9 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		t.Fatalf("active borrowers = %v, want none", borrowers)
 	}
 
-	consent := core.SuspendConsent{DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}
+	// Exercise the host stop command over SSH. Idle-only stops use the
+	// checked relay request instead.
+	consent := core.SuspendConsent{Interrupt: true, DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}
 	closing := controller.State.Sessions.Index(sessionID)
 	requireNoError(t, store.SaveSuspensionIntent(closing, nil, &consent))
 	target := closing.Target

@@ -738,11 +738,11 @@ func (o *originDeltaSuspend) requestStop(executor core.CommandExecutor) error {
 	return nil
 }
 
-func (o *originDeltaSuspend) requestCutCheckedStop(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, barrierCommandID string, expected core.RelayCursor, executor core.CommandExecutor) error {
+func (o *originDeltaSuspend) requestCutCheckedStop(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, request core.RelayRequestRequestQuiesce, executor core.CommandExecutor) error {
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
-	outcome := o.cutCheckedStopOutcome(ctx, admission, relay, barrierCommandID, expected, executor)
+	outcome := o.cutCheckedStopOutcome(ctx, admission, relay, request, executor)
 	if err := executor.EndResumableWork("record cut-checked quiescence outcome"); err != nil {
 		return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 	}
@@ -750,7 +750,7 @@ func (o *originDeltaSuspend) requestCutCheckedStop(ctx context.Context, admissio
 }
 
 // The body of `request_cut_checked_stop` between the resumable-work calls.
-func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, barrierCommandID string, expected core.RelayCursor, executor core.CommandExecutor) error {
+func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, request core.RelayRequestRequestQuiesce, executor core.CommandExecutor) error {
 	if executor.ShutdownInterrupted() {
 		return quiescenceHandedOff()
 	}
@@ -771,16 +771,16 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	if executor.ShutdownInterrupted() {
 		return quiescenceHandedOff()
 	}
+	action := "Move"
+	if request.IdleSuspend {
+		action = "Suspend"
+	}
 	if executor.CancellationRequested() {
-		return core.OperationCancelled("Move was cancelled before requesting quiescence")
+		return core.OperationCancelled(action + " was cancelled before requesting quiescence")
 	}
-	request := core.RelayRequestRequestQuiesce{
-		Operation:        o.operation,
-		Checkout:         o.checkout,
-		ChildSessions:    slices.Clone(o.childSessions),
-		BarrierCommandID: barrierCommandID,
-		Expected:         expected,
-	}
+	request.Operation = o.operation
+	request.Checkout = o.checkout
+	request.ChildSessions = slices.Clone(o.childSessions)
 	watchCtx, stopWatching := context.WithCancel(ctx)
 	interrupted := make(chan struct{})
 	go func() {
@@ -806,7 +806,7 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	case !completed && executor.ShutdownInterrupted():
 		return quiescenceHandedOff()
 	case !completed:
-		failure = core.OperationCancelled("Move was cancelled while waiting for quiescence")
+		failure = core.OperationCancelled(action + " was cancelled while waiting for quiescence")
 	default:
 		if _, accepted := response.(core.RelayResponsePayloadQuiesceAccepted); accepted {
 			o.requestRecordedField = true
@@ -817,7 +817,7 @@ func (o *originDeltaSuspend) cutCheckedStopOutcome(ctx context.Context, admissio
 	if executor.ShutdownInterrupted() {
 		return quiescenceHandedOff()
 	}
-	barrierClosed, handedOff := o.confirmBarrierClosedUntilShutdown(ctx, admission, relay, barrierCommandID, executor)
+	barrierClosed, handedOff := o.confirmBarrierClosedUntilShutdown(ctx, admission, relay, request.BarrierCommandID, executor)
 	if handedOff {
 		return quiescenceHandedOff()
 	}

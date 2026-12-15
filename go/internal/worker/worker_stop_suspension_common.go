@@ -48,6 +48,12 @@ func suspendRequestEqual(a, b core.SuspendRequest) bool {
 		slices.Equal(a.ChildSessions, b.ChildSessions)
 }
 
+// Relay admission is fenced before publication. The coordinator initiates
+// shutdown itself, so there is no separate host wakeup.
+func requestQuiescenceOnHost(root string, request core.RelayRequestRequestQuiesce, setQuiesced func(bool)) (*core.SuspendRequest, error) {
+	return requestWithGate(root, request.Operation, request.Checkout, request.ChildSessions, !request.IdleSuspend, false, setQuiesced)
+}
+
 // requestWithGate is RequestSuspend that also reports the request it left
 // durable (nil when a completed receipt already answers it). setQuiesced is
 // called with true before the request is published, so the caller's

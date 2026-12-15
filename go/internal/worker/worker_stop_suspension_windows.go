@@ -63,10 +63,6 @@ func RequestSuspend(root, operation, checkout string, childSessions []string) er
 	return err
 }
 
-func requestQuiescenceOnHost(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error) {
-	return requestWithGate(root, operation, checkout, childSessions, true, false, setQuiesced)
-}
-
 func suspendWorkerWake(root string, identity core.WorkerIdentity) (func(), error) {
 	alive, err := identity.IsAlive()
 	if err != nil {
