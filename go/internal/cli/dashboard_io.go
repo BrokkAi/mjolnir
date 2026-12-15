@@ -1221,7 +1221,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if closing, ok := outcome.Action.(tui.DashboardActionCloseWorkspace); ok {
 			spawnWorkspaceClose(closing.Generation, closing.WorkspaceID, c.dashboardIoTx, c.criticalOperations)
 		}
-		if outcome.Foreground && c.dashboard.WorkspaceManagementIsCurrent(update.generation) && c.dashboardIoTx != nil {
+		if c.dashboard.WorkspaceManagementIsCurrent(update.generation) && c.dashboardIoTx != nil {
 			revision := c.dashboard.WorkspaceManagementRevision()
 			spawnWorkspaceRefresh(update.generation, revision, result.mutation.Kind, c.dashboardIoTx)
 		}
