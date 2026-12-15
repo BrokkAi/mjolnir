@@ -552,10 +552,9 @@ func verdictTestsCaptureLog(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	restoreLog := testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() {
-		slog.SetDefault(previous)
+		restoreLog()
 		_ = log.Close()
 	})
 }
@@ -1057,15 +1056,14 @@ func TestScopedLogCaptureKeepsACallsiteFirstReachedWithoutASubscriber(t *testing
 	scopedLogCaptureSeesEveryCallsite()
 	temp := t.TempDir()
 	logPath := filepath.Join(temp, "worker.log")
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.DiscardHandler))
+	restoreLog := testSupportUseSlog(slog.New(slog.DiscardHandler))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		askOnceWithoutAClassifier(t)
 	}()
 	<-done
-	slog.SetDefault(previous)
+	restoreLog()
 	verdictTestsCaptureLog(t, logPath)
 	askOnceWithoutAClassifier(t)
 	log, err := os.ReadFile(logPath)
