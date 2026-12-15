@@ -280,11 +280,13 @@ func writeRollout(t *testing.T, path string, texts []string) {
 
 type nativeIDFailureAdapter struct {
 	Adapter
-	fail bool
-	noID bool
+	fail  bool
+	noID  bool
+	reads int
 }
 
 func (a *nativeIDFailureAdapter) NativeIDDefinitive(key string) (string, bool, bool) {
+	a.reads++
 	if a.fail {
 		return "wrong-fallback", true, false
 	}
@@ -419,6 +421,19 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	if id == nil || *id != "UPPER-Header-ID" {
 		t.Fatalf("unchanged row identity: %v", id)
 	}
+	// A row from before native_id_token is read once, even when it has an ID.
+	if _, err := conn.Exec("UPDATE files SET native_id_token=NULL WHERE path=?", path); err != nil {
+		t.Fatal(err)
+	}
+	reads := adapter.reads
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads+1 {
+		t.Fatalf("pre-column row read %d times", adapter.reads-reads)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads+1 {
+		t.Fatalf("verified row was read again: %d", adapter.reads-reads)
+	}
 	if _, err := SetToolOutputMode(conn, ToolOutputModeFull); err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +449,10 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	if id == nil || *id != "Second-Header-ID" {
 		t.Fatalf("rewritten row identity: %v", id)
 	}
+	var previousToken string
+	if err := conn.QueryRow("SELECT native_id_token FROM files WHERE path=?", path).Scan(&previousToken); err != nil {
+		t.Fatal(err)
+	}
 	// A successful reparse with a failed identity read retains the old ID.
 	adapter.fail = true
 	third := strings.Replace(body, "UPPER-Header-ID", "Third-Header-ID", 1)
@@ -445,6 +464,10 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	read()
 	if id == nil || *id != "Second-Header-ID" {
 		t.Fatalf("nondefinitive reparse identity: %v", id)
+	}
+	var retainedToken string
+	if err := conn.QueryRow("SELECT native_id_token FROM files WHERE path=?", path).Scan(&retainedToken); err != nil || retainedToken != previousToken {
+		t.Fatalf("nondefinitive token: got %q want %q: %v", retainedToken, previousToken, err)
 	}
 	_, expectedSize, err := FileChangeToken(path)
 	if err != nil {
@@ -458,6 +481,22 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	if indexedSize != expectedSize || len(messages) != 1 || messages[0].text != "updated transcript" {
 		t.Fatalf("reparse did not update revision and messages: size=%d want=%d rows=%+v", indexedSize, expectedSize, messages)
 	}
+	// Without another source change the stale identity is retried on the next sync.
+	adapter.fail = false
+	reads = adapter.reads
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Third-Header-ID" || adapter.reads != reads+1 {
+		t.Fatalf("identity retry: id=%v reads=%d", id, adapter.reads-reads)
+	}
+	var tokenCurrent bool
+	if err := conn.QueryRow("SELECT native_id_token = printf('%d:%d', mtime, size) FROM files WHERE path=?", path).Scan(&tokenCurrent); err != nil || !tokenCurrent {
+		t.Fatalf("retried token current=%v: %v", tokenCurrent, err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads+1 {
+		t.Fatal("definitive identity was read again")
+	}
 	adapter.fail, adapter.noID = false, true
 	if err := os.WriteFile(path, []byte(third+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -466,6 +505,11 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	read()
 	if id != nil {
 		t.Fatalf("definitively absent identity: %v", *id)
+	}
+	reads = adapter.reads
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	if adapter.reads != reads {
+		t.Fatal("definitively absent identity was read again")
 	}
 	adapter.noID = false
 	if err := os.WriteFile(path, []byte(third+"\n\n"), 0o600); err != nil {
@@ -513,7 +557,7 @@ func TestSyncFillsUnchangedSharedNativeID(t *testing.T) {
 			t.Fatalf("initial shared ID: %v %v, want %s", id, err, fixture.want)
 		}
 	}
-	if _, err := conn.Exec(`UPDATE files SET native_id=NULL`); err != nil {
+	if _, err := conn.Exec(`UPDATE files SET native_id=NULL, native_id_token=NULL`); err != nil {
 		t.Fatal(err)
 	}
 	mustSync(t, conn, adapters, nil)

@@ -511,6 +511,18 @@ func TestNativeUuidInTheIndexedPathResolvesItsSession(t *testing.T) {
 		t.Fatalf("projecta should not match ProjectAlpha: %v", err)
 	}
 
+	pathID := "ses_short:with+punctuation"
+	TagsTestingIndexRow(t, connection, "opencode-path-id", "opencode")
+	historyExec(t, connection, "UPDATE files SET path=?1 WHERE session_id='opencode-path-id'", "/source/opencode.db\x1f"+pathID)
+	historyAddMessages(t, connection, "opencode-path-id", "pathfilterword")
+	historyExec(t, connection, "INSERT INTO msgs(msgs) VALUES ('rebuild')")
+	answer := historyAnswer(t, connection, historyTestRequest(core.HistoryQuerySearchHistory{Query: "pathfilterword", SessionIDs: &[]string{pathID}, Limit: 20}))
+	testJSONExpect(t, "path native session filter", testJSONAt(answer, "sessions", 0, "session_id"), `"opencode-path-id"`)
+	rows, err := queryRowsFrom(t.Context(), connection, pathID, 10, sessionMembership(nil), false, false, newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()))
+	if err != nil || len(rows) != 1 || rows[0].ID != "opencode-path-id" {
+		t.Fatalf("untabbed path ID: %+v %v", rows, err)
+	}
+
 }
 
 func TestNativePrefixCombinesOwnedAndIndependentlyIndexedSessions(t *testing.T) {

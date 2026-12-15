@@ -669,6 +669,9 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
 	if title != "kept title" {
 		t.Fatalf("title after upgrade: %q", title)
 	}
+	// Repair an index that already has native_id but predates its token.
+	mustExec(t, conn, "UPDATE files SET native_id='preserved-id' WHERE session_id='sx'; ALTER TABLE files DROP COLUMN native_id_token")
+
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -683,6 +686,12 @@ func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}()
+	var retained string
+	var token *string
+	if err := conn.QueryRow("SELECT native_id, native_id_token FROM files WHERE session_id='sx'").Scan(&retained, &token); err != nil || retained != "preserved-id" || token != nil {
+		t.Fatalf("identity token repair: id=%q token=%v error=%v", retained, token, err)
+	}
+
 	if rows, err := queryInt(conn, "SELECT count(*) FROM files"); err != nil || rows != 1 {
 		t.Fatalf("rows after reopen: %d, %v", rows, err)
 	}

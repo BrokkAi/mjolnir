@@ -6,6 +6,7 @@ package brokksessionwiki
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -798,6 +799,13 @@ func Resolve(conn store.Queryer, id string) ([]ResolveMatch, error) {
 	for _, row := range exact {
 		matches = append(matches, ResolveMatch{Row: row, Kind: ResolveNativeLiteral})
 	}
+	pathExact, err := resolveByPathNativeExact(conn, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range pathExact {
+		matches = append(matches, ResolveMatch{Row: row, Kind: ResolveNativeLiteral})
+	}
 	if NativeIDPrefixQuery(id) {
 		prefix, err := resolveByNativeID(conn, id)
 		if err != nil {
@@ -836,6 +844,23 @@ func ResolveExactNativeID(conn store.Queryer, id string) ([]SessionRow, error) {
 	}
 	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s FROM files f WHERE %s = ?1 COLLATE BINARY`, resolveCols, summarySQL, tagsSQL, identity, identity)
 	return queryRows(conn, query, []any{id}, scanResolveRow)
+}
+
+// resolveByPathNativeExact checks NULL-ID rows without a prefix-shape gate.
+func resolveByPathNativeExact(conn store.Queryer, id string) ([]SessionRow, error) {
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s FROM files f WHERE %s IS NULL AND path LIKE ?1 ESCAPE '\'`, resolveCols, summarySQL, tagsSQL, identity, identity)
+	rows, err := queryRows(conn, query, []any{"%" + escapeLike(id) + "%"}, scanResolveRow)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(row SessionRow) bool {
+		_, native, ok := ResolveWikiNative(row.Tool, row.Path, nil, nil)
+		return !ok || native != id
+	}), nil
 }
 
 // resolveByShortID is the prefix match on the sessionwiki short id (the

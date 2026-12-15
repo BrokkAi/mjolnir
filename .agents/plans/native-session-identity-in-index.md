@@ -18,6 +18,8 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 ## Progress
 
+- Review round 14: same-version repair adds `native_id_token`; sync retries retained or pre-column IDs until a definitive read matches the indexed change token. Exact path IDs and tab ID ranking are covered by regression fixtures.
+
 - Review round 6: unify native identity on the canonical harness and literal ID; preserve UUID-prefix search separately.
 
 - [x] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.

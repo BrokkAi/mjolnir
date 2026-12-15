@@ -81,14 +81,15 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	// Retain the existing identity only when the adapter could not read it.
 	var nativeValue *string
 	keepNativeID := false
+	definitive := nativeID != nil && nativeID.definitive
 	if nativeID != nil {
 		nativeValue, keepNativeID = nativeID.value, !nativeID.definitive
 	}
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
-		  reader, indexed_at, resume, native_id)
-		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,CASE WHEN ?16 THEN (SELECT native_id FROM files WHERE path = ?1) ELSE ?15 END)`,
+		  reader, indexed_at, resume, native_id, native_id_token)
+		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,CASE WHEN ?16 THEN (SELECT native_id FROM files WHERE path = ?1) ELSE ?15 END, CASE WHEN ?16 THEN (SELECT native_id_token FROM files WHERE path = ?1) WHEN ?17 THEN printf('%d:%d', ?2, ?3) ELSE NULL END)`,
 		key,
 		mtime,
 		size,
@@ -105,6 +106,7 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 		resume,
 		nativeValue,
 		keepNativeID,
+		definitive,
 	); err != nil {
 		return err
 	}
@@ -350,16 +352,16 @@ func definitiveNativeID(adapter Adapter, key string) *nativeIdentityRead {
 	return result
 }
 
-func updateNativeID(conn store.Queryer, key string, mtime, size int64, id *string) error {
-	if id == nil {
+func updateNativeID(conn store.Queryer, key string, mtime, size int64, result *nativeIdentityRead) error {
+	if result == nil || !result.definitive {
 		return nil
 	}
-	_, err := conn.Exec(`UPDATE files SET native_id = ? WHERE path = ? AND mtime = ? AND size = ? AND native_id IS NULL`, id, key, mtime, size)
+	_, err := conn.Exec(`UPDATE files SET native_id = ?, native_id_token = printf('%d:%d', mtime, size) WHERE path = ? AND mtime = ? AND size = ? AND (native_id_token IS NULL OR native_id_token != printf('%d:%d', mtime, size))`, result.value, key, mtime, size)
 	return err
 }
 
 func missingNativeIDs(conn store.Queryer) (map[string]bool, error) {
-	rows, err := conn.Query(`SELECT path FROM files WHERE native_id IS NULL`)
+	rows, err := conn.Query(`SELECT path FROM files WHERE native_id_token IS NULL OR native_id_token != printf('%d:%d', mtime, size)`)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +555,7 @@ func syncAdapter(
 		key := file
 		old, found := known[key]
 		if found && old.mtime == mtime && old.size == size && missing[key] {
-			if err := updateNativeID(conn, key, mtime, size, definitiveNativeID(adapter, key).value); err != nil {
+			if err := updateNativeID(conn, key, mtime, size, definitiveNativeID(adapter, key)); err != nil {
 				return 0, err
 			}
 		}

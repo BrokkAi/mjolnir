@@ -185,8 +185,8 @@ func claimAndIndex(
 		return err
 	}
 	if hasCurrent && current.state.mtime == token && current.state.size == 0 {
-		if nativeID != nil && nativeID.value != nil && options.missing[current.key] && aliases.unchangedSinceSnapshot(key, current) {
-			if err := updateNativeID(tx, current.key, token, 0, nativeID.value); err != nil {
+		if nativeID != nil && nativeID.definitive && options.missing[current.key] && aliases.unchangedSinceSnapshot(key, current) {
+			if err := updateNativeID(tx, current.key, token, 0, nativeID); err != nil {
 				return err
 			}
 		}
@@ -231,7 +231,7 @@ func syncStore(
 		}
 		if previous != nil && previous.mtime == entry.Token && previous.size == 0 && options.missing[entry.Key] {
 			nativeID := definitiveNativeID(adapter, entry.Key)
-			if err := updateNativeID(conn, entry.Key, entry.Token, 0, nativeID.value); err != nil {
+			if err := updateNativeID(conn, entry.Key, entry.Token, 0, nativeID); err != nil {
 				return 0, err
 			}
 		}

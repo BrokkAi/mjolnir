@@ -1477,6 +1477,21 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 	}
 
+	// Apply ID match precedence before taking the page.
+	index("ab000000-prefix", "dsh", "/native/prefix-row", "main", "rank prefix", "", "2026-01-01T00:00:00Z", false)
+	index("z-literal-native", "dsh", "/native/literal-row", "main", "rank literal", "", "2026-01-01T00:00:00Z", false)
+	if _, err := connection.Exec("UPDATE files SET native_id=CASE session_id WHEN 'ab000000-prefix' THEN 'other-id' ELSE 'ab000000' END WHERE session_id IN ('ab000000-prefix','z-literal-native')"); err != nil {
+		t.Fatal(err)
+	}
+	importable[core.NativeIdentityKey(core.HarnessKindDsh, "other-id")] = struct{}{}
+	importable[core.NativeIdentityKey(core.HarnessKindDsh, "ab000000")] = struct{}{}
+	for _, recent := range []bool{false, true} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "ab000000", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != "z-literal-native" {
+			t.Fatalf("ID rank recent=%v: %+v %v", recent, rows, err)
+		}
+	}
+
 	index("unlisted-claude", "claude-code", "/native/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", false)
 	index("unlisted-retained", "claude-code", "/retained/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", true)
 	delete(importable, core.NativeIdentity{Harness: core.HarnessKindClaude, NativeSessionID: "10000000-0000-4000-8000-000000000001"})

@@ -653,7 +653,9 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
             -- It describes the leading message rows written in the same
             -- transaction as this row, and is NULL on every other write path.
             resume     BLOB,
-            native_id TEXT
+            native_id TEXT,
+            -- The mtime:size token of the last definitive native-ID read.
+            native_id_token TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_files_session ON files(session_id);
         -- Plain transcript rows + external-content FTS. Deleting a session is
@@ -739,7 +741,7 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
 			return err
 		}
 	}
-	for _, column := range []string{"native_id"} {
+	for _, column := range []string{"native_id", "native_id_token"} {
 		has, err := filesHasColumn(conn, column)
 		if err != nil {
 			return err
@@ -802,7 +804,7 @@ func cacheSchemaNeedsWork(conn store.Queryer) (bool, error) {
 	if !hasResume {
 		return true, nil
 	}
-	for _, column := range []string{"native_id"} {
+	for _, column := range []string{"native_id", "native_id_token"} {
 		has, err := filesHasColumn(conn, column)
 		if err != nil || !has {
 			return !has, err

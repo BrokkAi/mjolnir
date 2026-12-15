@@ -210,6 +210,13 @@ func TestResolveByStoredNativeID(t *testing.T) {
 		t.Fatalf("exact session over literal: %+v", ordered)
 	}
 
+	pathID := "ses_short:with+punctuation"
+	pathSID := qrySeed(t, c, "opencode", "/source/opencode.db\x1f"+pathID)
+	got := qryResolve(t, c, pathID)
+	if len(got) != 1 || got[0].SessionID != pathSID {
+		t.Fatalf("literal NULL path ID: %+v", got)
+	}
+
 }
 
 func TestResolveStillMatchesShortIDUnchanged(t *testing.T) {

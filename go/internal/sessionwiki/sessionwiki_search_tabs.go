@@ -316,34 +316,38 @@ func queryRowsTabbedFrom(ctx context.Context, source store.Queryer, query string
 	idMatches := map[string]struct{}{}
 	remaining := func() int { return limit - len(candidates) }
 	if !userOnly {
-		nativeMatches := map[string]struct{}{}
+		literalMatches := map[string]struct{}{}
+		prefixMatches := map[string]struct{}{}
+		prefix := core.ASCIILowercase(query)
 		for sessionID, nativeID := range filter.nativeIDs {
 			if nativeID == query {
-				nativeMatches[sessionID] = struct{}{}
+				literalMatches[sessionID] = struct{}{}
+			}
+			if brokksessionwiki.NativeIDPrefixQuery(query) && strings.HasPrefix(core.ASCIILowercase(nativeID), prefix) {
+				prefixMatches[sessionID] = struct{}{}
 			}
 		}
-		if len(nativeMatches) == 0 && brokksessionwiki.NativeIDPrefixQuery(query) {
-			prefix := core.ASCIILowercase(query)
-			for sessionID, nativeID := range filter.nativeIDs {
-				if strings.HasPrefix(core.ASCIILowercase(nativeID), prefix) {
-					nativeMatches[sessionID] = struct{}{}
-				}
-			}
+		if len(literalMatches) != 0 {
+			clear(prefixMatches)
 		}
-		encodedNative, err := jsonIDs(nativeMatches)
+		literalIDs, err := jsonIDs(literalMatches)
 		if err != nil {
 			return nil, err
 		}
-		statement := `SELECT NULL, ` + filter.columns + ` FROM files f
-			WHERE (f.session_id LIKE ? ESCAPE '\' OR f.session_id IN (SELECT value FROM json_each(?))) AND ` + filter.where +
-			` ORDER BY f.session_id LIMIT ?`
+		prefixIDs, err := jsonIDs(prefixMatches)
+		if err != nil {
+			return nil, err
+		}
 		idPrefix := ""
 		if idLikeQuery(query) {
 			idPrefix = escapeIDPrefix(query) + "%"
 		}
-		args := []any{idPrefix, encodedNative}
+		statement := `SELECT NULL, ` + filter.columns + ` FROM files f
+			WHERE (f.session_id = ? COLLATE BINARY OR f.session_id LIKE ? ESCAPE '\' OR f.session_id IN (SELECT value FROM json_each(?)) OR f.session_id IN (SELECT value FROM json_each(?))) AND ` + filter.where +
+			` ORDER BY CASE WHEN f.session_id = ? COLLATE BINARY THEN ? WHEN f.session_id IN (SELECT value FROM json_each(?)) THEN ? WHEN f.session_id LIKE ? ESCAPE '\' THEN ? ELSE ? END DESC, f.session_id LIMIT ?`
+		args := []any{query, idPrefix, literalIDs, prefixIDs}
 		args = append(args, filter.args...)
-		args = append(args, remaining())
+		args = append(args, query, int(brokksessionwiki.ResolveExactSessionID), literalIDs, int(brokksessionwiki.ResolveNativeLiteral), idPrefix, int(brokksessionwiki.ResolveShortID), int(brokksessionwiki.ResolveNativePrefix), remaining())
 		ids, err := readTabCandidates(ctx, conn, statement, args, remaining())
 		if err != nil {
 			return nil, err
