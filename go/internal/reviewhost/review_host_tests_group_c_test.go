@@ -785,6 +785,51 @@ func TestPushReviewDeliversEachVerdictWithoutHoldingOrPromptingThePrimary(t *tes
 	}
 }
 
+func TestBlockedReviewerCannotAdvanceOrOverrideRoundTwo(t *testing.T) {
+	for _, other := range []string{"No findings.", "real defect"} {
+		for _, blocked := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s/blocked-%d", other, blocked), func(t *testing.T) {
+				session := testSessionID("blocked")
+				manager := newFakeManager(t, session)
+				environment := newFakeEnvironment()
+				state := environment.storedState()
+				const root = "/workspace/app"
+				state.RecordFindingsRound([]string{root}, "first")
+				state.RecordFindingsRound([]string{root}, "second")
+				environment.setState(state)
+				host := fastReviewHost(manager.control, pushConfigCount(2), environment)
+				defer groupCShutdown(t, host)
+				openPush(t, manager, host, environment)
+				children := waitForGroupChildren(t, environment, host, session, 2)
+				replies := []string{other, other}
+				replies[blocked] = "Review blocked: git hung"
+				for i, reply := range replies {
+					finishChild(t, host, environment, session, children[i], &reply)
+				}
+				waitUntilReviewResolves(t, host, session)
+				state = environment.storedState()
+				chain := state.ReviewChains[root]
+				if chain.Round != 2 || chain.IsArmed() || len(state.PushFindings) != 0 {
+					t.Fatalf("unexpected review state: %+v", state)
+				}
+				events := environment.mailboxEvents()
+				verdict := events[len(events)-1].Body.(core.MailboxEventBodyReviewVerdict).Verdict
+				if other == "No findings." {
+					failed, ok := verdict.(core.ReviewVerdictFailed)
+					if !ok || !strings.HasSuffix(failed.Reason, ": git hung") || strings.Contains(failed.Reason, "Review blocked:") {
+						t.Fatalf("expected failure: %#v", verdict)
+					}
+				} else {
+					partial, ok := verdict.(core.ReviewVerdictFindings)
+					if !ok || partial.IsComplete() || len(partial.Evidence.ReviewerFailures) != 1 || partial.Evidence.ReviewerFailures[0].Reason != "git hung" {
+						t.Fatalf("expected incomplete: %#v", verdict)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestIncompletePushFindingsClearStaleOverrideWithoutAdvancingCoverage(t *testing.T) {
 	session := testSessionID("push-partial")
 	manager := newFakeManager(t, session)

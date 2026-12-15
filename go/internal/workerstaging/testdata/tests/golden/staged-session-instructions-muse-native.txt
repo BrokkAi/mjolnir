@@ -190,7 +190,11 @@ OUTPUT FORMAT:
 
 Write your findings as plain text, highest priority first. Start each finding on its own line with a dash, then the `[Pn]` tag and title, then the file path and the shortest line range that locates the problem (`path/to/file.rs:120-124`), then one paragraph explaining why it is a problem. The location must overlap the diff. Do not generate a fix.
 
-If there is no finding that a person would definitely want to fix, your entire answer must be exactly:
+If your environment prevents inspecting the diff or workspace (for example, shell or Git commands hang or fail), return only a plain-text explanation beginning on the first line with the following marker. Omit partial findings.
+
+Review blocked: <concise reason>
+
+If you completed the review and there is no finding that a person would definitely want to fix, your entire answer must be exactly:
 
 No findings.
 

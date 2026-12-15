@@ -603,7 +603,7 @@ func TestReviewerMcpInstructionsPreserveTheFullRubricBudget(t *testing.T) {
 			if !strings.Contains(instructions, "relation brief") || strings.Contains(instructions, "plain-text findings") || strings.Contains(text, "No findings.") {
 				t.Fatal(instructions)
 			}
-		} else if !strings.Contains(instructions, "plain-text findings") || !strings.Contains(instructions, "No findings.") {
+		} else if !strings.Contains(instructions, "plain-text findings") || !strings.Contains(instructions, "No findings.") || !strings.Contains(instructions, "Review blocked:") {
 			t.Fatal(instructions)
 		}
 	}

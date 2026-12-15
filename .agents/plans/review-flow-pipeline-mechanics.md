@@ -27,7 +27,7 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 - [x] (2026-12-15 23:09Z) Synced clone to `origin/master` (`d6eb2877f8`) and mapped all Slice 2 seams across `core`, `client`, `sessionruntime`, `workerreview`, `worker`, `review`, `reviewhost`, `store`, `server`, `daemon`, `cli`, `tui`, and `web`.
 - [x] (2026-12-15 23:14Z) Authored initial ExecPlan `.agents/plans/review-flow-pipeline-mechanics.md`.
 - [x] (2026-12-15 23:35Z) Completed two-oracle review (`gpt-6.3-astra` and `fable`), verified every finding against HEAD `d6eb2877f8`, and revised this ExecPlan to: split delivery into 4 independent small commits; replace `AllowDirtyTracked` with `CaptureScopeOverrideTrees`; update all three reviewer output contracts and give leading blocked markers precedence; remove incorrect `baseline.sql` edits and move card linkage to `decision_cards.review_id`; settle every `ask-decision-question` wire, store, idempotency, TUI flight, and Web detail; and fix every test filter and schema/protocol numbering rule.
-- [ ] Milestone 1: Blocked-reviewer verdict classification (`Review blocked:` / `Review incomplete:`) — implement, test, review, and push.
+- [x] Milestone 1: Blocked-reviewer verdict classification (`Review blocked:` / `Review incomplete:`) — implement, test, review, and push.
 - [ ] Milestone 2: Dirty-tree `override_review` via `CaptureScopeOverrideTrees` — implement, test, review, and push.
 - [ ] Milestone 3: Durable `review_runs` provenance table + `decision_cards.review_id` — implement, test, review, and push.
 - [ ] Milestone 4: Clarifying-question action (`Ask (keep paused)`) on open `review_checkin` cards — implement, test (including `l10ncheck`, `web` build/tests, and deterministic Playwright E2E), review, and push.
@@ -71,7 +71,7 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 
 ## Outcomes & Retrospective
 
-Not yet implemented. Will be updated as each milestone lands.
+M1 classifies blocked reports before synthesis. The host test exercises the driver and durable delivery together, with both completion orders and both clean and findings peers.
 
 ## Context and Orientation
 
