@@ -959,7 +959,7 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	var importable []client.WikiNativeKey
 	if r.Method == http.MethodPost {
 		body, err := ExtractJSON[struct {
-			Importable []client.WikiNativeKey `json:"importable"`
+			Importable []client.WikiNativeKey `json:"importable,omitempty" serde:"default"`
 		}](r, true)
 		if err != nil {
 			return nil, err

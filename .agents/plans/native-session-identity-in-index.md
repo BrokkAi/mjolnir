@@ -171,6 +171,8 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 ## Artifacts and Notes
 
+The tabbed request now includes Import keys only for Import and Archived, and its route allows 16,384 entries at 128 bytes each plus the standard envelope. A 2,500-entry request above 128 KiB passes the in-process route test; an empty Suspended request and legacy untabbed GET remain valid.
+
 Revision after the review check-in: merged upstream cancellation (`5972a0df4`) and moved definitive native-ID computation into sync, including unchanged NULL rows and pre-lock reads for aliased shared stores. Removed the separate backfill writer, source catalog and its post-sync-only refresh follower. A strictly read-only Go measurement of the specified index and Codex source headers found 1,083 paths, all definitively identified, in 719 ms; this is header-read time, not a full sync or a controlled cold-cache benchmark. Evidence: `mj2152-sync-header-timing.log` in the worker report directory.
 
 Review round 1: the post-sync native-ID pass now runs before child-cache warming and publishes the existing sync status when it writes IDs. The dashboard keeps that same watch open after sync completion; backfill publications refresh searches, including when status updates coalesce during a later sync. Source reads run outside transactions; a one-row `BEGIN IMMEDIATE` conditionally updates only the same index row and change token, eliminating snapshot upgrades and avoiding a write lock during source I/O. SQLite busy/locked rows are deferred while later rows are attempted. Tests use an isolated index and mock HTTP only; no daemon or instance was started.

@@ -233,9 +233,13 @@ func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit i
 		pairs = append(pairs, [2]string{"tab", string(scope.Tab)})
 	}
 	if scope != nil {
+		var importable []WikiNativeKey
+		if scope.Tab == WikiSearchTabImport || scope.Tab == WikiSearchTabArchived {
+			importable = scope.Importable
+		}
 		spec, err := jsonBody(http.MethodPost, "/api/v1/wiki/search", struct {
-			Importable []WikiNativeKey `json:"importable"`
-		}{scope.Importable})
+			Importable []WikiNativeKey `json:"importable,omitempty"`
+		}{importable})
 		if err != nil {
 			return WikiSearchPage{}, err
 		}
