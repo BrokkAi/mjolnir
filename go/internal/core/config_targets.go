@@ -879,11 +879,13 @@ func isDefaultImage(image string) bool { return image == DefaultSessionImage }
 // beside `kind` and `machine`. A target table flattens ContainerTemplate into
 // a tagged enum, where serde cannot refuse unknown keys, so the loader
 // compares the table against this list to name the keys it ignores (R4-6).
-var containerTemplateKeys = [11]string{
-	"image", "pull_policy", "platform", "cpus", "memory", "memory_hard_limit", "gpus", "shm_size", "environment", "workspace_storage", "build_cache",
+var containerTemplateKeys = [13]string{
+	"image", "pull_policy", "platform", "cpus", "memory", "memory_hard_limit", "gpus", "shm_size", "environment", "workspace_storage", "build_cache", "keep_s3", "keep_bucket",
 }
 
 type ContainerTemplate struct {
+	KeepS3     *bool           `json:"keep_s3,omitempty" toml:"keep_s3,omitempty"`
+	KeepBucket *string         `json:"keep_bucket,omitempty" toml:"keep_bucket,omitempty"`
 	Image      string          `json:"image" toml:"image"`
 	PullPolicy ImagePullPolicy `json:"pull_policy" toml:"pull_policy"`
 	Platform   *string         `json:"platform,omitempty" toml:"platform,omitempty"`
@@ -914,6 +916,8 @@ func (c ContainerTemplate) DefaultHostContainerSize() *HostContainerSize {
 
 func (c ContainerTemplate) MarshalJSON() ([]byte, error) {
 	var object serdeObject
+	object.fieldUnless(c.KeepS3 == nil, "keep_s3", c.KeepS3)
+	object.fieldUnless(c.KeepBucket == nil, "keep_bucket", c.KeepBucket)
 	object.fieldUnless(isDefaultImage(c.Image), "image", c.Image)
 	object.fieldUnless(c.PullPolicy.isAuto(), "pull_policy", c.PullPolicy)
 	object.fieldUnless(c.Platform == nil, "platform", c.Platform)
@@ -937,6 +941,8 @@ func (c *ContainerTemplate) UnmarshalJSON(data []byte) error {
 	}
 	value := ContainerTemplate{Image: defaultContainerImage(), PullPolicy: ImagePullPolicyAuto, WorkspaceStorage: PodmanWorkspaceStoragePodmanVolume{}}
 	decoders := map[string]func(json.RawMessage) error{
+		"keep_s3":     func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.KeepS3) },
+		"keep_bucket": func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.KeepBucket) },
 		"image":       func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.Image) },
 		"pull_policy": func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.PullPolicy) },
 		"platform":    func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.Platform) },
@@ -1083,6 +1089,11 @@ func (p *ImagePullPolicy) UnmarshalText(text []byte) error {
 }
 
 func (c ContainerTemplate) validate(templateID string) error {
+	if c.KeepBucket != nil {
+		if _, _, _, err := ParseEc2KeepBucket(*c.KeepBucket); err != nil {
+			return err
+		}
+	}
 	if strings.TrimSpace(c.Image) == "" {
 		return l10n.NewError("target template %s has an empty container image", debugString(templateID))
 	}

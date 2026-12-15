@@ -136,6 +136,15 @@ func ec2Create(args ec2CommandCreate, root string) error {
 }
 
 func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) error {
+	if args.keepBucket != nil {
+		off, _, _, err := core.ParseEc2KeepBucket(*args.keepBucket)
+		if err != nil {
+			return err
+		}
+		if off && args.keepS3 {
+			return l10n.Errorf("--keep-s3 cannot be combined with --keep-bucket off")
+		}
+	}
 	if args.autoReplace && (!args.spot || args.runtime != ec2RuntimePodman) {
 		return l10n.Errorf("--auto-replace requires --spot and --runtime podman")
 	}
@@ -400,7 +409,11 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 	}
 	fmt.Fprintln(os.Stderr, l10n.F("Creating %s. Recovery/cleanup: %s", record.Target, ec2CleanupCommand(record)))
 	remoteEnabled := false
-	provisioned, err := controller.Ec2ProvisionPlacementLocked(ctx, root, cloud.cloud(), core.ProcessExecutor{}, controller.Ec2ProvisionPlacementOptions{OperationID: record.Operation, TargetName: record.Target, Region: record.Region, AwsProfile: record.AwsProfile, Zone: placement.zone, InstanceType: placement.instanceType, LaunchSpec: spec, AutoReplace: args.autoReplace, Spot: args.spot, MbxRemote: args.mbxRemote, MbxRemoteRegion: args.mbxRemoteRegion, MbxRemoteEnabled: &remoteEnabled, Lookups: lookups, Progress: func(message string) { fmt.Fprintln(os.Stderr, message) }})
+	var keepS3 *bool
+	if args.keepS3 {
+		keepS3 = &args.keepS3
+	}
+	provisioned, err := controller.Ec2ProvisionPlacementLocked(ctx, root, cloud.cloud(), core.ProcessExecutor{}, controller.Ec2ProvisionPlacementOptions{OperationID: record.Operation, TargetName: record.Target, Region: record.Region, AwsProfile: record.AwsProfile, Zone: placement.zone, InstanceType: placement.instanceType, LaunchSpec: spec, AutoReplace: args.autoReplace, Spot: args.spot, MbxRemote: args.mbxRemote, MbxRemoteRegion: args.mbxRemoteRegion, MbxRemoteEnabled: &remoteEnabled, KeepS3: keepS3, KeepBucket: args.keepBucket, Lookups: lookups, Progress: func(message string) { fmt.Fprintln(os.Stderr, message) }})
 	if provisioned.Operation != "" {
 		*record = provisioned
 	}
@@ -432,7 +445,7 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 		cache = &core.TargetBuildCache{Remote: args.mbxRemote, RemoteRegion: args.mbxRemoteRegion}
 	}
 	machine := core.MachineSsh{SSH: ssh, WorkspacePrefix: core.DefaultWorkspacePrefix, TargetBuildCache: cache}
-	if err := controller.Ec2RegisterHostLocked(ctx, core.ConfigPath(), record.Target, machine, controller.Ec2Runtime(args.runtime), *args.cpus, *args.memoryGiB, platform); err != nil {
+	if err := controller.Ec2RegisterHostLocked(ctx, core.ConfigPath(), record.Target, machine, controller.Ec2Runtime(args.runtime), *args.cpus, *args.memoryGiB, platform, keepS3, args.keepBucket); err != nil {
 		return nil, err
 	}
 

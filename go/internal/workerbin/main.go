@@ -336,6 +336,8 @@ type workerCommandRemoveWorkerRootFile struct{ root, name string }
 
 type workerCommandRemoveRawLaunchRecord struct{ checkout, sessionID string }
 
+type workerCommandRestoreKeepS3 struct{ spec string }
+
 // workerCommandRestoreCheckpoint restores a verified archive into a freshly cloned target.
 type workerCommandRestoreCheckpoint struct {
 	spec string
@@ -559,6 +561,7 @@ func (workerCommandResolveSuspendBlockers) isWorkerCommand() {}
 func (workerCommandSuspendPreflight) isWorkerCommand()       {}
 func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
 func (workerCommandPackCheckpoint) isWorkerCommand()         {}
+func (workerCommandRestoreKeepS3) isWorkerCommand()          {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
 func (workerCommandWindowsCleanup) isWorkerCommand()         {}
 func (workerCommandRemoveSubagentReports) isWorkerCommand()  {}
@@ -1293,6 +1296,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return worker.WindowsCleanup(command.root, command.stop, command.paths)
 	case workerCommandRemoveRawLaunchRecord:
 		return worker.RemoveRawLaunchRecord(command.checkout, command.sessionID)
+	case workerCommandRestoreKeepS3:
+		return worker.RestoreKeepS3Command(ctx, command.spec)
 	case workerCommandRestoreCheckpoint:
 		switch {
 		case command.missingParent:

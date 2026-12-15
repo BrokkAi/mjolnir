@@ -628,6 +628,17 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		})
 		return synced.LiveSyncInputs(id, core.ProcessExecutor{}, repositories)
 	})
+	managerControl.InstallKeepS3SyncProvider(func(ctx context.Context, id string, client *sessionruntime.RelayClient) error {
+		runtime := syncRuntime.Value()
+		if runtime == nil {
+			return errors.New("daemon stopped before EC2 keep S3 sync")
+		}
+		synced := withOwner(runtime, func(owner *runtimeStateOwner) controller.Controller {
+			source := owner.controller()
+			return controller.Controller{Config: core.DeepClone(source.Config), State: source.State}
+		})
+		return synced.SyncSessionKeepToS3(ctx, id, client)
+	})
 	failureRuntime := weak.Make(state)
 	managerControl.InstallHarnessFailureHandler(func(ctx context.Context, id string, failure sessionruntime.HarnessStartupFailure) (bool, error) {
 		runtime := failureRuntime.Value()
