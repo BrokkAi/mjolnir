@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
 import type { SessionRow, ViewerSession } from '@/api/types';
@@ -14,6 +14,7 @@ import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedS
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
+import { FIND_SELECTION } from './FindBar';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
 import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority } from './sessionNavigation';
@@ -185,6 +186,13 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),
+  });
+
+  useLayoutEffect(() => {
+    const transcript = scroll.scrollerRef.current;
+    if (!transcript) return;
+    transcript.addEventListener(FIND_SELECTION, scroll.pauseFollow);
+    return () => transcript.removeEventListener(FIND_SELECTION, scroll.pauseFollow);
   });
 
   const retry = useCallback(() => {

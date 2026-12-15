@@ -250,57 +250,59 @@ func dshModifiedAt(key string) (time.Time, bool) {
 	return info.ModTime().UTC(), true
 }
 
-func dshNativeID(key string) (string, bool) {
+func dshNativeIDDefinitive(key string) (string, bool, bool) {
 	encoded, ok := cdaFileName(key)
 	if !ok || !utf8.ValidString(encoded) {
-		return "", false
+		return "", false, true
 	}
-	if id, ok := dshReadNativeID(key); ok {
-		return id, true
+	id, ok, definitive := dshReadNativeID(key)
+	if ok {
+		return id, true, definitive
 	}
-	return dshDecodeSegment(encoded)
+	id, ok = dshDecodeSegment(encoded)
+	return id, ok, definitive
 }
 
-func dshReadNativeID(key string) (string, bool) {
+func dshReadNativeID(key string) (string, bool, bool) {
 	dir, err := dshCheckedDirectory(key)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	generation, err := dshSelectGeneration(dir)
 	if err != nil || generation == nil || generation.version > dshCurrentVersion {
-		return "", false
+		return "", false, false
 	}
 	source, err := LineReader(generation.path)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	defer source.Close() //nolint:errcheck // read-only handle
 	reader := bufio.NewReader(io.LimitReader(source, 256*1024))
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil && err != io.EOF {
-			return "", false
+			return "", false, false
 		}
 		if len(line) == 0 {
-			return "", false
+			return "", false, false
 		}
 		// read_line fails on text that is not UTF-8.
 		if !utf8.Valid(line) {
-			return "", false
+			return "", false, false
 		}
 		if strings.TrimSpace(string(line)) != "" {
 			header, ok := jsParse(string(line))
 			if !ok {
-				return "", false
+				return "", false, false
 			}
 			id, err := dshValidateHeader(header, generation.version, dir)
 			if err != nil {
-				return "", false
+				return "", false, false
 			}
-			return id, true
+			return id, true, true
 		}
 		if err == io.EOF {
-			return "", false
+			return "", false, false
 		}
 	}
 }

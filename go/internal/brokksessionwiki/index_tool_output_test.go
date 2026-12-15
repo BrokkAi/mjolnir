@@ -50,7 +50,7 @@ func insertToolSession(t *testing.T, conn *store.Connection, id, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := indexOne(tx, session, path, 123, 456, mode, nil); err != nil {
+	if err := indexOne(tx, session, path, 123, 456, mode, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -123,7 +123,7 @@ func TestFullModeArchivesAndRehydratesOutputWithoutAddingItToFts(t *testing.T) {
 	if err := rehydrateArchive(conn); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := Resolve(conn, "full-session")
+	rows, err := ResolveOrdered(conn, "full-session")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestSummaryModePreservesArchivedOutputAndFullModeMarksLiveRowsStale(t *test
 	if rehydrated == nil || *rehydrated != toolOutputTestOutput {
 		t.Fatalf("rehydrated output: %v", rehydrated)
 	}
-	rows, err := Resolve(conn, "archived")
+	rows, err := ResolveOrdered(conn, "archived")
 	if err != nil {
 		t.Fatal(err)
 	}

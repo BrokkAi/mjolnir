@@ -657,7 +657,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			c.wikiSearchTask = nil
 			previous.cancel()
 		}
-		cancel := spawnWikiSearch(action.RequestID, action.Query, action.UserOnly, action.MostRecent, action.Tab, wikiSearchDebounce, c.dashboardIoTx)
+		cancel := spawnWikiSearch(action.RequestID, action.Query, action.UserOnly, action.MostRecent, action.Tab, c.dashboard.ResumeImportable(), wikiSearchDebounce, c.dashboardIoTx)
 		c.wikiSearchTask = &generationTask{generation: action.RequestID, cancel: cancel}
 	case tui.DashboardActionLoadResumeRecord:
 		spawnResumeRecord(action.SessionID, c.dashboardIoTx)

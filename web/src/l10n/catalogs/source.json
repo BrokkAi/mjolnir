@@ -550,6 +550,7 @@
     },
     "%d of %d": {
       "in": [
+        "desktop/src/app/FindBar.tsx",
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
@@ -1861,6 +1862,7 @@
     "Close": {
       "in": [
         "desktop/electron/main.ts",
+        "desktop/src/app/FindBar.tsx",
         "desktop/src/app/Pages.tsx",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
@@ -2909,9 +2911,20 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
+    "Find in page": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/FindBar.tsx"
+      ]
+    },
     "Find what this computer and every machine can run now": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Find…": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Finish or remove attachments before switching sessions.": {
@@ -3993,6 +4006,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Next match": {
+      "in": [
+        "desktop/src/app/FindBar.tsx"
+      ]
+    },
     "Next session in the sidebar": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -4159,6 +4177,11 @@
     "No recovery copy is saved; only the session history can be resumed.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No results": {
+      "in": [
+        "desktop/src/app/FindBar.tsx"
       ]
     },
     "No review has run on this session.": {
@@ -4621,6 +4644,11 @@
     "Preparing is read-only. Nothing is stopped or provisioned until you confirm.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Previous match": {
+      "in": [
+        "desktop/src/app/FindBar.tsx"
       ]
     },
     "Previous move %s.": {

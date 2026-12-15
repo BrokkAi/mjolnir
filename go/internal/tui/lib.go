@@ -1624,7 +1624,8 @@ type DashboardState struct {
 	// resumeRowsField are the rows the open resume dialog shows, derived from
 	// the records, the scans, and the dialog's own search. Rebuilt where
 	// those change, in the background; empty when no dialog is open.
-	resumeRowsField []ResumeRow
+	resumeRowsField  []ResumeRow
+	resumeImportable []client.WikiNativeKey
 	// resumeRowsIdentity is the list identity of resumeRowsField, computed
 	// by the build that produced the rows.
 	resumeRowsIdentity string

@@ -1495,7 +1495,7 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	}
 }
 
-// RunWarm runs restartable read-only work without upgrade admission. The
+// RunWarm runs restartable index maintenance without upgrade admission. The
 // daemon cancels it on shutdown and queued requests coalesce.
 func (w WikiIndexer) RunWarm(ctx context.Context) {
 	if w.inner.warmNotify != nil {
@@ -2688,7 +2688,7 @@ func migrateTokenizer(conn store.Queryer) error {
 // message matches to the user's own messages. An empty tab keeps the untabbed
 // rank search used by agents and the web viewer; recent applies only to a tab.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[store.NativeConversationKey]struct{}) ([]client.WikiRow, error) {
+func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[core.NativeIdentity]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2710,6 +2710,12 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 	}
 	if tab != "" {
 		ownership.adoptedNative = adopted
+		if len(importable) != 0 && importable[0] != nil {
+			ownership.importableNative = map[core.NativeIdentity]struct{}{}
+			for _, key := range importable[0] {
+				ownership.importableNative[core.NativeIdentityKey(key.Harness, key.NativeID)] = struct{}{}
+			}
+		}
 	}
 	visibility := newQueryVisibilityContext(ctx, &ownership, mjimport.NativeScanCacheShared())
 	if tab != "" {
@@ -2889,7 +2895,7 @@ func queryRowsFrom(ctx context.Context, source store.Queryer, query string, limi
 	// the title and project lookups below apply.
 	var named []brokksessionwiki.SessionRow
 	if !userOnly {
-		named, err = idLike(ctx, conn, query)
+		named, err = idLike(ctx, conn, query, visibility)
 		if err != nil {
 			return nil, err
 		}
@@ -2960,7 +2966,11 @@ type searchCandidate struct {
 // most limit of them, in rank order. Sessions that admitted refuses are read
 // past without counting. userOnly keeps only the user's own messages.
 func searchCandidates(ctx context.Context, conn contextQueryer, fts string, includeToolMatches bool, userOnly bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
-	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
+	identity, err := brokksessionwiki.FilesIdentityColumns(boundContextQueryer{ctx: ctx, conn: conn}, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL, ` + identity + `
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
              WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user') ORDER BY rank`
@@ -2981,7 +2991,7 @@ func searchCandidates(ctx context.Context, conn contextQueryer, fts string, incl
 		}
 		var candidate searchCandidate
 		row := &candidate.row
-		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID); err != nil {
 			return nil, err
 		}
 		if _, duplicate := seen[row.SessionID]; duplicate {
@@ -3079,7 +3089,7 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 		if err := result.Scan(&sessionID, &path, &indexedKind, &userRole, &score); err != nil {
 			return nil, fmt.Errorf("search the indexed messages: %w", err)
 		}
-		if ownership.ownsIndexedChild(sessionID, path, mjolnirTool, indexedKind) {
+		if ownership.ownsIndexedChild(sessionID, path, mjolnirTool, indexedKind, nil) {
 			continue
 		}
 		kind := client.SessionTextMatchKindAgent
@@ -3148,15 +3158,22 @@ func fillSessionTags(ctx context.Context, conn contextQueryer, rows []client.Wik
 // shows. The length keeps short hex words such as "face" or "added" from
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
-func idLike(ctx context.Context, conn contextQueryer, query string) ([]brokksessionwiki.SessionRow, error) {
-	if !idLikeQuery(query) {
-		return []brokksessionwiki.SessionRow{}, nil
-	}
-	rows, err := brokksessionwiki.Resolve(boundContextQueryer{ctx: ctx, conn: conn}, query)
+func idLike(ctx context.Context, conn contextQueryer, query string, visibility *queryVisibility) ([]brokksessionwiki.SessionRow, error) {
+	source := boundContextQueryer{ctx: ctx, conn: conn}
+	matches, err := brokksessionwiki.Resolve(source, query)
 	if err != nil {
 		return nil, fmt.Errorf("look up a pasted session id: %w", err)
 	}
-	return rows, nil
+	visible := matches[:0]
+	for _, match := range matches {
+		if !idLikeQuery(query) && match.Kind != brokksessionwiki.ResolveNativeLiteral {
+			continue
+		}
+		if !visibility.isChildLenient(&match.Row) {
+			visible = append(visible, match)
+		}
+	}
+	return brokksessionwiki.SelectResolveMatches(visible), nil
 }
 
 // admittedSessions is how many distinct sessions among candidates may take a
@@ -3177,8 +3194,12 @@ func admittedSessions(candidates []searchCandidate, admitted func(*brokksessionw
 // remaining page. found sessions already have an ID or message match.
 func namedLike(ctx context.Context, conn contextQueryer, query string, needed int, found map[string]struct{}, admitted func(*brokksessionwiki.SessionRow) bool) ([]brokksessionwiki.SessionRow, error) {
 	needle := strToLowercase(query)
+	identity, err := brokksessionwiki.FilesIdentityColumns(boundContextQueryer{ctx: ctx, conn: conn}, "")
+	if err != nil {
+		return nil, err
+	}
 	result, err := conn.QueryContext(ctx, `SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
-                archived_at IS NOT NULL
+                archived_at IS NOT NULL, `+identity+`
          FROM files ORDER BY COALESCE(ended, started) DESC, session_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list SessionWiki metadata: %w", err)
@@ -3190,7 +3211,7 @@ func namedLike(ctx context.Context, conn contextQueryer, query string, needed in
 			return nil, err
 		}
 		var row brokksessionwiki.SessionRow
-		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID); err != nil {
 			return nil, fmt.Errorf("read SessionWiki metadata: %w", err)
 		}
 		if !strings.Contains(strToLowercase(row.Title), needle) && !strings.Contains(strToLowercase(row.Project), needle) {
@@ -3863,7 +3884,7 @@ func IndexedWithMessages(sessionIDs []string) (map[string]struct{}, error) {
 	indexed := map[string]struct{}{}
 	for _, sessionID := range sessionIDs {
 		key := sessionsDir + "/" + sessionID
-		rows, err := brokksessionwiki.Resolve(connection, sessionID)
+		rows, err := brokksessionwiki.ResolveOrdered(connection, sessionID)
 		if err != nil {
 			return nil, fmt.Errorf("look up a stopped session in the SessionWiki index: %w", err)
 		}
@@ -3889,7 +3910,7 @@ func openReadonly() (*store.Connection, error) {
 // prefixes, which is right for a person typing and wrong for a client
 // passing an id back.
 func rowByID(conn store.Queryer, id string) (*brokksessionwiki.SessionRow, error) {
-	rows, err := brokksessionwiki.Resolve(conn, id)
+	rows, err := brokksessionwiki.ResolveOrdered(conn, id)
 	if err != nil {
 		return nil, fmt.Errorf("look up an indexed session: %w", err)
 	}
@@ -3940,11 +3961,13 @@ func liveSessionIDOf(row *brokksessionwiki.SessionRow, hasSession func(string) b
 
 func wikiRow(row brokksessionwiki.SessionRow, snippet *string, hasSession func(string) bool) client.WikiRow {
 	helSessionID := liveSessionIDOf(&row, hasSession)
-	var nativeID *string
-	if _, id, ok := brokksessionwiki.ResolveWikiNative(row.Tool, row.Path, nil, nil); ok {
-		nativeID = &id
-	} else if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
-		nativeID = &id
+	nativeID := row.NativeID
+	if nativeID == nil {
+		if _, id, ok := brokksessionwiki.ResolveWikiNative(row.Tool, row.Path, nil, nil); ok {
+			nativeID = &id
+		} else if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
+			nativeID = &id
+		}
 	}
 	return client.WikiRow{
 		ID:           row.SessionID,

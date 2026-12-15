@@ -1152,8 +1152,12 @@ func syncDirectory(directory string) error {
 }
 
 func verifyCachedWorker(path, digest string) error {
-	actual, err := core.VerifiedWorkerBuildDigest(path)
-	if err != nil {
+	var actual string
+	if err := core.RetryWhileBusy(func() error {
+		var err error
+		actual, err = core.VerifiedWorkerBuildDigest(path)
+		return err
+	}); err != nil {
 		return err
 	}
 	if actual != digest {

@@ -12,6 +12,7 @@ package sessionwiki
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,7 +57,7 @@ func testSnapshotChild(child, parent string) topLevelSnapshot {
 func testSnapshotNative(sessionID, nativeID string) topLevelSnapshot {
 	return topLevelSnapshot{
 		topLevelSessionIDs: map[string]struct{}{sessionID: {}},
-		nativeToSession:    map[string]string{core.ASCIILowercase(nativeID): sessionID},
+		nativeToSession:    map[core.NativeIdentity]string{core.NativeIdentityKey(core.HarnessKindCodex, nativeID): sessionID},
 	}
 }
 
@@ -486,6 +487,42 @@ func TestNativeUuidInTheIndexedPathResolvesItsSession(t *testing.T) {
 		testJSONExpect(t, input+` page["session_id"]`, testJSONAt(page, "session_id"), `"ffff0001"`)
 		testJSONExpect(t, input+` page["messages"][0]["text"]`, testJSONAt(page, "messages", 0, "text"), `"hello native"`)
 	}
+	// Literal IDs need not look like UUIDs or appear in the indexed path.
+	for i, nativeID := range []string{"sample", "0123456789abcdef"} {
+		sessionID := fmt.Sprintf("dsh-%d", i)
+		TagsTestingIndexRow(t, connection, sessionID, "dsh")
+		historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id=?2", nativeID, sessionID)
+		historyAddMessages(t, connection, sessionID, "literalfilterword")
+		historyExec(t, connection, "INSERT INTO msgs(msgs) VALUES ('rebuild')")
+		answer := historyAnswer(t, connection, historyTestRequest(core.HistoryQuerySearchHistory{Query: "literalfilterword", SessionIDs: &[]string{nativeID}, Limit: 20}))
+		testJSONExpect(t, nativeID+` result["sessions"][0]["session_id"]`, testJSONAt(answer, "sessions", 0, "session_id"), fmt.Sprintf("%q", sessionID))
+	}
+
+	for _, item := range []struct{ row, tool, id string }{{"open-upper", "opencode", "ses_AbCd1234"}, {"open-lower", "opencode", "ses_abcd1234"}, {"dsh-upper", "dsh", "Case:ID"}, {"dsh-lower", "dsh", "case:ID"}, {"project", "dsh", "ProjectAlpha"}} {
+		TagsTestingIndexRow(t, connection, item.row, item.tool)
+		historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id=?2", item.id, item.row)
+		historyAddMessages(t, connection, item.row, "identity row")
+	}
+	for query, want := range map[string]string{"ses_AbCd1234": "open-upper", "ses_abcd1234": "open-lower", "Case:ID": "dsh-upper", "case:ID": "dsh-lower"} {
+		page := historyAnswer(t, connection, historyReadRequest(query))
+		testJSONExpect(t, query, testJSONAt(page, "session_id"), fmt.Sprintf("%q", want))
+	}
+	if _, err := historyQueryIn(connection, historyReadRequest("projecta")); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("projecta should not match ProjectAlpha: %v", err)
+	}
+
+	pathID := "ses_short:with+punctuation"
+	TagsTestingIndexRow(t, connection, "opencode-path-id", "opencode")
+	historyExec(t, connection, "UPDATE files SET path=?1 WHERE session_id='opencode-path-id'", "/source/opencode.db\x1f"+pathID)
+	historyAddMessages(t, connection, "opencode-path-id", "pathfilterword")
+	historyExec(t, connection, "INSERT INTO msgs(msgs) VALUES ('rebuild')")
+	answer := historyAnswer(t, connection, historyTestRequest(core.HistoryQuerySearchHistory{Query: "pathfilterword", SessionIDs: &[]string{pathID}, Limit: 20}))
+	testJSONExpect(t, "path native session filter", testJSONAt(answer, "sessions", 0, "session_id"), `"opencode-path-id"`)
+	rows, err := queryRowsFrom(t.Context(), connection, pathID, 10, sessionMembership(nil), false, false, newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()))
+	if err != nil || len(rows) != 1 || rows[0].ID != "opencode-path-id" {
+		t.Fatalf("untabbed path ID: %+v %v", rows, err)
+	}
+
 }
 
 func TestNativePrefixCombinesOwnedAndIndependentlyIndexedSessions(t *testing.T) {
@@ -572,6 +609,72 @@ func TestLookupsPointChildrenToParentsAndNameEveryAmbiguousCandidate(t *testing.
 	if message := failure(&unindexed, "bbbb"); !strings.Contains(message, "not in the index") {
 		t.Errorf("%s", message)
 	}
+	// A Claude child's native ID cannot mask a visible Codex conversation.
+	TagsTestingIndexRow(t, connection, "codex-shared", "codex")
+	historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id='codex-shared'", native)
+	historyAddMessages(t, connection, "codex-shared", "visible conversation")
+	shared := testSnapshotChild("claude-child", "aaaa0001")
+	shared.nativeChildPointers = map[core.NativeIdentity]childPointer{core.NativeIdentityKey(core.HarnessKindClaude, native): {childSessionID: "claude-child", parentSessionID: "aaaa0001"}}
+	shared.childNativeIDs = map[core.NativeIdentity]struct{}{core.NativeIdentityKey(core.HarnessKindClaude, native): {}}
+	value, err = historyQueryInWith(connection, historyReadRequest(native), &shared, cache)
+	if err != nil {
+		t.Fatalf("visible Codex with child UUID: %v", err)
+	}
+	testJSONExpect(t, `shared["session_id"]`, testJSONAt(testJSONOf(t, value), "session_id"), `"codex-shared"`)
+	if message := failure(&shared, "claude-child"); !strings.Contains(message, "sub-agent claude-child") {
+		t.Errorf("child Mjolnir ID: %s", message)
+	}
+
+	// Copies of the same native conversation prefer the managed row.
+	value, err = historyQueryInWith(connection, historyReadRequest(native), &nativeOwner, cache)
+	if err != nil {
+		t.Fatalf("same conversation copies: %v", err)
+	}
+	testJSONExpect(t, "same conversation", testJSONAt(testJSONOf(t, value), "session_id"), `"aaaa0001"`)
+	// An identical ID from another harness is a different conversation.
+	TagsTestingIndexRow(t, connection, "dsh-shared", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id='dsh-shared'", native)
+	if message := failure(&nativeOwner, native); !strings.Contains(message, "ambiguous") {
+		t.Fatalf("cross-harness match should be ambiguous: %s", message)
+	}
+
+	// A hidden child's literal ID must not hide a visible SessionWiki prefix.
+	TagsTestingIndexRow(t, connection, "hidden-native", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id='abcd1234' WHERE session_id='hidden-native'")
+	TagsTestingIndexRow(t, connection, "abcd1234-visible", "mjolnir")
+	historyAddMessages(t, connection, "abcd1234-visible", "visible prefix")
+	prefixOwner := testSnapshotChild("child-prefix", "aaaa0001")
+	prefixOwner.childNativeIDs = map[core.NativeIdentity]struct{}{core.NativeIdentityKey(core.HarnessKindDsh, "abcd1234"): {}}
+	value, err = historyQueryInWith(connection, historyReadRequest("abcd1234"), &prefixOwner, cache)
+	if err != nil {
+		t.Fatalf("visible session prefix: %v", err)
+	}
+	testJSONExpect(t, "visible session prefix", testJSONAt(testJSONOf(t, value), "session_id"), `"abcd1234-visible"`)
+
+	// The same visibility-first rule applies to a visible native-ID prefix.
+	TagsTestingIndexRow(t, connection, "hidden-native-prefix", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id='abcd5678' WHERE session_id='hidden-native-prefix'")
+	TagsTestingIndexRow(t, connection, "visible-native-prefix", "codex")
+	historyExec(t, connection, "UPDATE files SET native_id='abcd5678-0000-4000-8000-000000000001' WHERE session_id='visible-native-prefix'")
+	historyAddMessages(t, connection, "visible-native-prefix", "visible native prefix")
+	prefixOwner.childNativeIDs[core.NativeIdentityKey(core.HarnessKindDsh, "abcd5678")] = struct{}{}
+	value, err = historyQueryInWith(connection, historyReadRequest("abcd5678"), &prefixOwner, cache)
+	if err != nil {
+		t.Fatalf("visible native prefix: %v", err)
+	}
+	testJSONExpect(t, "visible native prefix", testJSONAt(testJSONOf(t, value), "session_id"), `"visible-native-prefix"`)
+
+	// An exact SessionWiki ID wins over another row's literal native ID.
+	TagsTestingIndexRow(t, connection, "literal-native-owner", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id='exact-session-id' WHERE session_id='literal-native-owner'")
+	TagsTestingIndexRow(t, connection, "exact-session-id", "mjolnir")
+	historyAddMessages(t, connection, "exact-session-id", "exact session")
+	value, err = historyQueryInWith(connection, historyReadRequest("exact-session-id"), &topLevelSnapshot{}, cache)
+	if err != nil {
+		t.Fatalf("exact session ID: %v", err)
+	}
+	testJSONExpect(t, "exact session ID", testJSONAt(testJSONOf(t, value), "session_id"), `"exact-session-id"`)
+
 }
 
 // Hard-won: live-audit: leading context rows used up `limit` before any matching message was returned.

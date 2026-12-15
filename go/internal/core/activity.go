@@ -14,7 +14,7 @@
 //   - What is the session doing? Classify returns an ActivityState.
 //   - Does it still own work that killing the worker would destroy?
 //     HasWorkInFlight.
-//   - May a controller replace this worker? SafeToReplace.
+//   - May a controller suspend or replace this worker? IdleFor.
 //   - May a routine checkpoint start now? RoutineCheckpointWait.
 //   - Would provider-owned work make a checkpoint cut wrong?
 //     CheckpointBlocker, which is part of the answer above and is also
@@ -30,6 +30,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -630,7 +631,7 @@ const (
 type Quiet struct {
 	Kind QuietKind
 	// NoReason is the reason for QuietNo.
-	NoReason string
+	NoReason QuietReason
 }
 
 func (q Quiet) IsYes() bool {
@@ -649,20 +650,33 @@ func (q Quiet) Reason() string {
 	case QuietBarrier:
 		return "checkpoint barrier held"
 	case QuietNo:
-		return q.NoReason
+		return string(q.NoReason)
 	}
 	panic(fmt.Sprintf("unclassified quiet kind %v", q.Kind))
 }
 
+// QuietReason identifies the work still in flight. Keep the common quiet
+// check allocation-free and build the detailed refusal only for admission.
+type QuietReason string
+
+const (
+	quietTurn            QuietReason = "turn in flight"
+	quietExecution       QuietReason = "execution flag is not idle"
+	quietQueued          QuietReason = "queued command"
+	quietProviderUnknown QuietReason = "provider background state unknown"
+	quietUserShell       QuietReason = "user shell open"
+	quietBackground      QuietReason = "background work"
+)
+
 func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
-	no := func(reason string) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
+	no := func(reason QuietReason) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
 	if facts.Execution == RelayExecutionStateClosed {
 		return Quiet{Kind: QuietYes}
 	}
 	// Layer 1: observed turn facts. Jev never overrides these.
 	state := Classify(facts)
 	if state.Kind == ActivityStateTurn {
-		return no("turn in flight")
+		return no(quietTurn)
 	}
 	if state.Kind == ActivityStateTool {
 		return no("tool call in flight")
@@ -671,10 +685,10 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 		return no("background task settled; its notification turn is about to start")
 	}
 	if facts.Execution != RelayExecutionStateIdle {
-		return no("execution flag is not idle")
+		return no(quietExecution)
 	}
 	if facts.QueuedCommands > 0 {
-		return no("queued command")
+		return no(quietQueued)
 	}
 	if facts.GoalRunning || facts.GoalPendingResume || facts.GoalDecision {
 		return no("goal owns the session")
@@ -682,24 +696,26 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	if facts.AcpReady != nil && !*facts.AcpReady {
 		return no("harness session still opening")
 	}
-	if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
-		return no("provider background state unknown")
-	}
 	if facts.CapacityRetryArmed || state.Kind == ActivityStateRetry {
 		return no("provider retry armed")
 	}
 	if facts.ActiveUserShells > 0 {
-		return no("user shell open")
+		return no(quietUserShell)
 	}
 	// Only the provider can settle work it owns. For leftover processes we
 	// also take Jev's judgment into account.
 	if state.Kind == ActivityStateBackground ||
 		((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) &&
 			(facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) {
-		return no("background work")
+		return no(quietBackground)
 	}
 	if state.HasWorkInFlight() {
 		return no("session state is not idle")
+	}
+	// A scan can settle an unknown inventory. Report any work that
+	// independently prevents admission before suggesting a refresh.
+	if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
+		return no(quietProviderUnknown)
 	}
 	if facts.CheckpointBarrier {
 		return Quiet{Kind: QuietBarrier}
@@ -827,6 +843,23 @@ type IdleContext struct {
 	// ReviewerAdmissions is the private reviewer work the worker has
 	// admitted.
 	ReviewerAdmissions int
+	MonitorDescription *string
+	ReviewerWork       string
+	BusyMailboxEvents  int
+
+	// Suspend also protects queued work held by steering and operations
+	// that would be abandoned when the environment is released.
+	Suspend             bool
+	SessionTerminalJobs int
+	PendingBarrier      bool
+	HarnessRestart      bool
+	SessionSetup        bool
+	KimiSettlements     bool
+
+	// Observations supplied by RelayOperationalState.IdleFor.
+	suspendTurn  string
+	reviewOpen   bool
+	nativeAgents int
 }
 
 // NewIdleContext is the strictest question: queued commands and any barrier
@@ -871,18 +904,31 @@ func (c IdleContext) WorkerAdmissionsBlock() bool {
 	return c.ActiveMonitors > 0 || c.ReviewerAdmissions > 0
 }
 
-// IdleVerdict is whether a worker may be replaced or held for a barrier, and
-// if not, every reason (one cause named for a log line or a refusal). There
-// is no second list: idle is exactly "no reason".
+// IdleVerdict holds the ordered reasons a worker cannot be stopped.
 type IdleVerdict struct {
-	Reasons []string
+	blockers []SuspendBusyReason
 }
 
-// IsIdle reports whether nothing keeps the worker from being idle.
-func (v IdleVerdict) IsIdle() bool { return len(v.Reasons) == 0 }
+func (v IdleVerdict) IsIdle() bool { return len(v.blockers) == 0 }
 
-// IdleFor is the one idle verdict. nowMs is the caller's instant; nothing here
-// reads a clock, so every decision made at one instant agrees.
+// FirstBlocker is the first reason the worker cannot be stopped.
+func (v IdleVerdict) FirstBlocker() SuspendBusyReason {
+	if v.IsIdle() {
+		return nil
+	}
+	return v.blockers[0]
+}
+
+// Reasons returns diagnostic text for all blockers in decision order.
+func (v IdleVerdict) Reasons() []string {
+	reasons := make([]string, 0, len(v.blockers))
+	for _, blocker := range v.blockers {
+		reasons = append(reasons, blocker.String())
+	}
+	return reasons
+}
+
+// IdleFor decides whether the worker may be stopped or held for a barrier.
 func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdict {
 	adjusted := *facts
 	if context.ToleratesHarnessBackground {
@@ -892,67 +938,138 @@ func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdic
 		adjusted.TaskSettledAtMs = nil
 		adjusted.BackgroundWorkKnown = nil
 	}
-	if context.QueuedPromptsTolerated && adjusted.QueuedCommands != 0 {
+	if context.QueuedPromptsTolerated {
 		adjusted.QueuedCommands = 0
 	}
-	if context.BarrierIsOurs && adjusted.CheckpointBarrier {
+	if context.BarrierIsOurs {
 		adjusted.CheckpointBarrier = false
 	}
+	noHarness := context.Suspend && (context.PreparationFailed || facts.CheckpointOnly)
+	if noHarness {
+		adjusted.AcpReady = nil
+		adjusted.BackgroundWorkKnown = nil
+	}
 	facts = &adjusted
-	var reasons []string
+	var verdict IdleVerdict
+	add := func(reason SuspendBusyReason) { verdict.blockers = append(verdict.blockers, reason) }
+	turn := func(text string) { add(SuspendBusyReasonRunningOrStartingTurn{Detail: &text}) }
+	barrier := func(text string) { add(SuspendBusyReasonActiveCheckpointBarrier{Detail: &text}) }
+	background := func(text string) { add(SuspendBusyReasonBackgroundTask{Detail: text}) }
+	unknown := func(text string) { add(SuspendBusyReasonUnknownBackgroundWork{Detail: &text}) }
 	if context.ActiveMonitors > 0 {
-		reasons = append(reasons, "a monitor is live")
+		add(SuspendBusyReasonLiveMonitor{Count: context.ActiveMonitors, Description: context.MonitorDescription})
 	}
 	if context.ReviewerAdmissions > 0 {
-		reasons = append(reasons, "reviewer work is admitted")
-	}
-	if context.PreparationFailed {
-		// This process can never start its harness. Accepted commands stay in
-		// the journal; independently running processes must still settle.
-		for _, check := range []struct {
-			blocked bool
-			name    string
-		}{
-			{facts.CheckpointBarrier, "a checkpoint barrier is held"},
-			{facts.ActiveUserShells > 0, "a user shell is open"},
-			{facts.ActiveAgentTerminals > 0, "an agent terminal is open"},
-			{facts.BackgroundCommands > 0, "background commands are running"},
-			{len(facts.ToolsInFlight) != 0, "a tool call is in flight"},
-		} {
-			if check.blocked {
-				reasons = append(reasons, check.name)
-			}
+		detail := "reviewer work is admitted"
+		if context.ReviewerWork != "" {
+			detail = "reviewer work is running: " + context.ReviewerWork
 		}
-		return IdleVerdict{Reasons: reasons}
+		add(SuspendBusyReasonReviewInProgress{Detail: &detail})
 	}
-	quiet := QuietAt(facts, nowMs)
-	switch quiet.Kind {
-	case QuietYes:
-	case QuietBarrier:
-		reasons = append(reasons, "a checkpoint barrier is held")
-	case QuietNo:
+	if context.Suspend {
+		if context.reviewOpen {
+			detail := "a review of this session's work is still open"
+			add(SuspendBusyReasonReviewInProgress{Detail: &detail})
+		}
+		if context.PendingBarrier {
+			barrier("another checkpoint of this session is waiting to start")
+		}
+		if context.suspendTurn != "" {
+			turn(context.suspendTurn)
+		}
+		if context.HarnessRestart {
+			turn("an in-place harness restart is in flight")
+		}
+		if context.SessionSetup {
+			turn("session setup is running")
+		}
+		if context.KimiSettlements {
+			turn("Kimi task settlements are pending")
+		}
+		if context.SessionTerminalJobs > 0 {
+			background(fmt.Sprintf("%d command(s) running in the session terminal", context.SessionTerminalJobs))
+		}
+	}
+	if context.nativeAgents > 0 && !context.ToleratesHarnessBackground && facts.Execution != RelayExecutionStateClosed {
+		background(fmt.Sprintf("%d native agent(s)", context.nativeAgents))
+	}
+	if context.BusyMailboxEvents > 0 {
+		count := context.BusyMailboxEvents
+		detail := fmt.Sprintf("%d mailbox event(s) are awaiting delivery", count)
+		add(SuspendBusyReasonUndeliveredMailbox{Count: count, Detail: &detail})
+	}
+	if context.PreparationFailed && !context.Suspend {
 		if facts.CheckpointBarrier {
-			reasons = append(reasons, "a checkpoint barrier is held")
+			barrier("a checkpoint barrier is held")
 		}
-		before := len(reasons)
-		reasons = append(reasons, SubmitBlockers(facts)...)
-		if facts.BackgroundCommands > 0 {
-			reasons = append(reasons, "background commands are running")
+		if facts.ActiveUserShells > 0 {
+			background("a user shell is open")
 		}
 		if facts.ActiveAgentTerminals > 0 {
-			reasons = append(reasons, "an agent terminal is open")
+			background("an agent terminal is open")
 		}
-		if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
-			reasons = append(reasons, "background work is not known to be settled")
+		if facts.BackgroundCommands > 0 {
+			background("background commands are running")
 		}
-		if len(reasons) == before {
-			reasons = append(reasons, "work is in flight")
+		if len(facts.ToolsInFlight) != 0 {
+			turn("a tool call is in flight")
+		}
+		return verdict
+	}
+	quiet := QuietAt(facts, nowMs)
+	// QuietAt reports work ahead of a held barrier. Admission needs both:
+	// refreshing the provider inventory cannot release someone else's barrier.
+	if facts.CheckpointBarrier && !quiet.IsYes() {
+		barrier("a checkpoint barrier is held")
+	}
+	if quiet.WorkInFlight() {
+		add(quiet.NoReason.blocker(facts))
+	}
+	if !noHarness {
+		if blocker, ok := replacementProviderBlocker(facts, context); ok {
+			unknown(blocker)
 		}
 	}
-	if blocker, ok := replacementProviderBlocker(facts, context); ok {
-		reasons = append(reasons, blocker)
+	return verdict
+}
+
+// blocker gives the shared quiet decision its wire type and display detail.
+func (reason QuietReason) blocker(facts *ActivityFacts) SuspendBusyReason {
+	detail := string(reason)
+	switch reason {
+	case quietQueued:
+		count := facts.QueuedCommands
+		detail = fmt.Sprintf("%d queued prompt(s) are waiting to be sent", count)
+		return SuspendBusyReasonQueuedPrompts{Count: count, Detail: &detail}
+	case quietProviderUnknown:
+		return SuspendBusyReasonUnknownBackgroundWork{Detail: &detail}
+	case quietUserShell:
+		return SuspendBusyReasonBackgroundTask{Detail: fmt.Sprintf("%d open user shell(s)", facts.ActiveUserShells)}
+	case quietBackground:
+		var work []string
+		if facts.BackgroundCommands > 0 {
+			work = append(work, fmt.Sprintf("%d background command(s)", facts.BackgroundCommands))
+		}
+		if facts.ActiveAgentTerminals > 0 {
+			work = append(work, fmt.Sprintf("%d agent terminal(s)", facts.ActiveAgentTerminals))
+		}
+		if len(work) == 0 {
+			work = append(work, "provider task")
+		}
+		return SuspendBusyReasonBackgroundTask{Detail: strings.Join(work, ", ")}
+	case quietTurn:
+		switch {
+		case facts.PromptStartedAtMs != nil:
+			detail = "a prompt is active"
+		case facts.HarnessTurnStartedAtMs != nil:
+			detail = "the harness is in a turn"
+		case facts.GoalRunning:
+			detail = "a goal is running"
+		}
+	case quietExecution:
+		detail = "execution is not idle"
 	}
-	return IdleVerdict{Reasons: reasons}
+	return SuspendBusyReasonRunningOrStartingTurn{Detail: &detail}
 }
 
 // ReservationBarrier is the barrier an idle reservation submits under its
@@ -1037,7 +1154,7 @@ func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) 
 // exactly when SafeToReplaceFor is true, because both are IdleFor.
 func ReplacementBlockers(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) []string {
 	context := NewIdleContext(harness, replacement)
-	return append([]string{}, IdleFor(facts, &context, EpochMillis()).Reasons...)
+	return IdleFor(facts, &context, EpochMillis()).Reasons()
 }
 
 // CheckpointBlocker says why provider-owned work rules out a routine

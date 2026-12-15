@@ -331,21 +331,19 @@ func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string, suspend boo
 		r.hasNoLiveHarness(preparation) {
 		return reserveIdleProceedDirectly, nil
 	}
+	if !suspend && r.verdictHarness == nil {
+		return reserveIdleRejectNow, nil
+	}
+	reason := r.workerIdleVerdict(suspend, preparation, nil).FirstBlocker()
 	if suspend {
-		switch reason := r.suspendBusyReason(preparation); reason.(type) {
+		switch reason.(type) {
 		case nil, core.SuspendBusyReasonUnknownBackgroundWork:
 			return reserveIdleRefreshFirst, nil
 		default:
 			return reserveIdleRefuseSuspend, reason
 		}
 	}
-	// Monitors refuse here unconditionally, not via the SafeToReplace
-	// facts below: a background judgment of "unneeded" must not let a
-	// reservation proceed over a monitor that will wake the session.
-	if len(r.activeMonitors) != 0 || len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
-		return reserveIdleRejectNow, nil
-	}
-	if state := r.OperationalState(); !state.SafeToReplace(*r.verdictHarness) {
+	if reason != nil {
 		return reserveIdleRejectNow, nil
 	}
 	return reserveIdleRefreshFirst, nil

@@ -38,6 +38,7 @@ interface Shortcut {
 /** Every key the shell answers. The key handler, the button and palette hints and the help dialog all read this list. */
 export const SHORTCUTS: Shortcut[] = [
   { command: 'palette', key: 'k', mod: true, label: () => t('Search sessions and commands') },
+  { command: 'find', key: 'f', mod: true, label: () => t('Find in page') },
   { command: 'recent', key: 'tab', ctrl: true, label: () => t('Switch to recent session') },
   { command: 'recent-reverse', key: 'tab', ctrl: true, shift: true, label: () => t('Cycle recent sessions in reverse') },
   { command: 'focus-pane', key: 'f6', scope: 'anywhere', label: () => t('Focus other conversation') },
@@ -253,7 +254,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'afk', label: t('Go AFK'), hint: shortcutKeys('go-afk'), run: goAfk },
       { id: 'resume', label: t('Resume a suspended session…'), run: () => emit('resume-session') },
       { id: 'split', label: t('Toggle split view'), hint: shortcutKeys('toggle-split'), run: () => emit('toggle-split') },
-      ...SHORTCUTS.filter(item => ['recent', 'focus-pane'].includes(item.command)).map(item => ({
+      ...SHORTCUTS.filter(item => ['find', 'recent', 'focus-pane'].includes(item.command)).map(item => ({
         id: item.command, label: item.label(), hint: shortcutKeys(item.command),
         run: () => emit(item.command),
       })),

@@ -196,7 +196,7 @@ func TestIndexOneStoresTheCursorWithTheRowsAndClearsOtherPathsOfTheSession(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := indexOne(tx, session, key, 1, 0, ToolOutputModeSummary, resume); err != nil {
+		if err := indexOne(tx, session, key, 1, 0, ToolOutputModeSummary, resume, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {

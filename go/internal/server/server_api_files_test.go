@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -319,19 +320,23 @@ func (b *wikiFailureBackend) WikiSyncWatch(ctx context.Context, epoch string, af
 	return client.WikiSyncStatus{}, b.answer(ctx, epoch)
 }
 
-func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
 	return client.WikiSearchPage{}, b.answer(ctx, query)
 }
 
 type wikiOrderBackend struct {
 	*FakeBackend
-	recent []bool
-	tabs   []client.WikiSearchTab
+	recent     []bool
+	tabs       []client.WikiSearchTab
+	importable [][]client.WikiNativeKey
 }
 
-func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
 	b.recent = append(b.recent, recent)
 	b.tabs = append(b.tabs, tab)
+	if len(importable) != 0 {
+		b.importable = append(b.importable, importable[0])
+	}
 	row := client.WikiRow{ID: "row"}
 	if tab != "" {
 		ended := "2026-01-01"
@@ -343,7 +348,7 @@ func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit i
 func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	backend := &wikiOrderBackend{FakeBackend: &FakeBackend{}}
 	state := &serverState{upgradeGate: core.NewGate(), subagent: backend, shutdown: context.Background()}
-	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Serve(state)
+	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Route(http.MethodPost, "/wiki/search", wikiSearch, disableBodyLimit).Layer(namedBodyLimit(maxBodyBytes)).Serve(state)
 	for _, target := range []string{
 		"/wiki/search?q=needle",
 		"/wiki/search?q=needle&order=recent&tab=suspended",
@@ -392,9 +397,57 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	if !reflect.DeepEqual(backend.recent, []bool{false, true, false, false}) {
 		t.Fatalf("recent flags = %v, want [false true false false]", backend.recent)
 	}
+	for i, membership := range backend.importable {
+		if membership != nil {
+			t.Fatalf("GET %d supplied membership: %+v", i, membership)
+		}
+	}
 	wantTabs := []client.WikiSearchTab{"", client.WikiSearchTabSuspended, client.WikiSearchTabImport, client.WikiSearchTabArchived}
 	if !reflect.DeepEqual(backend.tabs, wantTabs) {
 		t.Fatalf("tabs = %v, want %v", backend.tabs, wantTabs)
+	}
+	posted := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/wiki/search?q=needle&tab=import", strings.NewReader(`{"importable":[{"harness":"codex","native_id":"native-one"}]}`))
+	request.Header.Set("Content-Type", "application/json")
+	app.ServeHTTP(posted, request)
+	if posted.Code != http.StatusOK || len(backend.importable) != 5 || !reflect.DeepEqual(backend.importable[4], []client.WikiNativeKey{{Harness: core.HarnessKindCodex, NativeID: "native-one"}}) {
+		t.Fatalf("posted identities: status %d, values %+v", posted.Code, backend.importable)
+	}
+	for _, body := range []string{`{"importable":[]}`, `{}`} {
+		emptyImport := httptest.NewRequest(http.MethodPost, "/wiki/search?q=needle&tab=import", strings.NewReader(body))
+		emptyImport.Header.Set("Content-Type", "application/json")
+		emptyImportResponse := httptest.NewRecorder()
+		app.ServeHTTP(emptyImportResponse, emptyImport)
+		if emptyImportResponse.Code != http.StatusOK || backend.importable[len(backend.importable)-1] == nil || len(backend.importable[len(backend.importable)-1]) != 0 {
+			t.Fatalf("empty POST %s membership: %+v", body, backend.importable)
+		}
+	}
+	keys := make([]client.WikiNativeKey, 50_000)
+	for i := range keys {
+		keys[i] = client.WikiNativeKey{Harness: core.HarnessKindCodex, NativeID: fmt.Sprintf("%036d", i)}
+	}
+	largeBody, err := json.Marshal(struct {
+		Importable []client.WikiNativeKey `json:"importable"`
+	}{keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(largeBody) <= 3*1024*1024 {
+		t.Fatalf("fixture only %d bytes", len(largeBody))
+	}
+	largeRequest := httptest.NewRequest(http.MethodPost, "/wiki/search?q=needle&tab=archived", bytes.NewReader(largeBody))
+	largeRequest.Header.Set("Content-Type", "application/json")
+	largeResponse := httptest.NewRecorder()
+	app.ServeHTTP(largeResponse, largeRequest)
+	if largeResponse.Code != http.StatusOK || len(backend.importable[len(backend.importable)-1]) != len(keys) {
+		t.Fatalf("large Import set: status %d, %s", largeResponse.Code, largeResponse.Body.String())
+	}
+	emptyRequest := httptest.NewRequest(http.MethodPost, "/wiki/search?q=needle&tab=suspended", strings.NewReader(`{}`))
+	emptyRequest.Header.Set("Content-Type", "application/json")
+	emptyResponse := httptest.NewRecorder()
+	app.ServeHTTP(emptyResponse, emptyRequest)
+	if emptyResponse.Code != http.StatusOK {
+		t.Fatalf("empty suspended body: %d %s", emptyResponse.Code, emptyResponse.Body.String())
 	}
 	response := httptest.NewRecorder()
 	app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/wiki/search?q=needle&order=recent", nil))
