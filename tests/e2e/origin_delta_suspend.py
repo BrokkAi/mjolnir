@@ -90,6 +90,27 @@ def main():
                 assert result.returncode == 0, (arguments, result.stdout, result.stderr)
             return result
 
+        def start_writer(tracked):
+            ready = lab.runtime_root / "writer-started"
+            ready.unlink(missing_ok=True)
+            process = subprocess.Popen(
+                [sys.executable, "-c", """
+from pathlib import Path
+import sys
+import time
+
+with open(sys.argv[2], "r+b", buffering=0) as tracked:
+    first = tracked.read(1)
+    Path(sys.argv[1]).touch()
+    while True:
+        tracked.seek(0)
+        tracked.write(first)
+        time.sleep(0.02)
+""", str(ready), tracked.name],
+                cwd=tracked.parent, env=dict(env, MJ_SESSION_ID=session), start_new_session=True,
+            )
+            return process, ready
+
         def terminal_request(method, path, body=None):
             endpoint = json.loads((lab.data / "api-endpoint.json").read_text())
             request = Request(
@@ -201,9 +222,29 @@ def main():
             untracked = lab.project / "untracked.txt"
             untracked.write_text("keep untracked\n")
 
+            writer, ready = start_writer(lab.project / "post.txt")
+            wait_for(ready.exists, "marked writer in attached checkout")
+            sibling = lab.project / "sibling.txt"
+            holder = subprocess.Popen(
+                [sys.executable, "-c", """
+import time
+with open("sibling.txt", "a", buffering=1) as output:
+    while True:
+        output.write("outside edit\\n")
+        time.sleep(0.1)
+""", str(lab.runtime_root)],
+                cwd=lab.project, env=env, start_new_session=True,
+            )
+            wait_for(sibling.exists, "outside writer in attached checkout")
             run("suspend", "--session", session)
             stopped = wait_for(lambda: row if (row := record())["state"] == "stopped" else None,
                                "raw session to stop")
+            assert writer.wait(timeout=WAIT) < 0, "suspend left the marked writer running"
+            assert holder.poll() is None, "suspend stopped the outside writer"
+            size = sibling.stat().st_size
+            wait_for(lambda: sibling.stat().st_size > size, "outside writer to keep editing")
+            holder.terminate()
+            holder.wait(timeout=WAIT)
             assert launch_file.is_file(), f"launch record disappeared on suspend: {launch_file}"
             assert untracked.read_text() == "keep untracked\n"
             assert stopped.get("checkpoint") is None, stopped
@@ -336,27 +377,6 @@ def main():
                     cwd=checkout, env=env, start_new_session=True,
                 )
 
-            def start_writer():
-                ready = lab.runtime_root / "writer-started"
-                ready.unlink(missing_ok=True)
-                process = subprocess.Popen(
-                    [sys.executable, "-c", """
-from pathlib import Path
-import sys
-import time
-
-with open(sys.argv[2], "r+b", buffering=0) as tracked:
-    first = tracked.read(1)
-    Path(sys.argv[1]).touch()
-    while True:
-        tracked.seek(0)
-        tracked.write(first)
-        time.sleep(0.02)
-""", str(ready), tracked.name],
-                    cwd=checkout, env=dict(env, MJ_SESSION_ID=session), start_new_session=True,
-                )
-                return process, ready
-
             hook_reached = lab.hooks / f"{lab.hook_name}.reached"
 
             def pause_suspend(*flags):
@@ -405,7 +425,7 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                 # An independently launched checkout holder lacks session
                 # ownership. Suspension must leave it alive and report its PID.
                 holder = start_checkout_holder()
-                writer, ready = start_writer()
+                writer, ready = start_writer(tracked)
                 wait_for(ready.exists, "marked writer to start before refusal")
                 expected = patches()
                 before_refusal = harness_opens()
@@ -457,7 +477,7 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
 
             journal_marker = "checking deterministic fixture" if live_race else f"reliability reply: {prompt}"
             wait_for(lambda: journal_marker in transcript(), "durable relay transcript before capture")
-            writer, ready = start_writer()
+            writer, ready = start_writer(tracked)
             wait_for(ready.exists, "marked writer to start before capture")
             expected = patches()
             opens = harness_opens()

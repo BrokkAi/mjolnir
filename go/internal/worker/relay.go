@@ -448,9 +448,10 @@ type DurableRelay struct {
 	// sessionTerminals is the live shells of the session terminal (see
 	// session_terminal.go). They share this owner's decision on a
 	// replacement nobody asked for, which a shell must not be killed for.
-	sessionTerminals int
-	// sessionTerminalJobs counts the session terminals with a command in
-	// the foreground: work a suspend would cut short. Nil where no terminal
+	sessionTerminals      int
+	sessionTerminalWrites int
+	// sessionTerminalJobs counts writes and foreground jobs in the registry,
+	// work a suspend would cut short. Nil where no terminal
 	// is hosted. It asks the registry, which never waits for this owner
 	// while it answers.
 	sessionTerminalJobs func() int
@@ -773,7 +774,7 @@ func (r *DurableRelay) hasPendingGoalResume() bool {
 // hasInFlightWorkReservation is whether session work has been accepted that
 // no journal event shows yet.
 func (r *DurableRelay) hasInFlightWorkReservation() bool {
-	return r.hasPendingGoalResume() ||
+	return r.sessionTerminalWrites != 0 || r.hasPendingGoalResume() ||
 		r.snapshot.ClearContextInProgress() ||
 		r.configurationDispatchInProgress()
 }

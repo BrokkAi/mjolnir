@@ -120,10 +120,7 @@ exit 2
 			core.LatchRelaySession,
 			core.ProcessExecutor{},
 			&channels.Control,
-			&struct {
-				V0 *core.MoveOperation
-				V1 *core.MovePreparation
-			}{V0: &operation, V1: nil},
+			&moveSourceCapture{operation: &operation},
 			SourceTargetDispositionRetainForInPlaceSwap,
 			checkpointExportPolicyOriginDelta,
 			&core.SuspendConsent{},
@@ -286,12 +283,21 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 			requireNoError(t, os.WriteFile(workerBin, []byte(fmt.Sprintf("#!/bin/sh\n# %s\nexit 0\n", core.WorkerBuildStamp())), 0o666))
 		}()
 		requireNoError(t, os.Chmod(workerBin, 0o755))
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_INSTANCE", "older-worker-busy-lease").
-			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayManagedWorktreeSyncProtocol-1)).
-			Env("MJ_WORKER_BINARY", workerBin).
-			IsolatedStore(directory))
+		for _, tc := range []struct {
+			kind     string
+			protocol uint32
+		}{
+			{"managed", core.RelayManagedWorktreeSyncProtocol - 1},
+			{"attached", core.RelaySkipCheckoutHoldersProtocol - 1},
+			{"recovery", core.RelaySkipCheckoutHoldersProtocol - 1},
+		} {
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+				Env(child, tc.kind).
+				Env("MJ_INSTANCE", "older-worker-busy-lease").
+				Env(core.LatchRelayMaxProtocol, fmt.Sprint(tc.protocol)).
+				Env("MJ_WORKER_BINARY", workerBin).
+				IsolatedStore(t.TempDir()))
+		}
 		return
 	}
 	installIsolatedWriter(t)
@@ -304,12 +310,19 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 	workerRoot := filepath.Join(data, "workers", core.LatchRelaySession)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
-	// Deliberately NO suspend-worker.json (older worker).
 	func() {
 		session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
 		session.TargetTemplateID = "local"
 		session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
-		attachLocalManagedClone(session, clone, origin)
+		if os.Getenv(child) != "managed" {
+			// This worker already supports quiescence, but predates the holder policy.
+			session.ProjectDirectory = &clone
+			session.ManagedWorktree = nil
+			_, err := worker.InstallSuspendSignal(workerRoot)
+			requireNoError(t, err)
+		} else {
+			attachLocalManagedClone(session, clone, origin)
+		}
 	}()
 	PersistControllerFixture(&controller)
 	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
@@ -319,26 +332,40 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	_, err = controller.SuspendSessionManagedControlled(
-		ctx,
-		&admission,
-		core.LatchRelaySession,
-		olderWorkerBusyLeaseSkipHarnessPrepExecutor{},
-		&channels.Control,
-		&core.SuspendConsent{},
-		nil,
-		SuspendSettlementSuspend,
-	)
-	err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
-	if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
-		t.Fatalf("expected clear busy-worker refusal, got: %s", lifecycleCLossyChain(err))
-	}
-	refusal, ok := core.RefusalOf(err)
-	if !ok {
-		t.Fatal("checkpoint refusal must reach clients")
-	}
-	if !strings.Contains(refusal.Message(), "--without-checkpoint") {
-		t.Fatalf("refusal = %q", refusal.Message())
+	if os.Getenv(child) == "recovery" {
+		// Handoff during upgrade preparation loses the original idle
+		// reservation. The worker has since started a turn.
+		executor := olderWorkerBusyLeaseSkipHarnessPrepExecutor{}
+		requireNoError(t, controller.RecordOriginDeltaSuspendAcceptance(core.LatchRelaySession, executor))
+		controller.State.Sessions.IndexMut(core.LatchRelaySession).State = core.SessionStateClosing
+		PersistControllerFixture(&controller)
+		_, err = controller.RecoverInterruptedCloseManaged(ctx, &admission, core.LatchRelaySession,
+			executor, &channels.Control, &core.SuspendConsent{}, func(context.Context) error { return nil }, SuspendSettlementSuspend)
+		if !CheckpointWasDeferred(err) {
+			t.Fatalf("recovery without interrupt consent must defer: %v", err)
+		}
+	} else {
+		_, err = controller.SuspendSessionManagedControlled(
+			ctx,
+			&admission,
+			core.LatchRelaySession,
+			olderWorkerBusyLeaseSkipHarnessPrepExecutor{},
+			&channels.Control,
+			&core.SuspendConsent{Interrupt: true},
+			nil,
+			SuspendSettlementSuspend,
+		)
+		err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
+		if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
+			t.Fatalf("expected clear busy-worker refusal, got: %s", lifecycleCLossyChain(err))
+		}
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatal("checkpoint refusal must reach clients")
+		}
+		if !strings.Contains(refusal.Message(), "--without-checkpoint") {
+			t.Fatalf("refusal = %q", refusal.Message())
+		}
 	}
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
@@ -597,4 +624,42 @@ func TestLegacyDestroyingFinishesFromInstalledCheckpointWithoutRelayOrExport(t *
 	if got := controller.State.Sessions.Index(sessionID).State; got != core.SessionStateStopped {
 		t.Fatalf("state = %v", got)
 	}
+}
+
+func TestSuspendUpgradeRenewsTheIdleReservation(t *testing.T) {
+	const child = "MJ_TEST_SUSPEND_UPGRADE_RESERVATION"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelaySkipCheckoutHoldersProtocol-1)).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	_, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
+	admission := store.SessionAdmission(handle.SessionID)
+	reservation, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, handle.SessionID, false)
+	requireNoError(t, err)
+	t.Cleanup(reservation.Close)
+	held := reservation.lease.(controllerRelayLeaseManaged).lease
+	if got := held.ConnectionMut().ProtocolVersion(); got != core.RelaySkipCheckoutHoldersProtocol-1 {
+		t.Fatalf("protocol = %d", got)
+	}
+	requireNoError(t, releaseForSuspendUpgrade(ctx, takeReservationLease(&reservation)))
+	lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, &admission, handle, core.HarnessKindCodex, core.WorkerReplacementOther)
+	requireNoError(t, err)
+	if !acquired {
+		t.Fatal("old suspend barrier blocked upgrade")
+	}
+	verified, err := lease.verifyForUpgrade(ctx)
+	requireNoError(t, err)
+	if !verified || lease.commandID == reservation.barrierCommandID {
+		t.Fatal("upgrade did not obtain a fresh idle barrier")
+	}
+	requireNoError(t, lease.Release(ctx))
+	replacement, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, handle.SessionID, false)
+	requireNoError(t, err)
+	t.Cleanup(replacement.Close)
+	requireNoError(t, replacement.ConfirmIdle(ctx))
 }

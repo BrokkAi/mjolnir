@@ -1056,7 +1056,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 			disposition := SourceTargetDispositionRetainForInPlaceSwap
 			taken := *sourceRelay
 			*sourceRelay = MoveSourceRelay{}
-			_, err := c.suspendSessionForMove(ctx, admission, id, executor, manager, operation, preparation, disposition, taken)
+			_, err := c.suspendSessionForMove(ctx, admission, id, executor, manager, operation, disposition, taken)
 			return err
 		}()
 		if err != nil {

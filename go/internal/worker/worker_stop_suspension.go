@@ -83,21 +83,6 @@ func (s *SuspendSignal) wait(ctx context.Context) (core.SuspendRequest, error) {
 	}
 }
 
-// RequestSuspend starts (or redelivers) a request for this exact worker
-// process. The worker's capability is published only after installing the
-// signal receiver.
-func RequestSuspend(root string, operation string, checkout string, childSessions []string) error {
-	_, err := requestWithGate(root, operation, checkout, childSessions, false, true, func(bool) {})
-	return err
-}
-
-// requestQuiescenceOnHost is the managed checkout quiescence a
-// request_quiesce asks for: the suspend request is published without waking
-// the worker, which the caller does once its admission is closed.
-func requestQuiescenceOnHost(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error) {
-	return requestWithGate(root, operation, checkout, childSessions, true, false, setQuiesced)
-}
-
 // disappeared treats a process that is already gone as signalled.
 func disappeared(err error) error {
 	if errors.Is(err, syscall.ESRCH) {
@@ -106,9 +91,10 @@ func disappeared(err error) error {
 	return err
 }
 
-func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, cooperative bool) error {
+func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain) error {
+	cooperative := mode != drainCheckpoint
 	if !cooperative {
-		if err := core.ValidateCaptureAcceptance(root, capture); err != nil {
+		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
 		}
 	}
@@ -192,6 +178,9 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			waitingFor = progress.RemainingPids
 		}
 		time.Sleep(workerStopPollInterval)
+	}
+	if mode == drainLiveParent || capture.SkipCheckoutHolders {
+		return nil
 	}
 	holders, err := checkoutHolders(capture.Checkout)
 	if err != nil {

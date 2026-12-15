@@ -191,7 +191,7 @@ func testWindowsSuspendJobWorker(t *testing.T, exe, root string) {
 		t.Fatal(err)
 	}
 	fenced := false
-	request, err := requestQuiescenceOnHost(root, capture.Operation, capture.Checkout, nil, func(value bool) { fenced = value })
+	request, err := requestQuiescenceOnHost(root, core.RelayRequestRequestQuiesce{Operation: capture.Operation, Checkout: capture.Checkout}, func(value bool) { fenced = value })
 	if err != nil || request == nil || !fenced {
 		t.Fatalf("request: %+v fenced %v: %v", request, fenced, err)
 	}
@@ -563,7 +563,7 @@ func TestWindowsSuspendBorrowedJobsNative(t *testing.T) {
 			t.Fatal(err)
 		}
 		wrong := core.SuspendCapture{Operation: "borrow-op", Checkout: root, ChildSessions: []string{joblessID}}
-		if err := terminateSessionProcesses(root, "owner", &wrong, true); err == nil {
+		if err := terminateSessionProcesses(root, "owner", &wrong, drainLiveCheckout); err == nil {
 			t.Fatal("accepted a live borrower without its named job")
 		}
 		if err := os.WriteFile(filepath.Join(base, joblessID, "stop"), nil, 0600); err != nil {

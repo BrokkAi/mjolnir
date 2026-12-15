@@ -41,7 +41,7 @@ func (*FencedSuspendRequest) Error() string { return "suspend request may have b
 
 // requestQuiescenceOnHost refuses: only Linux and macOS can quiesce a
 // managed checkout.
-func requestQuiescenceOnHost(string, string, string, []string, func(bool)) (*core.SuspendRequest, error) {
+func requestQuiescenceOnHost(string, core.RelayRequestRequestQuiesce, func(bool)) (*core.SuspendRequest, error) {
 	return nil, errors.New("managed checkout quiescence requires Linux or macOS")
 }
 

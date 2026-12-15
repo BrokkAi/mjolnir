@@ -14,7 +14,7 @@ import (
 
 // `source_relay` is the connection a Move holds on its source. When it
 // holds none yet, this leases one and keeps it for the caller.
-func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay) error {
+func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay, capture *core.SuspendCapture) error {
 	retained := sourceRelay.owner()
 	_, err := store.RunWithOwner(ctx, admission, sessionID, "prepare move source checkpoint", executor, retained,
 		func(ctx context.Context) (struct{}, error) {
@@ -31,6 +31,8 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				if err != nil {
 					return struct{}{}, err
 				}
+				// A disconnected source may still own its admission and permit.
+				sourceRelay.Drop()
 				*sourceRelay = lease
 				snapshot, held = sourceRelay.snapshot()
 			}
@@ -71,6 +73,10 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
 			if err != nil {
 				return struct{}{}, err
+			}
+			if capture != nil {
+				launch.RunMode = core.WorkerRunModeCheckpointOnly
+				launch.SuspendCapture = capture
 			}
 			connection, err := c.restartWorkerWithInstalledBinary(ctx, sessionID, executor, installedWorkerRestart{
 				Backend:              &backend,

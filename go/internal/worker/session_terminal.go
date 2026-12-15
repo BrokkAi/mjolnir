@@ -50,9 +50,9 @@ const sessionTerminalSlackBytes = 64 * 1024
 // reads again at once.
 const sessionTerminalReplyBytes = 256 * 1024
 
-// sessionTerminalAdmit takes the admission a live shell holds and returns
-// what releases it, or the reason no shell may start now.
-type sessionTerminalAdmit func() (release func(), err error)
+// sessionTerminalAdmit reserves a shell lifetime or a single write on the
+// relay writer. Neither can begin under an idle reservation.
+type sessionTerminalAdmit func(core.RelaySessionTerminalOperation) (release func(), err error)
 
 // SessionTerminals is the session's terminal registry. It lives as long as
 // the worker serves connections, across harness restarts, and is safe for
@@ -80,11 +80,29 @@ func NewSessionTerminals(cwd string, admit sessionTerminalAdmit) *SessionTermina
 	return &SessionTerminals{cwd: cwd, admit: admit, terminals: map[string]*sessionTerminal{}}
 }
 
+// hostSessionTerminals installs the worker's registry before it starts
+// serving. A blocked input counts as work even before a shell starts a job.
+func (relay *RelayCell) hostSessionTerminals(cwd string) {
+	relay.terminals = NewSessionTerminals(cwd, sessionTerminalAdmission(relay))
+	RelayWriteValue(relay, func(owner *DurableRelay) struct{} {
+		owner.sessionTerminalJobs = func() int {
+			return owner.sessionTerminalWrites + relay.terminals.ForegroundJobs()
+		}
+		return struct{}{}
+	})
+}
+
 // sessionTerminalAdmission is the admission of a worker's relay: refused
 // while the worker is quiesced or reserved, and counted by the idle
 // reservation that precedes an automatic upgrade.
 func sessionTerminalAdmission(relay *RelayCell) sessionTerminalAdmit {
-	return func() (func(), error) {
+	return func(op core.RelaySessionTerminalOperation) (func(), error) {
+		count := func(owner *DurableRelay) *int {
+			if op == core.RelaySessionTerminalWrite {
+				return &owner.sessionTerminalWrites
+			}
+			return &owner.sessionTerminals
+		}
 		// Counted on the relay writer, in the same step that checks the
 		// reservation, so a shell never starts under a barrier that was
 		// granted because there was none.
@@ -96,14 +114,14 @@ func sessionTerminalAdmission(relay *RelayCell) sessionTerminalAdmit {
 				owner.pendingCheckpointBarrier() {
 				return struct{}{}, errors.New("the session is being checkpointed or its worker replaced; open the terminal again in a moment")
 			}
-			owner.sessionTerminals++
+			*count(owner)++
 			return struct{}{}, nil
 		})
 		if err != nil {
 			return nil, err
 		}
 		return func() {
-			relay.WriteDetached(func(owner *DurableRelay) { owner.sessionTerminals-- })
+			relay.WriteDetached(func(owner *DurableRelay) { *count(owner)-- })
 		}, nil
 	}
 }
@@ -273,6 +291,14 @@ func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestS
 		if terminal.hasExited() {
 			return core.RelayResponsePayloadSessionTerminal{}, errSessionTerminalGone
 		}
+		// Hold the admission for the actual write, even if the viewer
+		// disconnects. A blocked write makes Suspend busy without
+		// blocking the relay writer or waiting for the shell to read.
+		release, err := s.admit(request.Operation)
+		if err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, err
+		}
+		defer release()
 		if _, err := terminal.pty.Write(data); err != nil {
 			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("write to the terminal: %w", err)
 		}
@@ -328,7 +354,7 @@ func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
 	if cols == 0 || rows == 0 {
 		return nil, errors.New("a terminal needs a size")
 	}
-	release, err := s.admit()
+	release, err := s.admit(core.RelaySessionTerminalEnsure)
 	if err != nil {
 		return nil, err
 	}
