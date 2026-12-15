@@ -2788,7 +2788,7 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	configure("[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n")
 	state, _ := resumeStoreRuntimeWithManager(t)
 	followActiveTestStore(t, state)
-	if got := state.removedHostObservations(nil); len(got) != 0 {
+	if got := state.removedHostObservations(); len(got) != 0 {
 		t.Fatalf("renamed host queued for retirement: %v", got)
 	}
 	// Even before removal the loss of the parent alone must never admit
@@ -2804,7 +2804,7 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	state.discardLostSession(t.Context(), parent.ID)
 	move := retainedStartupTestMove(&owner)
 	resumeMust(t, store.SaveMoveOperation(&move))
-	if got := state.removedHostObservations(nil); len(got) != 1 || got[0].id != borrower.ID {
+	if got := state.removedHostObservations(); len(got) != 1 || got[0].id != borrower.ID {
 		t.Fatalf("expected only borrower while owner Move is pending, got %v", got)
 	}
 	// No change to the session revision is needed to resume observation.
@@ -2847,24 +2847,32 @@ func TestLastChildDeletionRevisitsLostParent(t *testing.T) {
 	}
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
-	child := runtimeTestSession("child", parent.WorkspaceID, core.SessionStateStopped)
+	child := runtimeTestSession("child", parent.WorkspaceID, core.SessionStateRunning)
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
 	state, _ := resumeStoreRuntimeWithManager(t)
 	followActiveTestStore(t, state)
+	// Unreadable recent-launch preferences prevent a configuration refresh.
+	// Physical loss and last-child cleanup must still run independently.
+	path := core.GoPreferencesPath()
+	resumeMust(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	resumeMust(t, os.WriteFile(path, []byte("{"), 0o600))
 	state.persistMissingTarget(t.Context(), parent.ID, "gone", parent.UpdatedAt)
-	if got := state.removedHostObservations(nil); len(got) != 0 {
-		t.Fatalf("scheduled discard before last child deletion: %v", got)
+	tasks := async.NewJoinSet[struct{}]()
+	state.refreshBackgroundPolicies(t.Context(), tasks)
+	if !tasks.IsEmpty() {
+		t.Fatal("scheduled discard before last child deletion")
 	}
 	if resumeDurableRecord(t, parent.ID) == nil {
 		t.Fatal("discard cascaded to a surviving child")
 	}
-	resumeMust(t, store.DeleteSession(child.ID))
-	tasks := async.NewJoinSet[string]()
-	enqueueRemovedHosts(state, tasks, removedHostRefreshes{})
-	for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {
-		resumeMust(t, result.Err)
-	}
-	if saved := resumeDurableRecord(t, parent.ID); saved != nil {
-		t.Fatalf("lost parent after last child deletion = %+v, notices = %v", saved, resumeNoticeTexts(state))
+	state.persistMissingTarget(t.Context(), child.ID, "gone", child.UpdatedAt)
+	for _, id := range []string{child.ID, parent.ID} {
+		state.refreshBackgroundPolicies(t.Context(), tasks)
+		for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {
+			resumeMust(t, result.Err)
+		}
+		if saved := resumeDurableRecord(t, id); saved != nil {
+			t.Fatalf("lost %s after cleanup = %+v, notices = %v", id, saved, resumeNoticeTexts(state))
+		}
 	}
 }

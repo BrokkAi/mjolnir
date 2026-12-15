@@ -762,7 +762,7 @@ func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
 }
 
 // Physical loss and last-child deletion can arrive together. Schedule
-// just one discard for this tombstone through the target refresher.
+// just one discard for this tombstone on the next background tick.
 func (r *runtimeStateOwner) queueLeafDiscard(id string) {
 	if !r.indexes.children.ContainsKey(id) && isTombstone(r.controllerField.State.Sessions.GetShared(id)) {
 		r.pendingDiscards.Insert(id, struct{}{})

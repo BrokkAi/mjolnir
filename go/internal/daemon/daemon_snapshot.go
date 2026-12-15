@@ -50,24 +50,14 @@ type backgroundPolicyState struct {
 }
 
 type removedHostObservation struct {
-	discard   bool
 	id        string
 	updatedAt string
 }
 
-func (r *RuntimeState) removedHostObservations(inflight removedHostRefreshes) []removedHostObservation {
+func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 	return withOwner(r, func(owner *runtimeStateOwner) []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
-		for id := range owner.pendingDiscards.Keys() {
-			if inflight[id].inFlight {
-				continue
-			}
-			owner.pendingDiscards.Remove(id)
-			if session := ctrl.State.Sessions.GetShared(id); isTombstone(session) && !owner.indexes.children.ContainsKey(id) {
-				observed = append(observed, removedHostObservation{id: id, updatedAt: session.UpdatedAt, discard: true})
-			}
-		}
 		for session := range owner.activeRecords() {
 			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected && session.State != core.SessionStateParked {
 				continue
@@ -106,8 +96,8 @@ func (r *RuntimeState) observeBackgroundPolicy(session *core.SessionRecord, conf
 
 // Quiet workers need no new view to retry a skipped or delayed operation.
 // This only queues observations; coordinators perform the actual I/O.
-func (r *RuntimeState) refreshBackgroundPolicies() {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+func (r *RuntimeState) refreshBackgroundPolicies(ctx context.Context, tasks *async.JoinSet[struct{}]) {
+	discards := withOwner(r, func(owner *runtimeStateOwner) members {
 		records := owner.controller().State.Sessions
 		// The owner's shared snapshot: no copy of the configuration per refresh.
 		config := owner.configSnapshot
@@ -119,8 +109,16 @@ func (r *RuntimeState) refreshBackgroundPolicies() {
 			}
 			r.observeBackgroundPolicy(session, &config, &policy)
 		}
-		return struct{}{}
+		pending := owner.pendingDiscards
+		owner.pendingDiscards = members{}
+		return pending
 	})
+	for id := range discards.Keys() {
+		tasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
+			r.discardLostSession(taskCtx, id)
+			return struct{}{}
+		})
+	}
 }
 
 func (r *RuntimeState) ReloadController(ctx context.Context) error {

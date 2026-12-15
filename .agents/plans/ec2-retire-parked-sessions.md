@@ -19,6 +19,7 @@ After this change, removing a remote host from `config.toml` causes the daemon's
 - [x] (2026-12-15 18:16Z) Verified that automatic cleanup of a lost parent preserves its children before and after retirement, including after machine name reuse.
 - [x] (2026-12-15 18:20Z) Removed automatic cascading destruction. Startup considers lost children first and retains any parent with surviving children.
 - [x] (2026-12-15 18:25Z) Verified that deleting the last child of a lost parent triggers another cleanup attempt without a daemon restart.
+- [x] (2026-12-15 20:45Z) Verified that a malformed recent-launch preferences file cannot prevent cleanup after physical loss or deletion of the last child.
 
 ## Surprises & Discoveries
 
@@ -49,7 +50,7 @@ After this change, removing a remote host from `config.toml` causes the daemon's
 
 ## Decision Log
 
-- On 2026-12-15 review identified a race between the last subtree inspection and child destruction. Automatic discard now acts on leaves only. Startup selects only leaves. In `go/internal/daemon/daemon_owner.go`, `recordsChanged` queues a lost parent when its last child disappears. Physical loss uses the same queue. The existing target refresher consumes the set once and the startup sweep reconstructs eligible work after a restart.
+- On 2026-12-15 review identified a race between the last subtree inspection and child destruction. Automatic discard now acts on leaves only. Startup selects only leaves. In `go/internal/daemon/daemon_owner.go`, `recordsChanged` queues a lost parent when its last child disappears. Physical loss uses the same queue. The existing one-second background timer takes the pending set and starts supervised cleanup tasks. This separates cleanup from the target refresher, which also reads recent-launch preferences and can stop a refresh on a preferences error. The startup sweep reconstructs eligible work after a restart.
 
 - On 2026-12-15 the implementation used a single optional extra source state in the shared transaction. Only the removed-host watcher adds parked, only explicit resumption adds error, and the two permissions cannot be combined. The existing database writer connection owns the transaction.
 

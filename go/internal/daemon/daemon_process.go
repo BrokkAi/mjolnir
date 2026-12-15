@@ -812,12 +812,8 @@ type removedHostRefresh struct {
 type removedHostRefreshes map[string]removedHostRefresh
 
 func enqueueRemovedHosts(state *RuntimeState, tasks *async.JoinSet[string], inflight removedHostRefreshes) {
-	inflight.enqueue(state.removedHostObservations(inflight), tasks, func(ctx context.Context, observation removedHostObservation) string {
-		if observation.discard {
-			state.discardLostSession(ctx, observation.id)
-		} else {
-			state.persistRemovedHost(ctx, observation.id, "Session target was removed from configuration", observation.updatedAt)
-		}
+	inflight.enqueue(state.removedHostObservations(), tasks, func(ctx context.Context, observation removedHostObservation) string {
+		state.persistRemovedHost(ctx, observation.id, "Session target was removed from configuration", observation.updatedAt)
 		return observation.id
 	})
 }
