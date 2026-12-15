@@ -935,7 +935,7 @@ func ApiSessionFromViewer(session *ViewerSession) ApiSession {
 		Lifecycle:                 session.Lifecycle,
 		ChatPhase:                 session.ChatPhase,
 		IsIdle:                    session.IsIdle,
-		SubtreeIdle:               session.IsIdle && !session.Verdict.Working,
+		SubtreeIdle:               session.Verdict.SubtreeIdle,
 		WorkingSubagents:          session.Verdict.WorkingDescendants,
 		ActivityState:             activityState,
 		Operation:                 nil,

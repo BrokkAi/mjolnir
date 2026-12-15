@@ -6282,6 +6282,35 @@ PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
 		}
 	}
 
+	// Compatible: older builds ignore work-complete episodes.
+	if version < workCompleteRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_work_complete (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK(state IN ('armed', 'open', 'dismissed')),
+    episode_id TEXT NOT NULL,
+    completed_ordinal INTEGER NOT NULL,
+    completed_at_ms INTEGER NOT NULL,
+    idle_since_ms INTEGER NOT NULL,
+    armed_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, workCompleteRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

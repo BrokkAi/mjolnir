@@ -1556,7 +1556,15 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 	// The surface spans the whole stream; the first row is the card's header,
 	// which is not text, so the drag starts on the message below it.
 	// It ends past the message's last row, which clamps to the end of it.
-	start := point(lines, "a word boundary")
+	start := uv.Pos(0, 0)
+	for y, line := range lines {
+		runes := []rune(line)
+		x0 := min(dashboard.notificationsArea.Min.X, len(runes))
+		if x := strings.Index(string(runes[x0:]), "a word boundary"); x >= 0 {
+			start = uv.Pos(x0+cellColumn(string(runes[x0:]), "a word boundary"), y)
+			break
+		}
+	}
 	last := start.Y + len(wrappedRows(source, body.Rect.Dx())) - 1
 	selection.OnMouseDown(start.X, start.Y, surfaces)
 	selection.OnMouseDrag(body.Rect.Max.X+5, last, surfaces)

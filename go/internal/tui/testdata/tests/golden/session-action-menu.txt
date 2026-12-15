@@ -465,14 +465,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭│Clear notifications  │──── ▁   ▄   □ ╮│                                                                              │
 │╰─────────────────────╯: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  1 update                  ││                                                                              │
+│  Priority  1 decision                ││                                                                              │
+│  <age>       Waiting on you to choos…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Waiting on you to choose a target.││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│                                      ││                                                                              │
+│› ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Question  podman  codex-1           ││                                                                              │
+│  │ Waiting on you to choose a target.││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -508,16 +508,16 @@ notice after a refused workspace clear: Some("Could not dismiss 1 notification: 
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  1 update                  ││                                                                              │
+│  Priority  1 decision                ││                                                                              │
+│  <age>       Waiting on you to choos…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› ? ACP pretty name                 ⋯ ││                                                                              │
-│ ╭Session──────────────────────────╮  ││                               ✦  M J O L N I R                               │
-│ │Dismiss notification             │t.││                                                                              │
-│ │Copy session ID                  │  ││                  Select a session to open its conversation.                  │
+│› ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│ ╭Session──────────────────────────╮  ││                                                                              │
+│ │Dismiss notification             │t.││                  Select a session to open its conversation.                  │
+│ │Copy session ID                  │  ││                                                                              │
 │ │New session with these settings  │  ││                                                                              │
 │ ╰─────────────────────────────────╯  ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -550,13 +550,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open   Filter: _____________││                                                                              │
 │                                                                                                                      │
 │  Priority  1                                                                                                         │
-│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│hel ──────────  │                                                                   Copy session ID  │                │
-│› ? ACP pretty  │  codex-1                                                                           │                │
-│  Question  po  │  Sub-agents Native                                                                 │                │
-│  │ Waiting on  │  CPU        no CPU data yet                                                        │                │
-│  │             │                                                                                    │                │
-│                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
+│  <age>         ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│                │                                                                   Copy session ID  │                │
+│hel ──────────  │  codex-1                                                                           │                │
+│› ? ACP pretty  │  Sub-agents Native                                                                 │                │
+│  Question  po  │  CPU        no CPU data yet                                                        │                │
+│  │ Waiting on  │                                                                                    │                │
+│  │             │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
 │                │› Dismiss notification                                                              │                │
 │                │  Ignore                                                                            │                │
@@ -676,16 +676,16 @@ unread dismissed: Some("Notification dismissed.")
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  1 update                  ││                                                                              │
+│  Priority  1 decision                ││                                                                              │
+│  <age>     Waiting for your input    ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› ? ACP pretty name                 ⋯ ││                                                                              │
-│ ╭Session──────────────────────────╮x…││                               ✦  M J O L N I R                               │
-│ │Open sub-agent question          │  ││                                                                              │
-│ │Copy session ID                  │  ││                  Select a session to open its conversation.                  │
+│› ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│ ╭Session──────────────────────────╮x…││                                                                              │
+│ │Open sub-agent question          │  ││                  Select a session to open its conversation.                  │
+│ │Copy session ID                  │  ││                                                                              │
 │ │New session with these settings  │  ││                                                                              │
 │ ╰─────────────────────────────────╯  ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -718,13 +718,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open   Filter: _____________││                                                                              │
 │                                                                                                                      │
 │  Priority  1                                                                                                         │
-│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│hel ──────────  │                                                                   Copy session ID  │                │
-│› ? ACP pretty  │  codex-1                                                                           │                │
-│  ? Sub-agent   │  Sub-agents Native · 1 of 1 working                                                │                │
-│  │ No message  │  CPU        no CPU data yet                                                        │                │
-│  │             │                                                                                    │                │
-│                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
+│  <age>     Wa  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│                │                                                                   Copy session ID  │                │
+│hel ──────────  │  codex-1                                                                           │                │
+│› ? ACP pretty  │  Sub-agents Native · 1 of 1 working                                                │                │
+│  ? Sub-agent   │  CPU        no CPU data yet                                                        │                │
+│  │ No message  │                                                                                    │                │
+│  │             │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
 │                │› Open sub-agent question                                                           │                │
 │                │  Ignore                                                                            │                │

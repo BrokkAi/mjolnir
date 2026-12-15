@@ -36,6 +36,7 @@ type SurfaceControlNotification struct {
 	// SessionID and DecisionID name the card, as [priorityCardKey] does.
 	SessionID  string
 	DecisionID string
+	EpisodeID  string
 }
 
 // SurfaceControlFooter is a footer hint that runs its command.

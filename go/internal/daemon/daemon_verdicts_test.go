@@ -129,6 +129,7 @@ func verdInsertActivePromptSession(capture *wiretypes.RuntimeProjection, id stri
 func verdSetBusy(t *testing.T, capture *wiretypes.RuntimeProjection, id string, busy bool) {
 	t.Helper()
 	editOperational(t, capture, id, func(live *core.RelayOperationalState) {
+		live.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 		live.HarnessTurn = nil
 		if busy {
 			live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
@@ -368,6 +369,9 @@ func TestAParkedIntermediateRollsUpOnlyCurrentDescendantWork(t *testing.T) {
 			verdict := verdictOf(t, &capture, id)
 			if !verdict.Idle {
 				t.Fatalf("%s is not idle (busy=%v)", id, busy)
+			}
+			if verdict.SubtreeIdle == busy {
+				t.Fatalf("%s subtree idle = %v with busy=%v", id, verdict.SubtreeIdle, busy)
 			}
 			if verdict.Working != busy {
 				t.Fatalf("%s working = %v, want %v", id, verdict.Working, busy)
@@ -1237,5 +1241,21 @@ func TestHeldSubagentWaitingForBackgroundProcessesCountsAsWorking(t *testing.T) 
 	}
 	if got := verdictOf(t, &capture, "parent").WorkingChildren; got != 0 {
 		t.Fatalf("parent working children = %d, want 0", got)
+	}
+}
+
+func TestSubtreeIdleIgnoresRetiredChild(t *testing.T) {
+	var capture wiretypes.RuntimeProjection
+	capture.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
+	for _, id := range []string{"parent", "child"} {
+		verdInsertRunningSession(&capture, id)
+		capture.Sessions.GetMut(id).Connected = true
+		verdSetBusy(t, &capture, id, false)
+	}
+	capture.Records.GetMut("child").State = core.SessionStateStopped
+	verdInsertSubagentLink(&capture, "parent", "child")
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if verdict := verdictOf(t, &capture, "parent"); !verdict.Idle || !verdict.SubtreeIdle {
+		t.Fatalf("parent verdict = %+v", verdict)
 	}
 }

@@ -94,6 +94,7 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
   if (row.chat_phase === 'closing') return t('Closing');
   if (row.chat_phase === 'closed') return tc('session state', 'Closed');
   if (row.activity) return row.activity;
+  if (row.verdict?.working) return t('Working');
   if (row.attention === 'needs_input') return t('Waiting for your input');
   if (row.attention === 'important') return t('Important update');
   if (row.attention === 'failed' || row.attention === 'unreachable') return t('Needs recovery');

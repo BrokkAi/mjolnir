@@ -12,6 +12,7 @@ import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
 import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
+import { useLifecycleModal } from '../../lifecycle/useLifecycleModal';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 
@@ -200,7 +201,7 @@ describe('Priority feed', () => {
     expect(screen.queryByText('Failure')).not.toBeInTheDocument();
   });
 
-  it('keeps a session’s prose question beside its open Decision Card and hides it under Decisions', () => {
+  it('keeps a session’s prose question beside its open Decision Card in Decisions', () => {
     hydrate(
       [
         liveRow('s1', { title: 'Proposed', attention: 'needs_input', notification_card: notification({ since_ms: NOW - 5_000 }) }),
@@ -217,7 +218,7 @@ describe('Priority feed', () => {
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (4)' }));
     expect(screen.queryAllByTestId(/^notification-/)).toHaveLength(0);
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
@@ -2287,4 +2288,154 @@ describe('Decisions tab', () => {
     expect(stillInput).toBe(input);
     expect(stillInput.value).toBe('keep this draft');
   });
+});
+
+
+it('projects questions and work complete, suppresses phantom activity, and defers skipped entries', () => {
+  const cardRow = liveRow('card', { attention: 'needs_input', notification_card: null });
+  const question = liveRow('question', { attention: 'needs_input', notification_card: notification() });
+  const workBase = liveRow('work');
+  const work = { ...workBase, verdict: { ...workBase.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  const elicitation = elicitationRow('elicitation');
+  const rows = [cardRow, question, work, elicitation];
+  const map = new Map(rows.map(row => [row.id, row]));
+  const cards = [decision('d', 'card', NOW)];
+  expect(inboxItems([cardRow])).toHaveLength(0);
+  const entries = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation]));
+  expect(new Set(entries.map(entry => entry.kind))).toEqual(new Set(['decision', 'question', 'work_complete', 'elicitation']));
+  const skipped = entries[0].key;
+  const deferred = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, {}, [skipped]));
+  expect(deferred.at(-1)?.key).toBe(skipped);
+  expect(flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, { work: 'ep' })).some(entry => entry.kind === 'work_complete')).toBe(false);
+});
+
+it('offers question reply and dismissal without suspend', async () => {
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification() });
+  hydrate([row], []);
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  expect(screen.queryByRole('button', { name: 'Suspend' })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'hello' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'q', text: 'hello' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'dismiss-notification', session_id: 'q', target: row.notification_card!.dismissal })));
+});
+
+it('dismisses work complete without dismissing the notification card', async () => {
+  const base = liveRow('done', { notification_card: notification({ badge: 'important' }) });
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  hydrate([row], []);
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'follow up' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'done', text: 'follow up' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
+  expect(useLifecycleModal.getState().modal).toEqual(expect.objectContaining({ kind: 'suspend', sessionId: 'done' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+  expect(useUiStore.getState().skippedDecisionKeys).toContain('work_complete:done:ep');
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'ep' } } }));
+  expect(useSessionStore.getState().acceptedDismissals.done).toBeUndefined();
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBe('ep');
+});
+
+it('orders skipped cards by skip time across sessions and within a group', () => {
+  const rows = [liveRow('a'), liveRow('b')];
+  const map = new Map(rows.map(row => [row.id, row]));
+  const cards = [decision('a1', 'a', NOW + 3), decision('a2', 'a', NOW + 2), decision('b1', 'b', NOW + 1)];
+  const order = (skipped: string[]) => flattenDecisionGroups(decisionSessionGroups(cards, map, [], {}, {}, skipped)).map(entry => entry.key);
+  expect(order(['decision:a1', 'decision:b1'])).toEqual(['decision:a2', 'decision:a1', 'decision:b1']);
+  expect(order(['decision:b1', 'decision:a1', 'decision:a2'])).toEqual(['decision:b1', 'decision:a1', 'decision:a2']);
+  expect(order(['decision:a1', 'decision:a2', 'decision:b1'])).toEqual(['decision:a1', 'decision:a2', 'decision:b1']);
+});
+
+it('shows the question time and workspace and avoids a duplicate preview', async () => {
+  const { FollowUpCard } = await import('../FollowUpCard');
+  const row = liveRow('q', { question_message: 'duplicate preview', notification_card: notification({ since_ms: NOW - 120_000, entries: [{ kind: 'needs_input', completed_ordinal: 1, message: 'none' }] }) });
+  mockFetch({});
+  render(<FollowUpCard row={row} entryKey="q" kind="question" now={NOW} workspaceName="Workspace" />);
+  expect(screen.getByText('2m ago')).toBeInTheDocument();
+  expect(screen.getByText('Workspace')).toBeInTheDocument();
+  expect(screen.queryByText('duplicate preview')).not.toBeInTheDocument();
+});
+
+it('does not offer Skip on Activity work-complete cards', () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  hydrate([row], []);
+  useUiStore.setState({ priorityTab: 'activity', skippedDecisionKeys: [] });
+  render(<NotificationsView />);
+  expect(screen.getByText('Agent has finished its work')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument();
+});
+
+it('prunes accepted work-complete episodes on snapshot and delta and ignores old in-flight dismissals', async () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  const snapshot = (incarnation: string, sequence: number, session: typeof row) => ({ ...metadata(), sessions: [session], interned: {}, cursor: { incarnation, sequence } });
+  useSessionStore.getState().handleSignedOut();
+  useSessionStore.getState().applySnapshot(snapshot('a', 1, row));
+  let resolve!: () => void;
+  useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<void>(r => { resolve = r; })) as unknown as typeof originalDispatch });
+  const pending = useSessionStore.getState().dismissWorkComplete(row);
+  useSessionStore.getState().applySnapshot(snapshot('b', 1, row));
+  resolve();
+  await pending;
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals).toEqual({});
+  useSessionStore.setState({ acceptedWorkCompleteDismissals: { done: 'ep' } });
+  const changed = { ...row, verdict: { ...row.verdict, work_complete: { ...row.verdict.work_complete, episode_id: 'new' } } };
+  useSessionStore.getState().applySnapshot(snapshot('b', 2, changed));
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals).toEqual({});
+  useSessionStore.setState({ acceptedWorkCompleteDismissals: { done: 'new' } });
+  const cleared = { ...changed, verdict: { ...changed.verdict, work_complete: null } };
+  useSessionStore.getState().applyFrame({ kind: 'delta', from: { incarnation: 'b', sequence: 2 }, cursor: { incarnation: 'b', sequence: 3 }, metadata: { revision: 3, server_time_ms: NOW, generated_at: '2026-04-17T12:00:02Z' }, sessions: [['done', cleared]], detail_changed: [], interned: {} });
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals).toEqual({});
+  expect(useSessionStore.getState().attentionCount).toBe(0);
+});
+
+it('counts only visible, unaccepted work-complete notices', () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  expect(attentionCount([row], [], [], {})).toBe(1);
+  expect(attentionCount([row], [], [], { done: 'ep' })).toBe(0);
+  expect(attentionCount([{ ...row, attention: 'needs_input' }], [], [], {})).toBe(0);
+  expect(attentionCount([{ ...row, notifications_ignored: true }], [], [], {})).toBe(0);
+  expect(attentionCount([row], [], [decision('d', 'done', NOW)], {})).toBe(1);
+});
+
+it('guards an in-flight work-complete dismissal against repeated clicks', async () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  hydrate([row], []);
+  let resolve!: () => void;
+  const dispatch = vi.fn(() => new Promise<void>(r => { resolve = r; }));
+  useSessionStore.setState({ dispatchAction: dispatch as unknown as typeof originalDispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  const button = screen.getByRole('button', { name: 'Dismiss' });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(button).toBeDisabled();
+  await act(async () => resolve());
+});
+
+it('cycles to the next card even after every card has been skipped', () => {
+  hydrate([liveRow('one'), liveRow('two')], [decision('one', 'one', NOW + 1), decision('two', 'two', NOW)]);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], activeDecisionId: null });
+  render(<NotificationsView />);
+  const skipCard = (headline: string) => fireEvent.click(within(screen.getByText(headline).closest('article')!).getByRole('button', { name: 'Skip' }));
+  skipCard('Decide one');
+  expect(useUiStore.getState().activeDecisionId).toBe('two');
+  skipCard('Decide two');
+  expect(useUiStore.getState().activeDecisionId).toBe('one');
+  skipCard('Decide one');
+  expect(useUiStore.getState().activeDecisionId).toBe('two');
+  expect(useUiStore.getState().skippedDecisionKeys).toEqual(['decision:two', 'decision:one']);
 });

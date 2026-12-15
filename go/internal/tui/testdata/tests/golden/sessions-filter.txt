@@ -858,10 +858,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
 │? Syncing session index…                    ││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  1 update                        ││                                                                                            │
+│  Priority  1 decision                      ││                                                                                            │
+│  <age>     Waiting for your input          ││                                                                                            │
 │                                            ││                                                                                            │
-│No sessions match · Esc clears the filter   ││                                                                                            │
-│                                            ││                                      ✦  M J O L N I R                                      │
+│No sessions match · Esc clears the filter   ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
 │                                            ││                                                                                            │

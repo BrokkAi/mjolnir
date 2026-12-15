@@ -86,6 +86,8 @@ func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, ope
 		nil,
 		120,
 		false,
+		detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt),
+		detail != nil && detail.activity.IsIdle(detail.currentTurnStartedAt),
 	).String()
 }
 
@@ -492,7 +494,7 @@ func TestPaneSizeControlsAreStyledRegisteredAndClickableWithoutMovingFocus(t *te
 // band is the band a row draws, derived exactly as the renderer derives
 // it: the shared attention ladder first, then the live-session colours.
 func band(detail *SessionDetail, level AttentionLevel, state core.SessionState) chat.Color {
-	return sessionBandColor(level, detail, state)
+	return sessionBandColor(level, state, detail != nil && detail.activity.IsIdle(detail.currentTurnStartedAt))
 }
 
 func TestSummaryBandColorsPrioritizeAttentionActivityAndLifecycle(t *testing.T) {
@@ -1317,13 +1319,16 @@ func TestTheMinimizedListColoursASessionRowByState(t *testing.T) {
 		lines := bufferLines(terminal.buffer)
 		row := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "ACP pretty") })
 		if row < 0 {
-			t.Fatal("a session row")
+			t.Fatalf("a session row: %q", lines)
 		}
 		return renderCellStyle(terminal.buffer, cellColumn(lines[row], "ACP pretty"), row).Fg
 	}
 
 	healthy := minimizedSessionsDashboard(1, 1)
 	serveAttention(healthy, []string{"session-00"}, core.SessionAttentionIdle)
+	verdict := healthy.verdict("session-00")
+	verdict.Idle, verdict.SubtreeIdle = true, true
+	healthy.sessionVerdicts.Mut().Insert("session-00", verdict)
 	if colour := colourOf(healthy); colour != chat.ThemePalette().SessionIdle {
 		t.Fatalf("healthy %#v", colour)
 	}
@@ -1668,6 +1673,7 @@ func TestReadIdleSessionDistinguishesStatusFromIdentityInExpandedAndCollapsedRow
 	session.ViewedThroughEventOrdinal = 1
 	for _, collapsed := range []bool{false, true} {
 		dashboard := dashboardWithSession(session)
+		dashboard.setSessionVerdict(session.ID, wiretypes.SessionVerdict{Idle: true, SubtreeIdle: true})
 		dashboard.focus = FocusQuota
 		materialized := materializedSessionFor("session-1", []*core.TranscriptItem{agentMessage(1, "seen response")})
 		materialized.Execution = core.MaterializedExecutionStateIdle{}
@@ -4448,5 +4454,30 @@ func TestRoleBadgeNeverCostsSiblingsTheirNames(t *testing.T) {
 	// Twelve cells left for a longer name would be eleven and an ellipsis.
 	if got := titleText("oracle", "build-one-alpha-x", nil, 21); got != truncateToCells("build-one-alpha-x", 21, TruncatePlain) {
 		t.Fatalf("ellipsis-edge title = %q", got)
+	}
+}
+
+func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	started := uint64(1)
+	detail := &SessionDetail{currentTurnStartedAt: &started}
+	(*d.sessionDetails.Mut())[session.ID] = detail
+	v := d.verdict(session.ID)
+	v.Idle, v.SubtreeIdle = true, true
+	d.setSessionVerdict(session.ID, v)
+	if clock, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); ok {
+		t.Fatalf("daemon idle showed clock %q", clock)
+	}
+	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionIdle {
+		t.Fatalf("idle band = %v", got)
+	}
+	v.Idle, v.SubtreeIdle = false, false
+	d.setSessionVerdict(session.ID, v)
+	if _, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); !ok {
+		t.Fatal("busy verdict suppressed the activity clock")
+	}
+	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionActivity {
+		t.Fatalf("busy band = %v", got)
 	}
 }

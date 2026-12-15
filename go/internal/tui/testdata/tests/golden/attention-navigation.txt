@@ -5,13 +5,14 @@
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -23,8 +24,7 @@
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -48,7 +48,8 @@ attention levels: asks=Waiting, remote=Waiting, done=Unread, quiet=Idle, missing
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││ resume failed: target unavailable                                                          │
 │                                            ││                                                                                            │
-│  Priority  3 updates                       ││                                                                                            │
+│  Priority  2 decisions · 1 update          ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -66,8 +67,7 @@ attention levels: asks=Waiting, remote=Waiting, done=Unread, quiet=Idle, missing
 │› × ACP pretty name                       ⋯ ││                                                                                            │
 │  Stopped  podman  codex-1                  ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Session stopped ───────────────────────────────────────────────────────────────────────────╮
 │                                            ││In Sessions, Enter resumes it; . opens its actions: Dismiss notification or Destroy session.│
 │                                            ││                                                                                            │
@@ -134,13 +134,14 @@ rank relation: Failed>Unreachable=true, Unreachable>Waiting=true
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 updates                 ││                                                                              │
+│  Priority  2 decisions               ││                                                                              │
+│  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Choose a path                     ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Question  podman  codex-1           ││                                                                              │
+│  │ Choose a path                     ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
 │  ✓ ACP pretty name                 ⋯ ││                                                                              │
@@ -152,8 +153,7 @@ rank relation: Failed>Unreachable=true, Unreachable>Waiting=true
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
@@ -178,13 +178,14 @@ workspace badge cells: ?1; marker fg=Rgb(240, 205, 145); failure color=false
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  3 updates                 ││                                                                              │
+│  Priority  2 decisions · 1 update    ││                                                                              │
+│  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Choose a path                     ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Question  podman  codex-1           ││                                                                              │
+│  │ Choose a path                     ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
 │  × ACP pretty name                 ⋯ ││                                                                              │
@@ -196,8 +197,7 @@ workspace badge cells: ?1; marker fg=Rgb(240, 205, 145); failure color=false
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
@@ -222,13 +222,14 @@ workspace badge cells: ×1; marker fg=Rgb(244, 154, 165); failure color=true
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  4 updates                 ││                                                                              │
+│  Priority  2 decisions · 2 updates   ││                                                                              │
+│  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Choose a path                     ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Question  podman  codex-1           ││                                                                              │
+│  │ Choose a path                     ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
 │  × ACP pretty name                 ⋯ ││                                                                              │
@@ -240,8 +241,7 @@ workspace badge cells: ×1; marker fg=Rgb(244, 154, 165); failure color=true
 │  × ACP pretty name                 ⋯ ││                                                                              │
 │  Error  podman  codex-1              ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
@@ -309,13 +309,14 @@ workspace summary: None; badge: absent
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -327,8 +328,7 @@ workspace summary: None; badge: absent
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -352,13 +352,14 @@ action: Open { session_id: "asks" }; selected: Some("asks"); prompt focused: tru
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -370,8 +371,7 @@ action: Open { session_id: "asks" }; selected: Some("asks"); prompt focused: tru
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -395,14 +395,14 @@ action: SelectWorkspace { workspace_id: "other" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
-│                                            ││                                                                                            │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -438,14 +438,14 @@ selected: Some("remote")
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
-│                                            ││                                                                                            │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -481,13 +481,14 @@ action: SelectWorkspace { workspace_id: "default" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -499,8 +500,7 @@ action: SelectWorkspace { workspace_id: "default" }
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -524,13 +524,14 @@ selected: Some("asks")
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -542,8 +543,7 @@ selected: Some("asks")
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -567,13 +567,14 @@ action: Open { session_id: "asks" }; selected: Some("asks")
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  3 updates                       ││                                                                                            │
+│  Priority  3 decisions                     ││                                                                                            │
+│  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -585,8 +586,7 @@ action: Open { session_id: "asks" }; selected: Some("asks")
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -619,13 +619,14 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -637,8 +638,7 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -661,13 +661,14 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ?1 ────────────────────────────────││                                                                                            │
-│  ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│                                            ││                                                                                            │
-│[2] done ───────────────────────────────────││                         Select a session to open its conversation.                         │
+│  ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│                                            ││                         Select a session to open its conversation.                         │
+│[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
@@ -678,7 +679,6 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
@@ -703,13 +703,14 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
-│› ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
-│  │ Choose a path                           ││                                                                                            │
-│  │                                         ││                         Select a session to open its conversation.                         │
+│› ? ACP pretty name                       ⋯ ││                                      ✦  M J O L N I R                                      │
+│  Question  podman  codex-1                 ││                                                                                            │
+│  │ Choose a path                           ││                         Select a session to open its conversation.                         │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
@@ -721,8 +722,7 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
@@ -789,13 +789,14 @@ action: None; notice: Some("Nothing is waiting for you.")
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
-│  Priority  2 updates                                           ││                                                                                                                                    │
+│  Priority  2 decisions                                         ││                                                                                                                                    │
+│  <age>     Choose a path                                       ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[1] asks ───────────────────────────────────────────────────────││                                                                                                                                    │
-│  ? ACP pretty name                                           ⋯ ││                                                                                                                                    │
-│  Question  podman  codex-1                                     ││                                                          ✦  M J O L N I R                                                          │
-│  │ Choose a path                                               ││                                                                                                                                    │
-│  │                                                             ││                                             Select a session to open its conversation.                                             │
+│  ? ACP pretty name                                           ⋯ ││                                                          ✦  M J O L N I R                                                          │
+│  Question  podman  codex-1                                     ││                                                                                                                                    │
+│  │ Choose a path                                               ││                                             Select a session to open its conversation.                                             │
+│  │                                                             ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[2] done ───────────────────────────────────────────────────────││                                                                                                                                    │
 │  ✓ ACP pretty name                                           ⋯ ││                                                                                                                                    │
@@ -807,8 +808,7 @@ action: None; notice: Some("Nothing is waiting for you.")
 │  · ACP pretty name                                           ⋯ ││                                                                                                                                    │
 │  Idle  podman  codex-1                                         ││                                                                                                                                    │
 │  │ No messages yet                                             ││                                                                                                                                    │
-│  │                                                             ││                                                                                                                                    │
-│                                                                │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│  │                                                             │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                                │╭ No conversation open ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                ││No conversation open.                                                                                                               │
 │                                                                ││Press Tab for Sessions, then Enter on the one to open.                                                                              │
@@ -875,13 +875,14 @@ footer: Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ c
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 updates                 ││                                                                              │
+│  Priority  2 decisions               ││                                                                              │
+│  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Choose a path                     ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Question  podman  codex-1           ││                                                                              │
+│  │ Choose a path                     ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ─────────────────────────────││                                                                              │
 │  ✓ ACP pretty name                 ⋯ ││                                                                              │
@@ -893,8 +894,7 @@ footer: Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ c
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
@@ -918,13 +918,14 @@ workspace tabs: │ Default ?1  Other ?1               ≡ ││               
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 updates                 ││                                                                              │
+│  Priority  2 decisions               ││                                                                              │
+│  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
-│  ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Choose a path                     ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  ? ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Question  podman  codex-1           ││                                                                              │
+│  │ Choose a path                     ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │[2] done ✓1 ──────────────────────────││                                                                              │
 │  ✓ ACP pretty name                 ⋯ ││                                                                              │
@@ -935,7 +936,6 @@ workspace tabs: │ Default ?1  Other ?1               ≡ ││               
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
@@ -1046,13 +1046,14 @@ attention dropdown action: SelectWorkspace { workspace_id: "other" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                                                                            │
-│  │ Choose a path                           ││                                      ✦  M J O L N I R                                      │
-│  │                                         ││                                                                                            │
-│                                            ││                         Select a session to open its conversation.                         │
+│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
+│  │ Choose a path                           ││                                                                                            │
+│  │                                         ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
@@ -1062,7 +1063,6 @@ attention dropdown action: SelectWorkspace { workspace_id: "other" }
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -1089,13 +1089,14 @@ priority session ids: ["asks", "done", "quiet"]; project headings: true
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 updates                       ││                                                                                            │
+│  Priority  2 decisions                     ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
-│  Question  podman  codex-1                 ││                                                                                            │
-│  │ Choose a path                           ││                                      ✦  M J O L N I R                                      │
-│  │                                         ││                                                                                            │
-│                                            ││                         Select a session to open its conversation.                         │
+│  Question  podman  codex-1                 ││                                      ✦  M J O L N I R                                      │
+│  │ Choose a path                           ││                                                                                            │
+│  │                                         ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
@@ -1105,7 +1106,6 @@ priority session ids: ["asks", "done", "quiet"]; project headings: true
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -1132,23 +1132,23 @@ notice: Some("Projects are not grouped in priority order; see Settings → Advan
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  1 update                        ││                                                                                            │
+│  Priority  1 decision                      ││                                                                                            │
+│  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
-│  Idle  podman  codex-1                     ││                                                                                            │
-│  │ No messages yet                         ││                                      ✦  M J O L N I R                                      │
-│  │                                         ││                                                                                            │
-│                                            ││                         Select a session to open its conversation.                         │
-│  · ACP pretty name                       ⋯ ││                                                                                            │
-│  Idle  podman  codex-1                     ││                                                                                            │
+│  Idle  podman  codex-1                     ││                                      ✦  M J O L N I R                                      │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
+│  │                                         ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
+│  · ACP pretty name                       ⋯ ││                                                                                            │
+│  Idle  podman  codex-1                     ││                                                                                            │
+│  │ No messages yet                         ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯

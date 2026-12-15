@@ -1,38 +1,38 @@
 === Activity: compact cards and the selected card (120x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?4                         ≡ ││ Activity (5)   Decisions (2)                                                 │
+│ default ?4                         ≡ ││ Activity (5)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions · 3 updates   │││ Which approach should we take?                                              ▐
+│› Priority  4 decisions · 1 update    │││ Which approach should we take?                                              ▐
 │  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
 │                                      ││                                                                              ▐
 │hel ──────────────────────────────────│││ ? Newest question · hel · age unknown                                       ▐
-│  ! Important update                ⋯ │││ Which approach should we take?                                              ▐
-│  Idle  podman [1]  codex-1           │││ The question stays here until you answer or clear it.                       ▐
+│  ? Decider d1                      ⋯ │││ Which approach should we take?                                              ▐
+│  Question  podman [1]  codex-1       │││ The question stays here until you answer or clear it.                       ▐
 │  │ No messages yet                   ││                                                                              ▐
 │  │                                   │││  DECISION  default · Decider d1 · 5m ago                                    ▐
 │                                      │││ Which storage backend should the cache use?                                 ▐
-│  ? Newest question                 ⋯ │││ Both pass the load test; they differ in what they cost to run.              ▐
+│  ? Decider d2                      ⋯ │││ Both pass the load test; they differ in what they cost to run.              ▐
 │  Question  podman [2]  codex-1       │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
 │  │ No messages yet                   │││                                                                             ▐
 │  │                                   │││ Load test…                                                                  ▐
 │                                      ││                                                                              ▐
-│  ? Older question                  ⋯ ││┃  DECISION  default · Decider d2 · 4m ago                                    ▐
-│  Question  podman [3]  codex-1       ││┃ Which storage backend should the cache use?                                 ▐
+│  ! Important update                ⋯ ││┃  DECISION  default · Decider d2 · 4m ago                                    ▐
+│  Idle  podman [3]  codex-1           ││┃ Which storage backend should the cache use?                                 ▐
 │  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              ▐
 │  │                                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
 │                                      ││┃                                                                             ▐
-│                                      ││┃ Load test                                                                   ▐
-│                                      ││┃ Backend   p50   p99                                                         ▐
-│                                      ││┃ ────────  ────  ─────                                                       ▐
-│                                      ││┃ Postgres  2 ms  14 ms                                                       ▐
+│  ? Newest question                 ⋯ ││┃ Load test                                                                   ▐
+│  Question  podman [4]  codex-1       ││┃ Backend   p50   p99                                                         ▐
+│  │ No messages yet                   ││┃ ────────  ────  ─────                                                       ▐
+│  │                                   ││┃ Postgres  2 ms  14 ms                                                       ▐
 │                                      ││┃ Redis     1 ms  10 ms                                                       ▐
-│                                      ││┃ 1M keys, 8 clients.                                                         ▐
-│                                      ││┃                                                                             ▐
-│                                      ││┃ Notes                                                                       ▐
-│                                      ││┃ Risk                                                                        ▐
+│  ? Older question                  ⋯ ││┃ 1M keys, 8 clients.                                                         ▐
+│  Question  podman [5]  codex-1       ││┃                                                                             ▐
+│  │ No messages yet                   ││┃ Notes                                                                       ▐
+│  │                                   ││┃ Risk                                                                        ▐
 │                                      ││┃ Redis needs a **new** on-call runbook.                                      ▐
 │                                      ││┃                                                                             ▐
 │                                      ││┃   1  Use Postgres  recommended                                              ▐
@@ -61,70 +61,70 @@
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?4                         ≡ ││ Activity (5)   Decisions (2)                                                 │
+│ default ?4                         ≡ ││ Activity (5)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
-│ Create   Open   Filter: _____________││                                                                              ▐
-│                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions · 3 updates   │││ Which approach should we take?                                              ▐
-│  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
-│                                      ││                                                                              ▐
-│hel ──────────────────────────────────││┃ ? Newest question · hel · age unknown                                       ▐
-│  ! Important update                ⋯ ││┃ Which approach should we take?                                              ▐
-│  Idle  podman [1]  codex-1           ││┃ The question stays here until you answer or clear it.                       ▐
-│  │ No messages yet                   ││┃ Quick reply:                                                          Send  ▐
-│  │                                   ││┃  Go to Session                                                              │
-│                                      ││                                                                              │
-│  ? Newest question                 ⋯ │││  DECISION  default · Decider d1 · 5m ago                                    │
-│  Question  podman [2]  codex-1       │││ Which storage backend should the cache use?                                 │
-│  │ No messages yet                   │││ Both pass the load test; they differ in what they cost to run.              │
-│  │                                   │││ Recommendation: Postgres, because it is one fewer service to operate.       │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  ? Older question                  ⋯ │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Question  podman [3]  codex-1       ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│ Create   Open   Filter: _____________▐│                                                                              ▐
+│                                      ▐││ ? Older question · hel · age unknown                                        ▐
+│› Priority  4 decisions · 1 update    ▐││ Which approach should we take?                                              ▐
+│  4m ago  Which storage backend shoul…▐││ The question stays here until you answer or clear it.                       ▐
+│                                      ▐│                                                                              ▐
+│hel ──────────────────────────────────▐│┃ ? Newest question · hel · age unknown                                       ▐
+│  ? Decider d1                      ⋯ ▐│┃ Which approach should we take?                                              ▐
+│  Question  podman [1]  codex-1       ▐│┃ The question stays here until you answer or clear it.                       ▐
+│  │ No messages yet                   ▐│┃ Quick reply:                                                          Send  ▐
+│  │                                   ▐│┃  Go to Session   Dismiss                                                    │
+│                                      ▐│                                                                              │
+│  ? Decider d2                      ⋯ ▐││  DECISION  default · Decider d1 · 5m ago                                    │
+│  Question  podman [2]  codex-1       ▐││ Which storage backend should the cache use?                                 │
+│  │ No messages yet                   ▐││ Both pass the load test; they differ in what they cost to run.              │
+│  │                                   ▐││ Recommendation: Postgres, because it is one fewer service to operate.       │
+│                                      ▐╰──────────────────────────────────────────────────────────────────────────────╯
+│  ! Important update                ⋯ ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Idle  podman [3]  codex-1           ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│  ? Newest question                 ⋯ ││ + refreshing…                                                                │
+│  Question  podman [4]  codex-1       ││OPENAI                                                                        │
+│  │ No messages yet                   ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === Decisions: one header per session, cards in full (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?4                         ≡ ││ Activity (5)   Decisions (2)                                         ‹ 2/2 › │
+│ default ?4                         ≡ ││ Activity (5)   Decisions (4)                                         ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│  Decider d2 · hel (1)                                                        │
 │ Create   Open   Filter: _____________││┃  DECISION  default · Decider d2 · 4m ago                                    │
 │                                      ││┃ Which storage backend should the cache use?                                 │
-│› Priority  2 decisions · 3 updates   ││┃ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions · 1 update    ││┃ Both pass the load test; they differ in what they cost to run.              │
 │  4m ago  Which storage backend shoul…││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      ││┃                                                                             │
 │hel ──────────────────────────────────││┃ Load test                                                                   │
-│  ! Important update                ⋯ ││┃ Backend   p50   p99                                                         │
-│  Idle  podman [1]  codex-1           ││┃ ────────  ────  ─────                                                       │
+│  ? Decider d1                      ⋯ ││┃ Backend   p50   p99                                                         │
+│  Question  podman [1]  codex-1       ││┃ ────────  ────  ─────                                                       │
 │  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       │
 │  │                                   ││┃ Redis     1 ms  10 ms                                                       │
 │                                      ││┃ 1M keys, 8 clients.                                                         │
-│  ? Newest question                 ⋯ ││┃                                                                             │
+│  ? Decider d2                      ⋯ ││┃                                                                             │
 │  Question  podman [2]  codex-1       ││┃ Notes                                                                       │
 │  │ No messages yet                   ││┃ Risk                                                                        │
 │  │                                   ││┃ Redis needs a **new** on-call runbook.                                      │
-│                                      ││┃                                                                             ▐
-│  ? Older question                  ⋯ ││┃   1  Use Postgres  recommended                                              ▐
-│  Question  podman [3]  codex-1       ││┃      No new service; p99 is 4 ms slower.                                    ▐
+│                                      ││┃                                                                             │
+│  ! Important update                ⋯ ││┃   1  Use Postgres  recommended                                              │
+│  Idle  podman [3]  codex-1           ││┃      No new service; p99 is 4 ms slower.                                    ▐
 │  │ No messages yet                   ││┃   2  Use Redis                                                              ▐
 │  │                                   ││┃      Faster, but adds a service to run.                                     ▐
 │                                      ││┃   3  Decide later                                                           ▐
-│                                      ││┃      Blocks the migration.                                                  ▐
-│                                      ││┃                                                                             ▐
-│                                      ││┃ Context                                                                     ▐
-│                                      ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│  ? Newest question                 ⋯ ││┃      Blocks the migration.                                                  ▐
+│  Question  podman [4]  codex-1       ││┃                                                                             ▐
+│  │ No messages yet                   ││┃ Context                                                                     ▐
+│  │                                   ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
 │                                      ││┃ ▾ ?2 Can we roll back?                                                      ▐
-│                                      ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   ▐
-│                                      ││┃ Quick reply:                                                          Send  ▐
-│                                      ││┃  Go to Session   Dismiss   Skip                                             ▐
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  ? Older question                  ⋯ ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   ▐
+│  Question  podman [5]  codex-1       ││┃ Quick reply:                                                          Send  ▐
+│  │ No messages yet                   ││┃  Go to Session   Dismiss   Skip                                             ▐
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -137,33 +137,33 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Decisions with nothing decided, other cards waiting (120x20) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                                                 │
+│ default ?2                         ≡ ││ Activity (3)   Decisions (2)                                         ‹ 2/2 › │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│No decisions or questions are waiting                                         │
-│ Create   Open   Filter: _____________▐│Other updates need you; choose Activity (Alt+a) to see them.                  │
-│                                      ▐│                                                                              │
-│› Priority  3 updates                 ▐│                                                                              │
-│                                      ▐│                                                                              │
-│hel ──────────────────────────────────▐│                                                                              │
-│  ! Important update                ⋯ ▐│                                                                              │
-│  Idle  podman [1]  codex-1           ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  │ No messages yet                   ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  │                                   ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  ? Newest question                 ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────── ▁   ▄   □ ╮
-│  Question  podman [2]  codex-1       ││ANTHROPIC                                                                     ▐
-│  │ No messages yet                   ││ + refreshing…                                                                ▐
-│  │                                   ││OPENAI                                                                        │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________▐│  Newest question · hel (1)                                                   │
+│                                      ▐│┃ ? Newest question · hel · age unknown                                       │
+│› Priority  2 decisions · 1 update    ▐│┃ Which approach should we take?                                              │
+│  <age>       Which approach should w…▐│┃ The question stays here until you answer or clear it.                       ▐
+│                                      ▐│┃ Quick reply:                                                          Send  ▐
+│hel ──────────────────────────────────▐│┃  Go to Session   Dismiss   Skip                                             ▐
+│  ! Important update                ⋯ ▐╰──────────────────────────────────────────────────────────────────────────────╯
+│  Idle  podman [1]  codex-1           ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  │ No messages yet                   ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────── ▁   ▄   □ ╮
+│  ? Newest question                 ⋯ ││ANTHROPIC                                                                     ▐
+│  Question  podman [2]  codex-1       ││ + refreshing…                                                                ▐
+│  │ No messages yet                   ││OPENAI                                                                        │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u web · : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === a review check-in has no Dismiss (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?3                         ≡ ││ Activity (4)   Decisions (1)                                                 │
+│ default ?2                         ≡ ││ Activity (4)   Decisions (3)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
-│› Priority  1 decision · 3 updates    ││                                                                              │
+│› Priority  3 decisions · 1 update    ││                                                                              │
 │  3m ago  Round 3 is not converging   │││ ? Older question · hel · age unknown                                        │
 │                                      │││ Which approach should we take?                                              │
 │hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       │
@@ -199,12 +199,12 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === a conversation carries the waiting chip (120x24) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 4 waiting ╮
-│ default ?3                         ≡ ││                                                                              │
+│ default ?2                         ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                               ✦  M J O L N I R                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
-│  Priority  1 decision · 3 updates    ││                                                                              │
+│  Priority  3 decisions · 1 update    ││                                                                              │
 │  3m ago  Round 3 is not converging   ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
@@ -221,7 +221,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │  ? Older question                  ⋯ ││OPENAI                                                                        │
 │  Question  podman [3]  codex-1       ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u web · shift+r refresh · : / ? palette
+Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u web · shift+r refresh · : / ? palette
 === nothing waits (100x20) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
 │ default                            ≡ ││ Activity (0)   Decisions (0)                             │
@@ -290,29 +290,29 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === Activity: wrapped preview with saved draft (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+│ default ?2                         ≡ ││ Activity (3)   Decisions (2)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
-│› Priority  3 updates                 ││                                                          │
-│                                      │││ ? Older question · hel · age unknown                    │
-│hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
-│  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
-│  Idle  podman [1]  codex-1           │││ message wraps across the pane. A long activity message  │
-│  │ No messages yet                   │││ wraps across the pane. A long activity message wraps    │
-│  │                                   │││ across the pane. A long activity message wraps across…  │
+│› Priority  2 decisions · 1 update    ││                                                          │
+│  <age>       Which approach should w…│││ ? Older question · hel · age unknown                    │
+│                                      │││ A long activity message wraps across the pane. A long   │
+│hel ──────────────────────────────────│││ activity message wraps across the pane. A long activity │
+│  ! Important update                ⋯ │││ message wraps across the pane. A long activity message  │
+│  Idle  podman [1]  codex-1           │││ wraps across the pane. A long activity message wraps    │
+│  │ No messages yet                   │││ across the pane. A long activity message wraps across…  │
+│  │                                   ││                                                          │
+│                                      ││┃ ? Newest question · hel · age unknown                   │
+│  ? Newest question                 ⋯ ││┃ Which approach should we take?                          │
+│  Question  podman [2]  codex-1       ││┃ The question stays here until you answer or clear it.   │
+│  │ No messages yet                   ││┃ Quick reply:                                      Send  │
+│  │                                   ││┃  Go to Session   Dismiss                                │
 │                                      ││                                                          │
-│  ? Newest question                 ⋯ ││┃ ? Newest question · hel · age unknown                   │
-│  Question  podman [2]  codex-1       ││┃ Which approach should we take?                          │
-│  │ No messages yet                   ││┃ The question stays here until you answer or clear it.   │
-│  │                                   ││┃ Quick reply:                                      Send  │
-│                                      ││┃  Go to Session                                          │
 │  ? Older question                  ⋯ ││                                                          │
 │  Question  podman [3]  codex-1       ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
-│                                      ││                                                          │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
@@ -326,29 +326,29 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Activity: selected message expands (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+│ default ?2                         ≡ ││ Activity (3)   Decisions (2)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  ▐
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          ▐
 │                                      │││ The question stays here until you answer or clear it.   ▐
-│› Priority  3 updates                 ││                                                          ▐
-│                                      ││┃ ? Older question · hel · age unknown                    ▐
-│hel ──────────────────────────────────││┃ A long activity message wraps across the pane. A long   ▐
-│  ! Important update                ⋯ ││┃ activity message wraps across the pane. A long activity ▐
-│  Idle  podman [1]  codex-1           ││┃ message wraps across the pane. A long activity message  ▐
-│  │ No messages yet                   ││┃ wraps across the pane. A long activity message wraps    ▐
-│  │                                   ││┃ across the pane. A long activity message wraps across   ▐
-│                                      ││┃ the pane. A long activity message wraps across the      ▐
-│  ? Newest question                 ⋯ ││┃ pane. A long activity message wraps across the pane. A  ▐
-│  Question  podman [2]  codex-1       ││┃ long activity message wraps across the pane. A long     ▐
-│  │ No messages yet                   ││┃ activity message wraps across the pane. A long activity ▐
-│  │                                   ││┃ message wraps across the pane. A long activity message  ▐
-│                                      ││┃ wraps across the pane. A long activity message wraps    ▐
-│  ? Older question                  ⋯ ││┃ across the pane. A long activity message wraps across   ▐
-│  Question  podman [3]  codex-1       ││┃ the pane. A long activity message wraps across the      │
-│  │ No messages yet                   ││┃ pane. A long activity message wraps across the pane.    │
-│  │                                   ││┃ Quick reply:                                      Send  │
-│                                      ││┃  Go to Session                                          │
+│› Priority  2 decisions · 1 update    ││                                                          ▐
+│  <age>       Which approach should w…││┃ ? Older question · hel · age unknown                    ▐
+│                                      ││┃ A long activity message wraps across the pane. A long   ▐
+│hel ──────────────────────────────────││┃ activity message wraps across the pane. A long activity ▐
+│  ! Important update                ⋯ ││┃ message wraps across the pane. A long activity message  ▐
+│  Idle  podman [1]  codex-1           ││┃ wraps across the pane. A long activity message wraps    ▐
+│  │ No messages yet                   ││┃ across the pane. A long activity message wraps across   ▐
+│  │                                   ││┃ the pane. A long activity message wraps across the      ▐
+│                                      ││┃ pane. A long activity message wraps across the pane. A  ▐
+│  ? Newest question                 ⋯ ││┃ long activity message wraps across the pane. A long     ▐
+│  Question  podman [2]  codex-1       ││┃ activity message wraps across the pane. A long activity ▐
+│  │ No messages yet                   ││┃ message wraps across the pane. A long activity message  ▐
+│  │                                   ││┃ wraps across the pane. A long activity message wraps    ▐
+│                                      ││┃ across the pane. A long activity message wraps across   ▐
+│  ? Older question                  ⋯ ││┃ the pane. A long activity message wraps across the      │
+│  Question  podman [3]  codex-1       ││┃ pane. A long activity message wraps across the pane.    │
+│  │ No messages yet                   ││┃ Quick reply:                                      Send  │
+│  │                                   ││┃  Go to Session   Dismiss                                │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
@@ -362,29 +362,29 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Activity: no selected card (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?2                         ≡ ││ Activity (3)   Decisions (0)                             │
+│ default ?2                         ≡ ││ Activity (3)   Decisions (2)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                  │
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
-│› Priority  3 updates                 ││                                                          │
-│                                      │││ ? Older question · hel · age unknown                    │
-│hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
-│  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
-│  Idle  podman [1]  codex-1           │││ message wraps across the pane. A long activity message  │
-│  │ No messages yet                   │││ wraps across the pane. A long activity message wraps    │
-│  │                                   │││ across the pane. A long activity message wraps across…  │
-│                                      ││                                                          │
-│  ? Newest question                 ⋯ │││ ? Newest question · hel · age unknown                   │
-│  Question  podman [2]  codex-1       │││ Which approach should we take?                          │
-│  │ No messages yet                   │││ The question stays here until you answer or clear it.   │
+│› Priority  2 decisions · 1 update    ││                                                          │
+│  <age>       Which approach should w…│││ ? Older question · hel · age unknown                    │
+│                                      │││ A long activity message wraps across the pane. A long   │
+│hel ──────────────────────────────────│││ activity message wraps across the pane. A long activity │
+│  ! Important update                ⋯ │││ message wraps across the pane. A long activity message  │
+│  Idle  podman [1]  codex-1           │││ wraps across the pane. A long activity message wraps    │
+│  │ No messages yet                   │││ across the pane. A long activity message wraps across…  │
+│  │                                   ││                                                          │
+│                                      │││ ? Newest question · hel · age unknown                   │
+│  ? Newest question                 ⋯ │││ Which approach should we take?                          │
+│  Question  podman [2]  codex-1       │││ The question stays here until you answer or clear it.   │
+│  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
 │                                      ││                                                          │
 │  ? Older question                  ⋯ ││                                                          │
 │  Question  podman [3]  codex-1       ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
-│                                      ││                                                          │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
@@ -398,13 +398,13 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · : / ? palette
 === Activity: decision preview (100x45) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
-│ default ?3                         ≡ ││ Activity (4)   Decisions (1)                             │
+│ default ?2                         ≡ ││ Activity (4)   Decisions (3)                             │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││  DECISION  default · Decider d1 · <age>                 │
 │ Create   Open   Filter: _____________│││ Which storage backend should the cache use?             │
 │                                      │││ A long decision summary needs a compact preview. A long │
-│› Priority  1 decision · 3 updates    │││ decision summary needs a compact preview. A long        │
-│  <age>       Which storage backend s…│││ decision summary needs a compact preview. A long        │
+│› Priority  3 decisions · 1 update    │││ decision summary needs a compact preview. A long        │
+│  <age>       Which approach should w…│││ decision summary needs a compact preview. A long        │
 │                                      │││ decision summary needs a compact preview. A long…       │
 │hel ──────────────────────────────────││                                                          │
 │  ! Important update                ⋯ │││ ! Important update · hel · age unknown                  │
@@ -419,7 +419,7 @@ Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?
 │                                      ││┃ Which approach should we take?                          │
 │  ? Older question                  ⋯ ││┃ The question stays here until you answer or clear it.   │
 │  Question  podman [3]  codex-1       ││┃ Quick reply:                                      Send  │
-│  │ No messages yet                   ││┃  Go to Session                                          │
+│  │ No messages yet                   ││┃  Go to Session   Dismiss                                │
 │  │                                   ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │

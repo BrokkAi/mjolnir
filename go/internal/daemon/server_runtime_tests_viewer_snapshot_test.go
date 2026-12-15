@@ -385,6 +385,7 @@ func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 	insertSessionFixtureS1(&controllerArg, record, nil)
 	snapshot := core.NewRelaySnapshot(id)
 	operational := snapshot.OperationalState()
+	operational.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 	category := acpschema.SessionConfigOptionCategoryModel
 	operational.ConfigOptions = []acpschema.SessionConfigOption{{
 		Kind:     acpschema.SessionConfigOptionKindSelect,

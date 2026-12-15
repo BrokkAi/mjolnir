@@ -72,8 +72,18 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 				}
 			}
 		}
+		for id, card := range previous.DecisionCards.Changes(next.DecisionCards, deepEqualValues[core.DecisionCard]) {
+			if old := previous.DecisionCards.GetShared(id); old != nil {
+				ids[old.SessionID] = struct{}{}
+			}
+			if card != nil {
+				ids[card.SessionID] = struct{}{}
+			}
+		}
 		type busy struct {
 			working            bool
+			idle               bool
+			subtreeIdle        bool
 			workingDescendants int
 			reviewWorking      bool
 		}
@@ -81,7 +91,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			if verdict == nil {
 				return busy{}, false
 			}
-			return busy{verdict.Working, verdict.WorkingDescendants, verdict.ReviewWorking}, true
+			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.WorkingDescendants, verdict.ReviewWorking}, true
 		}
 		for id, nextVerdict := range previous.Verdicts.Changes(next.Verdicts, sessionVerdictsEqual) {
 			beforeBusy, beforeOK := busyOf(previous.Verdicts.GetShared(id))
@@ -378,6 +388,22 @@ func unreadFrontier(runtimeArg *wiretypes.RuntimeProjection, id string) (uint64,
 // The request owner is the worker. Pre-64 workers retain the latest-turn rule;
 // remove that compatibility branch when relay protocols below 64 are retired.
 func semanticQuestion(runtimeArg *wiretypes.RuntimeProjection, id string) (core.InferredQuestion, bool) {
+	verdict := runtimeArg.Verdicts.GetShared(id)
+	if verdict != nil {
+		return semanticQuestionWhenIdle(runtimeArg, id, verdict.Idle)
+	}
+	record := runtimeArg.Records.GetShared(id)
+	view := runtimeArg.Sessions.GetShared(id)
+	if record == nil || view == nil || view.Operational == nil {
+		return core.InferredQuestion{}, false
+	}
+	return semanticQuestionWhenIdle(runtimeArg, id, view.Operational.Get().DashboardIdle(record.HarnessKind, core.EpochMillis()).State == core.DashboardIdleIdle)
+}
+
+func semanticQuestionWhenIdle(runtimeArg *wiretypes.RuntimeProjection, id string, idle bool) (core.InferredQuestion, bool) {
+	if !idle {
+		return core.InferredQuestion{}, false
+	}
 	view := runtimeArg.Sessions.GetShared(id)
 	if view == nil || view.Operational == nil {
 		return core.InferredQuestion{}, false
@@ -385,10 +411,6 @@ func semanticQuestion(runtimeArg *wiretypes.RuntimeProjection, id string) (core.
 	live := view.Operational.Get()
 	tail := runtimeArg.Transcripts.GetShared(id)
 	if tail == nil {
-		return core.InferredQuestion{}, false
-	}
-	activity := live.ActivityState()
-	if !activity.IsIdle() {
 		return core.InferredQuestion{}, false
 	}
 	if live.RelayProtocolVersion != nil && *live.RelayProtocolVersion >= core.RelayOpenRequestProtocol {
@@ -729,8 +751,12 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				state = core.SessionAttentionInactive
 			}
 		case record.State == core.SessionStateParked:
-			if hasQuestion {
+			if failedReview(reviewsOf(runtimeArg, id)) {
+				state = core.SessionAttentionFailed
+			} else if hasQuestion {
 				state = core.SessionAttentionNeedsInput
+			} else if verdict != nil && !verdict.SubtreeIdle {
+				state = core.SessionAttentionWorking
 			} else {
 				state = core.SessionAttentionIdle
 			}
@@ -747,7 +773,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				// Findings deliver themselves to the agent's mailbox. They
 				// do not wait for a person. A real reviewer question is
 				// already `NeedsInput` above, via `questions.contains(id)`.
-				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean {
+				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean && verdict != nil && verdict.SubtreeIdle {
 					state = core.SessionAttentionIdle
 				} else {
 					state = core.SessionAttentionWorking
@@ -761,11 +787,10 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			if !live.SupportsNotificationStack() {
 				question, raised = semanticQuestion(runtimeArg, id)
 			}
-			activity := live.ActivityState()
 			if raised {
 				raisedQuestion = &question
 				state = core.SessionAttentionNeedsInput
-			} else if activity.IsIdle() {
+			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
 				tail := runtimeArg.Transcripts.GetShared(id)
 				important := false
 				if !live.SupportsNotificationStack() && live.Assessment != nil && tail != nil &&
@@ -884,6 +909,35 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		if target != nil {
 			targets[id] = target
 		}
+	}
+	// Decision cards lift attention only after notification and dismissal projection.
+	for _, card := range runtimeArg.DecisionCards.All() {
+		if card.HiddenInPriority {
+			continue
+		}
+		id := card.SessionID
+		if _, included := ids[id]; !included {
+			continue
+		}
+		record := runtimeArg.Records.GetShared(id)
+		if record == nil || record.Archived || (record.State != core.SessionStateRunning && record.State != core.SessionStateParked) {
+			continue
+		}
+		state := attention[id]
+		if state == core.SessionAttentionInactive || state == core.SessionAttentionFailed || state == core.SessionAttentionUnreachable || state == core.SessionAttentionUnknown {
+			continue
+		}
+		var lifecycle *wiretypes.RuntimeLifecycleKind
+		if kind, ok := lifecycles[id]; ok {
+			lifecycle = &kind
+		}
+		if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
+			continue
+		}
+		if failedReview(reviewsOf(runtimeArg, id)) {
+			continue
+		}
+		attention[id] = core.SessionAttentionNeedsInput
 	}
 	// Muting suppresses publication, but acknowledgement still clears the
 	// visible attention state using the computed card's exact target.

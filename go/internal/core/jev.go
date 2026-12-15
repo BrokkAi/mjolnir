@@ -493,6 +493,32 @@ func (l DecisionLog) Start(session, kind, checked, scope string) Attempt {
 		fmt.Sprintf("%s-%020d", jevOwner(), jevNextAttempt.Add(1)))
 }
 
+// Record appends a complete decision entry directly, filling Version, ID,
+// Owner, timestamps, and default Technical JSON when omitted. Callers that
+// want retry deduplication supply a deterministic ID (last line wins on read).
+func (l DecisionLog) Record(record JevDecision) {
+	now := EpochMillis()
+	if record.Version == 0 {
+		record.Version = 1
+	}
+	if record.ID == "" {
+		record.ID = fmt.Sprintf("%s-%020d", jevOwner(), jevNextAttempt.Add(1))
+	}
+	if record.StartedAtMs == 0 {
+		record.StartedAtMs = now
+	}
+	if record.UpdatedAtMs == 0 {
+		record.UpdatedAtMs = now
+	}
+	if record.Owner == "" {
+		record.Owner = jevOwner()
+	}
+	if len(record.Technical) == 0 {
+		record.Technical = json.RawMessage("{}")
+	}
+	l.append(&record)
+}
+
 // RecordAssessment publishes the owner's durable state, including later
 // admission or supersession. Request tasks must not overwrite this record
 // with their process-local outcome.

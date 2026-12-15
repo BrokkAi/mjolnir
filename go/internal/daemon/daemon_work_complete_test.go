@@ -1,0 +1,216 @@
+package daemon
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func TestWorkCompleteStampEligibility(t *testing.T) {
+	var projection wiretypes.RuntimeProjection
+	verdInsertRunningSession(&projection, "s")
+	projection.Verdicts.Insert("s", wiretypes.SessionVerdict{SubtreeIdle: true})
+	notices := map[string]core.WorkCompleteNotice{"s": {EpisodeID: "episode"}}
+	stampWorkComplete(&projection, notices)
+	if got := verdictOf(t, &projection, "s").WorkComplete; got == nil || got.EpisodeID != "episode" {
+		t.Fatalf("notice = %+v", got)
+	}
+	projection.Metadata.SessionAttention.Insert("s", core.SessionAttentionNeedsInput)
+	stampWorkComplete(&projection, notices)
+	if got := verdictOf(t, &projection, "s").WorkComplete; got != nil {
+		t.Fatalf("question must hide notice: %+v", got)
+	}
+	projection.Metadata.SessionAttention.Insert("s", core.SessionAttentionIdle)
+	v := verdictOf(t, &projection, "s")
+	v.SubtreeIdle = false
+	projection.Verdicts.Insert("s", v)
+	stampWorkComplete(&projection, notices)
+	if got := verdictOf(t, &projection, "s").WorkComplete; got != nil {
+		t.Fatalf("busy must hide notice: %+v", got)
+	}
+}
+
+func TestWorkCompleteTransitions(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	verdInsertRunningSession(&p, "s")
+	p.Verdicts.Insert("s", wiretypes.SessionVerdict{})
+	rows := map[string]store.WorkCompleteRow{}
+	setIdle := func(state core.DashboardIdleState, agent bool) {
+		p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: state, SubtreeAgentBusy: agent})
+	}
+	apply := func(now int64) []falseIdleDiagnostic {
+		mutations, diag := workCompleteTransitions(&p, rows, now)
+		for _, m := range mutations {
+			if m.Delete {
+				delete(rows, m.SessionID)
+			} else {
+				rows[m.Row.SessionID] = m.Row
+			}
+		}
+		return diag
+	}
+	setIdle(core.DashboardIdleIdle, false)
+	apply(1)
+	if len(rows) != 0 {
+		t.Fatal("idle baseline armed")
+	}
+	setIdle(core.DashboardIdleBusy, false)
+	apply(2)
+	if len(rows) != 0 {
+		t.Fatal("shell armed")
+	}
+	setIdle(core.DashboardIdleBusy, true)
+	apply(3)
+	if rows["s"].State != store.WorkCompleteStateArmed {
+		t.Fatal("busy did not arm")
+	}
+	setIdle(core.DashboardIdleIdle, false)
+	apply(4)
+	first := rows["s"]
+	if first.State != store.WorkCompleteStateOpen || first.EpisodeID == "" {
+		t.Fatalf("open: %+v", first)
+	}
+	setIdle(core.DashboardIdleBusy, false)
+	if got := apply(5); len(got) != 0 || rows["s"] != first {
+		t.Fatal("shell changed notice")
+	}
+	setIdle(core.DashboardIdleBusy, true)
+	if got := apply(6); len(got) != 1 {
+		t.Fatalf("false idle: %+v", got)
+	}
+	setIdle(core.DashboardIdleIdle, false)
+	apply(7)
+	if next := rows["s"]; next.State != store.WorkCompleteStateOpen || next.EpisodeID == first.EpisodeID {
+		t.Fatalf("same ordinal episode: %+v", next)
+	}
+	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionNeedsInput)
+	apply(8)
+	if len(rows) != 0 {
+		t.Fatal("question failed to clear notice")
+	}
+	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionIdle)
+	apply(9)
+	if len(rows) != 0 {
+		t.Fatal("clearing question fabricated notice")
+	}
+}
+
+func TestWorkCompleteInterruptedAndCoalesced(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	verdInsertRunningSession(&p, "s")
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	tail := wiretypes.SessionTail{}
+	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindInterrupted{}}
+	p.Transcripts.Insert("s", tail)
+	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 8}}
+	mutations, _ := workCompleteTransitions(&p, rows, 20)
+	if len(mutations) != 1 || !mutations[0].Delete {
+		t.Fatalf("interrupted: %+v", mutations)
+	}
+	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{}}
+	p.Transcripts.Insert("s", tail)
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, EpisodeID: "old", CompletedOrdinal: 8}
+	mutations, _ = workCompleteTransitions(&p, rows, 21)
+	if len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateOpen || mutations[0].Row.EpisodeID == "old" {
+		t.Fatalf("coalesced: %+v", mutations)
+	}
+}
+
+func TestWorkCompleteRestartAndFalseIdleDiagnostics(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("s", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	var p wiretypes.RuntimeProjection
+	p.Records.Insert("s", record)
+	p.Verdicts.Insert("s", wiretypes.SessionVerdict{SubtreeIdle: true})
+	live := runtimeTestOperational("s")
+	p.Sessions.Insert("s", operationalView("s", live))
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	reconcile := func(now int64) []falseIdleDiagnostic {
+		t.Helper()
+		var diagnostics []falseIdleDiagnostic
+		_, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow) ([]store.WorkCompleteMutation, error) {
+			m, d := workCompleteTransitions(&p, rows, now)
+			diagnostics = d
+			return m, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return diagnostics
+	}
+	reconcile(10)
+	rows, err := store.LoadWorkCompleteStates()
+	if err != nil || rows["s"].State != store.WorkCompleteStateArmed {
+		t.Fatalf("armed survives restart: %+v %v", rows, err)
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	reconcile(11)
+	notices, err := store.LoadOpenWorkCompleteNotices()
+	if err != nil || notices["s"].EpisodeID == "" {
+		t.Fatalf("open survives restart: %+v %v", notices, err)
+	}
+	stampWorkComplete(&p, notices)
+	if verdictOf(t, &p, "s").WorkComplete == nil {
+		t.Fatal("restarted projection lost notice")
+	}
+	state := &RuntimeState{}
+	defer state.closeDecisionLog()
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	for _, d := range reconcile(12) {
+		state.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	reconcile(13)
+	notices, err = store.LoadOpenWorkCompleteNotices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.DismissWorkComplete("s", notices["s"].EpisodeID, 14); err != nil || !ok {
+		t.Fatalf("dismiss %v %v", ok, err)
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	for _, d := range reconcile(15) {
+		state.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
+	}
+	page, err := core.JevRead(core.ControllerLogDir(), "s", nil)
+	if err != nil || len(page.Decisions) != 2 {
+		t.Fatalf("false idle records: %+v %v", page, err)
+	}
+	for _, d := range page.Decisions {
+		if d.Kind != "false-idle" {
+			t.Fatalf("unexpected record: %+v", d)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(core.ControllerLogDir(), "decisions.0.jsonl"))
+	if err != nil || bytes.Count(raw, []byte("\n")) != 2 {
+		t.Fatalf("expected one line per false-idle: %q %v", raw, err)
+	}
+
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	reconcile(16)
+	live.PersonInputThrough = 1
+	p.Sessions.Insert("s", operationalView("s", live))
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	if d := reconcile(17); len(d) != 0 {
+		t.Fatalf("person input logged false idle: %+v", d)
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	reconcile(18)
+	live.PersonInputThrough = 0
+	live.ActivePrompt = &core.ActiveRelayPrompt{CommandID: "person-command"}
+	p.Sessions.Insert("s", operationalView("s", live))
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	if d := reconcile(19); len(d) != 0 {
+		t.Fatalf("user prompt logged false idle: %+v", d)
+	}
+}

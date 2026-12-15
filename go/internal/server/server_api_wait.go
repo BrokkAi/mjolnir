@@ -629,13 +629,10 @@ func finishWait(
 		!observation.Resuming &&
 		!observation.Closing
 	staleOwnWork := !viewerSession.Verdict.Idle && session.IsIdle
-	var subtreeBusy bool
+	session.SubtreeIdle = session.IsIdle && viewerSession.Verdict.SubtreeIdle
 	if staleOwnWork {
-		subtreeBusy = viewerSession.Verdict.WorkingDescendants > 0 || viewerSession.Verdict.ReviewWorking
-	} else {
-		subtreeBusy = viewerSession.Verdict.Working
+		session.SubtreeIdle = session.IsIdle && viewerSession.Verdict.WorkingDescendants == 0 && !viewerSession.Verdict.ReviewWorking
 	}
-	session.SubtreeIdle = session.IsIdle && !subtreeBusy
 	session.BackgroundWork = cloneOption(observation.BackgroundWork)
 	session.LastTurnOutcome = cloneOption(observation.LastTurnOutcome)
 	session.LastTurnDiagnostic = nil

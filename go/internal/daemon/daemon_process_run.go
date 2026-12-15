@@ -1232,6 +1232,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation) })
 	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
+	workCompleteTask := resultTask(func() error { return runWorkCompleteTracker(ctx, state, cancellation) })
+	var workCompleteOutcome async.Result[struct{}]
+	workCompleteCollected := false
 	var alertOutcome, mailboxOutcome, githubWatchOutcome async.Result[struct{}]
 	alertCollected, mailboxCollected, githubWatchCollected := false, false, false
 
@@ -1359,6 +1362,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				return supervise("loopback HTTP API", apiTask, &apiOutcome, &apiCollected)
 			case <-autoAFK.Done():
 				return supervise("auto AFK service", autoAFK, &autoAFKOutcome, &autoAFKCollected)
+			case <-workCompleteTask.Done():
+				return supervise("work-complete service", workCompleteTask, &workCompleteOutcome, &workCompleteCollected)
 			case <-alertTask.Done():
 				return supervise("notification service", alertTask, &alertOutcome, &alertCollected)
 			case <-availabilityTask.Done():
@@ -1550,6 +1555,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	epilogue.record(&outcome, "join mailbox outbox service", serviceResult(&mailboxOutcome, mailboxCollected, mailboxTask, "mailbox outbox service failed"))
 	epilogue.record(&outcome, "shut down Wolf Guardian classifier", errorResult(guardianClassifier.Shutdown(background)))
 	epilogue.record(&outcome, "join GitHub watch service", serviceResult(&githubWatchOutcome, githubWatchCollected, githubWatchTask, "GitHub watch service failed"))
+	epilogue.record(&outcome, "join work-complete service", serviceResult(&workCompleteOutcome, workCompleteCollected, workCompleteTask, "work-complete service failed"))
 	epilogue.record(&outcome, "join notification service", serviceResult(&alertOutcome, alertCollected, alertTask, "notification service failed"))
 	// Worker upgrade preparation does not hold up a handoff and may still be
 	// running. Stop it first; the next daemon starts it again.
@@ -1609,6 +1615,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		}
 	}
 	epilogue.record(&outcome, "join daemon client tasks", async.Result[struct{}]{})
+	state.closeDecisionLog()
 	epilogue.record(&outcome, "stop EC2 spot replacement service", errorResult(func() error { ec2Replacement.stop(); state.setEc2ReplacementService(nil); return nil }()))
 	epilogue.record(&outcome, "cancel daemon lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
 	epilogue.record(&outcome, "drain startup prompts", errorResult(state.cancelAndJoinStartupPrompts(background)))

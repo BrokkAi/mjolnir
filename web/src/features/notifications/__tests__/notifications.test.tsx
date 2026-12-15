@@ -93,11 +93,9 @@ describe('Notifications inbox', () => {
     const items = screen.getAllByTestId(/^notification-/);
     expect(items.map(item => item.getAttribute('data-testid'))).toEqual([
       'notification-s2',
-      'notification-s6',
-      'notification-s1',
       'notification-s3',
     ]);
-    expect(screen.getByText('4 awaiting you')).toBeInTheDocument();
+    expect(screen.getByText('2 awaiting you')).toBeInTheDocument();
     expect(screen.queryByText('Just idle')).not.toBeInTheDocument();
     expect(screen.queryByText('Muted session')).not.toBeInTheDocument();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);

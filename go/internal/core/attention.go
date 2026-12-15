@@ -149,12 +149,23 @@ func (s *NotificationStack) validateAt(frontier uint64) error {
 	return nil
 }
 
+type WorkCompleteNotice struct {
+	EpisodeID        string `json:"episode_id"`
+	CompletedOrdinal uint64 `json:"completed_ordinal"`
+	CompletedAtMs    int64  `json:"completed_at_ms"`
+	IdleSinceMs      int64  `json:"idle_since_ms"`
+}
+
 // NotificationDismissal is the exact notification identity served by the
 // daemon and echoed by clients. Externally tagged, snake_case.
 //
 //sumtype:decl
 type NotificationDismissal interface {
 	isNotificationDismissal()
+}
+
+type NotificationDismissalWorkComplete struct {
+	EpisodeID string `json:"episode_id"`
 }
 
 type NotificationDismissalFailure struct{ Value FailureIdentity }
@@ -167,10 +178,16 @@ type NotificationDismissalStack struct {
 	Revision uint64 `json:"revision"`
 }
 
-func (NotificationDismissalFailure) isNotificationDismissal()     {}
-func (NotificationDismissalQuestion) isNotificationDismissal()    {}
-func (NotificationDismissalReadThrough) isNotificationDismissal() {}
-func (NotificationDismissalStack) isNotificationDismissal()       {}
+func (NotificationDismissalWorkComplete) isNotificationDismissal() {}
+func (NotificationDismissalFailure) isNotificationDismissal()      {}
+func (NotificationDismissalQuestion) isNotificationDismissal()     {}
+func (NotificationDismissalReadThrough) isNotificationDismissal()  {}
+func (NotificationDismissalStack) isNotificationDismissal()        {}
+
+func (v NotificationDismissalWorkComplete) MarshalJSON() ([]byte, error) {
+	type plain NotificationDismissalWorkComplete
+	return stateMarshalExternal("work_complete", plain(v))
+}
 
 func (v NotificationDismissalFailure) MarshalJSON() ([]byte, error) {
 	return stateMarshalExternal("failure", v.Value)
@@ -198,6 +215,11 @@ func unmarshalNotificationDismissal(data []byte) (NotificationDismissal, error) 
 		return nil, fmt.Errorf("unknown variant `%s`", tag)
 	}
 	switch tag {
+	case "work_complete":
+		type plain NotificationDismissalWorkComplete
+		var value plain
+		err := json.Unmarshal(content, &value)
+		return NotificationDismissalWorkComplete(value), err
 	case "failure":
 		var value FailureIdentity
 		err := json.Unmarshal(content, &value)

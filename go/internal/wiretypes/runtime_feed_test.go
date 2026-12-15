@@ -816,3 +816,34 @@ func TestTranscriptItemEqualRawJSON(t *testing.T) {
 		t.Fatalf("nil vs empty slice parity mismatch: got %v want %v", TranscriptItemEqual(a, b), slices.Equal(left, right))
 	}
 }
+
+func TestSessionVerdictIdleAndWorkCompleteEquality(t *testing.T) {
+	left := SessionVerdict{SubtreeIdle: true, WorkComplete: &core.WorkCompleteNotice{EpisodeID: "one", CompletedOrdinal: 3}}
+	right := left
+	value := *left.WorkComplete
+	right.WorkComplete = &value
+	if !left.Equal(right) {
+		t.Fatal("equal notices compared by pointer")
+	}
+	right.WorkComplete.EpisodeID = "two"
+	if left.Equal(right) {
+		t.Fatal("different notices compare equal")
+	}
+	right = left
+	right.SubtreeIdle = false
+	if left.Equal(right) {
+		t.Fatal("different subtree idle values compare equal")
+	}
+}
+
+func TestDashboardIdleSnapshotStaysInternal(t *testing.T) {
+	var projection RuntimeProjection
+	projection.DashboardIdle.Insert("secret-id", DashboardIdleSnapshot{OwnState: core.DashboardIdleIdle})
+	encoded, err := json.Marshal(projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "secret-id") || strings.Contains(string(encoded), "DashboardIdle") {
+		t.Fatalf("internal dashboard state leaked: %s", encoded)
+	}
+}

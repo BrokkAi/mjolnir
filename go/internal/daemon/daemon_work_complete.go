@@ -1,0 +1,261 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func stampWorkComplete(full *wiretypes.RuntimeProjection, notices map[string]core.WorkCompleteNotice) {
+	for id, verdict := range full.Verdicts.All() {
+		var notice *core.WorkCompleteNotice
+		record := full.Records.GetShared(id)
+		attention := full.Metadata.SessionAttention.GetShared(id)
+		if candidate, ok := notices[id]; ok && record != nil && record.State == core.SessionStateRunning && !record.Archived && !record.NotificationsIgnored && !full.Subagents.ContainsKey(id) && verdict.SubtreeIdle && (attention == nil || (*attention != core.SessionAttentionNeedsInput && *attention != core.SessionAttentionFailed && *attention != core.SessionAttentionUnreachable)) {
+			notice = &candidate
+		}
+		if !reflect.DeepEqual(verdict.WorkComplete, notice) {
+			updated := *verdict
+			updated.WorkComplete = notice
+			full.Verdicts.Insert(id, updated)
+		}
+	}
+}
+
+// decisionLogHandle is owned by the daemon and shared by its diagnostic producers.
+func (r *RuntimeState) decisionLogHandle() (*core.DecisionLog, error) {
+	r.decisionLogMu.Lock()
+	defer r.decisionLogMu.Unlock()
+	if r.decisionLog == nil {
+		log, err := core.DecisionLogOpen(core.ControllerLogDir())
+		if err != nil {
+			return nil, err
+		}
+		r.decisionLog = &log
+	}
+	return r.decisionLog, nil
+}
+
+func (r *RuntimeState) closeDecisionLog() {
+	r.decisionLogMu.Lock()
+	defer r.decisionLogMu.Unlock()
+	if r.decisionLog != nil {
+		r.decisionLog.Close()
+		r.decisionLog = nil
+	}
+}
+
+func (r *RuntimeState) recordWorkCompleteDiagnostic(id, sessionID, kind, status, action string, fields map[string]any) {
+	log, err := r.decisionLogHandle()
+	if err != nil {
+		slog.Warn("Jev diagnostic log unavailable", "error", err)
+		return
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		slog.Warn("Jev diagnostic encoding failed", "error", err)
+		return
+	}
+	answer := "Session resumed work after idle."
+	if kind == "question-dismissed" {
+		answer = "Dismissed needs_input without answering."
+	}
+	log.Record(core.JevDecision{ID: id, SessionID: sessionID, Kind: kind, Status: status, Answer: answer, Action: action, Checked: kind, Scope: "daemon", Technical: encoded})
+	if kind == "question-dismissed" {
+		attrs := []any{"session_id", sessionID, "command_id", fields["command_id"], "dismissal_kind", fields["dismissal_kind"], "mixed_stack", fields["mixed_stack"], "completed_ordinal", fields["completed_ordinal"], "completed_at_ms", fields["completed_at_ms"], "question_message", fields["question_message"], "source", fields["source"]}
+		if _, ok := fields["turn_id"]; ok {
+			attrs = append(attrs, "turn_id", fields["turn_id"], "assessment_revision", fields["assessment_revision"], "assessment_action", fields["assessment_action"], "assessment_reason", fields["assessment_reason"])
+		}
+		if glide, ok := fields["glide"]; ok {
+			attrs = append(attrs, "glide", glide)
+		}
+		slog.Info("question dismissed", attrs...)
+	} else {
+		slog.Info("false idle observed", "session_id", sessionID, "episode_id", fields["episode_id"], "previous_state", fields["previous_state"], "idle_since_ms", fields["idle_since_ms"], "resumed_at_ms", fields["resumed_at_ms"], "idle_duration_ms", fields["idle_duration_ms"], "blockers", fields["blockers"], "working_descendants", fields["working_descendants"], "review_working", fields["review_working"], "harness", fields["harness"], "assessment_action", fields["assessment_action"], "assessment_status", fields["assessment_status"], "cause", fields["cause"])
+	}
+}
+
+var workCompleteEpisodeSequence atomic.Uint64
+
+type falseIdleDiagnostic struct {
+	sessionID string
+	fields    map[string]any
+}
+
+func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
+	var mutations []store.WorkCompleteMutation
+	var diagnostics []falseIdleDiagnostic
+	for id := range rows {
+		record := p.Records.GetShared(id)
+		if record == nil || p.Subagents.ContainsKey(id) || record.Archived || !record.State.IsActive() {
+			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
+		}
+	}
+	for id, record := range p.Records.All() {
+		if record.State != core.SessionStateRunning || record.Archived || p.Subagents.ContainsKey(id) {
+			continue
+		}
+		dash := p.DashboardIdle.GetShared(id)
+		if dash == nil || dash.SubtreeState == core.DashboardIdleUnknown {
+			continue
+		}
+		row, exists := rows[id]
+		view := p.Sessions.GetShared(id)
+		var live *core.RelayOperationalState
+		if view != nil && view.Operational != nil {
+			live = view.Operational.Get()
+		}
+		ordinal, completedAt := uint64(0), now
+		var outcome *core.MaterializedTurnOutcome
+		if tail := p.Transcripts.GetShared(id); tail != nil {
+			outcome = tail.Header.LastTurnOutcome
+		}
+		if outcome != nil {
+			ordinal, completedAt = outcome.CompletedOrdinal, outcome.CompletedAtMs
+		} else if live != nil && live.Assessment != nil {
+			ordinal, completedAt = live.Assessment.CompletedOrdinal, live.Assessment.CompletedAtMs
+		}
+		switch dash.SubtreeState {
+		case core.DashboardIdleUnknown:
+			continue
+		case core.DashboardIdleBusy:
+			if !dash.SubtreeAgentBusy {
+				continue
+			}
+			if exists && row.State == store.WorkCompleteStateArmed {
+				continue
+			}
+			if exists && (row.State == store.WorkCompleteStateOpen || row.State == store.WorkCompleteStateDismissed) {
+				explained := false
+				if live != nil {
+					explained = live.PersonInputThrough > row.CompletedOrdinal
+					if live.Assessment != nil && live.Assessment.CompletedOrdinal >= row.CompletedOrdinal && live.Assessment.Reason == "user_or_lifecycle_action" {
+						explained = true
+					}
+					if live.ActivePrompt != nil {
+						command := live.ActivePrompt.CommandID
+						if strings.HasPrefix(command, "mailbox-wake-") || !(strings.HasPrefix(command, "continue-") || strings.HasPrefix(command, "quota-") || strings.HasPrefix(command, "retry-")) {
+							explained = true
+						}
+					}
+				}
+				if !explained {
+					fields := map[string]any{"session_id": id, "episode_id": row.EpisodeID, "previous_state": row.State, "idle_since_ms": row.IdleSinceMs, "resumed_at_ms": now, "idle_duration_ms": now - row.IdleSinceMs, "blockers": dash.Blockers, "harness": record.HarnessKind, "assessment_action": nil, "assessment_status": nil, "working_descendants": 0, "review_working": false, "cause": "unnoticed_activity"}
+					if verdict := p.Verdicts.GetShared(id); verdict != nil {
+						fields["working_descendants"] = verdict.WorkingDescendants
+						fields["review_working"] = verdict.ReviewWorking
+					}
+					if live != nil && live.Assessment != nil {
+						fields["assessment_action"] = live.Assessment.Action
+						fields["assessment_status"] = live.Assessment.Status
+					}
+					diagnostics = append(diagnostics, falseIdleDiagnostic{id, fields})
+				}
+			}
+			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: ordinal, CompletedAtMs: completedAt, ArmedAtMs: now, UpdatedAtMs: now}
+			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
+		case core.DashboardIdleIdle:
+			attention := p.Metadata.SessionAttention.GetShared(id)
+			disqualified := record.NotificationsIgnored || (attention != nil && (*attention == core.SessionAttentionNeedsInput || *attention == core.SessionAttentionFailed || *attention == core.SessionAttentionUnreachable))
+			if outcome != nil && outcome.CompletedOrdinal >= row.CompletedOrdinal {
+				switch outcome.Outcome.(type) {
+				case core.TurnOutcomeKindCompleted:
+				case core.TurnOutcomeKindRejected, core.TurnOutcomeKindInterrupted:
+					disqualified = true
+				}
+			}
+			if live != nil && live.Assessment != nil && live.Assessment.CompletedOrdinal == ordinal && live.Assessment.Reason == "explicit_handoff_or_cancellation" {
+				disqualified = true
+			}
+			if disqualified {
+				if exists && (row.State == store.WorkCompleteStateArmed || row.State == store.WorkCompleteStateOpen) {
+					mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
+				}
+				continue
+			}
+			if exists && (row.State == store.WorkCompleteStateArmed || ((row.State == store.WorkCompleteStateOpen || row.State == store.WorkCompleteStateDismissed) && ordinal > row.CompletedOrdinal)) {
+				episode := fmt.Sprintf("%d:%d:%d:%d", ordinal, completedAt, time.Now().UnixNano(), workCompleteEpisodeSequence.Add(1))
+				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, ordinal, completedAt, now, now
+				mutations = append(mutations, store.WorkCompleteMutation{Row: row})
+			}
+		}
+	}
+	return mutations, diagnostics
+}
+
+func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
+	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
+		return nil
+	}
+	revisions := state.Revisions()
+	defer revisions.Close()
+	backoff := alertRetryFirst
+	for {
+		revisions.BorrowAndUpdate()
+		projection, err := state.runtimePublication()
+		if err != nil {
+			return err
+		}
+		admission, err := core.UpgradeActivityUnlessDraining("work-complete reconciliation")
+		var observation notificationObservation = notificationObservationObserved{}
+		if err != nil {
+			observation = notificationObservationDeferred{}
+		} else {
+			type result struct {
+				changed     bool
+				diagnostics []falseIdleDiagnostic
+				err         error
+			}
+			// An admitted write must finish before releasing its upgrade activity,
+			// even if shutdown cancels the observer while SQLite is committing.
+			out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
+				var diagnostics []falseIdleDiagnostic
+				changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow) ([]store.WorkCompleteMutation, error) {
+					mutations, found := workCompleteTransitions(&projection, rows, core.EpochMillis())
+					diagnostics = found
+					return mutations, nil
+				})
+				return result{changed, diagnostics, err}, nil
+			})
+			admission.Release()
+			if blockingErr != nil {
+				return blockingErr
+			}
+			if out.err != nil {
+				slog.Warn("work-complete reconciliation failed; retrying", "error", out.err)
+				observation = notificationObservationFailed{}
+			} else {
+				for _, d := range out.diagnostics {
+					state.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
+				}
+				if out.changed {
+					state.publishRevision()
+				}
+			}
+		}
+		if cancellation.Err() != nil {
+			return nil
+		}
+		proceed, err := waitForNotificationChange(ctx, observation, revisions, cancellation, backoff)
+		if err != nil {
+			return err
+		}
+		if !proceed {
+			return nil
+		}
+		if _, failed := observation.(notificationObservationFailed); failed {
+			backoff = min(backoff*2, alertRetryLongest)
+		} else {
+			backoff = alertRetryFirst
+		}
+	}
+}

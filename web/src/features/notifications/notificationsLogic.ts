@@ -10,7 +10,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
-import { countsDecisionCard } from '../../stores/selectors';
+import { countsDecisionCard, visibleWorkComplete } from '../../stores/selectors';
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 
@@ -159,7 +159,6 @@ export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, 
     const attention = row.attention;
     const include =
       Boolean(card) ||
-      attention === 'needs_input' ||
       attention === 'important' ||
       isFailedAttention(attention);
     if (!include) continue;
@@ -249,8 +248,8 @@ export function priorityEntries(
 
 /** One thing the Decisions tab asks the person to answer, newest first. */
 export type DecisionEntry =
-  | { kind: 'card'; id: string; timestampMs: number; card: DecisionCard }
-  | { kind: 'elicitation'; id: string; timestampMs: number; row: SessionRow };
+  | { kind: 'decision'; id: string; key: string; timestampMs: number; card: DecisionCard }
+  | { kind: 'elicitation' | 'question' | 'work_complete'; id: string; key: string; timestampMs: number; row: SessionRow };
 
 export interface DecisionSessionGroup {
   sessionId: string;
@@ -277,7 +276,11 @@ export function decisionSessionGroups(
   cards: readonly DecisionCard[],
   rowById: ReadonlyMap<string, SessionRow>,
   elicitationRows: readonly SessionRow[] = [],
+  accepted: Record<string, AcceptedDismissal> = {},
+  acceptedWork: Record<string, string> = {},
+  skipped: readonly string[] = [],
 ): DecisionSessionGroup[] {
+  const skipRank = (key: string) => skipped.indexOf(key);
   const bySession = new Map<string, DecisionSessionGroup>();
   const groupFor = (sessionId: string, row: SessionRow): DecisionSessionGroup => {
     const existing = bySession.get(sessionId);
@@ -303,6 +306,12 @@ export function decisionSessionGroups(
     const known = rowById.get(row.id) ?? row;
     groupFor(row.id, known).elicitation = known;
   }
+  for (const row of rowById.values()) {
+    if (notificationsIgnored(row)) continue;
+    const question = row.notification_card?.badge === "needs_input" && !row.notification_card.has_decision_form && !acceptedMatches(row, accepted);
+    const hasDecision = Boolean(bySession.get(row.id)?.cards.length);
+    if (question || visibleWorkComplete(row, hasDecision, acceptedWork)) groupFor(row.id, row);
+  }
   const groups = Array.from(bySession.values());
   for (const group of groups) {
     group.cards.sort(
@@ -311,7 +320,8 @@ export function decisionSessionGroups(
         (left.decision_id < right.decision_id ? -1 : left.decision_id > right.decision_id ? 1 : 0),
     );
     const entries: DecisionEntry[] = group.cards.map(card => ({
-      kind: 'card',
+      kind: 'decision',
+      key: `decision:${card.decision_id}`,
       id: card.decision_id,
       timestampMs: card.created_at_ms,
       card,
@@ -320,21 +330,41 @@ export function decisionSessionGroups(
       entries.push({
         kind: 'elicitation',
         id: elicitationEntryId(group.sessionId),
+        key: `elicitation:${group.sessionId}:${group.elicitation.notification_card?.form?.request_id ?? ""}`,
         timestampMs: elicitationTimestamp(group.elicitation),
         row: group.elicitation,
       });
     }
+    const row = group.row;
+    const notification = row.notification_card;
+    if (!notificationsIgnored(row) && notification?.badge === 'needs_input' && !notification.has_decision_form && !acceptedMatches(row, accepted)) {
+      const key = `question:${row.id}:${JSON.stringify(notification.dismissal)}`;
+      entries.push({ kind: 'question', id: key, key, row, timestampMs: notification.since_ms ?? sessionTimestamp(row) });
+    }
+    const work = row.verdict?.work_complete;
+    if (work && visibleWorkComplete(row, group.cards.length > 0, acceptedWork)) {
+      const key = `work_complete:${row.id}:${work.episode_id}`;
+      entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
+    }
+    const rank = { decision: 0, elicitation: 1, question: 2, work_complete: 3 };
     entries.sort(
       (left, right) =>
+        skipRank(left.key) - skipRank(right.key) ||
         right.timestampMs - left.timestampMs ||
-        (left.kind === right.kind ? 0 : left.kind === 'card' ? -1 : 1) ||
+        rank[left.kind] - rank[right.kind] ||
         (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
     );
     group.entries = entries;
     group.newestTimestampMs = entries[0]?.timestampMs ?? 0;
   }
-  return groups.sort(
+  const orderedGroups = groups.flatMap(group => {
+    const ready = group.entries.filter(entry => !skipped.includes(entry.key));
+    const deferred = group.entries.filter(entry => skipped.includes(entry.key));
+    return [...(ready.length ? [ready] : []), ...deferred.map(entry => [entry])].map(entries => ({ ...group, entries, newestTimestampMs: entries[0].timestampMs }));
+  });
+  return orderedGroups.sort(
     (left, right) =>
+      skipRank(left.entries[0].key) - skipRank(right.entries[0].key) ||
       right.newestTimestampMs - left.newestTimestampMs ||
       (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0),
   );

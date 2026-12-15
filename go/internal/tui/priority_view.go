@@ -199,11 +199,11 @@ func (c *streamContext) registerControl(control SurfaceControl, entry *Notificat
 }
 
 func (c *streamContext) notificationControl(entry *NotificationEntry, command CommandId) SurfaceControlNotification {
-	return SurfaceControlNotification{Command: command, SessionID: entry.sessionID, DecisionID: entry.decisionID()}
+	return SurfaceControlNotification{Command: command, SessionID: entry.sessionID, DecisionID: entry.decisionID(), EpisodeID: entry.key().episodeID}
 }
 
 func (c *streamContext) cardControl(entry *NotificationEntry) SurfaceControlPriority {
-	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: entry.sessionID, DecisionID: entry.decisionID()}
+	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: entry.sessionID, DecisionID: entry.decisionID(), EpisodeID: entry.key().episodeID}
 }
 
 // cardReplyControl is the control over a card's Quick reply input. It is a
@@ -284,7 +284,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		var reply int
 		if entry.decision != nil {
 			reply = c.addDecisionCard(stream, index, entry, index == active, chained)
-		} else if grouped {
+		} else if grouped && dashboard.entryIsElicitation(entry) {
 			reply = c.addElicitationCard(stream, index, entry, index == active)
 		} else {
 			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
@@ -512,7 +512,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 && !pane.priority.current().collapsed {
-		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()
+		presentation.sessionID, presentation.decisionID, presentation.episodeID = deck[active].sessionID, deck[active].decisionID(), deck[active].key().episodeID
 	}
 	pane.renderedPresentation = &presentation
 	waiting, decisions := dashboard.priorityCounts()

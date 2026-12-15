@@ -150,6 +150,7 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &state); err != nil {
 			t.Fatalf("the operational state fixture does not decode: %v", err)
 		}
+		state.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 		return core.NewSharedSnapshot(state)
 	}
 	operational := map[string]core.SharedSnapshot[core.RelayOperationalState]{

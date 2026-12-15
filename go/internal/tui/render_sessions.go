@@ -274,12 +274,14 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				_, diskFull = dashboard.sessionStorageProblem(session.ID)
 			}
 			attention := dashboard.AttentionLevel(session.ID)
+			verdict := dashboard.verdict(session.ID)
 			facts := SessionRowFacts{
 				detail:          detail,
 				unreachable:     unreachable,
 				state:           session.State,
 				nowEpochSeconds: nowEpochSeconds,
 				attention:       attention,
+				subtreeIdle:     verdict.SubtreeIdle,
 			}
 			busy := dashboard.sessionIsWorking(session.ID)
 			workingDescendants := dashboard.WorkingSubagentCountFor(session.ID)
@@ -376,11 +378,11 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			case SessionRowFormExpanded:
 				expandedSessionLines(&lines, session, displayName, role, detail, reviews, unreachable, diskFull,
 					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
-					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git)
+					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git, verdict.Idle, verdict.SubtreeIdle)
 			case SessionRowFormCompact:
 				compactSessionLines(&lines, prefix, session, displayName, role, detail, reviews, unreachable,
 					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
-					spinner, width, titleWidth)
+					spinner, width, titleWidth, verdict.Idle, verdict.SubtreeIdle)
 			}
 			if presentation.outsideFilter {
 				lines = append(lines, chat.StyledLine("  "+l10n.T("Outside filter"), chat.Muted()))
@@ -549,8 +551,9 @@ func expandedSessionLines(
 	spinner *string,
 	detailedActivityClocks bool,
 	git *string,
+	ownIdle, subtreeIdle bool,
 ) {
-	style := chat.Style{}.Foreground(sessionBandColor(attention, detail, session.State)).Bold()
+	style := chat.Style{}.Foreground(sessionBandColor(attention, session.State, subtreeIdle)).Bold()
 	name := recoveryWarningName(session, displayName, nowEpochSeconds)
 	// The pin and ellipsis actions occupy the right of the first line only.
 	// Keep the activity and output lines at the full content width so a
@@ -558,7 +561,7 @@ func expandedSessionLines(
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, git, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
-			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks))
+			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks, ownIdle, subtreeIdle))
 
 	label, message, hasMessage, muted := "", "", false, false
 	if detail != nil {
@@ -686,6 +689,7 @@ func sessionActivityLine(
 	spinner *string,
 	width int,
 	detailedActivityClocks bool,
+	ownIdle, subtreeIdle bool,
 ) chat.Line {
 	facts := SessionRowFacts{
 		detail:          detail,
@@ -693,6 +697,7 @@ func sessionActivityLine(
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       attention,
+		subtreeIdle:     subtreeIdle,
 	}
 	lastKnownActivity := func(kind core.ActivityStateKind) bool {
 		if detail == nil {
@@ -750,7 +755,7 @@ func sessionActivityLine(
 			status = l10n.T("expecting the agent to continue")
 		case facts.state.IsActive():
 			if workingDescendants > 0 &&
-				(detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt)) {
+				ownIdle {
 				status = l10n.Count(workingDescendants, "%d subagent", "%d subagents", workingDescendants)
 			} else {
 				status = facts.clock(detailedActivityClocks)
@@ -883,6 +888,7 @@ func compactSessionLines(
 	spinner *string,
 	width int,
 	titleWidth int,
+	ownIdle, subtreeIdle bool,
 ) {
 	facts := SessionRowFacts{
 		detail:          detail,
@@ -890,6 +896,7 @@ func compactSessionLines(
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       attention,
+		subtreeIdle:     subtreeIdle,
 	}
 	style := facts.style().Bold()
 	name := recoveryWarningName(session, displayName, nowEpochSeconds)
@@ -898,12 +905,13 @@ func compactSessionLines(
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, nil, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
-			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false))
+			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false, ownIdle, subtreeIdle))
 }
 
 // SessionRowFacts is the shared state used to derive a session's status,
 // activity clock, and colour.
 type SessionRowFacts struct {
+	subtreeIdle     bool
 	detail          *SessionDetail
 	unreachable     bool
 	state           core.SessionState
@@ -963,7 +971,7 @@ func (f SessionRowFacts) statusSymbol() string {
 }
 
 func (f SessionRowFacts) style() chat.Style {
-	return chat.Style{}.Foreground(sessionBandColor(f.attention, f.detail, f.state))
+	return chat.Style{}.Foreground(sessionBandColor(f.attention, f.state, f.subtreeIdle))
 }
 
 func (f SessionRowFacts) clock(detailed bool) string {
@@ -1019,7 +1027,7 @@ func sessionDisplayClock(
 	if detail == nil {
 		return "", false
 	}
-	if detail.activity.IsIdle(detail.currentTurnStartedAt) ||
+	if dashboard.verdict(session.ID).Idle ||
 		(detail.activity.Execution != nil &&
 			(*detail.activity.Execution == core.RelayExecutionStateClosing ||
 				*detail.activity.Execution == core.RelayExecutionStateClosed)) {
@@ -2095,10 +2103,9 @@ func sessionsReviewViews(reviews []wiretypes.RuntimeReviewView) iter.Seq[*wirety
 // the attention colour for a question or unread output. What is left is a
 // live session: blue when it is genuinely idle, amber while it or its
 // lifecycle is busy.
-func sessionBandColor(level AttentionLevel, detail *SessionDetail, state core.SessionState) chat.Color {
+func sessionBandColor(level AttentionLevel, state core.SessionState, subtreeIdle bool) chat.Color {
 	if level == AttentionLevelIdle {
-		// Without a detail projection there is nothing to call idle yet.
-		if state == core.SessionStateRunning && detail != nil && detail.activity.IsIdle(detail.currentTurnStartedAt) {
+		if state == core.SessionStateRunning && subtreeIdle {
 			return chat.ThemePalette().SessionIdle
 		}
 		return chat.ThemePalette().SessionActivity

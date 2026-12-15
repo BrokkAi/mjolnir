@@ -832,7 +832,8 @@ type IdleContext struct {
 	// harness-owned background work, which failing and parking would stop too.
 	ToleratesHarnessBackground bool
 	// BarrierIsOurs: the checkpoint barrier in the facts is the caller's own.
-	BarrierIsOurs bool
+	BarrierIsOurs           bool
+	IgnoreCheckpointBarrier bool
 	// PreparationFailed is a terminal startup failure: this process never runs
 	// a harness, so only independently running processes count. Set by the
 	// relay state, which owns the fact.
@@ -860,6 +861,26 @@ type IdleContext struct {
 	suspendTurn  string
 	reviewOpen   bool
 	nativeAgents int
+}
+
+// DashboardIdleState distinguishes unavailable observations from active work.
+type DashboardIdleState int
+
+const (
+	DashboardIdleUnknown DashboardIdleState = iota
+	DashboardIdleBusy
+	DashboardIdleIdle
+)
+
+type DashboardIdleResult struct {
+	State               DashboardIdleState
+	AgentBusy           bool
+	Blockers            []string
+	TurnImminentUntilMs *int64
+}
+
+func NewDashboardIdleContext(harness HarnessKind) IdleContext {
+	return IdleContext{Harness: harness, Replacement: WorkerReplacementOther, Suspend: true, IgnoreCheckpointBarrier: true}
 }
 
 // NewIdleContext is the strictest question: queued commands and any barrier
@@ -941,7 +962,7 @@ func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdic
 	if context.QueuedPromptsTolerated {
 		adjusted.QueuedCommands = 0
 	}
-	if context.BarrierIsOurs {
+	if context.BarrierIsOurs || context.IgnoreCheckpointBarrier {
 		adjusted.CheckpointBarrier = false
 	}
 	noHarness := context.Suspend && (context.PreparationFailed || facts.CheckpointOnly)

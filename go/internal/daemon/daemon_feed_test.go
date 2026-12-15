@@ -2369,3 +2369,47 @@ func TestDraftCapabilityKeysResolveDaemonEnvironment(t *testing.T) {
 		t.Fatal("catalog catch-up did not fill captured config keys")
 	}
 }
+
+func TestTurnImminentDeadlineReprojectsWithoutWorkerUpdate(t *testing.T) {
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	insertTestSession(state, record)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.installRelaySessions(map[string]struct{}{record.ID: {}})
+		return struct{}{}
+	})
+	view := readyStartupView()
+	live := view.Snapshot.Operational.Mut()
+	live.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+	settled := core.EpochMillis() - core.ImminentTurnWindowMs + 500
+	live.TaskSettledAtMs = &settled
+	if err := state.publishSession(t.Context(), record.ID, view); err != nil {
+		t.Fatal(err)
+	}
+	revisions := state.revisions.subscribe()
+	defer revisions.Close()
+	first, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict := first.Verdicts.GetShared(record.ID); verdict == nil || verdict.SubtreeIdle {
+		t.Fatalf("before deadline: %+v", verdict)
+	}
+	revisions.BorrowAndUpdate()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		if err := revisions.Changed(ctx); err != nil {
+			t.Fatalf("waiting for deadline: %v", err)
+		}
+		revisions.BorrowAndUpdate()
+		current, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verdict := current.Verdicts.GetShared(record.ID); verdict != nil && verdict.SubtreeIdle {
+			break
+		}
+	}
+}

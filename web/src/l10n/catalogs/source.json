@@ -1259,6 +1259,11 @@
         "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
+    "Agent has finished its work": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
     "Agents": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -2631,6 +2636,7 @@
       "in": [
         "web/src/components/shell/ToastContainer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
@@ -3953,6 +3959,7 @@
     "Needs input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
@@ -4406,6 +4413,7 @@
     "Open Session ↗": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ]
@@ -4844,7 +4852,8 @@
     },
     "Quick Reply": {
       "in": [
-        "web/src/features/notifications/DecisionCardItem.tsx"
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Quit": {
@@ -5560,7 +5569,8 @@
     "Send": {
       "in": [
         "web/src/features/conversation/Composer.tsx",
-        "web/src/features/notifications/DecisionCardItem.tsx"
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Send & Next": {
@@ -5874,7 +5884,10 @@
     },
     "Skip": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.": {
@@ -6156,7 +6169,8 @@
     },
     "Suspend": {
       "in": [
-        "web/src/features/conversation/ConversationHeader.tsx"
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Suspend preflight": {
@@ -7180,6 +7194,7 @@
     "Waiting for your input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
@@ -7221,6 +7236,11 @@
     "Withhold GitHub credentials": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Work complete": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Working": {

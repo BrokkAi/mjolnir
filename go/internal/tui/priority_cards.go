@@ -403,6 +403,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		}
 		omitTitle := c.predecessorVisiblyTitled(index, chained)
 		prefix := entry.marker() + " "
+		if entry.workComplete != nil {
+			prefix = l10n.T("Work complete") + " · "
+		}
 		headerText := fmt.Sprintf("%s%s · %s · %s", prefix, entry.title, entry.project, age)
 		if omitTitle {
 			headerText = fmt.Sprintf("%s%s", prefix, age)
@@ -467,6 +470,12 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		buttons := []streamButton{
 			{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
+		}
+		if entry.workComplete != nil {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSuspend), l10n.T("Suspend"), true})
+		}
+		if entry.workComplete != nil || dashboard.entryIsGlideQuestion(entry) {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
 		}
 		if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
 			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})

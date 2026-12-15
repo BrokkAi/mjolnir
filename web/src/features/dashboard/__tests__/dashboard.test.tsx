@@ -498,3 +498,11 @@ describe('Workspaces dashboard', () => {
     expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();
   });
 });
+
+it('keeps the needs-input tone while a decision session is working', async () => {
+  const { sessionActivityLabel, statusTone } = await import('../SessionCard');
+  const base = liveRow('decision', { attention: 'needs_input', notification_card: null });
+  const row = { ...base, verdict: { ...base.verdict, working: true } };
+  expect(statusTone(row)).toBe('waiting');
+  expect(sessionActivityLabel(row)).toBe('Working');
+});

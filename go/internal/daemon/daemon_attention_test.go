@@ -56,6 +56,7 @@ func attnProjectStates(runtime *wiretypes.RuntimeProjection, ids map[string]stru
 
 // attnUpdate is the tests module's `update` wrapper.
 func attnUpdate(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjection) {
+	projectActivity(next, previous, nil, nil)
 	update(previous, next, nil)
 }
 
@@ -712,6 +713,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	next := attnRuntime()
 	relay := core.NewRelaySnapshot("parent")
 	relay.Execution = core.RelayExecutionStateIdle
+	relay.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 	idle := relay.OperationalState()
 	attnSetOperational(&next, "parent", &idle)
 	materialized := core.MaterializedSessionEmpty("parent")
@@ -809,17 +811,18 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	next.DecisionCards.Insert("dec_test", core.DecisionCard{DecisionID: "dec_test", SessionID: "parent", Headline: "Choose"})
 	attnSetOperational(&next, "parent", &working)
 	attnUpdate(&previous, &next)
-	requireAttention(core.SessionAttentionWorking, "while working")
+	requireAttention(core.SessionAttentionNeedsInput, "while working")
 	requireDismissal(nil, "while working")
 	requireFrontier(11, "while working")
 	previous = next
 	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 11
 	attnUpdate(&previous, &next)
-	requireAttention(core.SessionAttentionWorking, "while working after the output was viewed")
+	requireAttention(core.SessionAttentionNeedsInput, "while working after the output was viewed")
 	if next.Metadata.UnreadFrontiers.ContainsKey("parent") {
 		t.Fatal("a viewed frontier is still published")
 	}
 	previous = next
+	next.DecisionCards.Remove("dec_test")
 	idle = relay.OperationalState()
 	attnSetOperational(&next, "parent", &idle)
 	attnUpdate(&previous, &next)
@@ -833,7 +836,6 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	requireAttention(core.SessionAttentionNeedsInput, "with a pending form")
 	requireDismissal(nil, "with a pending form")
 	previous = next
-	next.DecisionCards.Insert("dec_test", core.DecisionCard{DecisionID: "dec_test", SessionID: "parent", Headline: "Choose"})
 	next.Sessions.GetMut("parent").Connected = false
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionUnreachable, "when disconnected with an open decision")
@@ -884,6 +886,7 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	runtime := attnRuntime()
 	relay := core.NewRelaySnapshot("parent")
 	relay.Execution = core.RelayExecutionStateIdle
+	relay.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 	materialized := core.MaterializedSessionEmpty("parent")
 	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{
 		CommandID:        "turn",
@@ -1145,7 +1148,7 @@ func TestAttentionFailureIsDistinctFromConnectionLossAndReviewsOverrideQuestions
 	runtime.Sessions.GetMut("parent").Connected = true
 	runtime.Sessions.GetMut("parent").Error = nil
 	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, attnReview("parent", core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictClean{}}))
-	requireProjected(core.SessionAttentionIdle, "with a clean review")
+	requireProjected(core.SessionAttentionWorking, "with a clean review and unknown worker idle")
 	runtime.Metadata.Reviews[0].Phase = core.TurnReviewPhaseCapturingDelta{}
 	requireProjected(core.SessionAttentionWorking, "with a running review")
 	runtime.Metadata.Reviews[0].Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "new review failed"}}
@@ -1374,4 +1377,66 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	runtime.Metadata.Reviews = nil
 	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 10))
 	requireProjected(core.SessionAttentionUnknown, "without any input")
+}
+
+func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
+	runtime := attnRuntime()
+	relay := core.NewRelaySnapshot("parent")
+	relay.Execution = core.RelayExecutionStateIdle
+	relay.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+	live := relay.OperationalState()
+	attnSetOperational(&runtime, "parent", &live)
+	var previous wiretypes.RuntimeProjection
+	publish := func() {
+		t.Helper()
+		attnUpdate(&previous, &runtime)
+		stampNeedsPerson(&runtime, &previous)
+	}
+	expect := func(want core.SessionAttention, needs bool) {
+		t.Helper()
+		got := runtime.Metadata.SessionAttention.GetShared("parent")
+		if got == nil || *got != want {
+			t.Fatalf("attention = %v, want %v", got, want)
+		}
+		if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.NeedsPerson != needs {
+			t.Fatalf("verdict = %+v", verdict)
+		}
+		if runtime.Metadata.NotificationCards != nil && runtime.Metadata.NotificationCards.ContainsKey("parent") {
+			t.Fatal("decision created a notification card")
+		}
+		entries, _ := store.CardEntries(&runtime)
+		expected := 0
+		if card := runtime.DecisionCards.GetShared("decision"); card != nil && !card.HiddenInPriority {
+			expected = 1
+		}
+		if len(entries) != expected {
+			t.Fatalf("unexpected push entries: %+v", entries)
+		}
+	}
+	publish()
+	expect(core.SessionAttentionIdle, false)
+	previous = runtime
+	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent"})
+	publish()
+	expect(core.SessionAttentionNeedsInput, true)
+	previous = runtime
+	runtime.DecisionCards.Remove("decision")
+	publish()
+	expect(core.SessionAttentionIdle, false)
+	previous = runtime
+	runtime.Records.GetMut("parent").NotificationsIgnored = true
+	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent", HiddenInPriority: true})
+	publish()
+	expect(core.SessionAttentionIdle, false)
+	previous = runtime
+	runtime.DecisionCards.GetMut("decision").HiddenInPriority = false
+	runtime.DecisionCards.GetMut("decision").Kind = core.DecisionCardKindReviewCheckin
+	live.Activity = core.ActivityState{Kind: core.ActivityStateTurn}
+	live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
+	attnSetOperational(&runtime, "parent", &live)
+	publish()
+	expect(core.SessionAttentionNeedsInput, true)
+	if verdict := runtime.Verdicts.GetShared("parent"); !verdict.Working {
+		t.Fatalf("working verdict = %+v", verdict)
+	}
 }

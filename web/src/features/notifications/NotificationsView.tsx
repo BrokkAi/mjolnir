@@ -16,6 +16,7 @@ import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type Pri
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
 import { NotificationItem } from './NotificationItem';
+import { FollowUpCard } from './FollowUpCard';
 import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPresence';
 import { t, tf, tn } from '../../l10n';
 import {
@@ -108,6 +109,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const acceptedDismissals = useSessionStore(state => state.acceptedDismissals);
+  const acceptedWork = useSessionStore(state => state.acceptedWorkCompleteDismissals);
+  const skipped = useUiStore(state => state.skippedDecisionKeys);
   const dismissNotification = useSessionStore(state => state.dismissNotification);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -128,12 +131,19 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   );
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const groups = useMemo(
-    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
-    [elicitationRows, rowMap, visibleCards],
+    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedDismissals, acceptedWork, skipped),
+    [elicitationRows, rowMap, visibleCards, acceptedDismissals, acceptedWork, skipped],
   );
   const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
   const orderedDecisionKey = orderedDecisions.map(entry => entry.id).join("\n");
   const decisionCount = orderedDecisions.length;
+  const decisionKeys = orderedDecisions.map(entry => entry.key).join("\n");
+  useEffect(() => { useUiStore.getState().pruneSkippedDecisions(orderedDecisions.map(entry => entry.key)); }, [decisionKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+  const skip = (key: string) => {
+    useUiStore.getState().skipDecision(key);
+    const next = orderedDecisions.find(entry => entry.key !== key && !skipped.includes(entry.key)) ?? orderedDecisions.find(entry => entry.key !== key);
+    if (next) { setActiveDecisionId(next.id); requestAnimationFrame(() => { const el = Array.from(rootRef.current?.querySelectorAll<HTMLElement>('[data-decision-id]') ?? []).find(el => el.dataset.decisionId === next.id); el?.scrollIntoView?.({ block: 'nearest' }); el?.querySelector<HTMLElement>('article')?.focus(); }); }
+  };
   // Tracked by id, so a resolved entry moves the highlight instead of shifting it.
   const activeId = orderedDecisions.some(entry => entry.id === activeDecisionId)
     ? activeDecisionId
@@ -272,7 +282,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     [dispatchAction],
   );
 
-  const activityCount = entries.length + launchFailures.length;
+  const workEntries = orderedDecisions.filter(entry => entry.kind === 'work_complete');
+  const activityCount = entries.length + workEntries.length + launchFailures.length;
   const awaitingCount = useMemo(() => {
     const shownIds = new Set(items.map(item => item.row.id));
     let unshownElicitations = 0;
@@ -415,7 +426,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   group.cards.some(card => card.suspended) ||
                   (group.elicitation !== null && openRouteFor(row) === 'resume');
                 return (
-                  <section key={group.sessionId} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
+                  <section key={`${group.sessionId}:${group.entries[0].key}`} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
                     <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                       <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
                       {workspaceName && <span className="text-muted">{workspaceName}</span>}
@@ -423,7 +434,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                         {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
                       </span>
                       <span className="text-xs text-muted">
-                        {suspended ? t('Suspended') : row.attention === 'working' ? t('● working') : t('Idle')}
+                        {suspended ? t('Suspended') : row.verdict?.working ? t('● working') : t('Idle')}
                       </span>
                       {suspended && row.workspace_id ? (
                         <button
@@ -445,7 +456,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     </header>
                     <ul role="list" className="flex min-w-0 flex-col gap-3">
                       {group.entries.map(entry =>
-                        entry.kind === 'card' ? (
+                        entry.kind === 'decision' ? (
                           <li
                             key={entry.id}
                             role="listitem"
@@ -454,19 +465,21 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                             onClickCapture={() => claimActive(entry.id)}
                             onFocusCapture={() => claimActive(entry.id)}
                           >
-                            <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
+                            <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} />
+                          </li>
+                        ) : entry.kind === 'elicitation' ? (
+                          <li
+                            key={entry.id}
+                            role="listitem"
+                            data-priority-entry={`decision:${entry.id}`}
+                            data-decision-id={entry.id}
+                            onClickCapture={() => claimActive(entry.id)}
+                            onFocusCapture={() => claimActive(entry.id)}
+                          >
+                            <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} />
                           </li>
                         ) : (
-                          <li
-                            key={entry.id}
-                            role="listitem"
-                            data-priority-entry={`decision:${entry.id}`}
-                            data-decision-id={entry.id}
-                            onClickCapture={() => claimActive(entry.id)}
-                            onFocusCapture={() => claimActive(entry.id)}
-                          >
-                            <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
-                          </li>
+                          <li key={entry.id} data-priority-entry={entry.key} data-decision-id={entry.id} onClickCapture={() => claimActive(entry.id)} onFocusCapture={() => claimActive(entry.id)}><FollowUpCard row={entry.row} entryKey={entry.key} kind={entry.kind} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} /></li>
                         ),
                       )}
                     </ul>
@@ -493,9 +506,11 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           ) : (
             <>
               <LaunchFailureAlerts rows={sessionsById} from="priority" />
-              {entries.length > 0 && (
+              {(entries.length > 0 || workEntries.length > 0) && (
                 <ul role="list" className="flex min-w-0 flex-col gap-3">
-                  {entries.map(entry => {
+                  {[...entries, ...workEntries].sort((a, b) => b.timestampMs - a.timestampMs || a.id.localeCompare(b.id)).map(entry => {
+                    if (entry.kind === 'work_complete') return <li key={entry.key} role="listitem" data-priority-entry={entry.key}><FollowUpCard row={entry.row} entryKey={entry.key} kind="work_complete" workspaceName={entry.row.workspace_id ? workspaceNames[entry.row.workspace_id] : undefined} now={now} /></li>;
+                    if (entry.kind !== 'decision' && entry.kind !== 'notification') return null;
                     if (entry.kind === 'decision') {
                       const row = rowMap.get(entry.card.session_id)!;
                       return (

@@ -43,6 +43,14 @@ func priorityDashboard() *DashboardState {
 	return dashboard
 }
 
+// decisionCardOnlyDashboard keeps ordinary updates in Activity while exercising
+// tests that specifically need a deck containing only Decision Cards.
+func decisionCardOnlyDashboard() *DashboardState {
+	d := priorityDashboard()
+	serveAttention(d, []string{"q1", "q2"}, core.SessionAttentionImportant)
+	return d
+}
+
 func decisionAt(id, sessionID string, createdAtMs int64) core.DecisionCard {
 	card := decisionFixtureCard(id, sessionID)
 	card.CreatedAtMs = createdAtMs
@@ -62,7 +70,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q", got, want)
 	}
-	if dashboard.PriorityWaiting() != 7 || dashboard.priorityDecisionCount() != 4 {
+	if dashboard.PriorityWaiting() != 7 || dashboard.priorityDecisionCount() != 6 {
 		t.Fatalf("counts %d and %d", dashboard.PriorityWaiting(), dashboard.priorityDecisionCount())
 	}
 
@@ -80,7 +88,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	// The Decisions tab keeps just the Decision Cards, a session's together,
 	// the newest session first: d1 holds dec_z at 35 ms.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	want = []string{"dec_z", "dec_t", "dec_a", "dec_b"}
+	want = []string{"dec_z", "q2", "dec_t", "dec_a", "q1", "dec_b"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("Decisions tab %q, want %q", got, want)
 	}
@@ -88,7 +96,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	// both have an unskipped card as new as 25 ms, so the session id breaks
 	// the tie.
 	dashboard.HandleKey(altKey('s'))
-	want = []string{"dec_b", "dec_t", "dec_a", "dec_z"}
+	want = []string{"q1", "q2", "dec_t", "dec_a", "dec_z", "dec_b"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("Decisions after Skip %q, want %q", got, want)
 	}
@@ -121,7 +129,7 @@ func TestAPriorityDecisionCardLeavesTheSessionsOtherCardsAlone(t *testing.T) {
 		t.Fatalf("Activity %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	if got, want := entryIDs(dashboard), []string{"dec_q1", "dec_review"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_q1", "q2", "dec_review", "q1"}; !slices.Equal(got, want) {
 		t.Fatalf("Decisions %q, want %q", got, want)
 	}
 }
@@ -531,6 +539,7 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	nowTime := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	dashboard.nowFunc = func() time.Time { return nowTime }
 	now := nowTime.UnixMilli()
+	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_1", "d1", now-5*60*1000),
 		decisionAt("dec_2", "d2", now-4*60*1000),
@@ -546,6 +555,7 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	renderAppendDashboardGolden(&output, "Decisions: one header per session, cards in full", 120, 44, dashboard)
 
 	dashboard.SetDecisionCards(nil)
+	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionIdle)
 	renderAppendDashboardGolden(&output, "Decisions with nothing decided, other cards waiting", 120, 20, dashboard)
 
 	checkin := reviewCheckinCard()
@@ -655,7 +665,7 @@ func TestPriorityCardsAndTabChipsAreClickable(t *testing.T) {
 		t.Fatal("no Decisions chip")
 	}
 	paneControlsClick(dashboard, uv.Pos(chip.Min.X+2, chip.Min.Y))
-	if dashboard.PriorityTab() != PriorityTabDecisions || len(entryIDs(dashboard)) != 1 {
+	if dashboard.PriorityTab() != PriorityTabDecisions || len(entryIDs(dashboard)) != 3 {
 		t.Fatalf("tab %v shows %q", dashboard.PriorityTab(), entryIDs(dashboard))
 	}
 }
@@ -723,7 +733,7 @@ func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 	// Session nor Clear & Next is drawn on any card.
 	drawn(dashboard, 140, 60)
 	for _, sessionID := range []string{"q1", "q2", "i1"} {
-		for _, command := range []CommandId{CommandIdNotificationIgnoreSession, CommandIdNotificationClear} {
+		for _, command := range []CommandId{CommandIdNotificationIgnoreSession} {
 			control := SurfaceControlNotification{Command: command, SessionID: sessionID}
 			if _, drawn := dashboard.surfaceForm.ControlArea(control); drawn {
 				t.Fatalf("%s on %s is drawn", spec(command).label, sessionID)
@@ -758,7 +768,7 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	if got, want := entryIDs(dashboard), []string{"dec_review"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_review", "q2"}; !slices.Equal(got, want) {
 		t.Fatalf("Decisions %q, want %q", got, want)
 	}
 }
@@ -879,7 +889,7 @@ func TestACardClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
 // others there, and Activity, the order things happened in, neither moves a
 // card for it nor offers the button.
 func TestSkipDefersADecisionOnTheDecisionsTabAndLeavesActivityInOrder(t *testing.T) {
-	dashboard := priorityDashboard()
+	dashboard := decisionCardOnlyDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "d1", 90), decisionAt("dec_old", "d1", 5), decisionAt("dec_other", "d2", 50)})
 	dashboard.focus = FocusNotifications
 	activity := []string{"dec_new", "dec_old", "i1", "q2", "q1", "dec_other"}
@@ -1527,7 +1537,7 @@ func TestAFailureCardNeverSubmitsOrFillsAReply(t *testing.T) {
 // steps from decision to decision with `‹ k/D ›`, as Alt+[ and Alt+] do: the
 // target scrolls into view even when it starts far below the window.
 func TestTheDecisionsTabStepsFromGroupToGroupAndScrollsToTheTarget(t *testing.T) {
-	dashboard := priorityDashboard()
+	dashboard := decisionCardOnlyDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_a", "d1", 50), decisionAt("dec_b", "d2", 40), decisionAt("dec_c", "d1", 30),
 	})
@@ -2014,7 +2024,7 @@ func waitersDashboard(n int) *DashboardState {
 // active card, the topmost card in view takes over, and Enter does not confirm
 // the option chosen on the card that scrolled away.
 func TestScrollingTheActiveCardOffScreenMovesTheKeyboardToACardInView(t *testing.T) {
-	dashboard := priorityDashboard()
+	dashboard := decisionCardOnlyDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35),
 		decisionAt("dec_3", "q1", 30), decisionAt("dec_4", "q2", 25),
@@ -2132,7 +2142,7 @@ func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
 		{"the resolved card was the one at the top of the window", true},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			dashboard := priorityDashboard()
+			dashboard := decisionCardOnlyDashboard()
 			dashboard.SetDecisionCards(cards(""))
 			dashboard.SetPriorityTab(PriorityTabDecisions)
 			dashboard.ShowPriority()
@@ -2181,7 +2191,7 @@ func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
 // Skipping always moves on: with every decision deferred, the one deferred
 // longest ago leads, so repeated Skips alternate rather than sticking.
 func TestSkipAlternatesWhenEveryDecisionGroupIsDeferred(t *testing.T) {
-	dashboard := priorityDashboard()
+	dashboard := decisionCardOnlyDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40), decisionAt("dec_b", "d2", 35)})
 	dashboard.SetPriorityTab(PriorityTabDecisions)
 	dashboard.ShowPriority()
@@ -2404,7 +2414,7 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000)})
 	first, second := sidebarPriorityRows(t, dashboard, 140)
-	if !strings.Contains(first, "3 decisions") || !strings.Contains(first, "3 updates") || !strings.Contains(second, "4m ago  Which storage backend") {
+	if !strings.Contains(first, "5 decisions") || !strings.Contains(first, "1 update") || !strings.Contains(second, "4m ago  Which storage backend") {
 		t.Fatalf("rows %q and %q", first, second)
 	}
 	for _, tab := range []PriorityTab{PriorityTabDecisions, PriorityTabActivity} {
@@ -2428,7 +2438,7 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
 	buffer := uv.NewBuffer(16, 1)
 	renderPriorityRow(chat.NewFrame(buffer), uv.Rect(0, 0, 16, 1), dashboard, false)
-	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "› Priority  1" {
+	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "› Priority  3" {
 		t.Fatalf("narrow band %q, want the decision count kept", row)
 	}
 }
@@ -2886,7 +2896,7 @@ func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 		if strings.Contains(inner, hr) {
 			t.Fatalf("unexpected horizontal rule in Decisions tab on row %d: %q", row, inner)
 		}
-		if strings.Contains(inner, "Migrate the cache · hel (3)") {
+		if strings.Contains(inner, "Migrate the cache · hel (4)") {
 			billingGroupRow = row
 		}
 	}
@@ -3574,7 +3584,7 @@ func TestPriorityReviewerSubmissionStaysClosedAcrossProjectionSwitch(t *testing.
 }
 
 func TestPriorityScrollbarPointerAndInteriorTabs(t *testing.T) {
-	d := priorityDashboard()
+	d := decisionCardOnlyDashboard()
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 50), decisionAt("dec_b", "d2", 40), decisionAt("dec_c", "d1", 30)})
 	d.SetPriorityTab(PriorityTabDecisions)
 	terminal := newRatatuiTestTerminal(100, 14)
@@ -3783,7 +3793,7 @@ func TestPriorityKeepsTheStandInForAResolvedCard(t *testing.T) {
 // A tab that empties keeps no place: when several cards arrive afterwards,
 // more than the window holds, it opens on the newest, as a first open does.
 func TestPriorityReopensAnEmptiedTabOnTheNewestCard(t *testing.T) {
-	d := priorityDashboard()
+	d := decisionCardOnlyDashboard()
 	d.SetPriorityTab(PriorityTabDecisions)
 	terminal := newRatatuiTestTerminal(100, 40)
 	active := func() string { return d.priorityDeck()[d.priorityActiveIndex(d.priorityDeck())].decisionID() }
@@ -4860,5 +4870,242 @@ func TestPriorityHeaderCollapseOrder(t *testing.T) {
 		if rows != tc.rows || gap != tc.gap || pad != tc.pad {
 			t.Errorf("space %d: got %d, %d, %v", tc.space, rows, gap, pad)
 		}
+	}
+}
+
+func TestServedDecisionAttentionDoesNotCreateNotification(t *testing.T) {
+	d := priorityDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("decision", "d1", 1)})
+	serveAttention(d, []string{"d1"}, core.SessionAttentionNeedsInput)
+	for _, candidate := range d.buildPriorityCandidates() {
+		if candidate.id == "d1" && candidate.decision == nil {
+			t.Fatal("served decision attention created a duplicate notification")
+		}
+	}
+	d.submitNotificationTarget("d1", core.NotificationDismissalStack{})
+	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelWaiting {
+		t.Fatalf("pending dismissal masked open decision: %v", got)
+	}
+}
+
+func TestWorkCompleteCardActionsAndIndependentDismissal(t *testing.T) {
+	d := priorityDashboard()
+	verdict := d.verdict("d1")
+	verdict.Idle, verdict.SubtreeIdle = true, true
+	verdict.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "episode-1", IdleSinceMs: 100, CompletedAtMs: 100}
+	d.setSessionVerdict("d1", verdict)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	deck := d.priorityDeck()
+	idx := slices.IndexFunc(deck, func(e NotificationEntry) bool { return e.workComplete != nil })
+	if idx < 0 {
+		t.Fatal("work complete missing from Decisions")
+	}
+	entry := deck[idx]
+	if !d.focusPriorityCard(entry.key()) {
+		t.Fatal("cannot focus work complete")
+	}
+	lines := drawn(d, 140, 90)
+	for _, command := range []CommandId{CommandIdNotificationSuspend, CommandIdNotificationOpen, CommandIdNotificationClear, CommandIdNotificationSkip} {
+		control := SurfaceControlNotification{Command: command, SessionID: "d1", EpisodeID: "episode-1"}
+		if _, ok := d.surfaceForm.ControlArea(control); !ok {
+			t.Fatalf("missing %v\n%s", command, strings.Join(lines, "\n"))
+		}
+	}
+	// The selected sidebar session is unrelated to the card's owner.
+	selected, _ := d.SelectedSessionID()
+	if selected == "d1" {
+		t.Fatal("fixture selected the card's session")
+	}
+	control := SurfaceControlNotification{Command: CommandIdNotificationSuspend, SessionID: "d1", EpisodeID: "episode-1"}
+	area, _ := d.surfaceForm.ControlArea(control)
+	if action, ok := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)).(DashboardActionSuspendPreflight); !ok || action.SessionID != "d1" {
+		t.Fatalf("suspend: %#v", action)
+	}
+	if mode, ok := d.mode.(ModeConfirm); !ok {
+		t.Fatalf("confirmation: %#v", d.mode)
+	} else if _, ok := mode.confirmation.(ConfirmationSuspendSession); !ok {
+		t.Fatalf("confirmation: %#v", mode)
+	}
+}
+
+func TestWorkCompleteReplyDismissAndSkip(t *testing.T) {
+	d := priorityDashboard()
+	verdict := d.verdict("d1")
+	verdict.Idle, verdict.SubtreeIdle = true, true
+	verdict.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 100}
+	d.setSessionVerdict("d1", verdict)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	deck := d.priorityDeck()
+	idx := slices.IndexFunc(deck, func(e NotificationEntry) bool { return e.workComplete != nil })
+	if idx < 0 {
+		t.Fatal("missing work complete")
+	}
+	entry := deck[idx]
+	d.focusPriorityCard(entry.key())
+	gesture := d.gestureForNotification(&entry, CommandIdNotificationSend)
+	gesture.text = "follow up"
+	if action, ok := d.activateNotification(gesture).(DashboardActionNotificationReply); !ok || action.SessionID != "d1" || action.Prompt.Payload.Text != "follow up" {
+		t.Fatalf("reply: %#v", action)
+	}
+	drawn(d, 140, 90)
+	gesture = d.gestureForNotification(&entry, CommandIdNotificationSkip)
+	if _, ok := d.activateNotification(gesture).(DashboardActionNotificationSkip); !ok {
+		t.Fatal("skip did not defer work complete")
+	}
+	d.focusPriorityCard(entry.key())
+	drawn(d, 140, 90)
+	gesture = d.gestureForNotification(&entry, CommandIdNotificationClear)
+	if action, ok := d.activateNotification(gesture).(DashboardActionDismissNotification); !ok || action.SessionID != "d1" || action.Target != (core.NotificationDismissalWorkComplete{EpisodeID: "ep"}) {
+		t.Fatalf("dismiss: %#v", action)
+	}
+	if d.notificationDismissalPending("d1") {
+		t.Fatal("work complete dismissal masked notifications")
+	}
+}
+
+func TestGlideQuestionDismissControls(t *testing.T) {
+	d := priorityDashboard()
+	target := core.NotificationDismissalStack{Revision: 42}
+	var targets core.SnapshotMap[string, core.NotificationDismissal]
+	targets.Insert("q1", target)
+	d.SetNotificationDismissals(targets)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	d.focusPriorityCard(priorityCardKey{sessionID: "q1"})
+	lines := drawn(d, 140, 90)
+	for _, cmd := range []CommandId{CommandIdNotificationOpen, CommandIdNotificationClear, CommandIdNotificationSkip} {
+		control := SurfaceControlNotification{Command: cmd, SessionID: "q1"}
+		if _, ok := d.surfaceForm.ControlArea(control); !ok {
+			t.Fatalf("missing %v: %s", cmd, strings.Join(lines, "\n"))
+		}
+	}
+	if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationSuspend, SessionID: "q1"}); ok {
+		t.Fatal("question offered suspend")
+	}
+	control := SurfaceControlNotification{Command: CommandIdNotificationClear, SessionID: "q1"}
+	area, _ := d.surfaceForm.ControlArea(control)
+	if action, ok := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)).(DashboardActionDismissNotification); !ok || action.SessionID != "q1" || action.Target != target {
+		t.Fatalf("dismiss = %#v", action)
+	}
+}
+
+func TestFourDecisionKindsAndWorkCompleteSuppression(t *testing.T) {
+	d := priorityDashboard()
+	detail := mutableSessionDetail(d, "q1")
+	detail.pendingElicitations = []core.ElicitationRequest{booleanQuestion("q1", false)}
+	ordinal := uint64(1)
+	detail.pendingElicitationsAppliedEventOrdinal = &ordinal
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("decision", "d1", 40)})
+	v := d.verdict("d2")
+	v.Idle, v.SubtreeIdle = true, true
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 50}
+	d.setSessionVerdict("d2", v)
+	all, decisions := d.priorityCounts()
+	if all != 5 || decisions != 4 {
+		t.Fatalf("counts %d, %d", all, decisions)
+	}
+	seen := map[int]bool{}
+	for _, entry := range d.priorityEntries(PriorityTabDecisions) {
+		seen[d.entryDecisionKind(&entry)] = true
+	}
+	if len(seen) != 4 {
+		t.Fatalf("kinds = %v", seen)
+	}
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	skippedKinds := map[int]bool{}
+	for range 4 {
+		drawn(d, 140, 90)
+		entries := d.notificationEntries()
+		if len(entries) == 0 {
+			t.Fatal("empty Decisions deck")
+		}
+		kind := d.entryDecisionKind(&entries[0])
+		if skippedKinds[kind] {
+			t.Fatalf("skip repeated kind %d before visiting all kinds", kind)
+		}
+		skippedKinds[kind] = true
+		if _, ok := d.HandleKey(altKey('s')).(DashboardActionNotificationSkip); !ok {
+			t.Fatalf("kind %d did not skip", kind)
+		}
+	}
+	// A decision on the same session suppresses a completion notice.
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("decision", "d2", 40)})
+	for _, entry := range d.priorityEntries(PriorityTabDecisions) {
+		if entry.workComplete != nil {
+			t.Fatal("decision did not suppress completion")
+		}
+	}
+}
+
+func TestWorkCompleteDismissalDoesNotMaskAnUpdate(t *testing.T) {
+	d := priorityDashboard()
+	serveAttention(d, []string{"d1"}, core.SessionAttentionImportant)
+	v := d.verdict("d1")
+	v.Idle, v.SubtreeIdle = true, true
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 50}
+	d.setSessionVerdict("d1", v)
+	target := core.NotificationDismissalWorkComplete{EpisodeID: "ep"}
+	d.submitNotificationTarget("d1", target)
+	if servedPresentationAttention(d, "d1") != AttentionLevelImportant {
+		t.Fatal("work dismissal hid update attention")
+	}
+	count := 0
+	for _, c := range d.buildPriorityCandidates() {
+		if c.id == "d1" && c.workComplete == nil && c.level == AttentionLevelImportant {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("updates during pending dismissal: %d", count)
+	}
+	d.NotificationDismissalFinished("d1", target, 1, nil)
+	for _, c := range d.buildPriorityCandidates() {
+		if c.id == "d1" && c.workComplete != nil {
+			t.Fatal("accepted episode reappeared")
+		}
+	}
+}
+
+func TestWorkCompleteActivityHasNoSkip(t *testing.T) {
+	d := priorityDashboard()
+	v := d.verdict("d1")
+	v.Idle, v.SubtreeIdle = true, true
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 1000}
+	d.setSessionVerdict("d1", v)
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabActivity)
+	d.focus = FocusNotifications
+	d.focusPriorityCard(priorityCardKey{sessionID: "d1", episodeID: "ep"})
+	lines := drawn(d, 140, 90)
+	if !anyLineContains(lines, "Work complete") || !anyLineContains(lines, "Agent has finished its work") {
+		t.Fatal("work complete summary missing")
+	}
+	if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationSkip, SessionID: "d1", EpisodeID: "ep"}); ok {
+		t.Fatal("Activity offered Skip")
+	}
+}
+
+func TestSkippedWorkCompleteExpiresWithEpisode(t *testing.T) {
+	d := priorityDashboard()
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "one"}
+	d.setSessionVerdict("d1", v)
+	d.notifications.skipped = []SkippedCard{SkippedCardWorkComplete{SessionID: "d1", EpisodeID: "one"}}
+	d.pruneSkippedCards()
+	if len(d.notifications.skipped) != 1 {
+		t.Fatal("current episode was pruned")
+	}
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "two"}
+	d.setSessionVerdict("d1", v)
+	d.pruneSkippedCards()
+	if len(d.notifications.skipped) != 0 {
+		t.Fatal("old episode stayed skipped")
 	}
 }

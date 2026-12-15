@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"reflect"
 	"strings"
@@ -84,6 +85,7 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 		snapshot.Materialized.Execution = core.MaterializedExecutionStateIdle{}
 		snapshot.Window = core.ProjectionWindowOf(&snapshot.Materialized)
 		operational := snapshot.Operational.Mut()
+		operational.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 		operational.PersonInputThrough = 0
 		operational.OpenRequest = &core.OpenRequest{Question: question, QuestionMessage: nil}
 		operational.NotificationStack = core.NotificationStack{
@@ -131,6 +133,29 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 		t.Fatalf("a stale dismissal ended with %v", stale)
 	}
 
+	// A stale target, a read receipt, and a failed worker submission never
+	// describe a question as dismissed.
+	if _, err := state.DismissNotification(ctx, "session-1", core.NotificationDismissalReadThrough{Value: 0}); err != nil {
+		t.Fatal(err)
+	}
+	failedReply := make(chan struct{})
+	go func() {
+		defer close(failedReply)
+		req, ok := manager.requests.Recv(ctx)
+		if !ok {
+			t.Error("missing failed submission")
+			return
+		}
+		req.(sessionruntime.RemoteSessionRequestSubmit).Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "injected refusal", Refused: true}})
+	}()
+	if _, err := state.DismissNotification(ctx, "session-1", target); err == nil {
+		t.Fatal("failed submit succeeded")
+	}
+	<-failedReply
+	empty, err := core.JevRead(core.ControllerLogDir(), "session-1", nil)
+	if err != nil || len(empty.Decisions) != 0 {
+		t.Fatalf("refusal wrote diagnostic: %+v %v", empty, err)
+	}
 	answered := make(chan struct{})
 	go func() {
 		defer close(answered)
@@ -162,7 +187,62 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 		t.Fatalf("dismissal ordinal = %d, want 10", ordinal)
 	}
 	<-answered
+	id := "question-dismissed-session-1-clear-notifications-9-9"
+	page, readErr := core.JevRead(core.ControllerLogDir(), "session-1", &id)
+	if readErr != nil || len(page.Decisions) != 1 {
+		t.Fatalf("dismissal diagnostic: %+v %v", page, readErr)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(page.Decisions[0].Technical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["dismissal_kind"] != "stack" || fields["mixed_stack"] != true {
+		t.Fatalf("dismissal details: %+v", fields)
+	}
 
+	// Older workers serve a single question dismissal when no stack exists.
+	legacy := questionView(false)
+	legacyLive := legacy.Snapshot.Operational.Mut()
+	legacyLive.NotificationStack = core.NotificationStack{}
+	version := uint32(core.RelayOpenRequestProtocol)
+	legacyLive.RelayProtocolVersion = &version
+	if err := state.publishSession(ctx, "session-1", legacy); err != nil {
+		t.Fatal(err)
+	}
+	served, err = state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTarget, found := served.Metadata.NotificationDismissals.Get("session-1")
+	if !found {
+		t.Fatal("missing legacy question dismissal")
+	}
+	if _, ok := legacyTarget.(core.NotificationDismissalQuestion); !ok {
+		t.Fatalf("legacy target: %#v", legacyTarget)
+	}
+	answeredLegacy := make(chan struct{})
+	go func() {
+		defer close(answeredLegacy)
+		request, ok := manager.requests.Recv(ctx)
+		if !ok {
+			t.Error("missing legacy submit")
+			return
+		}
+		submit := request.(sessionruntime.RemoteSessionRequestSubmit)
+		if submit.CommandID != "dismiss-question-9" {
+			t.Errorf("legacy command: %s", submit.CommandID)
+		}
+		submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 11})
+	}()
+	if _, err := state.DismissNotification(ctx, "session-1", legacyTarget); err != nil {
+		t.Fatal(err)
+	}
+	<-answeredLegacy
+	legacyID := "question-dismissed-session-1-dismiss-question-9-9"
+	legacyPage, err := core.JevRead(core.ControllerLogDir(), "session-1", &legacyID)
+	if err != nil || len(legacyPage.Decisions) != 1 {
+		t.Fatalf("legacy diagnostic: %+v %v", legacyPage, err)
+	}
 	// The worker's next view closes the request; the publication must lower
 	// the attention it serves, which is what clears the card glyph.
 	if err := state.publishSession(ctx, "session-1", questionView(true)); err != nil {
@@ -172,8 +252,8 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recordOfSession, found := cleared.Records.Get("session-1"); !found || recordOfSession.ViewedThroughEventOrdinal != 7 {
-		t.Fatalf("viewed through = %d (found %v), want 7", recordOfSession.ViewedThroughEventOrdinal, found)
+	if recordOfSession, found := cleared.Records.Get("session-1"); !found || recordOfSession.ViewedThroughEventOrdinal != 9 {
+		t.Fatalf("viewed through = %d (found %v), want 9", recordOfSession.ViewedThroughEventOrdinal, found)
 	}
 	if hasCard(cleared, "session-1") {
 		t.Fatal("the cleared session serves a notification card")
@@ -277,5 +357,63 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	}
 	if !renewed.Metadata.NotificationDismissals.ContainsKey(failed.ID) {
 		t.Fatal("a renewed failure serves no dismissal target")
+	}
+}
+
+func TestQuestionDismissDiagnostics(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state := &RuntimeState{}
+	defer state.closeDecisionLog()
+	action := core.AssessmentAction("await_input")
+	live := &core.RelayOperationalState{Assessment: &core.TurnAssessment{TurnID: "turn", CompletedOrdinal: 9, Revision: 4, Reason: "glide", Action: &action, Glide: &core.Probabilities{}}}
+	entry := core.NotificationStackEntry{CompletedOrdinal: 9, CompletedAtMs: 123, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageFound{Value: "message-id"}}
+	id := "question-dismissed-s-dismiss-question-9-9"
+	state.logQuestionDismissed("s", "dismiss-question-9", "question", false, entry, live)
+	state.logQuestionDismissed("s", "dismiss-question-9", "question", false, entry, live)
+	page, err := core.JevRead(core.ControllerLogDir(), "s", &id)
+	if err != nil || len(page.Decisions) != 1 {
+		t.Fatalf("deduplicated record: %+v %v", page, err)
+	}
+	record := page.Decisions[0]
+	if record.Kind != "question-dismissed" || record.Status != "dismissed_without_answer" || record.Action != "dismissed" {
+		t.Fatalf("record: %+v", record)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(record.Technical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["source"] != "glide" || fields["turn_id"] != "turn" || fields["question_message"] != "message-id" || fields["glide"] == nil || fields["mixed_stack"] != false {
+		t.Fatalf("matching details: %+v", fields)
+	}
+	live.Assessment.CompletedOrdinal = 8
+	state.logQuestionDismissed("s", "clear-notifications-10", "stack", true, entry, live)
+	id = "question-dismissed-s-clear-notifications-10-9"
+	page, err = core.JevRead(core.ControllerLogDir(), "s", &id)
+	if err != nil || len(page.Decisions) != 1 {
+		t.Fatalf("stale: %+v %v", page, err)
+	}
+	fields = nil
+	if err := json.Unmarshal(page.Decisions[0].Technical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["source"] != "unknown" || fields["mixed_stack"] != true || fields["glide"] != nil || fields["turn_id"] != nil {
+		t.Fatalf("stale details: %+v", fields)
+	}
+	live.Assessment.CompletedOrdinal = 9
+	live.Assessment.Reason = "explicit_handoff_or_cancellation"
+	state.logQuestionDismissed("s", "clear-notifications-11", "stack", true, entry, live)
+	id = "question-dismissed-s-clear-notifications-11-9"
+	page, err = core.JevRead(core.ControllerLogDir(), "s", &id)
+	if err != nil || len(page.Decisions) != 1 {
+		t.Fatalf("handoff: %+v %v", page, err)
+	}
+	fields = nil
+	if err := json.Unmarshal(page.Decisions[0].Technical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["source"] != "explicit_handoff" {
+		t.Fatalf("handoff details: %+v", fields)
 	}
 }
