@@ -19,19 +19,19 @@ type nativeBackfillRow struct {
 }
 
 // backfillNativeIDs processes one snapshot and write transaction per row.
-func backfillNativeIDs(ctx context.Context, conn *store.Connection, adapters []brokksessionwiki.Adapter) (int, error) {
-	return backfillNativeIDsWith(ctx, conn, adapters, mjimport.NativeSessionIDFromPathDefinitive)
+func backfillNativeIDs(ctx context.Context, conn *store.Connection, catalogs []*brokksessionwiki.SourceCatalog) (int, error) {
+	return backfillNativeIDsWith(ctx, conn, catalogs, mjimport.NativeSessionIDFromPathDefinitive)
 }
 
-func backfillNativeIDsWith(ctx context.Context, conn *store.Connection, adapters []brokksessionwiki.Adapter, resolve func(core.HarnessKind, string) (string, bool, bool)) (int, error) {
+func backfillNativeIDsWith(ctx context.Context, conn *store.Connection, catalogs []*brokksessionwiki.SourceCatalog, resolve func(core.HarnessKind, string) (string, bool, bool)) (int, error) {
 	started := time.Now()
 	rows, err := conn.Query(`SELECT rowid, session_id, path, tool, mtime, size, indexed_at FROM files WHERE archived_at IS NULL AND native_id IS NULL`)
 	if err != nil {
 		return 0, err
 	}
 	tools := map[string]struct{}{}
-	for _, adapter := range adapters {
-		tools[adapter.Name()] = struct{}{}
+	for _, catalog := range catalogs {
+		tools[catalog.Name()] = struct{}{}
 	}
 	var candidates []nativeBackfillRow
 	for rows.Next() {
@@ -55,17 +55,37 @@ func backfillNativeIDsWith(ctx context.Context, conn *store.Connection, adapters
 		logNativeBackfill(started, 0)
 		return 0, nil
 	}
-	before, err := brokksessionwiki.SourceRevisions(ctx, conn, adapters)
+	revisions := make(map[brokksessionwiki.SourceRevision]struct{}, len(candidates))
+	for _, row := range candidates {
+		revisions[brokksessionwiki.SourceRevision{Tool: row.tool, Path: row.path, Mtime: row.mtime, Size: row.size}] = struct{}{}
+	}
+	selection, err := brokksessionwiki.SelectSources(ctx, conn, catalogs, revisions)
+	if err != nil {
+		return 0, err
+	}
+	before, err := brokksessionwiki.SourceRevisions(ctx, conn, selection.Stores)
 	if err != nil {
 		return 0, err
 	}
 	resolved := map[int64]string{}
+	fileRows := map[int64]struct{}{}
+	sharedRead := false
 	for _, row := range candidates {
 		if ctx.Err() != nil || core.UpgradeIsDraining() {
 			return 0, nil
 		}
 		revision := brokksessionwiki.SourceRevision{Tool: row.tool, Path: row.path, Mtime: row.mtime, Size: row.size}
-		if _, ok := before[revision]; !ok {
+		_, shared := before[revision]
+		_, file := selection.Files[revision]
+		if shared {
+			file = false
+		}
+		if file {
+			mtime, size, err := brokksessionwiki.FileChangeToken(row.path)
+			if err != nil || mtime != row.mtime || size != row.size {
+				continue
+			}
+		} else if !shared {
 			continue
 		}
 		kind, ok := harnessForTool(row.tool)
@@ -73,26 +93,41 @@ func backfillNativeIDsWith(ctx context.Context, conn *store.Connection, adapters
 			continue
 		}
 		id, ok, definitive := resolve(kind, row.path)
-		if ok && definitive && id != "" {
-			resolved[row.rowid] = id
+		if !ok || !definitive || id == "" {
+			continue
 		}
+		if file {
+			mtime, size, err := brokksessionwiki.FileChangeToken(row.path)
+			if err != nil || mtime != row.mtime || size != row.size {
+				continue
+			}
+			fileRows[row.rowid] = struct{}{}
+		} else {
+			sharedRead = true
+		}
+		resolved[row.rowid] = id
 	}
 	if len(resolved) == 0 {
 		logNativeBackfill(started, 0)
 		return 0, nil
 	}
-	after, err := brokksessionwiki.SourceRevisions(ctx, conn, adapters)
-	if err != nil {
-		return 0, err
+	var after map[brokksessionwiki.SourceRevision]struct{}
+	if sharedRead {
+		after, err = brokksessionwiki.SourceRevisions(ctx, conn, selection.Stores)
+		if err != nil {
+			return 0, err
+		}
 	}
 	updated, err := backfillNativeRows(ctx, conn, candidates, func(ctx context.Context, conn *store.Connection, row nativeBackfillRow) (bool, error) {
 		id, ok := resolved[row.rowid]
 		if !ok {
 			return false, nil
 		}
-		revision := brokksessionwiki.SourceRevision{Tool: row.tool, Path: row.path, Mtime: row.mtime, Size: row.size}
-		if _, ok := after[revision]; !ok {
-			return false, nil
+		if _, file := fileRows[row.rowid]; !file {
+			revision := brokksessionwiki.SourceRevision{Tool: row.tool, Path: row.path, Mtime: row.mtime, Size: row.size}
+			if _, ok := after[revision]; !ok {
+				return false, nil
+			}
 		}
 		return commitNativeID(ctx, conn, row, id)
 	})

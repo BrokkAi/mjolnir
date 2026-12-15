@@ -29,22 +29,37 @@ import (
 
 type testRevisionAdapter struct {
 	brokksessionwiki.AdapterDefaults
-	tool   string
-	files  []string
-	shared []brokksessionwiki.StoreKey
+	tool                     string
+	files                    []string
+	shared                   []brokksessionwiki.StoreKey
+	discoveries, inventories int
 }
 
 func (a *testRevisionAdapter) Name() string         { return a.tool }
 func (a *testRevisionAdapter) Root() (string, bool) { return "", false }
 func (a *testRevisionAdapter) Discover() brokksessionwiki.Discovered {
+	a.discoveries++
 	return brokksessionwiki.Discovered{Files: a.files}
 }
 func (a *testRevisionAdapter) Parse(string) (*brokksessionwiki.Session, error) { return nil, nil }
 func (a *testRevisionAdapter) Store() *brokksessionwiki.Store {
+	a.inventories++
 	if a.shared == nil {
 		return nil
 	}
 	return &brokksessionwiki.Store{Keys: a.shared}
+}
+
+func captureTestRevisions(adapters []brokksessionwiki.Adapter) []*brokksessionwiki.SourceCatalog {
+	catalogs := make([]*brokksessionwiki.SourceCatalog, 0, len(adapters))
+	for _, adapter := range adapters {
+		catalog := brokksessionwiki.CaptureSources(adapter)
+		if catalog.Store() == nil {
+			catalog.Discover()
+		}
+		catalogs = append(catalogs, catalog)
+	}
+	return catalogs
 }
 
 func topLevelTestWrite(t testing.TB, path string, text string) {
@@ -634,7 +649,8 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		byTool[tool] = &testRevisionAdapter{tool: tool}
 	}
 	shared := &testRevisionAdapter{tool: "opencode", shared: []brokksessionwiki.StoreKey{}}
-	adapters := []brokksessionwiki.Adapter{byTool["dsh"], byTool["muse"], byTool["opencode"], byTool["codex"], shared}
+	irrelevant := &testRevisionAdapter{tool: "muse", shared: []brokksessionwiki.StoreKey{{Key: "not-indexed", Token: 1}}}
+	adapters := []brokksessionwiki.Adapter{byTool["dsh"], byTool["muse"], byTool["opencode"], byTool["codex"], shared, irrelevant}
 	for _, f := range fixtures {
 		if f.body != "" {
 			topLevelTestWrite(t, f.path, f.body)
@@ -659,9 +675,25 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'dsh', ?, '', '', 1, 10, 0)`, missing, missing); err != nil {
 		t.Fatal(err)
 	}
+	emptyPath := filepath.Join(root, "rollout-2026-01-01T00-00-00-00000000-0000-4000-8000-000000000001.jsonl")
+	topLevelTestWrite(t, emptyPath, "")
+	emptyMtime, emptySize, err := brokksessionwiki.FileChangeToken(emptyPath)
+	if err != nil || emptySize != 0 {
+		t.Fatalf("empty file token: %d %d %v", emptyMtime, emptySize, err)
+	}
+	if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'codex', ?, ?, 0)`, emptyPath, emptyPath, emptyMtime); err != nil {
+		t.Fatal(err)
+	}
+	byTool["codex"].files = append(byTool["codex"].files, emptyPath)
 	byTool["dsh"].files = append(byTool["dsh"].files, missing)
 	owner.mu.Lock()
-	owner.nativeTokenAdapters = adapters
+	owner.nativeTokenAdapters = captureTestRevisions(adapters)
+	for _, adapter := range byTool {
+		adapter.discoveries = 0
+		adapter.inventories = 0
+	}
+	shared.inventories = 0
+	irrelevant.inventories = 0
 	owner.mu.Unlock()
 	beforeWarm := wiki.State()
 	close(release)
@@ -679,6 +711,18 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	owner.postSyncWork(ctx)
 	if got := wiki.State().Version; got != afterWarm.Version {
 		t.Fatalf("empty backfill published version %d, want %d", got, afterWarm.Version)
+	}
+	for tool, adapter := range byTool {
+		if adapter.discoveries != 0 || adapter.inventories != 0 {
+			t.Fatalf("%s file adapter walked during backfill: discover=%d store=%d", tool, adapter.discoveries, adapter.inventories)
+		}
+	}
+	if shared.inventories != 2 || irrelevant.inventories != 0 {
+		t.Fatalf("shared inventories: relevant=%d unrelated=%d", shared.inventories, irrelevant.inventories)
+	}
+	var emptyID *string
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, emptyPath).Scan(&emptyID); err != nil || emptyID == nil || *emptyID != "00000000-0000-4000-8000-000000000001" {
+		t.Fatalf("empty file identity: %v %v", emptyID, err)
 	}
 	for _, f := range fixtures {
 		var got *string
@@ -698,7 +742,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`UPDATE files SET mtime=?, size=? WHERE path=?`, missingMtime, missingSize, missing); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := backfillNativeIDs(ctx, connection, adapters); err != nil {
+	if _, err := backfillNativeIDs(ctx, connection, captureTestRevisions(adapters)); err != nil {
 		t.Fatal(err)
 	}
 	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path = ?`, missing).Scan(&missingID); err != nil || missingID == nil || *missingID != "now-readable" {
@@ -773,7 +817,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	byTool["dsh"].files = append(byTool["dsh"].files, stale)
-	count, err = backfillNativeIDsWith(ctx, connection, adapters, func(kind core.HarnessKind, path string) (string, bool, bool) {
+	count, err = backfillNativeIDsWith(ctx, connection, captureTestRevisions(adapters), func(kind core.HarnessKind, path string) (string, bool, bool) {
 		id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(kind, path)
 		if path == stale {
 			topLevelTestWrite(t, path, `{"id":"replacement-longer"}`)
@@ -787,7 +831,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, stale).Scan(&staleID); err != nil || staleID != nil {
 		t.Fatalf("stale identity %v: %v", staleID, err)
 	}
-	if count, err = backfillNativeIDs(ctx, connection, adapters); err != nil || count != 0 {
+	if count, err = backfillNativeIDs(ctx, connection, captureTestRevisions(adapters)); err != nil || count != 0 {
 		t.Fatalf("changed before pass: count=%d err=%v", count, err)
 	}
 
@@ -804,7 +848,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'muse', ?, ?, 0)`, musePath, musePath, museToken); err != nil {
 		t.Fatal(err)
 	}
-	count, err = backfillNativeIDsWith(ctx, connection, []brokksessionwiki.Adapter{museAdapter}, func(kind core.HarnessKind, path string) (string, bool, bool) {
+	count, err = backfillNativeIDsWith(ctx, connection, captureTestRevisions([]brokksessionwiki.Adapter{museAdapter}), func(kind core.HarnessKind, path string) (string, bool, bool) {
 		id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(kind, path)
 		changed := time.UnixMilli(museToken + 5000)
 		if err := os.Chtimes(path, changed, changed); err != nil {

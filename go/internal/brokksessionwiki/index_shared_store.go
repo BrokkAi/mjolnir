@@ -23,43 +23,148 @@ type SourceRevision struct {
 	Mtime, Size int64
 }
 
-// SourceRevisions inventories the same adapters and alias mapping as sync.
-// Only listed, readable sources are returned. Callers compare two inventories
-// around their source reads so shared-store watermarks are checked too.
-func SourceRevisions(ctx context.Context, conn store.Queryer, adapters []Adapter) (map[SourceRevision]struct{}, error) {
-	result := map[SourceRevision]struct{}{}
-	for _, adapter := range adapters {
+// SourceCatalog records the source keys already enumerated by a sync.
+// It forwards all adapter behavior and retains no transcript data.
+type SourceCatalog struct {
+	Adapter
+	files    map[string]struct{}
+	shared   []StoreKey
+	isShared bool
+}
+
+func CaptureSources(adapter Adapter) *SourceCatalog { return &SourceCatalog{Adapter: adapter} }
+
+// ParseKeyResuming preserves the wrapped adapter's optional cursor support.
+func (c *SourceCatalog) ParseKeyResuming(key string, committed []byte) (*Session, []byte, error) {
+	if resumable, ok := c.Adapter.(ResumableAdapter); ok {
+		return resumable.ParseKeyResuming(key, committed)
+	}
+	session, err := c.Adapter.ParseKey(key)
+	return session, nil, err
+}
+
+// NativeIDDefinitive preserves the wrapped adapter's read-failure result.
+func (c *SourceCatalog) NativeIDDefinitive(key string) (string, bool, bool) {
+	return NativeIDDefinitive(c.Adapter, key)
+}
+
+func (c *SourceCatalog) Store() *Store {
+	result := c.Adapter.Store()
+	c.isShared = result != nil
+	if result != nil {
+		c.shared = result.Keys
+	}
+	return result
+}
+func (c *SourceCatalog) Discover() Discovered {
+	result := c.Adapter.Discover()
+	c.files = make(map[string]struct{}, len(result.Files))
+	for _, path := range result.Files {
+		c.files[path] = struct{}{}
+	}
+	return result
+}
+
+// SourceSelection resolves the sync's keys through the same alias mapping as
+// indexing. File rows need only a stat; selected stores need two inventories.
+type SourceSelection struct {
+	Files  map[SourceRevision]struct{}
+	Stores []*SourceCatalog
+}
+
+func SelectSources(ctx context.Context, conn store.Queryer, catalogs []*SourceCatalog, candidates map[SourceRevision]struct{}) (SourceSelection, error) {
+	selected := SourceSelection{Files: map[SourceRevision]struct{}{}}
+	byPath := map[string][]SourceRevision{}
+	for revision := range candidates {
+		byPath[revision.Tool+"\x00"+revision.Path] = append(byPath[revision.Tool+"\x00"+revision.Path], revision)
+	}
+	for _, catalog := range catalogs {
 		if ctx.Err() != nil || core.UpgradeIsDraining() {
-			return nil, context.Canceled
+			return SourceSelection{}, context.Canceled
 		}
-		aliases, err := newPathKeys(conn, adapter)
-		if err != nil {
-			return nil, err
-		}
-		shared := adapter.Store()
-		if shared != nil {
-			for _, entry := range shared.Keys {
+		if !catalog.isShared {
+			for revision := range candidates {
 				if ctx.Err() != nil || core.UpgradeIsDraining() {
-					return nil, context.Canceled
+					return SourceSelection{}, context.Canceled
 				}
-				key := entry.Key
-				if aliases != nil {
-					if old, ok := aliases.observe(key); ok {
-						key = old.key
+				if revision.Tool == catalog.Name() {
+					if _, ok := catalog.files[revision.Path]; ok {
+						selected.Files[revision] = struct{}{}
 					}
 				}
-				result[SourceRevision{Tool: adapter.Name(), Path: key, Mtime: entry.Token}] = struct{}{}
 			}
 			continue
 		}
-		for _, path := range adapter.Discover().Files {
+		// Resolve only stores of a tool with candidates; this reads index metadata,
+		// not the source store or its contents.
+		relevant := false
+		for revision := range candidates {
+			if revision.Tool == catalog.Name() {
+				relevant = true
+				break
+			}
+		}
+		if !relevant {
+			continue
+		}
+		aliases, err := newPathKeys(conn, catalog.Adapter)
+		if err != nil {
+			return SourceSelection{}, err
+		}
+		matched := false
+		for _, entry := range catalog.shared {
+			if ctx.Err() != nil || core.UpgradeIsDraining() {
+				return SourceSelection{}, context.Canceled
+			}
+			path := entry.Key
+			if aliases != nil {
+				if old, ok := aliases.observe(path); ok {
+					path = old.key
+				}
+			}
+			for _, revision := range byPath[catalog.Name()+"\x00"+path] {
+				if revision.Size == 0 && revision.Mtime == entry.Token {
+					matched = true
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			selected.Stores = append(selected.Stores, catalog)
+		}
+	}
+	return selected, nil
+}
+
+// SourceRevisions inventories selected shared stores using the sync's alias
+// mapping. Callers compare the two inventories around their source reads.
+func SourceRevisions(ctx context.Context, conn store.Queryer, catalogs []*SourceCatalog) (map[SourceRevision]struct{}, error) {
+	result := map[SourceRevision]struct{}{}
+	for _, catalog := range catalogs {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			return nil, context.Canceled
+		}
+		aliases, err := newPathKeys(conn, catalog.Adapter)
+		if err != nil {
+			return nil, err
+		}
+		shared := catalog.Adapter.Store()
+		if shared == nil {
+			continue
+		}
+		for _, entry := range shared.Keys {
 			if ctx.Err() != nil || core.UpgradeIsDraining() {
 				return nil, context.Canceled
 			}
-			mtime, size, err := FileChangeToken(path)
-			if err == nil {
-				result[SourceRevision{Tool: adapter.Name(), Path: path, Mtime: mtime, Size: size}] = struct{}{}
+			path := entry.Key
+			if aliases != nil {
+				if old, ok := aliases.observe(path); ok {
+					path = old.key
+				}
 			}
+			result[SourceRevision{Tool: catalog.Name(), Path: path, Mtime: entry.Token}] = struct{}{}
 		}
 	}
 	return result, nil

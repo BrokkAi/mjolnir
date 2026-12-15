@@ -1223,7 +1223,7 @@ type indexer struct {
 	notify              chan struct{}
 	warmNotify          chan struct{}
 	nativeScanCache     *mjimport.NativeScanCache
-	nativeTokenAdapters []brokksessionwiki.Adapter
+	nativeTokenAdapters []*brokksessionwiki.SourceCatalog
 	completed           *async.WatchCell[uint64]
 }
 
@@ -1737,7 +1737,14 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 	if _, err := topLevelPrune(connection, excluded, &ownership); err != nil {
 		return err
 	}
-	if err := brokksessionwiki.SyncWithProgress(connection, native, since, func(p *brokksessionwiki.SyncProgress) {
+	catalogs := make([]*brokksessionwiki.SourceCatalog, 0, len(native))
+	captured := make([]brokksessionwiki.Adapter, 0, len(native))
+	for _, adapter := range native {
+		catalog := brokksessionwiki.CaptureSources(adapter)
+		catalogs = append(catalogs, catalog)
+		captured = append(captured, catalog)
+	}
+	if err := brokksessionwiki.SyncWithProgress(connection, captured, since, func(p *brokksessionwiki.SyncProgress) {
 		owner.progress("Native", p)
 	}); err != nil {
 		return fmt.Errorf("sync native sessions into SessionWiki: %w", err)
@@ -1762,7 +1769,7 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 		}
 	}
 	owner.mu.Lock()
-	owner.nativeTokenAdapters = slices.Clone(adapters)
+	owner.nativeTokenAdapters = catalogs
 	owner.mu.Unlock()
 	return nil
 }

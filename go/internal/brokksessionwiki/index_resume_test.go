@@ -102,9 +102,10 @@ func TestAFailedBatchLeavesNoResumeCursorForTheNextPass(t *testing.T) {
 		// Both b's parse and the full parse that answers it overclaim.
 		overclaims: map[string]int{"/data/one/b": 2},
 	}
+	captured := CaptureSources(adapter)
 	c := memoryIndex(t)
 	// The adapter indexes a, then b fails: the batch rolls back.
-	if err := SyncWith(c, []Adapter{adapter}, nil); err == nil ||
+	if err := SyncWith(c, []Adapter{captured}, nil); err == nil ||
 		!strings.Contains(err.Error(), "keeps 3 stored messages") {
 		t.Fatalf("the pass with an overclaiming adapter failed with %v, want the cursor contradiction", err)
 	}
@@ -114,10 +115,10 @@ func TestAFailedBatchLeavesNoResumeCursorForTheNextPass(t *testing.T) {
 
 	adapter.transcripts["/data/one/a"] = append(adapter.transcripts["/data/one/a"], "a4")
 	adapter.token = 2
-	mustSync(t, c, []Adapter{adapter}, nil)
+	mustSync(t, c, []Adapter{captured}, nil)
 	adapter.transcripts["/data/one/a"] = append(adapter.transcripts["/data/one/a"], "a5")
 	adapter.token = 3
-	mustSync(t, c, []Adapter{adapter}, nil)
+	mustSync(t, c, []Adapter{captured}, nil)
 
 	// The first two passes parsed a and b in full; only the third resumed.
 	wantHanded := []string{
