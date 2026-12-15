@@ -353,6 +353,7 @@ mj prompt --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>]
 mj event --session <id> [--key <key>] [--wake] <text>
 mj clear-queue --session <id> [--command-id <id>] [--json]
 mj notices --session <id> [--json]
+mj trace --session <id> [--json]
 mj message --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>] [--json]
 mj wait --session <id> [--turn <turn-id>] [--timeout <seconds>] [--return-on-input] [--json]
 mj transcript --session <id> [--after-seq <seq>] [--limit <count>]
@@ -412,6 +413,12 @@ mj ui settings <path>=<value>... [--json]
 ```
 
 `mj sessions` prints each session's ID, STATE and TITLE, then an indented line with its target, host and profile. The host is the machine the session's target points at now. `--target <id>` lists only sessions on that target, and `--host <name>` only sessions on that machine; both use the names `mj hosts` shows. A fleet of EC2 instances appears as one host, so select a fleet's sessions with `--target`. A name that `mj hosts` does not list fails with the known names instead of printing an empty list.
+
+`mj trace --session <id>` takes the full ID from `mj sessions` and prints a timeline in UTC order. It combines retained database events, transcript entries (including tools), pending notices, matching local diagnostic logs and any local worker logs. It reads the local instance without starting the daemon or fetching remote logs.
+
+Each transcript entry appears at its creation time with its latest content. Text output shows previews. Use `--json` for one JSON object per line with full stored transcript bodies and a `detail_error` field for unavailable details. Local worker logs, including older files, appear in file order with one untimed record per line. They appear first, with `-` in text or no `time` field in JSON. Shared logs must have `# mj-log-v2` as their first line and contain exact session IDs supplied by the writer. The command skips older shared files and warns on standard error if they mention the requested ID. Shared log loss summaries also produce warnings on standard error. Review the output for private content before sharing it.
+
+If a worker restarts during a trace, lines can repeat, go missing or mix output from two runs. When `mj trace` detects log rotation, it warns and omits the worker logs. Run the command again after the restart for a fresh view.
 
 `mj new --at <sha>` starts the workspace checked out at that full commit ID in
 the bundle's primary repository, before the first prompt. It requires

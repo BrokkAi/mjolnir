@@ -541,6 +541,19 @@ func (args *waitArgs) bind(cmd *cobra.Command, run func() error) {
 	leaf(cmd, run)
 }
 
+// traceArgs are the arguments of `mj trace`.
+type traceArgs struct {
+	session string
+	json    bool
+}
+
+func (args *traceArgs) bind(cmd *cobra.Command, run func() error) {
+	meta := clapOf(cmd)
+	meta.option("session", sessionIDHelp, storeString(&args.session), required())
+	meta.flag(&args.json, "json", jsonHelp)
+	leaf(cmd, run)
+}
+
 // transcriptArgs are the arguments of `mj transcript`.
 type transcriptArgs struct {
 	// session is the session id, as `mj sessions` lists it.

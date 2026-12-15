@@ -57,7 +57,47 @@ func LoadToolCallDetailWithCheckpointFallbackFrom(ctx context.Context, dbPath st
 	return local, nil
 }
 
-func checkpointToolDetail(ctx context.Context, sessionsDir string, sessionID string, stableID string) (core.TranscriptBody, error) {
+// LoadCheckpointToolDetails reads selected raw items from the newest readable checkpoint.
+func LoadCheckpointToolDetails(sessionsDir, sessionID string, stableIDs map[string]struct{}) (map[string]core.TranscriptItem, error) {
+	if len(stableIDs) == 0 {
+		return nil, nil
+	}
+	items, err := loadCheckpointTranscript(context.Background(), sessionsDir, sessionID)
+	if err != nil || items == nil {
+		return nil, err
+	}
+	result := make(map[string]core.TranscriptItem)
+	for index := range items {
+		canonical := &items[index]
+		if _, selected := stableIDs[canonical.StableID]; !selected {
+			continue
+		}
+		item := transcript.MaterializedTranscriptItemFromCanonical(canonical)
+		if !core.TranscriptBodyHasTrimmedDetail(item.Body) {
+			result[item.StableID] = item
+		}
+	}
+	return result, nil
+}
+
+func checkpointToolDetail(ctx context.Context, sessionsDir, sessionID, stableID string) (core.TranscriptBody, error) {
+	items, err := loadCheckpointTranscript(ctx, sessionsDir, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for index := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if items[index].StableID == stableID {
+			return checkpointTranscriptDetail(ctx, &items[index], items)
+		}
+	}
+	return nil, ctx.Err()
+}
+
+// loadCheckpointTranscript selects one authoritative readable transcript.
+func loadCheckpointTranscript(ctx context.Context, sessionsDir, sessionID string) ([]core.CanonicalTranscriptItem, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -113,16 +153,7 @@ func checkpointToolDetail(ctx context.Context, sessionsDir string, sessionID str
 			slog.Warn("could not verify tool detail checkpoint", "path", candidate.path, "error", err.Error())
 			continue
 		}
-		for index := range items {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if items[index].StableID == stableID {
-				return checkpointTranscriptDetail(ctx, &items[index], items)
-			}
-		}
-		// The newest readable transcript is authoritative, even without the item.
-		break
+		return items, nil
 	}
 	return nil, ctx.Err()
 }

@@ -372,6 +372,7 @@ mj prompt --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>]
 mj event --session <id> [--key <key>] [--wake] <text>
 mj clear-queue --session <id> [--command-id <id>] [--json]
 mj notices --session <id> [--json]
+mj trace --session <id> [--json]
 mj message --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>] [--json]
 mj wait --session <id> [--turn <turn-id>] [--timeout <seconds>] [--return-on-input] [--json]
 mj transcript --session <id> [--after-seq <seq>] [--limit <count>]
@@ -414,6 +415,10 @@ mj ui settings <path>=<value>... [--json]
 ```
 
 `mj sessions` imprime el ID, el STATE y el TITLE de cada sesión, y luego una línea con sangría con su destino, su host y su perfil. El host es la máquina a la que apunta ahora el destino de la sesión. `--target <id>` lista solo las sesiones de ese destino, y `--host <name>` solo las sesiones de esa máquina; ambas usan los nombres que muestra `mj hosts`. Una flota de instancias EC2 aparece como un solo host, así que selecciona las sesiones de una flota con `--target`. Un nombre que `mj hosts` no lista falla mostrando los nombres conocidos en lugar de imprimir una lista vacía.
+
+`mj trace --session <id>` usa el ID completo de sesión que muestra `mj sessions` para imprimir una cronología UTC finita de los eventos conservados en la base de datos, la transcripción (incluidas las herramientas), los avisos, los registros de diagnóstico locales correspondientes y el registro del worker local cuando está disponible. Las entradas de la transcripción aparecen en su hora de creación con su estado final o más reciente. Los registros locales del worker, incluidos los archivos antiguos, se leen tal cual, con un registro sin marca de tiempo por línea en el orden del archivo. Aparecen primero, con `-` en texto o sin el campo `time` en JSON. Lee la instancia local sin iniciar el daemon y no obtiene registros remotos. La salida de texto muestra una vista previa del contenido. `--json` emite un objeto JSON por línea con el cuerpo completo de las transcripciones almacenadas y `detail_error` para los detalles no disponibles. Los registros compartidos deben comenzar con `# mj-log-v2` y contener los ID exactos de sesión proporcionados por quien los escribe. El comando omite los archivos compartidos antiguos y avisa por la salida de error estándar si mencionan el ID solicitado. Los resúmenes de pérdida de registros compartidos también producen avisos por la salida de error estándar. La salida puede contener información privada. Revísala antes de compartirla.
+
+Si el worker se reinicia durante la lectura, pueden repetirse o faltar líneas, o mezclarse datos de dos ejecuciones. Si `mj trace` detecta la rotación de los registros, muestra un aviso y omite los registros del worker. Vuelve a ejecutar el comando después del reinicio para obtener una vista actualizada.
 
 `mj new --at <sha>` inicia el espacio de trabajo con checkout en ese ID de commit
 completo en el repositorio principal del bundle, antes del primer prompt.

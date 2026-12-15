@@ -29,6 +29,7 @@ Commandes :
   wait               Attendre la fin d'un tour et afficher comment il s'est terminé
   transcript         Parcourir la transcription d'une session page par page
   history            Rechercher dans les sessions conservées, lire des tranches de messages et examiner les actions d’outil
+  trace              Inspecter la trace de diagnostic d’une session
   usage              Lire l'utilisation de tokens enregistrée et sa couverture
   events             Suivre les événements durables des sessions en JSON délimité par lignes
   put-file           Envoyer de façon atomique un fichier dans l'espace de travail d'une session inactive
