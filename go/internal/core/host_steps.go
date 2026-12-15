@@ -41,6 +41,8 @@ type HostStep interface {
 // HostLaunch creates a session's container and the storage it owns, and removes
 // them again if a later part of the launch fails.
 type HostLaunch struct {
+	// Engine is `podman` or `docker`, as in every step that drives one.
+	Engine    string `json:"engine"`
 	Session   string `json:"session"`
 	Container string `json:"container"`
 	// Volume is the session's workspace volume, when it has one.
@@ -54,8 +56,11 @@ type HostLaunch struct {
 	Image         string `json:"image,omitempty"`
 	MissingStatus int    `json:"missingStatus,omitempty"`
 	MissingMarker string `json:"missingMarker,omitempty"`
-	// Run is the `podman` arguments that create the container.
+	// Run is the engine's arguments that create the container.
 	Run []string `json:"run"`
+	// ExecUser, when set, is the user that makes /tmp usable in a container
+	// that has the temporary volume; empty is the container's own user.
+	ExecUser string `json:"execUser,omitempty"`
 }
 
 // HostInitHome makes the container user's home directory exist.
@@ -65,19 +70,22 @@ type HostInitHome struct {
 }
 
 // HostContainerExists ends with status 0 when the container exists, 1 when it
-// does not, and 125 when Podman cannot say.
+// does not, and 125 when the engine cannot say.
 type HostContainerExists struct {
+	Engine    string `json:"engine"`
 	Container string `json:"container"`
 }
 
 // HostStopContainer stops a session's container, if it is still there.
 type HostStopContainer struct {
+	Engine    string `json:"engine"`
 	Session   string `json:"session"`
 	Container string `json:"container"`
 }
 
 // HostRemoveContainer removes a session's container, if it is still there.
 type HostRemoveContainer struct {
+	Engine    string `json:"engine"`
 	Session   string `json:"session"`
 	Container string `json:"container"`
 }
@@ -85,6 +93,7 @@ type HostRemoveContainer struct {
 // HostRemoveVolume removes a volume this session owns; What names it in the
 // refusal to remove anyone else's.
 type HostRemoveVolume struct {
+	Engine  string `json:"engine"`
 	Session string `json:"session"`
 	Volume  string `json:"volume"`
 	What    string `json:"what"`
@@ -102,8 +111,9 @@ type HostRemoveTree struct {
 }
 
 // HostConfirmAbsent ends with status 0 when nothing of the session is left, 1
-// when something is, and 2 when Podman or the helper cannot say.
+// when something is, and 2 when the engine or the helper cannot say.
 type HostConfirmAbsent struct {
+	Engine          string   `json:"engine"`
 	Container       string   `json:"container"`
 	TemporaryVolume string   `json:"temporaryVolume"`
 	Volume          string   `json:"volume,omitempty"`
@@ -140,17 +150,17 @@ func (HostRequireDirectory) hostOp() string { return "require-directory" }
 func (HostReadSecrets) hostOp() string      { return "read-secrets" }
 func (HostExec) hostOp() string             { return "exec" }
 
-func (HostLaunch) drivesPodman() bool          { return true }
-func (s HostInitHome) drivesPodman() bool      { return isPodmanProgram(s.Engine) }
-func (HostContainerExists) drivesPodman() bool { return true }
-func (HostStopContainer) drivesPodman() bool   { return true }
-func (HostRemoveContainer) drivesPodman() bool { return true }
-func (HostRemoveVolume) drivesPodman() bool    { return true }
+func (s HostLaunch) drivesPodman() bool          { return isPodmanProgram(s.Engine) }
+func (s HostInitHome) drivesPodman() bool        { return isPodmanProgram(s.Engine) }
+func (s HostContainerExists) drivesPodman() bool { return isPodmanProgram(s.Engine) }
+func (s HostStopContainer) drivesPodman() bool   { return isPodmanProgram(s.Engine) }
+func (s HostRemoveContainer) drivesPodman() bool { return isPodmanProgram(s.Engine) }
+func (s HostRemoveVolume) drivesPodman() bool    { return isPodmanProgram(s.Engine) }
 
-// A workspace helper may drive the same engine.
+// A workspace helper may drive Podman, the only engine that has them.
 func (HostRemoveWorkspace) drivesPodman() bool  { return true }
 func (HostRemoveTree) drivesPodman() bool       { return false }
-func (HostConfirmAbsent) drivesPodman() bool    { return true }
+func (s HostConfirmAbsent) drivesPodman() bool  { return isPodmanProgram(s.Engine) }
 func (HostRequireDirectory) drivesPodman() bool { return false }
 func (HostReadSecrets) drivesPodman() bool      { return false }
 func (s HostExec) drivesPodman() bool {
