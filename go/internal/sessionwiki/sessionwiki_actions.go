@@ -208,7 +208,7 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 			unresolved = append(unresolved, jsonvalue.Object{{Key: "input", Value: input}, {Key: "status", Value: "not_found"}})
 		}
 	}
-	filter, err := historyProjectFilter(deps, q.Project)
+	filter, err := historyProjectFilter(ctx, deps, q.Project)
 	if err != nil {
 		return nil, err
 	}
@@ -253,8 +253,7 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	if available {
 		coverage = "complete"
 		for _, id := range scope {
-			var valid bool
-			err = conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+`)`, id).Scan(&valid)
+			indexed, valid, err := historyIndexedActions(conn, &files[id].row, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -262,65 +261,7 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 				coverage = "partial"
 				continue
 			}
-			rows, e := conn.Query(`SELECT a.msg_index,a.stable_id,a.tool_name,a.tool_kind,a.preview,a.is_error,a.exit_code,a.signal,a.started_at_ms,a.duration_ms,a.output_lines,a.error_snippet FROM mj_tool_actions a JOIN files f ON f.session_id=a.session_id JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE a.session_id=?1 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+` ORDER BY a.msg_index`, id)
-			if e != nil {
-				return nil, e
-			}
-			for rows.Next() {
-				a := historyAction{source: "wiki", sessionID: id, ownerSessionID: id, hasMsgIndex: true, sessionTitle: files[id].row.Title, project: files[id].row.Project}
-				var isError, exit, start, duration, lines sql.NullInt64
-				var signal, snippet sql.NullString
-				if e = rows.Scan(&a.msgIndex, &a.stableID, &a.tool, &a.toolKind, &a.preview, &isError, &exit, &signal, &start, &duration, &lines, &snippet); e != nil {
-					rows.Close()
-					return nil, e
-				}
-				if isError.Valid {
-					v := isError.Int64 != 0
-					a.isError = &v
-				}
-				if exit.Valid {
-					a.exitCode = &exit.Int64
-				}
-				if signal.Valid {
-					a.signal = &signal.String
-				}
-				if start.Valid {
-					a.startedAtMs = &start.Int64
-				}
-				if duration.Valid {
-					a.durationMs = &duration.Int64
-				}
-				if lines.Valid {
-					v := int(lines.Int64)
-					a.outputLines = &v
-				}
-				if snippet.Valid {
-					a.errorSnippet = &snippet.String
-				}
-				f := files[id].row
-				owned := f.Tool == mjolnirTool && ownsMjolnirSession(f.Path)
-				a.detailHint = "unknown"
-				if f.Archived {
-					a.detailHint = "archived"
-				} else if owned {
-					a.detailHint = "likely"
-				}
-				actionID := historyActionID{Kind: "w", Session: id, Index: &a.msgIndex, Hash: historyActionHash(a.tool, a.preview)}
-				if owned && a.stableID != "" {
-					actionID = historyActionID{Kind: "m", Session: id, ID: a.stableID}
-				}
-				a.actionID, e = encodeHistoryActionID(actionID)
-				if e != nil {
-					rows.Close()
-					return nil, e
-				}
-				actions = append(actions, a)
-			}
-			e = rows.Err()
-			rows.Close()
-			if e != nil {
-				return nil, e
-			}
+			actions = append(actions, indexed...)
 		}
 	}
 	omitted := []any{}
@@ -332,6 +273,7 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	}
 	matched := make([]historyAction, 0, len(actions))
 	for _, a := range actions {
+		a = historyProjectAction(a)
 		if historyActionMatches(a, q, since, until) {
 			matched = append(matched, a)
 		}
@@ -448,17 +390,25 @@ func historyActionsFingerprint(q *core.HistoryQueryQueryActions, caller *string,
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:]), nil
 }
-func historyActionValue(a historyAction) jsonvalue.Object {
-	a.preview = core.RedactSecrets(a.preview)
-	if a.errorSnippet != nil {
-		s := core.RedactSecrets(*a.errorSnippet)
-		a.errorSnippet = &s
-	}
+
+// historyProjectAction exposes only safe fields to filtering and summaries.
+func historyProjectAction(a historyAction) historyAction {
 	if _, _, protected := isProtectedAction(a.tool, nil); protected {
 		a.tool = historyProtectedToolName(a.tool)
+		a.toolKind = ""
 		a.preview = ""
 		a.errorSnippet = nil
+	} else {
+		a.preview = core.RedactSecrets(a.preview)
+		if a.errorSnippet != nil {
+			snippet := core.RedactSecrets(*a.errorSnippet)
+			a.errorSnippet = &snippet
+		}
 	}
+	return a
+}
+
+func historyActionValue(a historyAction) jsonvalue.Object {
 	v := jsonvalue.Object{{Key: "source", Value: a.source}, {Key: "session_id", Value: a.sessionID}, {Key: "owner_session_id", Value: a.ownerSessionID}, {Key: "action_id", Value: a.actionID}, {Key: "tool", Value: a.tool}, {Key: "tool_kind", Value: a.toolKind}, {Key: "preview", Value: a.preview}, {Key: "detail_hint", Value: a.detailHint}}
 	if a.hasMsgIndex {
 		v.Set("i", a.msgIndex)
@@ -828,34 +778,19 @@ func historyActionOpenQuery(ctx context.Context) (store.Queryer, func(), error) 
 	return query, func() { release(); db.Close() }, nil
 }
 
-func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, id historyActionID) (*historyAction, error) {
-	available, err := brokksessionwiki.HasMjToolActions(conn)
-	if err != nil || !available {
-		return nil, err
-	}
-	predicate := "a.stable_id=?2"
-	var value any = id.ID
-	if id.Kind == "w" {
-		predicate = "a.msg_index=?2"
-		value = *id.Index
-	}
-	rows, err := conn.Query(`SELECT a.msg_index,a.stable_id,a.tool_name,a.tool_kind,a.preview,a.is_error,a.exit_code,a.signal,a.started_at_ms,a.duration_ms,a.output_lines,a.error_snippet FROM mj_tool_actions a JOIN files f ON f.session_id=a.session_id JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE a.session_id=?1 AND `+predicate+` AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+` ORDER BY a.msg_index LIMIT 1`, row.SessionID, value)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return nil, rows.Err()
-	}
-	a := historyAction{source: "wiki", ownerSessionID: row.SessionID, sessionID: row.SessionID, hasMsgIndex: true, sessionTitle: row.Title, project: row.Project, detailHint: "unknown"}
+const historyIndexedActionColumns = `a.msg_index,a.stable_id,a.tool_name,a.tool_kind,a.preview,a.is_error,a.exit_code,a.signal,a.started_at_ms,a.duration_ms,a.output_lines,a.error_snippet`
+
+// scanHistoryIndexedAction leaves tool and preview raw for action ID verification.
+func scanHistoryIndexedAction(scanner interface{ Scan(...any) error }, row *brokksessionwiki.SessionRow) (historyAction, error) {
+	a := historyAction{source: "wiki", sessionID: row.SessionID, ownerSessionID: row.SessionID, hasMsgIndex: true, sessionTitle: row.Title, project: row.Project, detailHint: "unknown"}
 	var isError, exit, start, duration, lines sql.NullInt64
 	var signal, snippet sql.NullString
-	if err = rows.Scan(&a.msgIndex, &a.stableID, &a.tool, &a.toolKind, &a.preview, &isError, &exit, &signal, &start, &duration, &lines, &snippet); err != nil {
-		return nil, err
+	if err := scanner.Scan(&a.msgIndex, &a.stableID, &a.tool, &a.toolKind, &a.preview, &isError, &exit, &signal, &start, &duration, &lines, &snippet); err != nil {
+		return a, err
 	}
 	if isError.Valid {
-		b := isError.Int64 != 0
-		a.isError = &b
+		v := isError.Int64 != 0
+		a.isError = &v
 	}
 	if exit.Valid {
 		a.exitCode = &exit.Int64
@@ -870,8 +805,8 @@ func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, 
 		a.durationMs = &duration.Int64
 	}
 	if lines.Valid {
-		n := int(lines.Int64)
-		a.outputLines = &n
+		v := int(lines.Int64)
+		a.outputLines = &v
 	}
 	if snippet.Valid {
 		a.errorSnippet = &snippet.String
@@ -880,6 +815,66 @@ func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, 
 		a.detailHint = "archived"
 	} else if row.Tool == mjolnirTool && ownsMjolnirSession(row.Path) {
 		a.detailHint = "likely"
+	}
+	return a, nil
+}
+
+// historyIndexedActions checks the selected file's witness in the pinned snapshot.
+func historyIndexedActions(conn store.Queryer, row *brokksessionwiki.SessionRow, indices map[int]bool) ([]historyAction, bool, error) {
+	var valid bool
+	err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND f.path=?2 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+`)`, row.SessionID, row.Path).Scan(&valid)
+	if err != nil || !valid {
+		return nil, valid, err
+	}
+	rows, err := conn.Query(`SELECT `+historyIndexedActionColumns+` FROM mj_tool_actions a WHERE a.session_id=?1 ORDER BY a.msg_index`, row.SessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var actions []historyAction
+	for rows.Next() {
+		a, err := scanHistoryIndexedAction(rows, row)
+		if err != nil {
+			return nil, false, err
+		}
+		if indices != nil && !indices[a.msgIndex] {
+			continue
+		}
+		id := historyActionID{Kind: "w", Session: row.SessionID, Index: &a.msgIndex, Hash: historyActionHash(a.tool, a.preview)}
+		if row.Tool == mjolnirTool && ownsMjolnirSession(row.Path) && a.stableID != "" {
+			id = historyActionID{Kind: "m", Session: row.SessionID, ID: a.stableID}
+		}
+		a.actionID, err = encodeHistoryActionID(id)
+		if err != nil {
+			return nil, false, err
+		}
+		actions = append(actions, a)
+	}
+	return actions, true, rows.Err()
+}
+
+func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, id historyActionID) (*historyAction, error) {
+	available, err := brokksessionwiki.HasMjToolActions(conn)
+	if err != nil || !available {
+		return nil, err
+	}
+	predicate := "a.stable_id=?2"
+	var value any = id.ID
+	if id.Kind == "w" {
+		predicate = "a.msg_index=?2"
+		value = *id.Index
+	}
+	rows, err := conn.Query(`SELECT `+historyIndexedActionColumns+` FROM mj_tool_actions a JOIN files f ON f.session_id=a.session_id JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE a.session_id=?1 AND f.path=?3 AND `+predicate+` AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+` ORDER BY a.msg_index LIMIT 1`, row.SessionID, value, row.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	a, err := scanHistoryIndexedAction(rows, row)
+	if err != nil {
+		return nil, err
 	}
 	return &a, nil
 }
@@ -998,13 +993,8 @@ func historyActionDetail(ctx context.Context, conn store.Queryer, deps *HistoryD
 		return nil, err
 	}
 	a.actionID = *q.ActionID
-	result := historyActionValue(*a)
 	_, _, protected := isProtectedAction(a.tool, nil)
-	if protected {
-		result.Set("tool", historyProtectedToolName(a.tool))
-		result.Set("preview", "")
-		result.Delete("error_snippet")
-	}
+	result := historyActionValue(historyProjectAction(*a))
 	if q.IncludeInput || q.IncludeOutput {
 		if id.Kind == "w" {
 			if protected {
@@ -1069,8 +1059,10 @@ func historyActionDetail(ctx context.Context, conn store.Queryer, deps *HistoryD
 						if known {
 							result.Set("tool", mjTool.Server+"."+mjTool.Tool)
 						}
-						if preview := transcript.ToolCommandPreview(&call); preview != nil {
-							result.Set("preview", *preview)
+						if _, callKnown, _ := isProtectedAction("", &call); callKnown {
+							if preview := transcript.ToolCommandPreview(&call); preview != nil {
+								result.Set("preview", *preview)
+							}
 						}
 						result.Set("detail_withheld_reason", "protected_mjolnir_mcp")
 						if q.IncludeInput && known && input != nil {

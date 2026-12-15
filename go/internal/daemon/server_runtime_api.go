@@ -4982,6 +4982,9 @@ func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) 
 
 func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
 	return joinBlocking(ctx, func() (*core.UsageRollupReport, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		pricing, config, err := a.usagePricingSnapshot()
 		if err != nil {
 			return nil, err
@@ -4997,37 +5000,45 @@ func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuer
 			}
 		}
 		var wiki map[string]store.WikiRootMeta
-		unavailable := false
 		connection, err := brokksessionwiki.OpenReadonly()
-		if err != nil {
-			unavailable = true
-		} else {
-			wiki, err = loadUsageWikiMeta(connection, core.CurrentDataLayout().Root())
-			if err != nil {
-				unavailable = true
-			}
+		if err == nil {
+			wiki, err = loadUsageWikiMeta(ctx, connection, core.CurrentDataLayout().Root())
 			connection.Close()
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		unavailable := err != nil
 		var matcher func(string, string, string) bool
 		if query.Project != nil {
-			var err error
-			matcher, err = historyProjectMatcher(*query.Project, config)
+			matcher, err = historyProjectMatcher(ctx, *query.Project, config)
 			if err != nil {
 				return nil, err
 			}
 		}
-		report, err := store.LoadUsageRollup(query, pricing, providers, matcher, wiki)
+		report, err := store.LoadUsageRollup(ctx, query, pricing, providers, matcher, wiki)
 		if err != nil {
 			return nil, err
 		}
 		report.WikiUnavailable = unavailable
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return report, nil
 	})
 }
 
 // loadUsageWikiMeta reads Mjolnir roots in one pass, preferring this instance.
-func loadUsageWikiMeta(connection store.Queryer, dataDir string) (map[string]store.WikiRootMeta, error) {
-	rows, err := connection.Query(`SELECT session_id,path,COALESCE(title,''),COALESCE(project,'') FROM files WHERE tool='mjolnir' AND session_id IS NOT NULL AND kind='main' ORDER BY path`)
+func loadUsageWikiMeta(ctx context.Context, connection *store.Connection, dataDir string) (map[string]store.WikiRootMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tx, err := connection.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.WithContext(ctx).Query(`SELECT session_id,path,COALESCE(title,''),COALESCE(project,'') FROM files WHERE tool='mjolnir' AND session_id IS NOT NULL AND kind='main' ORDER BY path`)
 	if err != nil {
 		return nil, err
 	}
@@ -5035,6 +5046,9 @@ func loadUsageWikiMeta(connection store.Queryer, dataDir string) (map[string]sto
 	metadata := map[string]store.WikiRootMeta{}
 	owned := map[string]bool{}
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var id, path, title, project string
 		if err := rows.Scan(&id, &path, &title, &project); err != nil {
 			return nil, err
@@ -5046,15 +5060,25 @@ func loadUsageWikiMeta(connection store.Queryer, dataDir string) (map[string]sto
 			owned[id] = isOwned
 		}
 	}
-	return metadata, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return metadata, nil
 }
 
-func historyProjectMatcher(project string, config core.Config) (func(string, string, string) bool, error) {
-	catalog, err := store.ReadProjectCatalog()
+func historyProjectMatcher(ctx context.Context, project string, config core.Config) (func(string, string, string) bool, error) {
+	catalog, err := store.ReadProjectCatalogContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return usageProjectMatcher(project, catalog, config.Bundles), nil
+	matcher := usageProjectMatcher(project, catalog, config.Bundles)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return matcher, nil
 }
 
 func usageProjectMatcher(project string, catalog core.ProjectCatalogView, bundles map[string]core.ProjectBundle) func(string, string, string) bool {

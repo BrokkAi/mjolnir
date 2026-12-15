@@ -2,7 +2,6 @@ package sessionwiki
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,13 +11,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
-
-type aggregateAction struct {
-	i                       int
-	stable, tool, preview   string
-	isError, exit, duration sql.NullInt64
-	signal, snippet         sql.NullString
-}
 
 func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *HistoryDeps, ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow, messages []indexedMessage, query *core.HistoryQueryReadSession) (any, error) {
 	matching := make([]*indexedMessage, 0, len(messages))
@@ -57,139 +49,69 @@ func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *History
 		return nil, err
 	}
 	coverage := "unavailable"
-	actions := []aggregateAction{}
+	actions := []historyAction{}
 	if available {
 		coverage = "partial"
-		var valid bool
-		err = conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+`)`, row.SessionID).Scan(&valid)
+		indexed, valid, err := historyIndexedActions(conn, row, indices)
 		if err != nil {
 			return nil, err
 		}
 		if valid {
 			coverage = "complete"
-			rows, err := conn.Query(`SELECT msg_index,stable_id,tool_name,preview,is_error,exit_code,signal,duration_ms,error_snippet FROM mj_tool_actions WHERE session_id=?1 ORDER BY msg_index`, row.SessionID)
-			if err != nil {
-				return nil, err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var a aggregateAction
-				if err = rows.Scan(&a.i, &a.stable, &a.tool, &a.preview, &a.isError, &a.exit, &a.signal, &a.duration, &a.snippet); err != nil {
-					return nil, err
-				}
-				if indices[a.i] {
-					actions = append(actions, a)
-				}
-			}
-			if err = rows.Err(); err != nil {
-				return nil, err
+			actions = indexed
+			for i := range actions {
+				actions[i] = historyProjectAction(actions[i])
 			}
 		}
 	}
-	type toolStats struct {
-		Tool          string `json:"tool"`
-		Calls         int    `json:"calls"`
-		Errors        int    `json:"errors"`
-		TotalDuration int64  `json:"total_duration_ms"`
-		MaxDuration   int64  `json:"max_duration_ms"`
-	}
-	tools := map[string]*toolStats{}
-	errorsN, withExit, nonzero, unknown := 0, 0, 0, 0
-	var duration int64
-	errorActions := []aggregateAction{}
-	slow := []aggregateAction{}
-	for _, a := range actions {
-		stat := tools[a.tool]
-		if stat == nil {
-			stat = &toolStats{Tool: a.tool}
-			tools[a.tool] = stat
+	errorActions := []historyAction{}
+	slow := []historyAction{}
+	for _, action := range actions {
+		if action.isError != nil && *action.isError {
+			errorActions = append(errorActions, action)
 		}
-		stat.Calls++
-		if a.isError.Valid && a.isError.Int64 != 0 {
-			errorsN++
-			stat.Errors++
-			errorActions = append(errorActions, a)
-		}
-		if a.exit.Valid {
-			withExit++
-			if a.exit.Int64 != 0 {
-				nonzero++
-			}
-		}
-		if a.duration.Valid {
-			duration += a.duration.Int64
-			stat.TotalDuration += a.duration.Int64
-			stat.MaxDuration = max(stat.MaxDuration, a.duration.Int64)
-			if a.duration.Int64 >= 5000 {
-				slow = append(slow, a)
-			}
-		} else {
-			unknown++
+		if action.durationMs != nil && *action.durationMs >= 5000 {
+			slow = append(slow, action)
 		}
 	}
-	byTool := make([]*toolStats, 0, len(tools))
-	for _, v := range tools {
-		byTool = append(byTool, v)
-	}
-	slices.SortFunc(byTool, func(a, b *toolStats) int {
-		if a.Calls != b.Calls {
-			return b.Calls - a.Calls
-		}
-		return strings.Compare(a.Tool, b.Tool)
-	})
-	slices.SortFunc(slow, func(a, b aggregateAction) int {
-		if a.duration.Int64 > b.duration.Int64 {
+	slices.SortFunc(slow, func(a, b historyAction) int {
+		if *a.durationMs > *b.durationMs {
 			return -1
 		}
-		if a.duration.Int64 < b.duration.Int64 {
+		if *a.durationMs < *b.durationMs {
 			return 1
 		}
-		return a.i - b.i
+		return a.msgIndex - b.msgIndex
 	})
 	observations := []any{}
 	for _, group := range []struct {
 		kind  string
-		items []aggregateAction
+		items []historyAction
 	}{{"tool_errors", errorActions}, {"slow_actions", slow}} {
 		if len(group.items) == 0 {
 			continue
 		}
 		samples := []any{}
 		for _, a := range group.items[:min(5, len(group.items))] {
-			id := historyActionID{Kind: "w", Session: row.SessionID, Index: &a.i, Hash: historyActionHash(a.tool, a.preview)}
-			if row.Tool == mjolnirTool && ownsMjolnirSession(row.Path) && a.stable != "" {
-				id = historyActionID{Kind: "m", Session: row.SessionID, ID: a.stable}
+			sample := jsonvalue.Object{{Key: "i", Value: a.msgIndex}, {Key: "action_id", Value: a.actionID}, {Key: "tool", Value: a.tool}, {Key: "preview", Value: a.preview}}
+			if a.exitCode != nil {
+				sample.Set("exit_code", *a.exitCode)
 			}
-			encoded, err := encodeHistoryActionID(id)
-			if err != nil {
-				return nil, err
+			if a.signal != nil {
+				sample.Set("signal", *a.signal)
 			}
-			preview := core.RedactSecrets(a.preview)
-			tool := a.tool
-			_, _, protected := isProtectedAction(tool, nil)
-			if protected {
-				tool = historyProtectedToolName(tool)
-				preview = ""
+			if a.durationMs != nil {
+				sample.Set("duration_ms", *a.durationMs)
 			}
-			sample := jsonvalue.Object{{Key: "i", Value: a.i}, {Key: "action_id", Value: encoded}, {Key: "tool", Value: tool}, {Key: "preview", Value: preview}}
-			if a.exit.Valid {
-				sample.Set("exit_code", a.exit.Int64)
-			}
-			if a.signal.Valid {
-				sample.Set("signal", a.signal.String)
-			}
-			if a.duration.Valid {
-				sample.Set("duration_ms", a.duration.Int64)
-			}
-			if a.snippet.Valid && !protected {
-				sample.Set("error_snippet", core.RedactSecrets(a.snippet.String))
+			if a.errorSnippet != nil {
+				sample.Set("error_snippet", *a.errorSnippet)
 			}
 			samples = append(samples, sample)
 		}
 		observations = append(observations, jsonvalue.Object{{Key: "kind", Value: group.kind}, {Key: "count", Value: len(group.items)}, {Key: "samples", Value: samples}})
 	}
 	result.Set("actions_coverage", coverage)
-	result.Set("actions", jsonvalue.Object{{Key: "total", Value: len(actions)}, {Key: "errors", Value: errorsN}, {Key: "with_exit_code", Value: withExit}, {Key: "non_zero_exit", Value: nonzero}, {Key: "total_duration_ms", Value: duration}, {Key: "unknown_duration", Value: unknown}, {Key: "by_tool", Value: byTool}})
+	result.Set("actions", historySummarizeActions(actions))
 	result.Set("observations", observations)
 	if full && row.Tool == mjolnirTool {
 		if ownsMjolnirSession(row.Path) {

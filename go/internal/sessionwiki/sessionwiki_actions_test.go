@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -386,7 +387,7 @@ func TestHistoryActionsProjectAndUnavailable(t *testing.T) {
 	historyExec(t, db, `UPDATE files SET project='/work/demo/.mj/clones/abc' WHERE session_id='first'`)
 	project := "demo"
 	calls := 0
-	deps := &HistoryDeps{ProjectMatcher: func(p string) (HistoryProjectMatcher, error) {
+	deps := &HistoryDeps{ProjectMatcher: func(_ context.Context, p string) (HistoryProjectMatcher, error) {
 		calls++
 		return func(_ string, stored string) (string, bool) { return "", core.ProjectPathMatches(stored, p) }, nil
 	}}
@@ -510,6 +511,9 @@ func TestHistoryActionDetailAuthorization(t *testing.T) {
 	if strings.Contains(string(protectedJSON), "PRIVATE") || !strings.Contains(string(protectedJSON), "protected_mjolnir_mcp") {
 		t.Fatalf("protected wiki action: %s", protectedJSON)
 	}
+	historyExec(t, f.wiki, `INSERT INTO archive(session_id,path,mtime,size,tool,project,title,started,ended,msg_count,kind,transcript,touched,archived_at)
+		SELECT session_id,path,mtime,size,tool,project,title,started,ended,msg_count,kind,'[]','[]','2025-01-01' FROM files WHERE session_id='owned'`)
+	historyExec(t, f.wiki, `UPDATE mj_tool_actions_sessions SET archived=1 WHERE session_id='owned'`)
 	historyExec(t, f.wiki, `UPDATE files SET archived_at='2025-01-01' WHERE session_id='owned'`)
 	v, err = f.run(t, good, core.HistoryQueryQueryActions{IncludeOutput: true}, nil)
 	if err != nil {
@@ -519,6 +523,7 @@ func TestHistoryActionDetailAuthorization(t *testing.T) {
 		t.Fatalf("archived hint: %#v", v)
 	}
 	historyExec(t, f.wiki, `UPDATE files SET archived_at=NULL WHERE session_id='owned'`)
+	historyExec(t, f.wiki, `UPDATE mj_tool_actions_sessions SET archived=0 WHERE session_id='owned'`)
 	historyExec(t, f.wiki, `UPDATE files SET path=path || '.rewritten' WHERE session_id='owned'`)
 	if _, err = f.run(t, good, core.HistoryQueryQueryActions{}, nil); err == nil {
 		t.Fatal("stale witness accepted")
@@ -778,7 +783,7 @@ func TestHistoryActionValueRedactsAndWithholdsProtectedDetails(t *testing.T) {
 	for _, tool := range []string{"shell", "mcp__mj_agents__send_message PRIVATE TITLE"} {
 		snippet := "error " + secret
 		a := historyAction{tool: tool, preview: "echo " + secret, errorSnippet: &snippet}
-		encoded, err := jsonvalue.Marshal(historyActionValue(a))
+		encoded, err := jsonvalue.Marshal(historyActionValue(historyProjectAction(a)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -814,5 +819,110 @@ func TestCompactedRawServerIdentityWithholdsActionDetail(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "PRIVATE") || !strings.Contains(string(encoded), "protected_mjolnir_mcp") {
 		t.Fatalf("detail leaked: %s", encoded)
+	}
+}
+
+func TestHistoryActionsProtectedTitlesBeforeFiltersAndSummaries(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "protected", "first", "second")
+	historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='protected'`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error,duration_ms,error_snippet) VALUES
+		('protected',0,'a','mcp__mj_agents__send_message PRIVATE ONE','PRIVATE PREVIEW',1,6000,'PRIVATE ERROR'),
+		('protected',1,'b','mcp__mj_agents__send_message PRIVATE TWO','PRIVATE PREVIEW',1,7000,'PRIVATE ERROR')`)
+	run := func(q core.HistoryQuery) any {
+		t.Helper()
+		v, err := historyQueryIn(db, historyTestRequest(q))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testJSONOf(t, v)
+	}
+	list := run(core.HistoryQueryQueryActions{Limit: 10})
+	encoded, err := jsonvalue.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "PRIVATE") {
+		t.Fatalf("action list leaks: %s", encoded)
+	}
+	summary := testJSONAt(list, "summary", "by_tool")
+	if groups := testJSONArray(t, summary); len(groups) != 1 || testJSONAt(groups[0], "calls") != int64(2) {
+		t.Fatalf("summary %#v", summary)
+	}
+	for _, field := range []string{"command", "search", "tool"} {
+		secret := "PRIVATE"
+		q := core.HistoryQueryQueryActions{Limit: 10}
+		switch field {
+		case "command":
+			q.Command = &secret
+		case "search":
+			q.Search = &secret
+		case "tool":
+			q.Tool = &secret
+		}
+		if got := testJSONAt(run(q), "total_matched"); got != int64(0) {
+			t.Errorf("%s filter matched protected text: %v", field, got)
+		}
+	}
+	agg := run(core.HistoryQueryReadSession{SessionID: "protected", Aggregate: true})
+	encoded, err = jsonvalue.Marshal(agg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "PRIVATE") {
+		t.Fatalf("aggregate leaks: %s", encoded)
+	}
+	if groups := testJSONArray(t, testJSONAt(agg, "actions", "by_tool")); len(groups) != 1 || testJSONAt(groups[0], "calls") != int64(2) {
+		t.Fatalf("aggregate groups %#v", groups)
+	}
+	// Wiki action IDs hash the original indexed values, so drilldown still works.
+	action := testJSONArray(t, testJSONAt(list, "actions"))[0]
+	actionID := testJSONString(t, testJSONAt(action, "action_id"))
+	if v := run(core.HistoryQueryQueryActions{ActionID: &actionID, IncludeOutput: true}); testJSONAt(v, "detail_withheld_reason") != "protected_mjolnir_mcp" {
+		t.Fatalf("drilldown %#v", v)
+	}
+}
+
+func TestHistoryActionIndexOnlyProtectionNeverUsesGenericPreview(t *testing.T) {
+	f := newActionDetailFixture(t)
+	historyExec(t, f.wiki, `UPDATE mj_tool_actions SET tool_name='mcp__mj_agents__send_message PRIVATE TITLE' WHERE session_id='owned' AND stable_id='tool:one'`)
+	body := detailTestBody(t, "generic", map[string]any{"command": "PRIVATE COMMAND"}, "PRIVATE OUTPUT")
+	v, err := f.run(t, historyActionID{Kind: "m", Session: f.root, ID: "tool:one"}, core.HistoryQueryQueryActions{IncludeInput: true, IncludeOutput: true}, detailLoader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := jsonvalue.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "PRIVATE") || testJSONAt(testJSONOf(t, v), "detail_withheld_reason") != "protected_mjolnir_mcp" {
+		t.Fatalf("protected detail %s", encoded)
+	}
+}
+
+func TestHistoryIndexedActionsUseSelectedFileWitness(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "duplicate", "hello")
+	historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='duplicate'`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name) VALUES ('duplicate',0,'tool:one','shell')`)
+	historyExec(t, db, `INSERT INTO files(path,mtime,size,session_id,tool,project,title,started,ended,msg_count,kind) SELECT path || '.other',mtime,size,session_id,tool,project,title,started,ended,msg_count,kind FROM files WHERE session_id='duplicate'`)
+	var selected, other string
+	if err := db.QueryRow(`SELECT path FROM mj_tool_actions_sessions WHERE session_id='duplicate'`).Scan(&selected); err != nil {
+		t.Fatal(err)
+	}
+	other = selected + ".other"
+	row := &brokksessionwiki.SessionRow{SessionID: "duplicate", Path: other}
+	if _, valid, err := historyIndexedActions(db, row, nil); err != nil || valid {
+		t.Fatalf("wrong file witness valid=%v err=%v", valid, err)
+	}
+	index := 0
+	if action, err := historyActionIndexed(db, row, historyActionID{Kind: "w", Index: &index}); err != nil || action != nil {
+		t.Fatalf("wrong file drilldown: %+v %v", action, err)
+	}
+	row.Path = selected
+	if actions, valid, err := historyIndexedActions(db, row, nil); err != nil || !valid || len(actions) != 1 {
+		t.Fatalf("selected file: %+v valid=%v err=%v", actions, valid, err)
 	}
 }

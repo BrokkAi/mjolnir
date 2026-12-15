@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,7 +32,12 @@ func TestUsageWikiMetaFiltersToolsAndPrefersThisInstance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	metadata, err := loadUsageWikiMeta(db, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := loadUsageWikiMeta(ctx, db, root); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled wiki scan: %v", err)
+	}
+	metadata, err := loadUsageWikiMeta(context.Background(), db, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +101,11 @@ func TestHistoryRetainedProjectMatcherAmbiguity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := historyRetainedProjectMatcher(ctx, conn, func(_, _, _ string) bool { return true }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retained project scan: %v", err)
+	}
 	for _, tc := range []struct {
 		name, query string
 		alias       bool
@@ -103,7 +115,7 @@ func TestHistoryRetainedProjectMatcherAmbiguity(t *testing.T) {
 		{"host path", "/host/repo", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			match, err := historyRetainedProjectMatcher(conn, func(_, dir, bundle string) bool {
+			match, err := historyRetainedProjectMatcher(context.Background(), conn, func(_, dir, bundle string) bool {
 				if tc.alias {
 					return strings.HasPrefix(bundle, "alias-")
 				}
@@ -167,7 +179,7 @@ func TestUsageProjectMatcherCatalogedManagedCheckoutIsExact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	historyMatch, err := historyRetainedProjectMatcher(conn, match)
+	historyMatch, err := historyRetainedProjectMatcher(context.Background(), conn, match)
 	if err != nil {
 		t.Fatal(err)
 	}

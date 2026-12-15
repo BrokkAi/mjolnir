@@ -560,7 +560,7 @@ func (SubagentBackendDefaults) GuardianStats(ctx context.Context) (core.Guardian
 }
 
 func (SubagentBackendDefaults) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
-	return store.LoadUsageRollup(query, store.UsagePricingContext{}, nil, nil, nil)
+	return store.LoadUsageRollup(ctx, query, store.UsagePricingContext{}, nil, nil, nil)
 }
 
 func (SubagentBackendDefaults) UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error) {

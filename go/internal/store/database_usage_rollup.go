@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -44,11 +45,14 @@ type rollupRoot struct {
 }
 
 // LoadUsageRollup reads the retained usage of root trees in one snapshot.
-func LoadUsageRollup(query core.UsageRollupQuery, pricing UsagePricingContext, profileProviders map[string]string, projectMatches func(sessionID, projectDir, bundleID string) bool, wikiMeta map[string]WikiRootMeta) (*core.UsageRollupReport, error) {
-	return loadUsageRollupFrom(DatabasePath(), query, pricing, profileProviders, projectMatches, wikiMeta)
+func LoadUsageRollup(ctx context.Context, query core.UsageRollupQuery, pricing UsagePricingContext, profileProviders map[string]string, projectMatches func(sessionID, projectDir, bundleID string) bool, wikiMeta map[string]WikiRootMeta) (*core.UsageRollupReport, error) {
+	return loadUsageRollupFrom(ctx, DatabasePath(), query, pricing, profileProviders, projectMatches, wikiMeta)
 }
 
-func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing UsagePricingContext, profileProviders map[string]string, projectMatches func(string, string, string) bool, wikiMeta map[string]WikiRootMeta) (*core.UsageRollupReport, error) {
+func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollupQuery, pricing UsagePricingContext, profileProviders map[string]string, projectMatches func(string, string, string) bool, wikiMeta map[string]WikiRootMeta) (*core.UsageRollupReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -59,10 +63,11 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		return nil, err
 	}
 	defer tx.Rollback()
+	db := tx.WithContext(ctx)
 	roots := map[string]*rollupRoot{}
 	aliases := map[string][]string{}
 	err = func() error {
-		rows, err := tx.Query("SELECT session_id,bundle_id FROM project_session_aliases")
+		rows, err := db.Query("SELECT session_id,bundle_id FROM project_session_aliases")
 		if err != nil {
 			return err
 		}
@@ -86,7 +91,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	ambiguity := ProjectAmbiguity(project)
 	err = func() error {
-		rows, err := tx.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,CAST(s.project_directory AS TEXT)
+		rows, err := db.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,CAST(s.project_directory AS TEXT)
    FROM session_contexts c LEFT JOIN subagent_accounting a ON a.child_session_id=c.session_id
    LEFT JOIN sessions s ON s.session_id=c.session_id LEFT JOIN workspaces w ON w.workspace_id=c.workspace_id
    WHERE a.child_session_id IS NULL`)
@@ -159,7 +164,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	owners := map[string]string{}
 	err = func() error {
-		rows, err := tx.Query(`WITH RECURSIVE tree(root,member) AS (
+		rows, err := db.Query(`WITH RECURSIVE tree(root,member) AS (
    SELECT c.session_id,c.session_id FROM session_contexts c LEFT JOIN subagent_accounting a ON a.child_session_id=c.session_id WHERE a.child_session_id IS NULL
    UNION SELECT tree.root,a.child_session_id FROM tree JOIN subagent_accounting a ON a.parent_session_id=tree.member)
    SELECT root,member FROM tree`)
@@ -226,7 +231,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	models := map[modelKey]*core.UsageRollupModel{}
 	err = func() error {
-		rows, err := tx.Query(reportTurnsSQL, since, until)
+		rows, err := db.Query(reportTurnsSQL, since, until)
 		if err != nil {
 			return err
 		}
@@ -320,7 +325,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	if query.SinceTime == nil && query.UntilTime == nil {
 		err = func() error {
-			rows, err := tx.Query(`SELECT s.session_id,s.profile,s.harness_kind FROM session_turn_selections s
+			rows, err := db.Query(`SELECT s.session_id,s.profile,s.harness_kind FROM session_turn_selections s
         WHERE NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)
         AND (s.started_at_ms IS NOT NULL OR EXISTS (SELECT 1 FROM materialized_sessions m WHERE m.session_id=s.session_id AND COALESCE(json_extract(m.active_turn_json,'$.steered_into'),json_extract(m.active_turn_json,'$.command_id'))=s.command_id) OR NOT EXISTS (SELECT 1 FROM api_events e WHERE e.session_id=s.session_id AND json_extract(e.body,'$.type')='turn_started' AND json_extract(e.body,'$.data.turn.steered_into') IS NOT NULL AND json_extract(e.body,'$.data.turn.command_id')=s.command_id))`)
 			if err != nil {
@@ -345,6 +350,9 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 	}
 	total := core.UsageSummary{Totals: report.Totals, Valuation: newValuation()}
 	for _, root := range roots {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		s := &root.summary
 		if s.Coverage.RecordedTurns == 0 && s.Coverage.UnfinishedTurns == 0 {
 			continue
@@ -393,6 +401,9 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		report.Sessions = report.Sessions[:query.Top]
 	}
 	for _, model := range models {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		report.ByModel = append(report.ByModel, *model)
 	}
 	slices.SortFunc(report.ByModel, func(a, b core.UsageRollupModel) int {
@@ -421,6 +432,9 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 		}
 		return strings.Compare(x, y)
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return report, nil
 }
 

@@ -46,8 +46,12 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-15 03:45Z) Round 15 keeps checkpoint drill-down without reading unrelated payload bodies. All three detail callers pass cancellation to the same loader. Indexed message queries execute under the history context in the existing transaction. A two-connection WAL test replaced an action with a failure between the message and summary reads. The original transaction still saw zero errors. A deliberately mixed read saw the new failure at the same index.
 - [x] (2026-12-15 03:49Z) Round 16 resolves standalone terminal records from the same verified transcript before presenting checkpoint output. A trimmed terminal makes full detail unavailable. The archive reader checks for cancellation during shard assembly and hashing, between decoding and validation, and between transcript items. A single JSON decode can still finish before cancellation takes effect.
 - [x] (2026-12-15 03:56Z) Round 17 adds four exact OAuth field names to the shared credential matcher. Full history summaries use the request context for usage queries and process each turn as it is read.
+- [x] (2026-12-15 04:12Z) Round 18 chose the metadata saved in the durable archive to validate archived actions. A rewritten source that preserves path, modification time, size and message count remains indistinguishable. Cache rebuilds deliberately set size and modification time to zero, so the durable archive owns those values for historical reads. Restoring a live source still requires a matching source record.
 
 ## Surprises & Discoveries
+
+- An action ID for a native transcript hashes the original indexed name and preview. Changing either field before computing or verifying the hash breaks drill-down for existing results. The history reader therefore uses the original values for identity, then removes descriptive protected titles, previews and error snippets before matching, grouping and sampling. Session aggregates and action lists use the same per-tool counters.
+- Canceling an HTTP response alone leaves a rollup's SQLite snapshot pinned while it scans turns. The request context now reaches the transaction's queries, including the project and index metadata lookups. A cancellation remains distinct from an unavailable history index.
 
 - The existing provider report uses current profile configuration (see `provider-usage-totals.md` and the “Break out usage by provider” session `be354ab0a3289bde3c1cd9a38aa8bdd7`, messages 233 and 237). Turn selections can retain a harness and model identity, but the model vendor does not establish who meters the profile's quota. The rollup uses fixed provider mappings from recorded harnesses. When a provider filter needs current configuration, the report counts those decisions separately from unresolved omissions. Reusing a profile with the same configurable harness can still change attribution. This preserves the existing accounting format.
 
@@ -640,6 +644,7 @@ In `go/internal/core/usage_pricing.go` and `go/internal/store/database_usage_rol
     }
 
     func LoadUsageRollup(
+        ctx context.Context,
         query core.UsageRollupQuery,
         pricing UsagePricingContext,
         profileProviders map[string]string,

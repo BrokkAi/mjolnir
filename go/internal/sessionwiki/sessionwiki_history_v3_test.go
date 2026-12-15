@@ -1,6 +1,7 @@
 package sessionwiki
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,19 +283,38 @@ func TestHistoryProjectMatcherBuiltOnce(t *testing.T) {
 	p.project = &project
 	calls, matches := 0, 0
 	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
-	visibility.historyDeps = &HistoryDeps{ProjectMatcher: func(query string) (HistoryProjectMatcher, error) {
+	visibility.historyDeps = &HistoryDeps{ProjectMatcher: func(_ context.Context, query string) (HistoryProjectMatcher, error) {
 		calls++
 		if query != project {
 			t.Fatalf("project %q", query)
 		}
 		return func(_, _ string) (string, bool) { matches++; return "", true }, nil
 	}}
-	_, err := searchHistoryExecute(db, &p, nil, visibility)
+	_, err := searchHistoryExecute(context.Background(), db, &p, nil, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 || matches != 2 {
 		t.Fatalf("builder calls %d, matches %d", calls, matches)
+	}
+}
+
+func TestHistoryProjectMatcherReceivesQueryCancellation(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "one", "hello")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	visibility.historyDeps = &HistoryDeps{ProjectMatcher: func(got context.Context, _ string) (HistoryProjectMatcher, error) {
+		cancel()
+		return nil, got.Err()
+	}}
+	project := "project"
+	request := core.HistoryRequest{Query: core.HistoryQuerySearchHistory{Project: &project, Limit: 20, MaxChars: 100}}
+	_, err := historyRunQueryContext(ctx, db, &request, visibility, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("project lookup cancellation: %v", err)
 	}
 }
 
@@ -530,7 +550,7 @@ func TestHistoryProjectAmbiguityBeforePagination(t *testing.T) {
 	searchTestAdd(t, db, "first", "hello")
 	searchTestAdd(t, db, "second", "hello")
 	project := "/workspace/repo"
-	deps := &HistoryDeps{ProjectMatcher: func(project string) (HistoryProjectMatcher, error) {
+	deps := &HistoryDeps{ProjectMatcher: func(_ context.Context, project string) (HistoryProjectMatcher, error) {
 		return func(id, _ string) (string, bool) { return id, true }, nil
 	}}
 	for _, query := range []core.HistoryQuery{
@@ -564,7 +584,7 @@ func TestHistoryProjectCallerOmission(t *testing.T) {
 	project := "/workspace/repo"
 	caller := "caller"
 	for _, matchCaller := range []bool{false, true} {
-		deps := &HistoryDeps{ProjectMatcher: func(string) (HistoryProjectMatcher, error) {
+		deps := &HistoryDeps{ProjectMatcher: func(context.Context, string) (HistoryProjectMatcher, error) {
 			return func(id, _ string) (string, bool) { return id, id != caller || matchCaller }, nil
 		}}
 		for _, query := range []string{"", "needle"} {

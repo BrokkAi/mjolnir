@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+func TestUsageRollupStopsWhenCancelledDuringProjectScan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.sqlite")
+	for _, id := range []string{"one", "two"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	project := "project"
+	called := false
+	_, err := loadUsageRollupFrom(ctx, path, core.UsageRollupQuery{Project: &project}, UsagePricingContext{}, nil, func(_, _, _ string) bool {
+		called = true
+		cancel()
+		return true
+	}, nil)
+	if !called || !errors.Is(err, context.Canceled) {
+		t.Fatalf("called=%v err=%v, want cancellation", called, err)
+	}
+}
 
 func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.sqlite")
@@ -30,7 +51,7 @@ func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
 	}
 	tree, err := loadUsageTreeFrom(path, "root")
 	usageMust(t, err)
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	if report.SessionCount != 1 || report.DestroyedSessionCount != 1 || len(report.Sessions) != 1 || report.Sessions[0].SubagentCount != 2 {
 		t.Fatalf("report: %+v", report)
@@ -39,7 +60,7 @@ func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
 		t.Fatalf("rollup %+v vs tree %+v", report, tree.Summary)
 	}
 	project := "project"
-	filtered, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &project}, UsagePricingContext{}, nil, func(id, dir, bundle string) bool { return id == "root" && dir == "" && bundle == "project" }, nil)
+	filtered, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &project}, UsagePricingContext{}, nil, func(id, dir, bundle string) bool { return id == "root" && dir == "" && bundle == "project" }, nil)
 	usageMust(t, err)
 	if filtered.SessionCount != 1 || filtered.UnresolvedProjectRoots != 0 {
 		t.Fatalf("bundle-resolved destroyed root: %+v", filtered)
@@ -74,12 +95,12 @@ func TestUsageRollupRanksKnownLowerBoundsAndZero(t *testing.T) {
 		}
 		usageApplyEvents(t, path, tc.id, events)
 	}
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Top: 2}, UsagePricingContext{}, nil, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Top: 2}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	if len(report.Sessions) != 2 || report.Sessions[0].SessionID != "ten" || !report.Sessions[0].IsLowerBound || report.Sessions[1].SessionID != "five" || report.UnknownCostSessions != 1 {
 		t.Fatalf("report: %+v", report)
 	}
-	all, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
+	all, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	if !all.Sessions[2].HasKnownCost || all.Sessions[2].SessionID != "zero" || all.Sessions[3].HasKnownCost {
 		t.Fatalf("ordering: %+v", all.Sessions)
@@ -130,7 +151,7 @@ func TestUsageRollupFiltersDescendantTurnProfiles(t *testing.T) {
 	usageMust(t, err)
 	usageMust(t, conn.Close())
 	profile, provider := "subscription", "Anthropic"
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, UsagePricingContext{}, map[string]string{"api": "OpenAI", "subscription": "Anthropic"}, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, UsagePricingContext{}, map[string]string{"api": "OpenAI", "subscription": "Anthropic"}, nil, nil)
 	usageMust(t, err)
 	if report.SessionCount != 1 || report.Coverage.RecordedTurns != 1 || report.Totals["input_tokens"].Tokens != 20 {
 		t.Fatalf("report: %+v", report)
@@ -175,7 +196,7 @@ func TestUsageRollupProviderAttribution(t *testing.T) {
 	}
 	providers := map[string]string{"reused": "OpenAI", "open": "OpenAI"}
 	provider := "anthropic"
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Provider: &provider}, pricing, providers, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Provider: &provider}, pricing, providers, nil, nil)
 	usageMust(t, err)
 	if report.Coverage.RecordedTurns != 1 || report.Coverage.UnfinishedTurns != 1 || report.UnresolvedProviderTurns != 8 || report.CurrentProfileProviderTurns != 4 {
 		t.Fatalf("provider attribution: %+v", report)
@@ -184,9 +205,9 @@ func TestUsageRollupProviderAttribution(t *testing.T) {
 		t.Fatalf("reused profile valuation: %+v", report.Valuation)
 	}
 	profile := "reused"
-	all, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile}, pricing, nil, nil, nil)
+	all, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Profile: &profile}, pricing, nil, nil, nil)
 	usageMust(t, err)
-	filtered, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, pricing, providers, nil, nil)
+	filtered, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, pricing, providers, nil, nil)
 	usageMust(t, err)
 	// The mismatched dynamic-harness turn is unknown under the provider filter;
 	// the fixed-harness row retains its cost and billing assumption in both.
@@ -194,13 +215,13 @@ func TestUsageRollupProviderAttribution(t *testing.T) {
 		t.Fatalf("filter changed valuation: all=%+v filtered=%+v", all, filtered)
 	}
 	profile = "removed"
-	onlyMissing, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, pricing, providers, nil, nil)
+	onlyMissing, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, pricing, providers, nil, nil)
 	usageMust(t, err)
 	if onlyMissing.UnresolvedProviderTurns != 2 || onlyMissing.CurrentProfileProviderTurns != 0 {
 		t.Fatalf("profile gating: %+v", onlyMissing)
 	}
 	after := time.UnixMilli(100).Add(time.Nanosecond)
-	window, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Provider: &provider, SinceTime: &after}, pricing, providers, nil, nil)
+	window, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Provider: &provider, SinceTime: &after}, pricing, providers, nil, nil)
 	usageMust(t, err)
 	if window.UnresolvedProviderTurns != 0 || window.CurrentProfileProviderTurns != 0 || window.Coverage.RecordedTurns != 0 {
 		t.Fatalf("time gating: %+v", window)
@@ -224,13 +245,13 @@ func TestUsageRollupDoesNotMergeBundlesAtSameContainerPath(t *testing.T) {
 	usageMust(t, conn.Close())
 	host := "/host/alpha"
 	matcher := func(_ string, _ string, bundle string) bool { return bundle == "alpha" }
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &host}, UsagePricingContext{}, nil, matcher, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &host}, UsagePricingContext{}, nil, matcher, nil)
 	usageMust(t, err)
 	if len(report.Sessions) != 1 || report.Sessions[0].SessionID != "alpha" {
 		t.Fatalf("report: %+v", report)
 	}
 	container := "/workspace/repo"
-	_, err = loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, func(_, _, _ string) bool { return true }, nil)
+	_, err = loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, func(_, _, _ string) bool { return true }, nil)
 	if !errors.Is(err, ErrAmbiguousProjectPath) {
 		t.Fatalf("ambiguous container path: %v", err)
 	}
@@ -269,13 +290,13 @@ func TestUsageRollupTimeBoundsUseExactInstants(t *testing.T) {
 	turn := usageCompleted(t, "one", 2, 20)
 	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
 	after := time.UnixMilli(100).Add(time.Microsecond)
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{SinceTime: &after}, UsagePricingContext{}, nil, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{SinceTime: &after}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	if report.SessionCount != 0 {
 		t.Fatalf("included turn before bound: %+v", report)
 	}
 	before := time.UnixMilli(100).Add(-time.Microsecond)
-	report, err = loadUsageRollupFrom(path, core.UsageRollupQuery{UntilTime: &before}, UsagePricingContext{}, nil, nil, nil)
+	report, err = loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{UntilTime: &before}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	if report.SessionCount != 0 {
 		t.Fatalf("included turn after bound: %+v", report)
@@ -309,7 +330,7 @@ func TestUsageRollupDoesNotSplitProviderCostAcrossModels(t *testing.T) {
 		{ActiveTurn: usageActiveTurn("three", 5)},
 		{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &partial},
 	})
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	found := false
 	for _, model := range report.ByModel {
@@ -357,7 +378,7 @@ func TestUsageRollupFiltersDeletedWorkspaceByID(t *testing.T) {
 	usageMust(t, err)
 	usageMust(t, conn.Close())
 	workspace := "deleted"
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Workspace: &workspace}, UsagePricingContext{}, nil, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Workspace: &workspace}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	if len(report.Sessions) != 1 || report.Sessions[0].WorkspaceName != nil || *report.Sessions[0].WorkspaceID != "deleted" {
 		t.Fatalf("report: %+v", report)
@@ -410,7 +431,7 @@ func TestUsageRollupPricesHistoricalModelIdentity(t *testing.T) {
 			t.Fatalf("%s model groups: %+v", id, page.ByModel)
 		}
 	}
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, pricing, nil, nil, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{}, pricing, nil, nil, nil)
 	usageMust(t, err)
 	if report.TurnCostUsdTicks != 13*core.UsdTicksPerDollar || report.Coverage.EstimatedCostTurns != 3 || report.Coverage.MissingCostTurns != 0 {
 		t.Fatalf("rollup: %+v", report)
@@ -451,7 +472,7 @@ func TestUsageRollupContainerAmbiguityIncludesArchivedBundleAliases(t *testing.T
 	matcher := func(_ string, dir, bundle string) bool {
 		return dir == "" && (bundle == "alias-alpha" || bundle == "alias-beta")
 	}
-	_, err = loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, matcher, nil)
+	_, err = loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, matcher, nil)
 	if !errors.Is(err, ErrAmbiguousProjectPath) {
 		t.Fatalf("different retained bundles: %v", err)
 	}
@@ -462,7 +483,7 @@ func TestUsageRollupContainerAmbiguityIncludesArchivedBundleAliases(t *testing.T
 	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id='same-project'`)
 	usageMust(t, err)
 	usageMust(t, conn.Close())
-	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, matcher, nil)
+	report, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, matcher, nil)
 	usageMust(t, err)
 	if report.SessionCount != 2 || report.DestroyedSessionCount != 2 {
 		t.Fatalf("same retained bundle: %+v", report)

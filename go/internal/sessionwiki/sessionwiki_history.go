@@ -39,7 +39,7 @@ import (
 // HistoryProjectMatcher returns the retained bundle and whether the session matches.
 type HistoryProjectMatcher func(session, project string) (string, bool)
 
-func historyProjectFilter(deps *HistoryDeps, project *string) (func(string, string, bool) (bool, error), error) {
+func historyProjectFilter(ctx context.Context, deps *HistoryDeps, project *string) (func(string, string, bool) (bool, error), error) {
 	if project == nil {
 		return nil, nil
 	}
@@ -48,7 +48,7 @@ func historyProjectFilter(deps *HistoryDeps, project *string) (func(string, stri
 	})
 	if deps != nil && deps.ProjectMatcher != nil {
 		var err error
-		match, err = deps.ProjectMatcher(*project)
+		match, err = deps.ProjectMatcher(ctx, *project)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +67,7 @@ func historyProjectFilter(deps *HistoryDeps, project *string) (func(string, stri
 type HistoryDeps struct {
 	WaitForIndex     func(context.Context) error
 	ToolDetailLoader func(context.Context, string, string) (core.ToolCallDetailResult, error)
-	ProjectMatcher   func(string) (HistoryProjectMatcher, error)
+	ProjectMatcher   func(context.Context, string) (HistoryProjectMatcher, error)
 	UsagePricing     func() (store.UsagePricingContext, error)
 }
 
@@ -653,7 +653,7 @@ func historyRunQueryContext(ctx context.Context, conn store.Queryer, request *co
 		if query.SessionIDs != nil {
 			sessionIDs = *query.SessionIDs
 		}
-		return searchHistoryExecute(conn, &searchHistoryParams{
+		return searchHistoryExecute(ctx, conn, &searchHistoryParams{
 			query:   strings.TrimSpace(query.Query),
 			project: query.Project, since: query.Since, until: query.Until,
 			sessionIDs:      core.MergedSearchHistorySessionIDs(sessionIDs, query.SessionID),

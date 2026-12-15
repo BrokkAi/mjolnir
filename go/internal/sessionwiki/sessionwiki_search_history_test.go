@@ -3,6 +3,7 @@
 package sessionwiki
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,7 +31,7 @@ func searchTestAdd(t testing.TB, db store.Queryer, sessionID string, texts ...st
 // searchTestExecute is `execute(db, p, caller, visibility over no ownership)`.
 func searchTestExecute(db store.Queryer, p *searchHistoryParams, caller *string) (any, error) {
 	ownership := topLevelSnapshot{}
-	return searchHistoryExecute(db, p, caller, newQueryVisibility(&ownership, mjimport.NewNativeScanCache()))
+	return searchHistoryExecute(context.Background(), db, p, caller, newQueryVisibility(&ownership, mjimport.NewNativeScanCache()))
 }
 
 // searchTestRun is Rust's test helper `run`.
@@ -477,7 +478,7 @@ func TestSearchHistoryMixedScopeAndToolRoles(t *testing.T) {
 	p := searchTestParams("quokka")
 	p.sessionIDs = []string{"child", "parent", "self"}
 	caller := testPtr("caller")
-	value, err := searchHistoryExecute(db, &p, caller, newQueryVisibility(&ownership, cache))
+	value, err := searchHistoryExecute(context.Background(), db, &p, caller, newQueryVisibility(&ownership, cache))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +489,7 @@ func TestSearchHistoryMixedScopeAndToolRoles(t *testing.T) {
 	testJSONExpect(t, `v["unresolved_sessions"][0]["status"]`, testJSONAt(v, "unresolved_sessions", 0, "status"), `"child_not_indexed"`)
 	testJSONExpect(t, `v["unresolved_sessions"][0]["parent_session_id"]`, testJSONAt(v, "unresolved_sessions", 0, "parent_session_id"), `"parent"`)
 	p.role = testPtr("tool")
-	value, err = searchHistoryExecute(db, &p, caller, newQueryVisibility(&ownership, cache))
+	value, err = searchHistoryExecute(context.Background(), db, &p, caller, newQueryVisibility(&ownership, cache))
 	if err != nil {
 		t.Fatal(err)
 	}

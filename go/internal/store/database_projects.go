@@ -6,6 +6,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -28,12 +29,32 @@ type ProjectDiscoveryChange struct {
 }
 
 func ReadProjectCatalog() (core.ProjectCatalogView, error) {
+	return ReadProjectCatalogContext(context.Background())
+}
+
+// ReadProjectCatalogContext binds catalog reads to the caller's lifetime.
+func ReadProjectCatalogContext(ctx context.Context) (core.ProjectCatalogView, error) {
+	if err := ctx.Err(); err != nil {
+		return core.ProjectCatalogView{}, err
+	}
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return core.ProjectCatalogView{}, err
 	}
 	defer connection.Close()
-	return readProjectCatalogFrom(connection)
+	tx, err := connection.Begin()
+	if err != nil {
+		return core.ProjectCatalogView{}, err
+	}
+	defer tx.Rollback()
+	view, err := readProjectCatalogFrom(tx.WithContext(ctx))
+	if err != nil {
+		return core.ProjectCatalogView{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return core.ProjectCatalogView{}, err
+	}
+	return view, nil
 }
 
 func readProjectCatalogFrom(conn Queryer) (core.ProjectCatalogView, error) {

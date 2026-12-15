@@ -630,7 +630,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			pricing, _, err := backend.usagePricingSnapshot()
 			return pricing, err
 		},
-		ProjectMatcher: func(projectQuery string) (sessionwiki.HistoryProjectMatcher, error) {
+		ProjectMatcher: func(ctx context.Context, projectQuery string) (sessionwiki.HistoryProjectMatcher, error) {
 			runtime := historyRuntime.Value()
 			if runtime == nil {
 				return nil, errors.New("daemon stopped")
@@ -643,7 +643,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			if err != nil {
 				return nil, err
 			}
-			matcher, err := historyProjectMatcher(projectQuery, config)
+			matcher, err := historyProjectMatcher(ctx, projectQuery, config)
 			if err != nil {
 				return nil, err
 			}
@@ -652,7 +652,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				return nil, err
 			}
 			defer conn.Close()
-			return historyRetainedProjectMatcher(conn, matcher)
+			return historyRetainedProjectMatcher(ctx, conn, matcher)
 		},
 	})
 	state.launchID = launchID
@@ -1672,8 +1672,13 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	return outcome.Err
 }
 
-func historyRetainedProjectMatcher(conn *store.Connection, matcher func(string, string, string) bool) (sessionwiki.HistoryProjectMatcher, error) {
-	rows, err := conn.Query(`SELECT c.session_id,c.bundle_id,a.bundle_id FROM session_contexts c LEFT JOIN project_session_aliases a ON a.session_id=c.session_id`)
+func historyRetainedProjectMatcher(ctx context.Context, conn *store.Connection, matcher func(string, string, string) bool) (sessionwiki.HistoryProjectMatcher, error) {
+	tx, err := conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.WithContext(ctx).Query(`SELECT c.session_id,c.bundle_id,a.bundle_id FROM session_contexts c LEFT JOIN project_session_aliases a ON a.session_id=c.session_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1697,6 +1702,9 @@ func historyRetainedProjectMatcher(conn *store.Connection, matcher func(string, 
 		bundles[session] = entry
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return func(session, project string) (string, bool) {

@@ -6,6 +6,7 @@ package sessionwiki
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -301,7 +302,7 @@ type searchHistoryOutputSession struct {
 }
 
 // searchHistoryExecute is Rust's `search_history::execute`.
-func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, callerSessionID *string, visibility *queryVisibility) (any, error) {
+func searchHistoryExecute(ctx context.Context, conn store.Queryer, params *searchHistoryParams, callerSessionID *string, visibility *queryVisibility) (any, error) {
 	// One snapshot for the whole search, unless the caller already holds one.
 	if connection, ok := conn.(*store.Connection); ok {
 		snapshot, err := connection.BeginWith(store.TransactionDeferred)
@@ -425,7 +426,7 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		}
 		unresolved = append(unresolved, entry)
 	}
-	filter, err := historyProjectFilter(visibility.historyDeps, params.project)
+	filter, err := historyProjectFilter(ctx, visibility.historyDeps, params.project)
 	if err != nil {
 		return nil, err
 	}
