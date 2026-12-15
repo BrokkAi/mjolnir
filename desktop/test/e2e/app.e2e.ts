@@ -77,6 +77,154 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.getByText('No sessions yet', { exact: true }).waitFor();
     assert.equal(page.url().startsWith('mj://app/'), true);
 
+    // Find searches the window, can walk multiple matches in either direction,
+    // and returns keyboard focus to the control that opened it.
+    const newSession = page.getByRole('button', { name: /^New session/ });
+    await newSession.focus();
+    await page.keyboard.press('ControlOrMeta+f');
+    const find = page.getByRole('searchbox', { name: 'Find in page' });
+    const findStatus = page.getByRole('search', { name: 'Find in page' }).getByRole('status');
+    await find.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector('[role="search"] input'));
+    await page.keyboard.type('s');
+    await page.waitForFunction(() => {
+      const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
+      const count = /^(\d+) of (\d+)$/.exec(label);
+      return count !== null && Number(count[2]) > 0;
+    });
+    assert.equal(await find.evaluate(element => element === document.activeElement), true);
+    await page.keyboard.type('ession');
+    assert.equal(await find.inputValue(), 'session');
+    await page.waitForFunction(() => {
+      const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
+      const count = /^(\d+) of (\d+)$/.exec(label);
+      return count !== null && Number(count[2]) > 1;
+    });
+    const firstMatch = await findStatus.getAttribute('aria-label');
+    const initialCount = Number(firstMatch?.split(' of ')[1]);
+    await page.waitForFunction(() => (CSS.highlights.get('mj-find-active')?.size ?? 0) > 0);
+    const anchor = await page.evaluateHandle(() => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return { node: range.startContainer, offset: range.startOffset };
+    });
+    // Search follows visible page changes without including screen-reader-only
+    // text or moving the selected match when an earlier match appears.
+    await page.evaluate(() => {
+      const fixture = document.createElement('div');
+      fixture.id = 'e2e-find-fixture';
+      fixture.innerHTML = '<span>session</span><span class="sr-only">session</span>' +
+        '<details><summary>Details</summary><span>session</span></details>';
+      document.body.prepend(fixture);
+    });
+    const waitForMatches = (count: number) => page.waitForFunction(expected => {
+      const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
+      return Number(/ of (\d+)$/.exec(label)?.[1]) === expected;
+    }, count);
+    await waitForMatches(initialCount + 1);
+    await page.waitForFunction(previous => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return range?.startContainer === previous.node && range.startOffset === previous.offset;
+    }, anchor);
+    const summary = page.locator('#e2e-find-fixture summary');
+    await summary.click();
+    await waitForMatches(initialCount + 2);
+    await summary.click();
+    await waitForMatches(initialCount + 1);
+    await page.locator('#e2e-find-fixture span').first().evaluate(element => { element.textContent = 'session session'; });
+    await waitForMatches(initialCount + 2);
+    await page.locator('#e2e-find-fixture span').first().evaluate(element => { element.textContent = 'other'; });
+    await waitForMatches(initialCount);
+    await page.locator('#e2e-find-fixture').evaluate(element => element.remove());
+    await waitForMatches(initialCount);
+    await anchor.dispose();
+    await find.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(previous => {
+      const current = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label');
+      return Boolean(current && current !== previous);
+    }, firstMatch);
+    await page.keyboard.press('Shift+Enter');
+    await page.waitForFunction(first => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === first, firstMatch);
+    await page.keyboard.press('Escape');
+    await find.waitFor({ state: 'detached' });
+    assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
+
+    // These are the DOM shapes rendered by MarkdownContent, a highlighted
+    // code block and a collapsed transcript summary. Keep the long summary's
+    // match beyond its clipped edge so finding it must reveal the match.
+    await page.evaluate(() => {
+      const fixture = document.createElement('section');
+      fixture.id = 'e2e-find-rendered';
+      fixture.style.cssText = 'position:fixed;left:20px;bottom:20px;z-index:20;background:var(--mj-bg)';
+      fixture.innerHTML = '<p>silver\n<strong>otter</strong></p>' +
+        '<pre><code><span class="hljs-keyword">const</span>  <span class="hljs-title">raven</span> = 1;\nnext line</code></pre>' +
+        '<details><summary class="block truncate">' +
+        'A long transcript summary with many words before the hidden needleinellipsis</summary></details>' +
+        '<p>jknword jknword</p>';
+      fixture.querySelector('summary')!.style.width = '140px';
+      document.body.append(fixture);
+    });
+    const clipped = await page.locator('#e2e-find-rendered summary').evaluate(element => {
+      const text = element.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, text.textContent!.indexOf('needleinellipsis'));
+      range.setEnd(text, text.textContent!.length);
+      return range.getBoundingClientRect().right > element.getBoundingClientRect().right;
+    });
+    assert.equal(clipped, true);
+    await page.keyboard.press('ControlOrMeta+f');
+    await find.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector('[role="search"] input'));
+    const searchFor = async (query: string, raw: string) => {
+      await find.fill(query);
+      await page.waitForFunction(expected => {
+        const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+        return range?.toString() === expected && document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1';
+      }, raw);
+    };
+    await searchFor('silver otter', 'silver\notter');
+    await searchFor('const  raven', 'const  raven');
+    await find.fill('const raven');
+    await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === 'No results');
+    await searchFor('needleinellipsis', 'needleinellipsis');
+    await page.waitForFunction(() => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      const summary = document.querySelector('#e2e-find-rendered summary');
+      if (!(range instanceof Range) || !summary) return false;
+      const match = range.getBoundingClientRect();
+      const box = summary.getBoundingClientRect();
+      const unclipped = getComputedStyle(summary).overflowX === 'visible' ||
+        (match.left >= box.left - 1 && match.right <= box.right + 1);
+      return unclipped && match.width > 0 && match.left >= 0 && match.right <= innerWidth &&
+        match.top >= 0 && match.bottom <= innerHeight;
+    });
+    await find.fill('');
+    await page.keyboard.type('j');
+    await page.waitForFunction(() => Array.from(CSS.highlights.get('mj-find-active') ?? [])[0]?.toString().toLowerCase() === 'j');
+    assert.equal(await find.evaluate(element => element === document.activeElement), true);
+    await page.keyboard.type('knword');
+    assert.equal(await find.inputValue(), 'jknword');
+    await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 2');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '2 of 2');
+    await page.keyboard.press('Shift+Enter');
+    await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 2');
+    await page.keyboard.press('Escape');
+    await find.waitFor({ state: 'detached' });
+    assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
+    await page.locator('#e2e-find-rendered').evaluate(element => element.remove());
+
+    // A dialog takes precedence over an open, empty Find bar.
+    await page.keyboard.press('ControlOrMeta+f');
+    await find.waitFor();
+    assert.equal(await find.inputValue(), '');
+    await page.keyboard.press('ControlOrMeta+/');
+    const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    await shortcuts.waitFor();
+    await find.waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await shortcuts.waitFor({ state: 'detached' });
+
     // Hard-won: 1cb207db7: New session on a fresh install only showed a toast telling the person to run `mj workspaces create`.
     // This daemon has no workspace yet, and a new session belongs to one. New
     // session makes the first one and opens the form, instead of sending the

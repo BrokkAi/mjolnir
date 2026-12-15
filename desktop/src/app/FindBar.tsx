@@ -1,0 +1,193 @@
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, X } from 'lucide-react';
+import { useOperatorAway } from '@/features/notifications/operatorPresence';
+import { useUiStore, type Route } from '@/stores/useUiStore';
+import { t, tf } from '@/l10n';
+import { findRenderedText } from './findRenderedText';
+import { canNavigate } from './sessionNavigation';
+import './findBar.css';
+
+const OPEN_FIND = 'mj-open-find';
+const ALL_MATCHES = 'mj-find-matches';
+const ACTIVE_MATCH = 'mj-find-active';
+
+export function openFind(): void {
+  window.dispatchEvent(new Event(OPEN_FIND));
+}
+
+interface Results {
+  matches: Range[];
+  active: number;
+  reveal: boolean;
+}
+
+function refresh(matches: Range[], previous: Results | null): Results {
+  // Keep reading the same occurrence if new text appears earlier in the page.
+  const selected = previous?.matches[previous.active];
+  const kept = selected ? matches.findIndex(range =>
+    range.startContainer === selected.startContainer && range.startOffset === selected.startOffset &&
+    range.endContainer === selected.endContainer && range.endOffset === selected.endOffset,
+  ) : -1;
+  const active = kept >= 0 ? kept : Math.min(previous?.active ?? 0, Math.max(0, matches.length - 1));
+  return { matches, active, reveal: !selected };
+}
+
+/** Scroll inside out. An ellipsis hides the tail of a line even though its
+ * text has a layout position. Temporarily scroll that line like a code pane. */
+function revealMatch(range: Range, scroll: boolean): () => void {
+  const restore: Array<() => void> = [];
+  for (let parent = range.startContainer.parentElement; parent; parent = parent.parentElement) {
+    const element = parent;
+    const css = getComputedStyle(element);
+    const clipped = css.textOverflow === 'ellipsis' && element.scrollWidth > element.clientWidth;
+    if (clipped) {
+      const left = element.scrollLeft;
+      element.setAttribute('data-find-clip', '');
+      restore.push(() => {
+        element.removeAttribute('data-find-clip');
+        element.scrollLeft = left;
+      });
+    }
+    const horizontal = clipped || (scroll && /auto|scroll/.test(css.overflowX) && element.scrollWidth > element.clientWidth);
+    const vertical = scroll && /auto|scroll/.test(css.overflowY) && element.scrollHeight > element.clientHeight;
+    if (!horizontal && !vertical) continue;
+    const hit = range.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    const left = box.left + element.clientLeft;
+    const top = box.top + element.clientTop;
+    if (horizontal && (hit.left < left || hit.right > left + element.clientWidth)) {
+      element.scrollLeft += hit.left - left - Math.max(0, (element.clientWidth - hit.width) / 2);
+    }
+    if (vertical && (hit.top < top || hit.bottom > top + element.clientHeight)) {
+      element.scrollTop += hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
+    }
+  }
+  return () => restore.forEach(reset => reset());
+}
+
+export function FindBar() {
+  const route = useUiStore(state => state.route);
+  const layers = useUiStore(state => state.layers.length);
+  const { away } = useOperatorAway();
+  const [opened, setOpened] = useState<{ route: Route; previous: Element | null } | null>(null);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Results | null>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  const close = useCallback((restoreFocus = false) => {
+    setOpened(null);
+    setQuery('');
+    setResults(null);
+    const previous = opened?.previous;
+    if (restoreFocus && previous instanceof HTMLElement && previous.isConnected && canNavigate()) previous.focus();
+  }, [opened]);
+
+  useLayoutEffect(() => {
+    const show = () => {
+      if (!canNavigate()) return;
+      if (input.current) {
+        input.current.focus();
+        input.current.select();
+      } else {
+        setOpened({ route, previous: document.activeElement });
+      }
+    };
+    window.addEventListener(OPEN_FIND, show);
+    return () => window.removeEventListener(OPEN_FIND, show);
+  }, [route]);
+
+  useLayoutEffect(() => {
+    if (opened && (away || route !== opened.route || !canNavigate())) close();
+  }, [opened, route, layers, away, close]);
+
+  useLayoutEffect(() => {
+    const currentBar = bar.current;
+    if (!currentBar) return;
+    let cancelled = false;
+    let running = false;
+    let dirty = false;
+    // Coalesce streaming updates without starving a search already in progress.
+    // A different query cancels the whole loop.
+    const schedule = async () => {
+      if (running) { dirty = true; return; }
+      running = true;
+      try {
+        do {
+          await new Promise<number>(resolve => requestAnimationFrame(resolve));
+          if (cancelled) return;
+          dirty = false;
+          const matches = await findRenderedText(query, currentBar, () => cancelled);
+          if (cancelled) return;
+          setResults(previous => refresh(matches, previous));
+        } while (dirty);
+      } catch (error) {
+        if (!cancelled) console.error('Could not search rendered text', error);
+      } finally {
+        running = false;
+      }
+    };
+    const observer = new MutationObserver(records => {
+      if (!canNavigate()) { close(); return; }
+      if (query && records.some(record => !currentBar.contains(record.target))) void schedule();
+    });
+    observer.observe(document.body, {
+      childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'role'],
+    });
+    if (query) void schedule();
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [query, close]);
+
+  const matches = results?.matches;
+  useLayoutEffect(() => {
+    if (!matches?.length) return;
+    const all = new Highlight();
+    for (const range of matches) all.add(range);
+    CSS.highlights.set(ALL_MATCHES, all);
+    return () => { CSS.highlights.delete(ALL_MATCHES); };
+  }, [matches]);
+
+  useLayoutEffect(() => {
+    if (!results?.matches.length) return;
+    const range = results.matches[results.active];
+    const active = new Highlight(range);
+    active.priority = 1;
+    CSS.highlights.set(ACTIVE_MATCH, active);
+    const restore = revealMatch(range, results.reveal);
+    return () => {
+      restore();
+      CSS.highlights.delete(ACTIVE_MATCH);
+    };
+  }, [results]);
+
+  if (!opened || away || route !== opened.route) return null;
+  const count = results && (results.matches.length ? tf('%d of %d', results.active + 1, results.matches.length) : t('No results'));
+  const step = (direction: number) => {
+    setResults(current => {
+      if (!current?.matches.length) return current;
+      const size = current.matches.length;
+      return { ...current, active: (current.active + direction + size) % size, reveal: true };
+    });
+    input.current?.focus();
+  };
+  return (
+    <div ref={bar} role="search" aria-label={t('Find in page')} className="flex shrink-0 items-center justify-end gap-1 border-b border-line bg-surface px-3 py-1.5" onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
+      else if (event.key === 'Enter' && event.target === input.current) { event.preventDefault(); event.stopPropagation(); step(event.shiftKey ? -1 : 1); }
+    }}>
+      <input ref={input} autoFocus type="search" autoComplete="off" spellCheck={false}
+        aria-label={t('Find in page')} placeholder={t('Find in page')} value={query}
+        onChange={event => { setResults(null); setQuery(event.target.value); }}
+        className="w-64 min-w-0 rounded border border-line bg-bg px-2 py-1 text-fg outline-none focus:border-accent" />
+      <span role="status" aria-label={count || undefined} className="whitespace-nowrap px-1 text-xs text-muted tabular-nums">{count}</span>
+      <button type="button" title={t('Previous match')} aria-label={t('Previous match')} disabled={!matches?.length} onClick={() => step(-1)} className="rounded p-1 hover:bg-raised disabled:opacity-40"><ChevronUp size={16} aria-hidden /></button>
+      <button type="button" title={t('Next match')} aria-label={t('Next match')} disabled={!matches?.length} onClick={() => step(1)} className="rounded p-1 hover:bg-raised disabled:opacity-40"><ChevronDown size={16} aria-hidden /></button>
+      <button type="button" title={t('Close')} aria-label={t('Close')} onClick={() => close(true)} className="rounded p-1 hover:bg-raised"><X size={16} aria-hidden /></button>
+    </div>
+  );
+}
