@@ -164,8 +164,9 @@ func pollNative(ctx context.Context) error {
 
 type indexedSource struct{ id, token string }
 type pollSnapshot struct {
-	known          map[string]map[string]indexedSource
-	owned, claimed map[string]bool
+	known            map[string]map[string]indexedSource
+	owned, claimed   map[string]bool
+	missing, ignored []string
 }
 
 func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
@@ -205,10 +206,18 @@ func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
 			failures = append(failures, fmt.Errorf("%s: %w", a.Name(), err))
 		}
 	}
-	return errors.Join(failures...)
+	// Only now can we tell a disappearance from a move to a different
+	// reader. Even an incomplete read at the new path keeps the old row live.
+	var absent []string
+	for _, id := range p.missing {
+		if !p.claimed[id] {
+			absent = append(absent, id)
+		}
+	}
+	return errors.Join(errors.Join(failures...), store.ReconcileNativeSources(ctx, absent, p.ignored))
 }
 
-func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) error {
+func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) error {
 	kind, ok := harnessForTool(a.Name())
 	if !ok {
 		return nil
@@ -244,13 +253,10 @@ func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) e
 		}
 	}
 	previous := p.known[root]
-	var ignored []string
-	seen := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		seen = append(seen, e.path)
 		// Choose the first source for a native ID before parsing. A cached or
 		// partially written rollout still takes precedence over SQLite.
 		old := previous[e.path]
@@ -268,7 +274,7 @@ func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) e
 		}
 		id := store.NativeHistoryID(kind.ID(), native)
 		if p.owned[id] {
-			ignored = append(ignored, id)
+			p.ignored = append(p.ignored, id)
 			continue
 		}
 		if p.claimed[id] {
@@ -281,7 +287,7 @@ func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) e
 				continue
 			}
 			if !eligible {
-				ignored = append(ignored, id)
+				p.ignored = append(p.ignored, id)
 				continue
 			}
 		}
@@ -294,7 +300,7 @@ func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) e
 			continue
 		}
 		if session.Subagent {
-			ignored = append(ignored, id)
+			p.ignored = append(p.ignored, id)
 			continue
 		}
 		if session.Incomplete || len(session.Messages) == 0 {
@@ -320,13 +326,14 @@ func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) e
 			return err
 		}
 	}
-	if incomplete {
-		// A failed inventory cannot yield the missing IDs to a fallback.
-		for _, old := range previous {
+	for _, old := range previous {
+		if incomplete {
 			p.claimed[old.id] = true
+		} else {
+			p.missing = append(p.missing, old.id)
 		}
 	}
-	return store.ReconcileNativeSources(ctx, root, seen, ignored, incomplete)
+	return nil
 }
 func millis(t *time.Time) *int64 {
 	if t == nil {

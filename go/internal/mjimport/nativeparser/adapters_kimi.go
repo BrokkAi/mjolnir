@@ -496,7 +496,7 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 		title = "[windowed] " + title
 	}
 	return &Session{
-		Incomplete:             evidence.incomplete,
+		Incomplete:             windowed || evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

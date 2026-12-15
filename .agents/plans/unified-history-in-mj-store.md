@@ -72,6 +72,9 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
+- 2026-12-15. Reconcile missing native identities once after all readers finish. A thread that moved to an incomplete archive keeps its last complete live row. Head/tail windows and SQLite row-limit overflow cannot replace a full transcript. Added a move regression covering partial input, successful recovery, SQLite fallback and reclassification as a child.
+- 2026-12-15. Legacy reads convert their original message boundary into a role-filtered position and return absolute `start` or `before` continuations. V3 reads use the same page packing loop with signed filtered slices. Tested forward, backward, between-message and within-message continuations with Unicode text.
+
 - 2026-12-15. Each native ID has one reader per poll. Active Codex rollouts take precedence across profiles, followed by archived rollouts, then SQLite. Claiming the header ID before parsing protects cached and incomplete rollouts without a second directory walk. Reclassification hides the ID across source changes.
 - 2026-12-15. The legacy worker methods keep absolute message continuations, literal matching, Markdown briefs and wiki rows. New action detail limits apply to each ordinary input and output after redaction. A truncated JSON value is returned as a string preview with `input_truncated`, while full retained spawn parameters are independent of that limit.
 

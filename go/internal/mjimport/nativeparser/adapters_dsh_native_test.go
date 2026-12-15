@@ -516,6 +516,9 @@ func TestWindowedReadsKeepMetadataHeadAndRecentTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !session.Incomplete {
+		t.Fatal("a partial conversation cannot replace history")
+	}
 	if !strings.HasPrefix(session.Title, "[large] first prompt") {
 		t.Fatalf("title = %q", session.Title)
 	}
@@ -580,6 +583,9 @@ func TestWindowedReadsStreamCompleteMiddleEditProvenanceAndFailures(t *testing.T
 		}
 		if strings.Contains(cdaSessionJSON(t, session), secret) {
 			t.Fatal("the secret survived")
+		}
+		if !session.Incomplete {
+			t.Fatal("a partial conversation cannot replace history")
 		}
 		if !strings.HasPrefix(session.Title, "[large] first prompt") {
 			t.Fatalf("title = %q", session.Title)

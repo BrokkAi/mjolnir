@@ -314,7 +314,6 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		if err := ForEachLine(path, func(line string) { provenance.line(line, stream) }); err != nil {
 			return nil, err
 		}
-		projection.incomplete = projection.incomplete || provenance.incomplete
 		projection.cwd = provenance.cwd
 		projection.rawPaths = provenance.rawPaths
 	}
@@ -329,7 +328,7 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		project = *projection.cwd
 	}
 	return &Session{
-		Incomplete:             projection.incomplete,
+		Incomplete:             windowed || projection.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   "muse",
 		Path:                   path,

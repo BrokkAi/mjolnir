@@ -24,6 +24,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Preserve the SQLite readers' existing per-session bound. Fetch one
+// extra row to distinguish the exact limit from a partial transcript.
+const sessionRowLimit = 200_000
+
+var errPartialRows = errors.New("native transcript exceeds row limit")
+
 // MaxSessionFileBytes is the largest session file we will read into memory.
 // Session transcripts are text; a file past this is malformed or hostile, so
 // it is skipped rather than allowed to exhaust memory.

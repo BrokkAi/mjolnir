@@ -94,6 +94,24 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	if m := filtered["messages"].([]any)[0].(object); m["i"] != float64(25) || m["text"] != "🙂" {
 		t.Fatalf("filtered %v", filtered)
 	}
+	// Legacy cursors are absolute even when a role skips intervening messages.
+	old := read(`,"role":"assistant","start":1,"max_chars":1`)
+	c := old["next"].(object)
+	if old["total_messages"] != float64(26) || len(c) != 2 || c["start"] != float64(2) || c["offset"] != float64(1) {
+		t.Fatalf("old cursor %v", old)
+	}
+	follow := read(`,"role":"assistant","start":2,"offset":1,"limit":1`)
+	if follow["messages"].([]any)[0].(object)["text"] != "🙂 retry inventories" || follow["next"].(object)["start"] != float64(25) {
+		t.Fatalf("old forward %v", follow)
+	}
+	back := read(`,"role":"assistant","before":25,"max_chars":1`)
+	if back["messages"].([]any)[0].(object)["i"] != float64(2) || back["earlier"] != nil || back["next"].(object)["limit"] != float64(1) {
+		t.Fatalf("old backward %v", back)
+	}
+	skim := read(`,"role":"assistant","limit":2,"max_message_chars":1`)
+	if len(skim["messages"].([]any)) != 2 || skim["next"] != nil || skim["messages"].([]any)[1].(object)["next_offset"] != float64(1) {
+		t.Fatalf("old skim %v", skim)
+	}
 	summary := read(`,"aggregate":true,"slice_begin":3,"slice_end":4`)
 	if summary["failed_actions"] != float64(1) || summary["session_total_usage"] != nil || summary["messages"] != nil {
 		t.Fatalf("summary %v", summary)
@@ -242,7 +260,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
  ('database-only',0,1,1,'{"type":"agentMessage","text":"fallback"}')`); err != nil {
 		t.Fatal(err)
 	}
-	adapters := []nativeparser.Adapter{nativeparser.CodexInHome(home), nativeparser.CodexHistoryInHome(home)}
+	adapters := []nativeparser.Adapter{nativeparser.CodexInHome(home), nativeparser.CodexArchivedIn(home), nativeparser.CodexHistoryInHome(home)}
 	run := func() {
 		t.Helper()
 		if err := pollAdapters(t.Context(), adapters); err != nil {
@@ -283,10 +301,29 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := os.Rename(root+"-offline", root); err != nil {
 		t.Fatal(err)
 	}
+	archive := filepath.Join(home, "archived_sessions")
+	if err := os.MkdirAll(archive, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path2 := filepath.Join(archive, filepath.Base(path))
+	if err := os.Rename(path, path2); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost action during interrupted move: %d %v", count, err)
+	}
+	if err := os.WriteFile(path2, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND source_key=? AND archived_at_ms IS NULL", key, path2).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost action after completed move: %d %v", count, err)
+	}
 	// An individual disappearance in a complete inventory releases the
 	// thread to SQLite. A returning rollout classified as a child must
 	// also hide the copy previously read from the other source.
-	if err := os.Rename(path, filepath.Join(home, "moved")); err != nil {
+	if err := os.Rename(path2, filepath.Join(home, "moved")); err != nil {
 		t.Fatal(err)
 	}
 	run()

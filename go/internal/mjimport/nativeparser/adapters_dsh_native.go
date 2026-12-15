@@ -599,6 +599,7 @@ func dshParseNative(key string) (*Session, error) {
 		rawCwd = &cwd
 	}
 	return &Session{
+		Incomplete:             windowed,
 		ID:                     ShortID(key),
 		Tool:                   "dsh",
 		Path:                   dir,

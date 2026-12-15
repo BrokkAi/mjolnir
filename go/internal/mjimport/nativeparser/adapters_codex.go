@@ -641,7 +641,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	operationalEditedPaths := evidence.operationalPaths()
 
 	return &Session{
-		Incomplete:             evidence.incomplete,
+		Incomplete:             windowed || evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

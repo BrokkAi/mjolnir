@@ -492,25 +492,18 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	if err := r.db.QueryRow("SELECT count(*) FROM history_messages m"+f.sql, f.args...).Scan(&n); err != nil {
 		return nil, err
 	}
-	lo := sliceIndex(q.SliceBegin, n, min(n, int64(min(q.Start, uint64(n)))))
+	lo := sliceIndex(q.SliceBegin, n, 0)
 	hi := max(lo, sliceIndex(q.SliceEnd, n, n))
-	if q.Before != nil {
-		hi = int64(min(*q.Before, uint64(n)))
-		lo = min(lo, hi)
-	}
+	limit := hi - lo
+	legacy := q.SliceBegin == nil && q.SliceEnd == nil && !q.Aggregate
 	result := object{"session_id": id, "total_messages": n, "slice_begin": lo, "slice_end": hi}
-	if !q.Aggregate {
-		limit := int64(min(q.Limit, uint64(n)))
-		if q.SliceBegin != nil || q.SliceEnd != nil || q.Limit == 0 {
-			limit = n
+	if legacy {
+		result, lo, hi, err = r.legacyWindow(id, q, n)
+		if err != nil {
+			return nil, err
 		}
-		if q.Tail || q.Before != nil {
-			lo = max(lo, hi-limit)
-		} else {
-			hi = min(hi, lo+limit)
-		}
-	}
-	if q.Offset > 0 && (q.SliceBegin != nil || q.SliceEnd != nil) && hi-lo != 1 {
+		limit = int64(min(max(q.Limit, 1), 100))
+	} else if q.Offset > 0 && hi-lo != 1 {
 		return nil, errors.New("offset requires a single message slice")
 	}
 	if q.Aggregate {
@@ -525,7 +518,7 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	if q.Role != nil {
 		index = originalIndex
 	}
-	rows, err := r.db.Query("SELECT m.role,m.text,m.created_at_ms,"+index+" FROM history_messages m"+f.sql+order+" LIMIT ? OFFSET ?", append(f.args, hi-lo, skip)...)
+	rows, err := r.db.Query("SELECT m.role,m.text,m.created_at_ms,"+index+" FROM history_messages m"+f.sql+order+" LIMIT ? OFFSET ?", append(f.args, min(hi-lo, limit+1), skip)...)
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +528,7 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	if budget == 0 {
 		budget = int(core.TextDefault())
 	}
-	offset := q.Offset
+	skim := q.MaxMessageChars != nil && *q.MaxMessageChars != 0
 	remaining := core.MaxResponseBytes
 	for k := int64(0); rows.Next(); k++ {
 		i := lo + k
@@ -547,26 +540,41 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 		if err := rows.Scan(&role, &text, &at, &original); err != nil {
 			return nil, err
 		}
-		runes := []rune(text)
-		if offset > uint64(len(runes)) {
-			return nil, errors.New("message offset out of range")
-		}
-		end := min(len(runes), int(offset)+budget)
-		if q.MaxMessageChars != nil && *q.MaxMessageChars > 0 {
-			end = min(end, int(offset)+int(min(*q.MaxMessageChars, uint64(len(runes)))))
-		}
 		citation := i
 		if original != nil {
 			citation = *original
 		}
-		message := object{"i": citation, "role": role, "text": string(runes[offset:end]), "created_at_ms": at, "text_chars": len(runes), "offset": offset}
+		runes := []rune(text)
+		offset := uint64(0)
+		if k == 0 && (!legacy || uint64(citation) == q.Start) {
+			offset = q.Offset
+		}
+		if offset > uint64(len(runes)) {
+			return nil, errors.New("message offset out of range")
+		}
+		wanted := len(runes) - int(offset)
+		if skim {
+			wanted = int(min(uint64(wanted), *q.MaxMessageChars))
+		}
+		take := min(wanted, budget)
+		end := int(offset) + take
+		truncated := end < len(runes)
+		message := object{"i": citation, "role": role, "text": string(runes[offset:end]), "created_at_ms": at, "text_chars": len(runes), "offset": offset, "truncated": truncated}
+		if truncated {
+			message["next_offset"] = end
+		}
 		size, err := json.Marshal(message)
 		if err != nil {
 			return nil, err
 		}
-		// Keep enough room for the enclosing object and continuations.
-		if budget <= 0 || remaining < len(size)+1024 || (end < len(runes) && len(messages) > 0 && int(offset)+budget < len(runes)) {
-			if tail {
+		// Pack whole excerpts except for a single oversize message or a
+		// legacy forward read, whose next cursor can continue mid-message.
+		if k == limit || remaining < len(size)+1024 || k > 0 && (budget == 0 || take < wanted && (!legacy || tail || skim)) {
+			if legacy {
+				if !tail {
+					result["next"] = object{"start": citation, "offset": 0}
+				}
+			} else if tail {
 				result["earlier"] = object{"slice_begin": lo, "slice_end": i + 1, "tail": true}
 			} else {
 				result["next"] = object{"slice_begin": i, "slice_end": hi, "tail": false}
@@ -575,9 +583,20 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 		}
 		messages = append(messages, message)
 		remaining -= len(size) + 1
-		budget -= end - int(offset)
-		offset = 0
-		if end < len(runes) {
+		budget -= take
+		if !truncated {
+			continue
+		}
+		if legacy {
+			if skim {
+				continue
+			}
+			next := object{"start": citation, "offset": end}
+			if tail {
+				next["limit"] = 1
+			}
+			result["next"] = next
+		} else {
 			result["next"] = object{"slice_begin": i, "slice_end": i + 1, "offset": end}
 			if tail && i > lo {
 				result["earlier"] = object{"slice_begin": lo, "slice_end": i, "tail": true}
@@ -585,8 +604,8 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 			if !tail && i+1 < hi {
 				result["following"] = object{"slice_begin": i + 1, "slice_end": hi, "tail": false}
 			}
-			break
 		}
+		break
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -595,11 +614,8 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 		slices.Reverse(messages)
 	}
 	result["messages"] = messages
-	if !tail && result["next"] == nil && hi < n && q.SliceEnd == nil {
-		result["next"] = object{"start": hi}
-	}
-	if tail && result["earlier"] == nil && lo > 0 && q.SliceBegin == nil {
-		result["earlier"] = object{"before": lo}
+	if legacy && len(messages) > 0 && (lo > 0 || tail && hi > int64(len(messages))) {
+		result["earlier"] = object{"before": messages[0]["i"]}
 	}
 	return result, nil
 }

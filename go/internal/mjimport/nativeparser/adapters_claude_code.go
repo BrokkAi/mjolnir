@@ -274,7 +274,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 		title = "[large] " + baseTitle
 	}
 	return &Session{
-		Incomplete:             native.incomplete,
+		Incomplete:             windowed || native.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

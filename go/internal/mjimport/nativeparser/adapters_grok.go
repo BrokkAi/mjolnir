@@ -314,7 +314,7 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 		title = "[windowed] " + title
 	}
 	session := &Session{
-		Incomplete:             scan.incomplete,
+		Incomplete:             windowed || scan.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

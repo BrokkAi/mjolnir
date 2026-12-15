@@ -887,6 +887,9 @@ func TestWindowedSessionsKeepOmittedEditProvenanceWithoutGrowingMessages(t *test
 	if len(parsed.Messages) != 4 {
 		t.Fatalf("got %d messages", len(parsed.Messages))
 	}
+	if !parsed.Incomplete || full.Incomplete {
+		t.Fatal("only the complete session can replace history")
+	}
 	if len(parsed.Messages) >= len(full.Messages) {
 		t.Fatalf("%d windowed messages, %d full", len(parsed.Messages), len(full.Messages))
 	}

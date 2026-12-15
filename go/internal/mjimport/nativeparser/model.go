@@ -122,7 +122,7 @@ type ToolSummary struct {
 
 // Session is one parsed session.
 type Session struct {
-	// Incomplete means the reader skipped damaged source records. The
+	// Incomplete means the reader omitted records due to size or damage. The
 	// recovered messages can be inspected but cannot replace durable history.
 	Incomplete bool
 	// ID is a short stable id derived from the file path (FNV-1a hash, hex).

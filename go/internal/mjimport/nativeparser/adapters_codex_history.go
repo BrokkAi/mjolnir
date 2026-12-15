@@ -306,7 +306,7 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 	defer conn.Close()
 	// LIMIT caps memory on a hostile db; a real thread is far below it.
 	rows, err := conn.Query(`SELECT created_at_ms, item_json FROM thread_items
-         WHERE thread_id = ?1 ORDER BY rollout_ordinal LIMIT 200000`, thread)
+         WHERE thread_id = ?1 ORDER BY rollout_ordinal LIMIT ?2`, thread, sessionRowLimit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +318,9 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 	var scan recordScan
 	defer rows.Close()
 	for rows.Next() {
+		if len(items) == sessionRowLimit {
+			return nil, errPartialRows
+		}
 		var item threadItem
 		if err := rows.Scan(&item.ms, &item.raw); err != nil {
 			return nil, err

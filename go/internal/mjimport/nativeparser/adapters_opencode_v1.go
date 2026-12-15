@@ -66,13 +66,17 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 	var messagesMeta []messageMeta
 	mrows, err := conn.queryRows(
 		`SELECT id, time_created, data FROM message
-         WHERE session_id = ?1 ORDER BY time_created, id LIMIT 200000`, sid)
+         WHERE session_id = ?1 ORDER BY time_created, id LIMIT ?2`, sid, sessionRowLimit+1)
 	if err != nil {
 		return nil, err
 	}
-	for {
+	for n := 0; ; n++ {
 		r, ok := mrows.next()
 		if !ok {
+			break
+		}
+		if n == sessionRowLimit {
+			mrows.err = errPartialRows
 			break
 		}
 		// A row that cannot be read is dropped, as `filter_map(|x| x.ok())`.
@@ -102,14 +106,18 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 	// content parts, grouped per message in order.
 	prows, err := conn.queryRows(
 		`SELECT message_id, data FROM part
-         WHERE session_id = ?1 ORDER BY time_created, id LIMIT 200000`, sid)
+         WHERE session_id = ?1 ORDER BY time_created, id LIMIT ?2`, sid, sessionRowLimit+1)
 	if err != nil {
 		return nil, err
 	}
 	parts := map[string][]any{}
-	for {
+	for n := 0; ; n++ {
 		r, ok := prows.next()
 		if !ok {
+			break
+		}
+		if n == sessionRowLimit {
+			prows.err = errPartialRows
 			break
 		}
 		mid, err := r.text(0)

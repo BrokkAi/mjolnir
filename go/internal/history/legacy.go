@@ -117,3 +117,33 @@ func (r reader) legacySearch(q core.HistoryQuerySearchSession) (object, error) {
 	}
 	return object{"session_id": s.ID, "total_messages": len(s.Messages), "hits": hits, "next_start": next}, nil
 }
+
+// Older workers address the original transcript, including messages
+// excluded by role. Convert the one absolute boundary to a filtered row
+// position before passing the range to the shared page reader.
+func (r reader) legacyWindow(id string, q core.HistoryQueryReadSession, filtered int64) (object, int64, int64, error) {
+	var title, tool, project string
+	var start, end *int64
+	var total int64
+	err := r.db.QueryRow(`SELECT title,tool,project,started_at_ms,ended_at_ms,
+ (SELECT count(*) FROM history_messages WHERE session_id=s.session_id)
+ FROM `+sessions+` WHERE s.session_id=?`, id).Scan(&title, &tool, &project, &start, &end, &total)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	result := object{"session_id": id, "title": core.RedactHistorySecrets(title), "tool": tool, "project": core.RedactHistorySecrets(project), "started": stamp(start), "ended": stamp(end), "total_messages": total, "next": nil, "earlier": nil}
+	bound := q.Start
+	if q.Before != nil {
+		bound = *q.Before
+	}
+	pos := int64(min(bound, uint64(total)))
+	if q.Role != nil && pos > 0 {
+		var f filter
+		f.role(q.Role)
+		err = r.db.QueryRow(`SELECT count(*) FROM (SELECT role FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key LIMIT ?) m WHERE 1`+f.sql, append([]any{id, pos}, f.args...)...).Scan(&pos)
+	}
+	if q.Before != nil {
+		return result, 0, pos, err
+	}
+	return result, pos, filtered, err
+}

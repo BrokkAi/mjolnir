@@ -1034,7 +1034,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 		project = *toolCwd
 	}
 	return &Session{
-		Incomplete:             scan.incomplete,
+		Incomplete:             windowed || scan.incomplete,
 		ID:                     ShortID(key),
 		Tool:                   "antigravity",
 		Path:                   key,
