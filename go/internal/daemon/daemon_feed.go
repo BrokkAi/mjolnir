@@ -721,7 +721,9 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
-	full.Metadata.Workspaces = r.workspaces().Borrow()
+	workspaces := r.workspaces().Borrow()
+	full.Metadata.Workspaces = workspaces.Workspaces
+	full.Metadata.DefaultWorkspaceExists = workspaces.DefaultWorkspaceExists
 	full.Metadata.Reviews = reviews
 	r.notices.With(func(notices *[]surfaceNotice) {
 		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))

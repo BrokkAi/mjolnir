@@ -1139,7 +1139,12 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	for _, workspace := range loaded.workspaces {
 		workspaceNames[workspace.ID] = workspace.Name
 	}
+	bootstrapMetadata := loaded.bootstrap.Projection.Metadata
+	knownWorkspaces := workspaceExistence(bootstrapMetadata.WorkspaceNames, bootstrapMetadata.DefaultWorkspaceExists)
 	ctrl := loaded.controller
+	for _, session := range ctrl.State.Sessions.All() {
+		knownWorkspaces[session.WorkspaceID] = struct{}{}
+	}
 	bootstrap := loaded.bootstrap
 	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]wiretypes.ProfileQuota{})
 	dashboard.SetWorkspaceNames(workspaceNames)
@@ -1241,6 +1246,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		sidebarSizePersistence:          sidebarSizePersistence,
 		layoutPersistence:               layoutPersistence,
 		knownWorkspaceLayouts:           knownWorkspaceLayouts,
+		knownWorkspaces:                 knownWorkspaces,
 		workspaceLayouts:                workspaceLayouts,
 		notices:                         notices,
 		events:                          events,

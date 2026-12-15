@@ -99,6 +99,9 @@ func RemoveSubagentReports(root, expectedRoot string, ids []string) error {
 	if err := ValidateSubagentReportRoot(targetOS, root); err != nil {
 		return err
 	}
+	if expectedRoot == "" {
+		expectedRoot = root
+	}
 	if err := ValidateSubagentReportRoot(targetOS, expectedRoot); err != nil {
 		return err
 	}

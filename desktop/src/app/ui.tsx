@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from 'react';
 import { Box, Cloud, Laptop, Server } from 'lucide-react';
 import type { SessionAttention } from '@/api/types';
 import { ATTENTION_LABEL } from './model';
+import { SPLIT_MIN, SPLIT_MAX, splitPosition } from './store';
 
 /**
  * A translated sentence with elements in the places of its `%s` (or, when a
@@ -92,26 +93,58 @@ export function Button({ children, onClick, primary, title, disabled }: { childr
   );
 }
 
-/** A draggable divider between two panels; reports the pointer's x while dragging. */
-export function Divider({ onDrag }: { onDrag: (clientX: number) => void }) {
+type DividerProps = { onDrag: (clientX: number) => void } | {
+  label: string;
+  percent: number;
+  onResize: (percent: number) => void;
+  onCommit: (percent: number) => void;
+};
+
+/** A one-pixel divider with a wider grab area and pointer capture across frames. */
+export function Divider(props: DividerProps) {
+  const split = 'percent' in props ? props : null;
   return (
     <div
       role="separator"
       aria-orientation="vertical"
-      onPointerDown={event => {
+      aria-label={split?.label}
+      tabIndex={split ? 0 : undefined}
+      aria-valuemin={split ? SPLIT_MIN : undefined}
+      aria-valuemax={split ? SPLIT_MAX : undefined}
+      aria-valuenow={split?.percent}
+      onKeyDown={event => {
+        if (!split) return;
+        let value: number;
+        switch (event.key) {
+          case 'ArrowLeft': value = split.percent - 5; break;
+          case 'ArrowRight': value = split.percent + 5; break;
+          case 'Home': value = SPLIT_MIN; break;
+          case 'End': value = SPLIT_MAX; break;
+          case 'Enter': value = 50; break;
+          default: return;
+        }
         event.preventDefault();
-        const move = (moved: PointerEvent) => onDrag(moved.clientX);
-        const up = () => {
-          window.removeEventListener('pointermove', move);
-          window.removeEventListener('pointerup', up);
-        };
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
+        split.onCommit(splitPosition(value));
       }}
-      className="group relative w-px shrink-0 cursor-col-resize bg-line"
+      onDoubleClick={() => split?.onCommit(50)}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const bar = event.currentTarget;
+        if (!bar.hasPointerCapture(event.pointerId)) return;
+        if ('onDrag' in props) props.onDrag(event.clientX);
+        else {
+          const { left, width } = bar.parentElement!.getBoundingClientRect();
+          if (width) props.onResize(splitPosition((event.clientX - left) / width * 100));
+        }
+      }}
+      onLostPointerCapture={() => split?.onCommit(split.percent)}
+      className="group relative w-px shrink-0 touch-none cursor-col-resize bg-line"
     >
-      {/* A wider, invisible grab area around the one-pixel line. */}
-      <span className="absolute inset-y-0 -left-1 z-20 w-2 group-hover:bg-accent/60" />
+      <span className="absolute inset-y-0 -left-1 z-20 w-2 group-hover:bg-accent/60 group-focus-visible:bg-accent" />
     </div>
   );
 }

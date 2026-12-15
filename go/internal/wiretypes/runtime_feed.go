@@ -974,9 +974,13 @@ type RuntimeMetadata struct {
 	// per-preference keys. LastSubagentPolicies is also read from the legacy
 	// `last_subagent_policy` (core.DeserializePolicyMap).
 	core.LaunchPreferences
-	WorkspaceNames map[string]string                                `json:"workspace_names"`
-	Workspaces     []core.WorkspaceRecord                           `json:"workspaces,omitempty"`
-	ContainerSizes core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
+	WorkspaceNames map[string]string      `json:"workspace_names"`
+	Workspaces     []core.WorkspaceRecord `json:"workspaces,omitempty"`
+	// DefaultWorkspaceExists says whether the raw legacy `default`
+	// workspace row exists. The list hides that row while it holds no
+	// sessions, so this separates an empty default from a deleted one.
+	DefaultWorkspaceExists bool                                             `json:"default_workspace_exists"`
+	ContainerSizes         core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
 	// MountHistory is read by the browser directly from the capture. Native
 	// paths may contain bytes JSON cannot represent, so it is never
 	// serialized.
