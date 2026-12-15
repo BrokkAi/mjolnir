@@ -866,10 +866,7 @@ func TestSharedAliasSyncUsesStoredWitnessAndRepairsMissing(t *testing.T) {
 			if len(reader.parsed) != 0 {
 				t.Fatalf("repaired alias parsed again: %v", reader.parsed)
 			}
-			if _, err := conn.Exec("UPDATE files SET archived_at='now' WHERE path=?1", storedPath); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := conn.Exec("UPDATE mj_tool_actions_sessions SET archived=1 WHERE session_id=?1", id); err != nil {
+			if err := archiveSession(conn, storedPath, id); err != nil {
 				t.Fatal(err)
 			}
 			if err := SyncWith(conn, []Adapter{reader}, nil); err != nil {
@@ -882,7 +879,7 @@ func TestSharedAliasSyncUsesStoredWitnessAndRepairsMissing(t *testing.T) {
 			if err != nil || !current {
 				t.Fatalf("restored witness current=%v, err=%v", current, err)
 			}
-			if _, err := conn.Exec("UPDATE files SET archived_at='now' WHERE path=?1", storedPath); err != nil {
+			if err := archiveSession(conn, storedPath, id); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := conn.Exec("DELETE FROM mj_tool_actions_sessions WHERE session_id=?1", id); err != nil {
