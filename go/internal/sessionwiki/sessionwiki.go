@@ -3038,7 +3038,7 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 		if err := result.Scan(&sessionID, &path, &indexedKind, &userRole, &score); err != nil {
 			return nil, fmt.Errorf("search the indexed messages: %w", err)
 		}
-		if ownership.ownsIndexedChild(sessionID, path, mjolnirTool, indexedKind) {
+		if ownership.ownsIndexedChild(sessionID, path, mjolnirTool, indexedKind, nil) {
 			continue
 		}
 		kind := client.SessionTextMatchKindAgent
@@ -3902,11 +3902,13 @@ func liveSessionIDOf(row *brokksessionwiki.SessionRow, hasSession func(string) b
 
 func wikiRow(row brokksessionwiki.SessionRow, snippet *string, hasSession func(string) bool) client.WikiRow {
 	helSessionID := liveSessionIDOf(&row, hasSession)
-	var nativeID *string
-	if _, id, ok := brokksessionwiki.ResolveWikiNative(row.Tool, row.Path, nil, nil); ok {
-		nativeID = &id
-	} else if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
-		nativeID = &id
+	nativeID := row.NativeID
+	if nativeID == nil {
+		if _, id, ok := brokksessionwiki.ResolveWikiNative(row.Tool, row.Path, nil, nil); ok {
+			nativeID = &id
+		} else if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
+			nativeID = &id
+		}
 	}
 	return client.WikiRow{
 		ID:           row.SessionID,

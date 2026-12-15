@@ -548,6 +548,7 @@ func TestStandaloneIndexedChildrenAreHiddenFromEveryHistoryListing(t *testing.T)
 	nativeMjChildID := "00000000-0000-4000-8000-000000000003"
 	state := core.NewStateState()
 	childRecord := store.TestSession(mjChildID, "test-project")
+	childRecord.HarnessKind = core.HarnessKindClaude
 	childRecord.NativeSessionID = &nativeMjChildID
 	state.Sessions.Insert(mjChildID, childRecord)
 	childSubagent := core.SubagentRecord{
@@ -706,13 +707,14 @@ func TestStandaloneIndexedChildrenAreHiddenFromEveryHistoryListing(t *testing.T)
 	// it, and the transcript is not hidden as the child's.
 	importingState := state
 	importingRecord := store.TestSession("mj-importing-session", "test-project")
+	importingRecord.HarnessKind = core.HarnessKindClaude
 	importingRecord.NativeSessionID = &clearedNativeID
 	importingState.Sessions.Insert(importingRecord.ID, importingRecord)
 	imported := topLevelSnapshotFromState(&importingState, store.NativeConversations{mjChildID: claudeConversation(clearedNativeID, 0)})
 	if owner, ok := imported.exactNativeSessionID(clearedNativeID); !ok || owner != "mj-importing-session" {
 		t.Errorf("a row that names the conversation now beats another session's logged claim: got %q (%v)", owner, ok)
 	}
-	if imported.ownsIndexedChild(clearedNativeID, clearedPath, "claude", "main") {
+	if imported.ownsIndexedChild(clearedNativeID, clearedPath, "claude-code", "main", nil) {
 		t.Error("the imported conversation is no longer the child's")
 	}
 	if ids := byIDWith(&imported, clearedNativeID); len(ids) != 1 {
@@ -747,7 +749,7 @@ func TestStandaloneIndexedChildrenAreHiddenFromEveryHistoryListing(t *testing.T)
 	if owner, ok := latest.exactNativeSessionID(clearedNativeID); !ok || owner != "mj-importing-session" {
 		t.Errorf("the session that released the conversation last owns it: got %q (%v)", owner, ok)
 	}
-	if latest.ownsIndexedChild(clearedNativeID, clearedPath, "claude", "main") {
+	if latest.ownsIndexedChild(clearedNativeID, clearedPath, "claude-code", "main", nil) {
 		t.Error("the conversation the importing session released is not the child's")
 	}
 	if ids := byIDWith(&latest, clearedNativeID); len(ids) != 1 {
@@ -1089,7 +1091,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		{Harness: core.HarnessKindClaude, NativeSessionID: sharedNative}: {},
 	}
 	ownership.childSessionIDs = map[string]struct{}{"child-held": {}}
-	ownership.childNativeIDs = map[string]struct{}{childNative: {}}
+	ownership.childNativeIDs = map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: childNative}: {}}
 	ownership.localCheckoutRoots = []string{"/managed/checkout"}
 	index("unicode-title", mjolnirTool, "/checkpoints/unicode-title", "main", "Équipe", "unrelated", "2026-02-15T00:00:00Z", false)
 	live["unicode-title"] = struct{}{}
@@ -1222,6 +1224,21 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 		if len(copies) != 2 || (copies[0].ID != "copy-other" && copies[1].ID != "copy-other") {
 			t.Fatalf("recent=%v duplicate copies left the page unfilled: %+v", recent, copies)
+		}
+	}
+
+	// The indexed ID wins over a different source filename, and identities
+	// belonging to different harnesses cannot hide each other.
+	index("dsh-stored", "dsh", "/native/unrelated.json", "main", "stored", "other", "2026-01-01T00:00:00Z", false)
+	index("codex-cross-child", "codex", "/native/another.jsonl", "main", "stored cross child", "other", "2026-01-01T00:00:00Z", false)
+	if _, err := connection.Exec(`UPDATE files SET native_id = CASE session_id WHEN 'dsh-stored' THEN 'Literal-DSH-ID' ELSE 'CROSS-HARNESS-ID' END WHERE session_id IN ('dsh-stored', 'codex-cross-child')`); err != nil {
+		t.Fatal(err)
+	}
+	ownership.childNativeIDs[store.NativeConversationKey{Harness: core.HarnessKindClaude, NativeSessionID: "cross-harness-id"}] = struct{}{}
+	for _, tc := range []struct{ query, want string }{{"literal-dsh", "dsh-stored"}, {"cross-harness", "codex-cross-child"}} {
+		rows, err := queryRowsTabbedFrom(connection, tc.query, 1, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != tc.want {
+			t.Fatalf("stored ID %q: %+v, %v", tc.query, rows, err)
 		}
 	}
 

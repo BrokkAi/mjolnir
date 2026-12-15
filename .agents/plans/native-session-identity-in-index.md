@@ -20,7 +20,7 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 - [x] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.
 - [x] Milestone 2: one background pass in `sessionwiki` fills `native_id` from the importer (`mjimport.NativeSessionIDFromPath`) for new, changed and pre-existing rows; drop `import_listing`. Unblocked 2026-12-15 by the picker-owned membership decision.
-- [ ] Milestone 3: search, the Import join and the other consumers read the stored ID; harness-qualified child identity.
+- [x] Milestone 3: search, the Import join and the other consumers read the stored ID; harness-qualified child identity.
 - [ ] Milestone 4: the dashboard sends its Import list's `(harness, native ID)` pairs with Import and Archived tab searches; the daemon admits Import rows only from that set.
 - [ ] Milestone 5: end-to-end check in an isolated instance, measurements, issue closed.
 
@@ -158,6 +158,10 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 
 ## Artifacts and Notes
+
+Milestone 3: full build and `brokksessionwiki` tests, TUI Resume/Golden, `mjimport`, and daemon Wiki/ResumeCandidates passed; SessionWiki's full test output was interrupted by the host `tee` panic, and its direct rerun identified two fixture/fallback failures that passed when rerun after correction. Added focused stored-ID and cross-harness coverage passed. Linux/macOS/Windows vet, gofmt and golangci-lint passed. Evidence is in the worker report directory (`mj2152-m3-*.log`).
+
+Before Milestone 3, real index read-only Import search baseline (empty ownership fixture, limit 50): `review` cold 5.984 s, warm 566.6 ms; `the` first 4.985 s, warm 1.919 s. These measure the whole query, not just classification. Evidence: `.mj/agents/0d71c753c1561d9b35057073e38d8383/mj2152-baseline.log`.
 
 Milestone 2: `scripts/go-dev build ./...`, full `brokksessionwiki` and `sessionwiki` tests, Linux/macOS/Windows vet, Go 1.27 gofmt, and golangci-lint passed. The focused sync test covers literal IDs, a missing source and retry. The backfill uses a deferred SQLite snapshot per source so a concurrent index write makes its attempted snapshot upgrade fail instead of storing an old decision. An unused helper found by lint was removed and lint passed on rerun.
 

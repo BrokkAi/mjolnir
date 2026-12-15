@@ -94,7 +94,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size, &nativeID); err != nil {
 			return tabSearchFilter{}, err
 		}
-		if _, nativeID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
+		if _, nativeID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil); ok {
 			nativeIDs[sessionID] = core.ASCIILowercase(nativeID)
 		}
 		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived, NativeID: nativeID}
@@ -106,30 +106,30 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 			}
 			return child
 		}
-		if (tab == client.WikiSearchTabArchived || tab == client.WikiSearchTabImport) && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, archived, live, active, ownership) && !isChild() {
-			if key, ok := tabNativeKey(tool, path); ok {
+		if (tab == client.WikiSearchTabArchived || tab == client.WikiSearchTabImport) && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) && !isChild() {
+			if key, ok := tabNativeKey(tool, path, nativeID); ok {
 				importable[key] = struct{}{}
 			}
 		}
 		// On Import, retained copies become candidates only if a live copy
 		// of the same conversation passes the actual Import rule.
-		if tab == client.WikiSearchTabImport && archived && tabAdmitsSession(client.WikiSearchTabArchived, sessionID, tool, path, project, kind, archived, live, active, ownership) && !isChild() {
-			if key, ok := tabNativeKey(tool, path); ok {
+		if tab == client.WikiSearchTabImport && archived && tabAdmitsSession(client.WikiSearchTabArchived, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) && !isChild() {
+			if key, ok := tabNativeKey(tool, path, nativeID); ok {
 				archivedCopies[sessionID] = key
 				archivedTitled[sessionID] = strings.Contains(strToLowercase(title), needle) || strings.Contains(strToLowercase(project), needle)
 			}
 		}
-		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, archived, live, active, ownership) {
+		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) {
 			if isChild() {
 				excluded[sessionID] = struct{}{}
 				continue
 			}
 			if tab == client.WikiSearchTabImport {
-				if key, ok := tabNativeKey(tool, path); ok {
+				if key, ok := tabNativeKey(tool, path, nativeID); ok {
 					importCopies[key] = append(importCopies[key], sessionID)
 				}
 			} else if tab == client.WikiSearchTabArchived {
-				if key, ok := tabNativeKey(tool, path); ok {
+				if key, ok := tabNativeKey(tool, path, nativeID); ok {
 					archivedCopies[sessionID] = key
 				}
 			}
@@ -185,28 +185,17 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", columns: tabFileColumns + ", " + identity, args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
 }
 
-func tabNativeKey(tool, path string) (string, bool) {
-	harness, id, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil)
+func tabNativeKey(tool, path string, nativeID *string) (string, bool) {
+	harness, id, ok := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil)
 	return string(harness) + "\x00" + id, ok
 }
 
-func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, kind string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
+func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, kind string, nativeID *string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
 	if kind != "main" {
 		return false
 	}
-	if tool == mjolnirTool {
-		if _, child := ownership.childSessionIDs[sessionID]; child {
-			return false
-		}
-	}
-	if _, child := ownership.childNativeIDs[core.ASCIILowercase(sessionID)]; child {
+	if ownership.ownsIndexedChild(sessionID, path, tool, kind, nativeID) {
 		return false
-	}
-	nativeID, hasNativeID := brokksessionwiki.NativeIDOf(path)
-	if hasNativeID {
-		if _, child := ownership.childNativeIDs[nativeID]; child {
-			return false
-		}
 	}
 	heldID := sessionIDFromIndexPath(path)
 	_, held := live[heldID]
@@ -221,7 +210,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		if tool == mjolnirTool || archived {
 			return false
 		}
-		harness, importID, known := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil)
+		harness, importID, known := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil)
 		if !known || !mjimport.SupportsNativeSessionImport(harness) {
 			return false
 		}
@@ -589,27 +578,15 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 }
 
 func idLikeQuery(query string) bool {
-	if strings.HasPrefix(core.ASCIILowercase(query), "ses_") {
-		if len(query) < core.ShortIDLen {
-			return false
-		}
-		for _, character := range query[4:] {
-			if !(character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' || character >= '0' && character <= '9') {
-				return false
-			}
-		}
-		return true
+	if len(query) < core.ShortIDLen {
+		return false
 	}
-	hexDigits := 0
-	for _, character := range query {
-		isHex := character < 0x80 && strings.ContainsRune("0123456789abcdefABCDEF", character)
-		if isHex {
-			hexDigits++
-		} else if character != '-' {
+	for _, c := range query {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
 			return false
 		}
 	}
-	return hexDigits >= core.ShortIDLen
+	return true
 }
 
 func escapeIDPrefix(query string) string {
@@ -635,7 +612,7 @@ var tabChildMemo = struct {
 }{entries: make(map[tabChildKey]tabChildDecision)}
 
 func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size int64) bool {
-	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
+	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind, row.NativeID) {
 		return true
 	}
 	child, _, err := tabNativeChild(row, mtime, size, v.cache)

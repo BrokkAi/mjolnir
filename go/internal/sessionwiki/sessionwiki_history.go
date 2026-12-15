@@ -362,8 +362,13 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 	// An exact native UUID outranks other rows that merely share its prefix.
 	wanted := core.ASCIILowercase(id)
 	exact := func(row brokksessionwiki.SessionRow) bool {
-		if native, ok := brokksessionwiki.NativeIDOf(row.Path); ok && native == wanted {
+		if row.NativeID != nil && core.ASCIILowercase(*row.NativeID) == wanted {
 			return true
+		}
+		if row.NativeID == nil {
+			if native, ok := brokksessionwiki.NativeIDOf(row.Path); ok && native == wanted {
+				return true
+			}
 		}
 		owner, ok := ownership.exactNativeSessionID(id)
 		return ok && owner == row.SessionID

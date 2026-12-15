@@ -189,7 +189,7 @@ func TestCodexHistorySurvivesPreparationAndPrunesNativeAndOwnedChildren(t *testi
 			t.Fatal(err)
 		}
 	}
-	ownership := &topLevelSnapshot{childNativeIDs: map[string]struct{}{ownedChild: {}}}
+	ownership := &topLevelSnapshot{childNativeIDs: map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: ownedChild}: {}}}
 	cache := mjimport.NewNativeScanCache()
 	for pass := range 2 {
 		adapters, excluded := topLevelPrepare(

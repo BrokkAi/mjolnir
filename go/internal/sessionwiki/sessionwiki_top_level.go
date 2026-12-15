@@ -35,7 +35,7 @@ type preparedFiles struct {
 // may share them.
 type topLevelSnapshot struct {
 	childSessionIDs map[string]struct{}
-	childNativeIDs  map[string]struct{}
+	childNativeIDs  map[store.NativeConversationKey]struct{}
 	// topLevelSessionIDs is the top-level sessions Mjolnir records, whether
 	// or not they are indexed.
 	topLevelSessionIDs map[string]struct{}
@@ -115,6 +115,7 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		sessionID   string
 	}
 	loggedOwners := map[string]loggedOwner{}
+	qualifiedLogged := map[store.NativeConversationKey]loggedOwner{}
 	for _, sessionID := range slices.Sorted(maps.Keys(logged)) {
 		if !state.Sessions.ContainsKey(sessionID) {
 			continue
@@ -125,17 +126,33 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		}) {
 			nativeSessionID := core.ASCIILowercase(key.NativeSessionID)
 			releasedSeq := conversations[key]
+			key.NativeSessionID = nativeSessionID
+			if key.Harness == core.HarnessKindMuseNative {
+				key.Harness = core.HarnessKindMuse
+			}
+			if existing, held := qualifiedLogged[key]; !held || releasedSeq > existing.releasedSeq {
+				qualifiedLogged[key] = loggedOwner{releasedSeq, sessionID}
+			}
 			if existing, held := loggedOwners[nativeSessionID]; !held || releasedSeq > existing.releasedSeq {
 				loggedOwners[nativeSessionID] = loggedOwner{releasedSeq, sessionID}
 			}
 		}
 	}
 	current := map[string]string{}
+	qualifiedCurrent := map[store.NativeConversationKey]string{}
 	for sessionID, record := range state.Sessions.All() {
 		if record.NativeSessionID == nil {
 			continue
 		}
 		nativeSessionID := core.ASCIILowercase(*record.NativeSessionID)
+		harness := record.HarnessKind
+		if harness == core.HarnessKindMuseNative {
+			harness = core.HarnessKindMuse
+		}
+		key := store.NativeConversationKey{Harness: harness, NativeSessionID: nativeSessionID}
+		if holder, held := qualifiedCurrent[key]; !held || sessionID < holder {
+			qualifiedCurrent[key] = sessionID
+		}
 		if holder, held := current[nativeSessionID]; !held || sessionID < holder {
 			current[nativeSessionID] = sessionID
 		}
@@ -148,12 +165,23 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		owners[nativeSessionID] = sessionID
 	}
 
-	childNativeIDs := map[string]struct{}{}
+	childNativeIDs := map[store.NativeConversationKey]struct{}{}
+	qualifiedOwners := map[store.NativeConversationKey]string{}
+	for key, owner := range qualifiedLogged {
+		qualifiedOwners[key] = owner.sessionID
+	}
+	for key, owner := range qualifiedCurrent {
+		qualifiedOwners[key] = owner
+	}
+	for key, owner := range qualifiedOwners {
+		if _, child := childSessionIDs[owner]; child {
+			childNativeIDs[key] = struct{}{}
+		}
+	}
 	childPointers := map[string]childPointer{}
 	nativeToSession := map[string]string{}
 	for nativeSessionID, owner := range owners {
 		if _, child := childSessionIDs[owner]; child {
-			childNativeIDs[nativeSessionID] = struct{}{}
 			if metadata, ok := state.Subagents.Get(owner); ok {
 				childPointers[nativeSessionID] = childPointer{childSessionID: owner, parentSessionID: metadata.ParentSessionID}
 			}
@@ -179,21 +207,18 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 // ownsIndexedChild: SessionWiki derives its key from the full path, while
 // Mjolnir tracks native IDs. Match the native ID so standalone sync cannot
 // expose a child transcript under another tool's partition.
-func (s *topLevelSnapshot) ownsIndexedChild(sessionID, path, tool, kind string) bool {
+func (s *topLevelSnapshot) ownsIndexedChild(sessionID, path, tool, kind string, nativeID *string) bool {
 	if kind != "main" {
 		return true
 	}
 	if _, ok := s.childSessionIDs[sessionID]; tool == mjolnirTool && ok {
 		return true
 	}
-	if _, ok := s.childNativeIDs[core.ASCIILowercase(sessionID)]; ok {
-		return true
-	}
-	nativeID, ok := brokksessionwiki.NativeIDOf(path)
+	harness, id, ok := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil)
 	if !ok {
 		return false
 	}
-	_, ok = s.childNativeIDs[nativeID]
+	_, ok = s.childNativeIDs[store.NativeConversationKey{Harness: harness, NativeSessionID: core.ASCIILowercase(id)}]
 	return ok
 }
 
@@ -355,7 +380,7 @@ func isChild(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache
 // childDecision reports whether its answer is cacheable as well as the
 // decision; an absent live source must be tried again under the same token.
 func childDecision(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, bool, error) {
-	if snapshot.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
+	if snapshot.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind, row.NativeID) {
 		return true, false, nil
 	}
 	kind, ok := harnessForTool(row.Tool)
@@ -559,7 +584,7 @@ func topLevelPrune(conn *store.Connection, excluded map[string]struct{}, ownersh
 	idSet := map[string]struct{}{}
 	for _, row := range indexed {
 		_, excludedPath := excluded[row.path]
-		if excludedPath || ownership.ownsIndexedChild(row.id, row.path, row.tool, row.kind) {
+		if excludedPath || ownership.ownsIndexedChild(row.id, row.path, row.tool, row.kind, nil) {
 			idSet[row.id] = struct{}{}
 		}
 	}

@@ -121,6 +121,21 @@ func TestResolveByNativePrefixHexAndDashed(t *testing.T) {
 	}
 }
 
+func TestResolveByStoredNativeID(t *testing.T) {
+	c := qryMem(t)
+	if _, err := c.Exec("ALTER TABLE files ADD COLUMN native_id TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	sid := qrySeed(t, c, "codex", "/source/other.jsonl")
+	if _, err := c.Exec("UPDATE files SET native_id = 'DSH-Literal' WHERE session_id = ?", sid); err != nil {
+		t.Fatal(err)
+	}
+	rows := qryResolve(t, c, "dsh-lite")
+	if len(rows) != 1 || rows[0].SessionID != sid || rows[0].NativeID == nil || *rows[0].NativeID != "DSH-Literal" {
+		t.Fatalf("stored native identity: %+v", rows)
+	}
+}
+
 func TestResolveStillMatchesShortIDUnchanged(t *testing.T) {
 	c := qryMem(t)
 	sid := qrySeed(t, c, "codex", nativeIDCodex)

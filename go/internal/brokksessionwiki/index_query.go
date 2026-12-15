@@ -732,7 +732,7 @@ func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
 	// Native-id join. A plain-hex prefix stays short-id-only when it already
 	// matched something (no new ambiguity); a dashed prefix is unambiguously a
 	// UUID (short ids have no dashes) so it always broadens to the native scan.
-	nativeOK := looksLikeNativePrefix(idPrefix) && (len(out) == 0 || strings.Contains(idPrefix, "-"))
+	nativeOK := (looksLikeNativePrefix(idPrefix) || len(idPrefix) >= 8 && !isHexOnly(idPrefix)) && (len(out) == 0 || strings.Contains(idPrefix, "-"))
 	if nativeOK {
 		native, err := resolveByNativeID(conn, idPrefix)
 		if err != nil {
@@ -755,6 +755,15 @@ func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
 		}
 	}
 	return out, nil
+}
+
+func isHexOnly(text string) bool {
+	for i := range len(text) {
+		if !isASCIIHexDigit(text[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveByShortID is the prefix match on the sessionwiki short id (the
@@ -780,8 +789,8 @@ func resolveByNativeID(conn store.Queryer, prefix string) ([]SessionRow, error) 
 		return nil, err
 	}
 	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s
-         FROM files f WHERE path LIKE ?1 ESCAPE '\' LIMIT 500`, resolveCols, summarySQL, tagsSQL, identity)
-	rows, err := conn.Query(query, "%"+escapeLike(prefix)+"%")
+         FROM files f WHERE (%s LIKE ?2 ESCAPE '\' OR (%s IS NULL AND path LIKE ?1 ESCAPE '\')) LIMIT 500`, resolveCols, summarySQL, tagsSQL, identity, identity, identity)
+	rows, err := conn.Query(query, "%"+escapeLike(prefix)+"%", escapeLike(prefix)+"%")
 	if err != nil {
 		return nil, err
 	}
@@ -793,7 +802,17 @@ func resolveByNativeID(conn store.Queryer, prefix string) ([]SessionRow, error) 
 		if err != nil {
 			return nil, err
 		}
-		if id, ok := NativeIDOf(row.Path); ok && strings.HasPrefix(id, want) {
+		var id string
+		var ok bool
+		if row.NativeID != nil {
+			id, ok = *row.NativeID, true
+		} else {
+			_, id, ok = ResolveWikiNative(row.Tool, row.Path, nil, nil)
+			if !ok {
+				id, ok = NativeIDOf(row.Path)
+			}
+		}
+		if ok && strings.HasPrefix(asciiLowercase(id), want) {
 			out = append(out, row)
 			if len(out) >= 10 {
 				break

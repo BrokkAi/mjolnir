@@ -1134,11 +1134,15 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 					helIndices[key.ID] = index
 				}
 			case ResumeRowKeyKindNative:
-				if nativeIndices[key.Harness] == nil {
-					nativeIndices[key.Harness] = map[string]int{}
+				harness := key.Harness
+				if harness == core.HarnessKindMuseNative {
+					harness = core.HarnessKindMuse
 				}
-				if _, seen := nativeIndices[key.Harness][key.ID]; !seen {
-					nativeIndices[key.Harness][key.ID] = index
+				if nativeIndices[harness] == nil {
+					nativeIndices[harness] = map[string]int{}
+				}
+				if _, seen := nativeIndices[harness][key.ID]; !seen {
+					nativeIndices[harness][key.ID] = index
 				}
 			default:
 			}

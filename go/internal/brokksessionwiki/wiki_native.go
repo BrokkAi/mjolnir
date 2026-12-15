@@ -10,6 +10,10 @@ import (
 func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.HarnessKind, string, bool) {
 	var kind core.HarnessKind
 	switch tool {
+	case "dsh":
+		kind = core.HarnessKindDsh
+	case "muse":
+		kind = core.HarnessKindMuse
 	case "claude-code":
 		kind = core.HarnessKindClaude
 	case "codex":
@@ -31,6 +35,9 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 		if err != nil {
 			return "", "", false
 		}
+	}
+	if kind == core.HarnessKindMuseNative {
+		kind = core.HarnessKindMuse
 	}
 	if nativeID != nil && *nativeID != "" {
 		return kind, *nativeID, true
