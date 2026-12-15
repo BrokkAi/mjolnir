@@ -145,14 +145,14 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 		pendingInvalid = 0
 		return nil
 	}
-	unreadable := func(name string, isDir bool) error {
+	emitMarker := func(name string, isDir, unreadable bool) error {
 		if isDir {
 			name += "/"
 			if after != "" && strings.HasPrefix(after, name) && after != name {
-				return errors.New("keep directory became unreadable during scan; retrying")
+				return errors.New("keep directory changed during scan; retrying")
 			}
 		}
-		return emit(core.KeepS3ScannedFile{Path: name, Unreadable: true})
+		return emit(core.KeepS3ScannedFile{Path: name, Unreadable: unreadable, Unstable: !unreadable})
 	}
 	var walk func(string) error
 	walk = func(prefix string) error {
@@ -214,15 +214,13 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				continue
 			}
 			if errors.Is(err, fs.ErrNotExist) {
-				if !entry.IsDir() {
-					if err := emit(core.KeepS3ScannedFile{Path: name, Unstable: true}); err != nil {
-						return err
-					}
+				if err := emitMarker(name, entry.IsDir(), false); err != nil {
+					return err
 				}
 				continue
 			}
 			if errors.Is(err, fs.ErrPermission) {
-				if err := unreadable(name, entry.IsDir()); err != nil {
+				if err := emitMarker(name, entry.IsDir(), true); err != nil {
 					return err
 				}
 				continue
@@ -234,20 +232,25 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			if err != nil {
 				_ = f.Close()
 				if errors.Is(err, fs.ErrNotExist) {
-					if !entry.IsDir() {
-						if err := emit(core.KeepS3ScannedFile{Path: name, Unstable: true}); err != nil {
-							return err
-						}
+					if err := emitMarker(name, entry.IsDir(), false); err != nil {
+						return err
 					}
 					continue
 				}
 				if errors.Is(err, fs.ErrPermission) {
-					if err := unreadable(name, entry.IsDir()); err != nil {
+					if err := emitMarker(name, entry.IsDir(), true); err != nil {
 						return err
 					}
 					continue
 				}
 				return err
+			}
+			if info.IsDir() != entry.IsDir() {
+				_ = f.Close()
+				if err := emitMarker(name, entry.IsDir(), false); err != nil {
+					return err
+				}
+				continue
 			}
 			if info.IsDir() {
 				_ = f.Close()
@@ -257,10 +260,13 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 						continue
 					}
 					if errors.Is(err, fs.ErrNotExist) {
+						if err := emitMarker(name, true, false); err != nil {
+							return err
+						}
 						continue
 					}
 					if errors.Is(err, fs.ErrPermission) {
-						if err := unreadable(name, true); err != nil {
+						if err := emitMarker(name, true, true); err != nil {
 							return err
 						}
 						continue
@@ -296,13 +302,13 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				if err != nil {
 					_ = f.Close()
 					if errors.Is(err, fs.ErrNotExist) {
-						if err := emit(core.KeepS3ScannedFile{Path: name, Unstable: true}); err != nil {
+						if err := emitMarker(name, false, false); err != nil {
 							return err
 						}
 						continue
 					}
 					if errors.Is(err, fs.ErrPermission) {
-						if err := unreadable(name, false); err != nil {
+						if err := emitMarker(name, false, true); err != nil {
 							return err
 						}
 						continue
@@ -313,7 +319,7 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 					_ = f.Close()
 					if errors.Is(statErr, fs.ErrPermission) {
-						if err := unreadable(name, false); err != nil {
+						if err := emitMarker(name, false, true); err != nil {
 							return err
 						}
 						continue
@@ -334,7 +340,7 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				if openErr != nil && !errors.Is(openErr, fs.ErrNotExist) {
 					_ = f.Close()
 					if errors.Is(openErr, fs.ErrPermission) {
-						if err := unreadable(name, false); err != nil {
+						if err := emitMarker(name, false, true); err != nil {
 							return err
 						}
 						continue

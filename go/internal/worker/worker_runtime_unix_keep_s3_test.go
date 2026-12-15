@@ -660,7 +660,10 @@ func TestKeepS3ScanVanishedEntryPreservesSiblings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan failed on vanished entry: %v", err)
 	}
-	if len(files) != 2 || files[0].Path != "gone.tmp" || !files[0].Unstable || files[1].Path != "good.txt" || files[1].Unstable || files[1].SHA256 == "" {
+	if len(files) != 3 || files[0].Path != "gone.tmp" || !files[0].Unstable || files[1].Path != "good.txt" || files[1].Unstable || files[1].SHA256 == "" || files[2].Path != "vanished-dir/" || !files[2].Unstable {
 		t.Fatalf("unexpected scan results: %+v", files)
+	}
+	if _, _, _, _, err := keepS3ScanPage(t.Context(), dir, nil, "vanished-dir/child", 1); err == nil {
+		t.Fatal("accepted backward vanished directory marker")
 	}
 }

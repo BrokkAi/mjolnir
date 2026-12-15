@@ -330,7 +330,7 @@ func (c *S3Client) PutPublicAccessBlock(ctx context.Context, bucket string) erro
 }
 func (c *S3Client) PutBucketEncryption(ctx context.Context, bucket string) error {
 	body := []byte("<ServerSideEncryptionConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>")
-	_, e := c.request(ctx, http.MethodPut, bucket, "", url.Values{"encryption": {""}}, body, false)
+	_, e := c.request(ctx, http.MethodPut, bucket, "", url.Values{"encryption": {""}}, body, true)
 	return e
 }
 func (c *S3Client) PutBucketLifecycleConfiguration(ctx context.Context, bucket string) error {

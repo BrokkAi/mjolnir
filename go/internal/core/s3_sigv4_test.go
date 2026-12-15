@@ -27,7 +27,7 @@ func TestS3SigV4ControlAndPagination(t *testing.T) {
 		}
 		data, _ := io.ReadAll(r.Body)
 		verifyS3TestSignature(t, r, data)
-		if r.URL.Query().Has("publicAccessBlock") || r.URL.Query().Has("lifecycle") || r.URL.Query().Has("tagging") || r.URL.Query().Has("delete") {
+		if r.URL.Query().Has("publicAccessBlock") || r.URL.Query().Has("encryption") || r.URL.Query().Has("lifecycle") || r.URL.Query().Has("tagging") || r.URL.Query().Has("delete") {
 			sum := md5.Sum(data)
 			if r.Header.Get("Content-Md5") != base64.StdEncoding.EncodeToString(sum[:]) {
 				t.Error("bad md5")
@@ -50,6 +50,9 @@ func TestS3SigV4ControlAndPagination(t *testing.T) {
 	c := S3Client{Region: "us-east-1", Endpoint: srv.URL, ExpectedOwner: "123", Credentials: S3Credentials{AccessKeyID: "access", SecretAccessKey: "secret", SessionToken: "token"}}
 	ctx := context.Background()
 	if err := c.PutPublicAccessBlock(ctx, "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutBucketEncryption(ctx, "bucket"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.PutBucketLifecycleConfiguration(ctx, "bucket"); err != nil {

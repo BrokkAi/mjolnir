@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -346,6 +348,13 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 	if bucket == nil && !(r.Method == http.MethodPut && len(query) == 0) && !(r.Method == http.MethodHead && f.head404) {
 		fakeKeepS3Error(w, http.StatusNotFound, "NoSuchBucket")
 		return
+	}
+	if (r.Method == http.MethodPut && (query.Has("publicAccessBlock") || query.Has("encryption") || query.Has("lifecycle") || query.Has("tagging"))) || (r.Method == http.MethodPost && query.Has("delete")) {
+		sum := md5.Sum(body)
+		if r.Header.Get("Content-Md5") != base64.StdEncoding.EncodeToString(sum[:]) {
+			fakeKeepS3Error(w, http.StatusBadRequest, "InvalidDigest")
+			return
+		}
 	}
 	switch {
 	case r.Method == http.MethodHead:
@@ -2892,5 +2901,44 @@ func TestEc2KeepS3SkipsBorrowedChildrenAndAllowsStandaloneChild(t *testing.T) {
 	saved, err := store.LoadSessionKeepS3(standalone.ID)
 	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].Path != "artifact" {
 		t.Fatalf("standalone keep record missing: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3UnstableDirectoryPreservesSubtreeSnapshot(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["reports/a.txt"] = []byte("report-a")
+	f.relay.data["reports/nested/b.txt"] = []byte("report-b")
+	f.relay.data["sibling.txt"] = []byte("v1")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(f.relay.data, "reports/a.txt")
+	delete(f.relay.data, "reports/nested/b.txt")
+	f.relay.data["sibling.txt"] = []byte("v2")
+	f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "reports/", Unstable: true}}
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected retryable error for unstable directory")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 3 {
+		t.Fatalf("expected subtree preserved alongside updated sibling: %+v %v", saved, err)
+	}
+	objects := f.fake.snapshotBucket(f.bucket).objects
+	for _, content := range [][]byte{[]byte("report-a"), []byte("report-b"), []byte("v2")} {
+		if _, ok := objects[testKeepS3Key(f.session.ID+"/", content)]; !ok {
+			t.Fatalf("missing blob for %q", content)
+		}
+	}
+
+	// Fast path (no uploads): unstable directory still retains subtree without pruning.
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected retryable error on fast path")
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 3 {
+		t.Fatal("fast path pruned blobs under unstable directory")
 	}
 }

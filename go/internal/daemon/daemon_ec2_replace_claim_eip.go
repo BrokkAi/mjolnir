@@ -101,28 +101,30 @@ func ec2ClaimEIPConfig(cfg core.Config, target, key string) bool {
 	id, ok := cfg.TemplateMachineID(target)
 	return ok && id == core.MachineID(target)
 }
-func ec2ImdsTargetConfig(cfg core.Config, target, key string) bool {
-	if _, disabled := cfg.DisabledTargets[target]; disabled {
-		return false
-	}
-	machine, ok := cfg.Machines[core.MachineID(target)].(core.MachineSsh)
+func ec2ImdsTargetConfig(cfg core.Config, machineName, key string) bool {
+	machineID := core.MachineID(machineName)
+	machine, ok := cfg.Machines[machineID].(core.MachineSsh)
 	if !ok || machine.SSH.IdentityFile == nil || !core.HostPathEqual(*machine.SSH.IdentityFile, key) {
 		return false
 	}
-	var ssh core.SshConnection
-	switch template := cfg.Targets[target].(type) {
-	case core.TargetTemplateSshPodman:
-		ssh = template.SSH
-	case core.TargetTemplateSshNitro:
-		ssh = template.SSH
-	default:
-		return false
+	for targetID, template := range cfg.MachineRuntimes(machineID) {
+		if _, disabled := cfg.DisabledTargets[targetID]; disabled {
+			continue
+		}
+		var ssh core.SshConnection
+		switch template := template.(type) {
+		case core.TargetTemplateSshPodman:
+			ssh = template.SSH
+		case core.TargetTemplateSshNitro:
+			ssh = template.SSH
+		default:
+			continue
+		}
+		if ssh.IdentityFile != nil && core.HostPathEqual(*ssh.IdentityFile, key) {
+			return true
+		}
 	}
-	if ssh.IdentityFile == nil || !core.HostPathEqual(*ssh.IdentityFile, key) {
-		return false
-	}
-	id, ok := cfg.TemplateMachineID(target)
-	return ok && id == core.MachineID(target)
+	return false
 }
 
 func ec2ImdsRecordEligible(rec *controller.Ec2Record) bool {

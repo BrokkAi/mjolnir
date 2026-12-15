@@ -206,7 +206,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		cursor := after
 		for _, file := range page.Files {
 			pathText := file.Path
-			if file.Unreadable && strings.HasSuffix(pathText, "/") {
+			if (file.Unreadable || file.Unstable) && strings.HasSuffix(pathText, "/") {
 				pathText = strings.TrimSuffix(pathText, "/")
 			}
 			if !core.ValidateKeepS3ManifestPath(pathText) || (file.Unreadable && file.Unstable) {
@@ -239,21 +239,21 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		slog.Warn("skipped unsupported filenames inside EC2 keep directory during S3 sync", "session_id", sessionID, "count", scanned.SkippedInvalid)
 	}
 	stableFiles := make([]core.KeepS3ScannedFile, 0, len(scanned.Files))
-	unstablePaths := map[string]bool{}
+	unstableRoots := map[string]bool{}
 	unreadableRoots := map[string]bool{}
 	for _, file := range scanned.Files {
 		switch {
 		case file.Unreadable:
 			unreadableRoots[strings.TrimSuffix(file.Path, "/")] = true
 		case file.Unstable:
-			unstablePaths[file.Path] = true
+			unstableRoots[strings.TrimSuffix(file.Path, "/")] = true
 		default:
 			stableFiles = append(stableFiles, file)
 		}
 	}
-	protected := func(p string) bool {
+	hasRoot := func(p string, roots map[string]bool) bool {
 		for p != "." {
-			if unreadableRoots[p] {
+			if roots[p] {
 				return true
 			}
 			p = path.Dir(p)
@@ -266,12 +266,12 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	if len(scanned.Files) == 0 {
 		return c.retireSessionKeepS3(ctx, sessionID, nil)
 	}
-	if saved == nil && len(stableFiles) == 0 && len(unstablePaths) == 0 {
+	if saved == nil && len(stableFiles) == 0 && len(unstableRoots) == 0 {
 		return nil
 	}
 	if saved != nil && !matchingSaved {
 		for _, old := range saved.Manifest.Files {
-			if protected(old.Path) {
+			if hasRoot(old.Path, unreadableRoots) {
 				slog.Warn("EC2 keep S3 destination change deferred; readable files continue syncing to the current destination", "session_id", sessionID)
 				policy.Bucket, policy.Region, policy.ExpectedAccount = saved.Bucket, saved.Region, saved.Account
 				policy.AwsProfile = nil
@@ -284,12 +284,12 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 				break
 			}
 		}
-		if !matchingSaved && len(stableFiles) == 0 && len(unstablePaths) == 0 {
+		if !matchingSaved && len(stableFiles) == 0 && len(unstableRoots) == 0 {
 			return c.retireSessionKeepS3(ctx, sessionID, nil)
 		}
 	}
 
-	if len(unstablePaths) > 0 && ((saved != nil && !matchingSaved) || (saved == nil && len(stableFiles) == 0)) {
+	if len(unstableRoots) > 0 && ((saved != nil && !matchingSaved) || (saved == nil && len(stableFiles) == 0)) {
 		return errors.New("EC2 keep file changed during scan; retrying")
 	}
 
@@ -321,9 +321,9 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 	if matchingSaved && len(toUpload) == 0 {
 		byName := map[string]store.KeepS3ManifestFile{}
-		for path, old := range previous {
-			if protected(path) || unstablePaths[path] {
-				byName[path] = old
+		for p, old := range previous {
+			if hasRoot(p, unreadableRoots) || hasRoot(p, unstableRoots) {
+				byName[p] = old
 			}
 		}
 		for _, file := range stableFiles {
@@ -333,7 +333,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		for _, file := range byName {
 			files = append(files, file)
 		}
-		if len(files) == 0 && len(unstablePaths) == 0 {
+		if len(files) == 0 && len(unstableRoots) == 0 {
 			return c.retireSessionKeepS3(ctx, sessionID, nil)
 		}
 
@@ -369,7 +369,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		if cleanupErr != nil {
 			return cleanupErr
 		}
-		if len(unstablePaths) > 0 {
+		if len(unstableRoots) > 0 {
 			return errors.New("EC2 keep files changed during sync; stable files saved, retrying")
 		}
 		return nil
@@ -472,14 +472,9 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	if saved != nil && !matchingSaved && len(changedPaths) > 0 {
 		return errors.New("EC2 keep files changed during sync; retrying")
 	}
-	for path, old := range previous {
-		if protected(path) {
-			manifest[path] = old
-		}
-	}
-	for path := range unstablePaths {
-		if old, ok := previous[path]; ok {
-			manifest[path] = old
+	for p, old := range previous {
+		if hasRoot(p, unreadableRoots) || hasRoot(p, unstableRoots) {
+			manifest[p] = old
 		}
 	}
 	for _, file := range stableFiles {
@@ -503,7 +498,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		files = append(files, file)
 	}
 	slices.SortFunc(files, func(a, b store.KeepS3ManifestFile) int { return strings.Compare(a.Path, b.Path) })
-	if matchingSaved && len(files) == 0 && len(unstablePaths) == 0 && len(changedPaths) == 0 {
+	if matchingSaved && len(files) == 0 && len(unstableRoots) == 0 && len(changedPaths) == 0 {
 		return c.retireSessionKeepS3(ctx, sessionID, nil)
 	}
 	newRecord := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
@@ -520,7 +515,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		return err
 	}
 
-	if len(unstablePaths) > 0 || len(changedPaths) > 0 {
+	if len(unstableRoots) > 0 || len(changedPaths) > 0 {
 		return errors.New("EC2 keep files changed during sync; stable files saved, retrying")
 	}
 
@@ -586,10 +581,15 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 		if file.Size <= ec2KeepS3Hooks.multipartThreshold {
 			var items []core.KeepS3UploadItem
 			var batchBytes uint64
+			baseFrame, err := json.Marshal(core.RelayRequestKeepS3Upload{Uploads: []core.KeepS3UploadItem{}})
+			if err != nil {
+				return nil, nil, err
+			}
+			frameBytes := len(baseFrame)
 			start := i
 			for i < len(files) && files[i].Size <= ec2KeepS3Hooks.multipartThreshold {
 				f := files[i]
-				if len(items) > 0 && batchBytes+f.Size > ec2KeepS3Hooks.batchBytes {
+				if len(items) > 0 && (f.Size > ec2KeepS3Hooks.batchBytes || batchBytes > ec2KeepS3Hooks.batchBytes-f.Size) {
 					break
 				}
 				url, err := s3.PresignPutObject(bucket, keepS3BlobKey(prefix, f.SHA256), ec2KeepS3PresignTTL)
@@ -597,18 +597,22 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 					return nil, nil, err
 				}
 				item := core.KeepS3UploadItem{Path: f.Path, Size: f.Size, SHA256: f.SHA256, URL: url}
-				candidate := append(append([]core.KeepS3UploadItem(nil), items...), item)
-				frame, err := json.Marshal(core.RelayRequestKeepS3Upload{Uploads: candidate})
+				encodedItem, err := json.Marshal(item)
 				if err != nil {
 					return nil, nil, err
 				}
-				if len(frame) > ec2KeepS3Hooks.maxFrameBytes {
+				additional := len(encodedItem)
+				if len(items) > 0 {
+					additional++
+				}
+				if frameBytes+additional > ec2KeepS3Hooks.maxFrameBytes {
 					if len(items) == 0 {
 						return nil, nil, errors.New("keep S3 upload item exceeds relay budget")
 					}
 					break
 				}
-				items = candidate
+				items = append(items, item)
+				frameBytes += additional
 				batchBytes += f.Size
 				i++
 			}
@@ -928,9 +932,13 @@ func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID str
 		if err != nil {
 			return err
 		}
-		spec := checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, StageDir: stage, StageMode: "commit"}
+		spec := checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, StageDir: stage, StageMode: "commit", Files: []checkpoint.KeepS3RestoreFile{}}
+		baseFrame, err := json.Marshal(spec)
+		if err != nil {
+			return fmt.Errorf("encode keep S3 restore spec: %w", err)
+		}
+		frameBytes := len(baseFrame)
 		var batchBytes uint64
-		var encoded []byte
 		for i < len(files) {
 			file := files[i]
 			if len(spec.Files) > 0 && (file.Size > ec2KeepS3Hooks.batchBytes || batchBytes > ec2KeepS3Hooks.batchBytes-file.Size) {
@@ -941,29 +949,31 @@ func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID str
 				return err
 			}
 			rf := checkpoint.KeepS3RestoreFile{Path: file.Path, Size: file.Size, SHA256: file.SHA256, Executable: file.Executable, URL: url}
-			candidate := spec
-			candidate.Files = append(append([]checkpoint.KeepS3RestoreFile(nil), spec.Files...), rf)
-			encodedCandidate, err := json.Marshal(candidate)
+			encodedItem, err := json.Marshal(rf)
 			if err != nil {
 				return fmt.Errorf("encode keep S3 restore spec: %w", err)
 			}
-			if len(encodedCandidate) > ec2KeepS3Hooks.maxFrameBytes {
+			additional := len(encodedItem)
+			if len(spec.Files) > 0 {
+				additional++
+			}
+			if frameBytes+additional > ec2KeepS3Hooks.maxFrameBytes {
 				if len(spec.Files) == 0 {
 					return errors.New("keep S3 restore item exceeds frame budget")
 				}
 				break
 			}
-			spec = candidate
-			encoded = encodedCandidate
+			spec.Files = append(spec.Files, rf)
+			frameBytes += additional
 			batchBytes += file.Size
 			i++
 		}
 		if i < len(files) {
 			spec.StageMode = "stage"
-			encoded, err = json.Marshal(spec)
-			if err != nil {
-				return fmt.Errorf("encode keep S3 restore spec: %w", err)
-			}
+		}
+		encoded, err := json.Marshal(spec)
+		if err != nil {
+			return fmt.Errorf("encode keep S3 restore spec: %w", err)
 		}
 		if err := ec2KeepS3Hooks.restoreViaWorker(destLocator, sessionID, encoded, executor); err != nil {
 			return err

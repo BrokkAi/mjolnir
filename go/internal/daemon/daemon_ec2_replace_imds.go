@@ -107,7 +107,28 @@ func (s *ec2ReplacementService) isInterruptionNoticed(op string) bool {
 	return ok
 }
 
+func (s *ec2ReplacementService) loadImdsConfig() (core.Config, error) {
+	cfg, err := core.ConfigLoadFrom(s.cfg.configPath)
+	if err != nil {
+		return core.Config{}, fmt.Errorf("load configuration: %w", err)
+	}
+	if _, err := os.Stat(s.cfg.configPath); os.IsNotExist(err) {
+		return WithConfigOf(s.state, func(c *core.Config) core.Config { return *c }), nil
+	} else if err != nil {
+		return core.Config{}, fmt.Errorf("stat configuration: %w", err)
+	}
+	return cfg, nil
+}
+
 func (s *ec2ReplacementService) imdsAutoReplace(name, op string) bool {
+	cfg, err := s.loadImdsConfig()
+	if err != nil {
+		slog.Warn("EC2 Spot watcher could not check automatic replacement configuration", "target_id", name, "operation", op, "error", err)
+		return false
+	}
+	if !ec2ClaimEIPConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")) {
+		return false
+	}
 	record, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
 	if err != nil {
 		slog.Warn("EC2 Spot watcher could not check automatic replacement", "target_id", name, "operation", op, "error", err)
@@ -129,14 +150,9 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	if ctx.Err() != nil {
 		return empty, nil, false, nil
 	}
-	cfg, err := core.ConfigLoadFrom(s.cfg.configPath)
+	cfg, err := s.loadImdsConfig()
 	if err != nil {
-		return empty, nil, false, fmt.Errorf("load configuration: %w", err)
-	}
-	if _, err := os.Stat(s.cfg.configPath); os.IsNotExist(err) {
-		cfg = WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
-	} else if err != nil {
-		return empty, nil, false, fmt.Errorf("stat configuration: %w", err)
+		return empty, nil, false, err
 	}
 	identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
 	if !ec2ImdsTargetConfig(cfg, name, identity) {
@@ -175,7 +191,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		if session.State == core.SessionStateRunning {
 			active = true
 			sessions = append(sessions, session.ID)
-		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") {
+		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && ec2ClaimEIPConfig(cfg, name, identity) {
 			active = true
 		}
 	}
