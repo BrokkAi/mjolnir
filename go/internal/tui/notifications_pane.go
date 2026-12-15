@@ -780,7 +780,7 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 		}
 	}
 	// A failure is an event even when the same session also has published
-	// notifications. Muted sessions and pending dismissals stay hidden.
+	// notifications. Muted sessions and the failure being dismissed stay hidden.
 	for id := range d.servedAttention.Get().Keys() {
 		level := servedPresentationAttention(d, id)
 		if level != AttentionLevelFailed && level != AttentionLevelUnreachable {
@@ -806,8 +806,13 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 			episode = priorityFailureEpisode{level: level, event: event, recency: d.notificationRecency(id, nil, nil)}
 		}
 		nextEpisodes[id] = episode
-		if d.notificationDismissalPending(id) {
-			continue
+		if target != nil {
+			if detail := (*d.sessionDetails.Get())[id]; detail != nil {
+				pending, ok := notificationDismissalTarget(detail.notificationDismissal)
+				if ok && notificationDismissalEqual(pending, target) {
+					continue
+				}
+			}
 		}
 		add(priorityCandidate{id: id, level: level, target: target, event: episode.event})
 	}

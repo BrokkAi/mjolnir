@@ -956,3 +956,59 @@ func TestActivityUnmuteSuppressesPublishedHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityFailureKeepsPositionDuringUnrelatedDismissal(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.ShowSession()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	d.SetNotificationCards(&cards)
+	id := "failure"
+	session := runningSession()
+	session.ID = id
+	d.state.Mut().Sessions.Insert(id, session)
+	serveAttention(d, []string{id}, core.SessionAttentionUnreachable)
+	read := core.NotificationDismissalReadThrough{Value: 7}
+	d.notificationDismissals.Mut().Insert(id, read)
+	deck := d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 1 || deck[0].sessionID != id {
+		t.Fatalf("initial failure: %+v", deck)
+	}
+	failure := deck[0].key()
+	cards.Insert("q1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
+	d.SetNotificationCards(&cards)
+	if _, ok := d.beginDismissNotificationFor(id); !ok {
+		t.Fatal("could not submit read-through dismissal")
+	}
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 2 || deck[0].key() != failure || deck[1].sessionID != "q1" {
+		t.Fatalf("read-through dismissal changed FIFO position: %+v", deck)
+	}
+	if _, ok := d.beginDismissNotificationFor(id); ok {
+		t.Fatal("allowed a second concurrent dismissal")
+	}
+	// An accepted read receipt also must not hide the independent failure.
+	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateAccepted{Target: read}
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 2 || deck[0].key() != failure {
+		t.Fatalf("accepted read-through hid or moved failure: %+v", deck)
+	}
+	// A previous failure generation may still be in flight when another is
+	// published; only the matching failure is suppressed.
+	old := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}}
+	current := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 2}}
+	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateSubmitting{Value: old}
+	d.notificationDismissals.Mut().Insert(id, current)
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 2 || deck[1].sessionID != id || deck[1].key().event.ordinal != 2 {
+		t.Fatalf("old failure dismissal hid new generation: %+v", deck)
+	}
+	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateSubmitting{Value: current}
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 1 || deck[0].sessionID != "q1" {
+		t.Fatalf("matching dismissal did not hide failure: %+v", deck)
+	}
+	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateAccepted{Target: current}
+	if deck = d.priorityEntries(PriorityTabActivity); len(deck) != 1 || deck[0].sessionID != "q1" {
+		t.Fatalf("accepted matching dismissal did not hide failure: %+v", deck)
+	}
+}

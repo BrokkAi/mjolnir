@@ -48,7 +48,7 @@ Second, track the identities seen on an Activity visit, refreshing them as event
 
 Third, remove the selected-first copy of the terminal event list and the special selection controls for headerless cards. In go/internal/tui/priority_view.go project the laid-out event spans into the visible rectangle. Use this mapping in component_events.go when routing clicks. Verify that a continuation can be opened after scrolling or resizing and that expanding an event leaves the order and target of its neighbors intact. Exercise the message reader starting with no selection and verify that all visible summaries appear.
 
-Integrate the desktop Send & Next shortcut added upstream in 42329f405. Read the same retained events that the dashboard shows. Scan from the newest end and skip the current session and launch alerts. Preserve direct decision targets, conversation and resume destinations, and the session store's accepted dismissals. Verify that dismissal, removal and eviction change the visible events and navigation choices together.
+Keep the desktop Send & Next shortcut added upstream in 42329f405 independent of Activity history. Scan the current actionable events from newest to oldest, skipping the current session and launch alerts. Preserve direct decision targets, conversation and resume destinations, and the session store's accepted dismissals. Verify that an open decision can still be reached after its summary leaves Activity.
 
 ## Concrete Steps
 
@@ -96,3 +96,5 @@ Revised 2026-12-15 after reproducing a failure followed by a completion in a sin
 On 2026-12-15 the user clarified that unmuting should show new events only. Muting removes the session's summaries and frees their places in the queue. The daemon suppresses notification cards while muted, so the first unmuted publication identifies historical events, including any that arrived while muted. Exclude those identities from the queue and unseen count. Test unmuting at capacity with previously discarded, retained and newly published summaries. Then deliver a new completion and verify that only that completion joins the tail. Keep required review check-ins available.
 
 The mute write only changes a flag. The first unmuted snapshot can also contain a completion after that write. The dashboard has no ordering signal within the snapshot, so the client uses the whole snapshot as its baseline. Apply locally accepted dismissals before counting the 1,000 slots. An incoming event can use a dismissed event's place immediately, even before the daemon removes it.
+
+Activity controls summary order, retention and seen state. Send & Next uses the full set of pending work because dropping a summary leaves its underlying task open. In the terminal, match a pending dismissal to its target so dismissing a message keeps a separate failure in its original position.

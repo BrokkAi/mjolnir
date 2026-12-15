@@ -297,6 +297,16 @@ export function filterAcceptedActivity(entries: readonly ActivityEntry[], accept
   return entries.filter(entry => !isAcceptedActivity(entry, accepted));
 }
 
+/** All currently actionable Priority events, newest first for Send & Next. */
+export function actionablePriorityEntries(
+  rows: Iterable<SessionRow>,
+  cards: readonly DecisionCard[],
+  accepted: Record<string, AcceptedDismissal>,
+): ActivityEntry[] {
+  return filterAcceptedActivity(projectActivity(rows, cards, []), accepted)
+    .sort((a, b) => compareActivity(b, a));
+}
+
 export interface ActivityQueue {
   entries: ActivityEntry[];
   discarded: Set<string>;

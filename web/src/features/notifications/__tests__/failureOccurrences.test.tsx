@@ -6,9 +6,49 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import NotificationsView from '../NotificationsView';
 import { NotificationItem } from '../NotificationItem';
-import { activityEntries } from '../notificationsLogic';
+import { actionablePriorityEntries, activityEntries } from '../notificationsLogic';
 
 afterEach(() => useSessionStore.getState().handleSignedOut());
+
+it('keeps evicted and unmuted sessions reachable by Send & Next', () => {
+  const launches = Array.from({ length: 1000 }, (_, index) => ({
+    id: String(index), workspace_id: 'w', created_at_ms: 2,
+  }));
+  const current = liveRow('current');
+  const other = liveRow('other', { attention: 'failed', last_activity_at_ms: 1 });
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
+    sessionsById: { current, other }, decisionCards: [], acceptedDismissals: {} });
+  const stop = installActivitySinceViewed();
+  const next = () => {
+    const state = useSessionStore.getState();
+    return actionablePriorityEntries(Object.values(state.sessionsById), state.decisionCards, state.acceptedDismissals)
+      .find(entry => entry.sessionId !== 'current');
+  };
+  expect(getPriorityActivityEntries().some(entry => entry.sessionId === 'other')).toBe(false);
+  expect(next()?.sessionId).toBe('other');
+  act(() => useSessionStore.setState({ sessionsById: { current, other: { ...other, notifications_ignored: true } } }));
+  expect(next()).toBeUndefined();
+  act(() => useSessionStore.setState({ sessionsById: { current, other } }));
+  expect(getPriorityActivityEntries().some(entry => entry.sessionId === 'other')).toBe(false);
+  expect(next()?.sessionId).toBe('other');
+  stop();
+});
+
+it('filters accepted card dismissals without hiding a separate failure or decision', () => {
+  const row = liveRow('s', {
+    attention: 'failed', last_activity_at_ms: 200,
+    notification_card: { badge: 'important', since_ms: 100, holder: null,
+      dismissal: { read_through: 1 }, form: null,
+      entries: [{ completed_ordinal: 1, completed_at_ms: 100, kind: 'important', message: 'none' }] },
+  });
+  const card = { decision_id: 'd', session_id: 's', status: 'open' as const,
+    created_at_ms: 300, updated_at_ms: 300, headline: 'Decision', options: [] };
+  const entries = actionablePriorityEntries([row], [card], {
+    s: { card: true, target: JSON.stringify({ read_through: 1 }) },
+  });
+  expect(entries.map(entry => entry.kind)).toEqual(['decision', 'notification']);
+  expect(entries[1].id).toMatch(/^failure:s:/);
+});
 
 it('counts a recurring failure once per occurrence, without counting republication', () => {
   const recorded = (generation: number) => liveRow('s', {

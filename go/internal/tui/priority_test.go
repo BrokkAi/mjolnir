@@ -2892,11 +2892,10 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	if want := len(dashboard.priorityEntries(PriorityTabDecisions)); decisions != want {
 		t.Fatalf("decisions %d, the deck has %d", decisions, want)
 	}
-	// Two decisions (d1's and the muted session's check-in), q1's
-	// vanilla elicitation and two published completions, plus i1's completion,
-	// and the failure and the unreachable session; nothing for the
-	// muted failure, the pending dismissal or the card with no session.
-	if all != 7 || decisions != 3 {
+	// Two decisions (including the muted session's check-in), q1's form,
+	// two completions, two failures and one unreachable session. The pending
+	// read leaves its failure visible. The muted failure and orphan stay hidden.
+	if all != 8 || decisions != 3 {
 		t.Fatalf("counts %d and %d: %q", all, decisions, entryIDs(dashboard))
 	}
 	if dashboard.PriorityWaiting() != 0 {

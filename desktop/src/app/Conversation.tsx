@@ -8,8 +8,7 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { priorityDestination } from '@/features/notifications/notificationsLogic';
-import { getPriorityActivityEntries } from '@/stores/activitySinceViewed';
+import { actionablePriorityEntries, priorityDestination } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -132,9 +131,8 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     if (!canNavigate() || !mainId || desktop.focused !== pane) return;
     if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
     const state = useSessionStore.getState();
-    const entries = getPriorityActivityEntries();
-    for (let index = entries.length - 1; index >= 0; index--) {
-      const entry = entries[index];
+    const entries = actionablePriorityEntries(Object.values(state.sessionsById), state.decisionCards, state.acceptedDismissals);
+    for (const entry of entries) {
       if (entry.kind === 'launch') continue;
       const id = entry.sessionId;
       if (id === sessionId) continue;
