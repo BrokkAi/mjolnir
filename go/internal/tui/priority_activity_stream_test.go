@@ -333,8 +333,10 @@ func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) 
 			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 	}
 	cards.Insert("q1", card)
+	d.BeginPriorityPublication()
 	d.SetNotificationCards(&cards)
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("old_decision", "q2", 1)})
+	d.EndPriorityPublication()
 	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
 	deck := d.priorityEntries(PriorityTabActivity)
 	if len(deck) != 1000 || deck[0].key().event.ordinal != 2 || deck[999].key().event.ordinal != 1001 {
@@ -369,7 +371,7 @@ func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) 
 	(*d.sessionDetails.Mut())[late.ID] = &SessionDetail{lastActivityAtMs: &oldTime}
 	serveAttention(d, []string{late.ID}, core.SessionAttentionUnreachable)
 	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 1000 || deck[0].sessionID != "late" || deck[1].key().event.ordinal != 2 {
+	if len(deck) != 1000 || deck[len(deck)-1].sessionID != "late" || deck[0].key().event.ordinal != 2 {
 		t.Fatalf("late older event missing or discarded event returned: %d entries", len(deck))
 	}
 	if unseen := d.PriorityWaiting(); unseen != 1 {
@@ -379,7 +381,7 @@ func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) 
 	cards.Insert("q1", card)
 	d.SetNotificationCards(&cards)
 	d.priorityEntries(PriorityTabActivity)
-	for key := range d.activityEvicted {
+	for key := range d.activity.discarded {
 		if key.sessionID == "q1" && key.event.ordinal == 1 {
 			t.Fatal("unpublished discarded key was retained")
 		}
@@ -726,5 +728,87 @@ func TestActivityUnstampedEventKeepsAgeUnknownDespiteSortFallback(t *testing.T) 
 				t.Fatalf("missing %q:\n%s", fixture.want, strings.Join(lines, "\n"))
 			}
 		})
+	}
+}
+
+func TestActivityFIFOReconcilesPublicationsWhileAway(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.ShowSession()
+	d.BeginPriorityPublication()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	q1 := wiretypes.NotificationCard{SinceMs: 100_000, Badge: core.NotificationKindImportant,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 100_000, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
+	i1 := wiretypes.NotificationCard{SinceMs: 200_000, Badge: core.NotificationKindImportant,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 200_000, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
+	cards.Insert("q1", q1)
+	cards.Insert("i1", i1)
+	d.SetNotificationCards(&cards)
+	d.EndPriorityPublication()
+	ids := func() []priorityCardKey {
+		var keys []priorityCardKey
+		for _, event := range d.priorityEntries(PriorityTabActivity) {
+			keys = append(keys, event.key())
+		}
+		return keys
+	}
+	initial := ids()
+	if len(initial) != 2 || initial[0].sessionID != "q1" || initial[1].sessionID != "i1" {
+		t.Fatalf("bootstrap order %v", initial)
+	}
+	if d.PriorityWaiting() != 2 {
+		t.Fatalf("initial unseen %d", d.PriorityWaiting())
+	}
+	// One publication carries an old completion and an old unreachable
+	// episode: both append, with the failure last, before Activity is opened.
+	d.BeginPriorityPublication()
+	q1.Entries = append(q1.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	cards.Insert("q1", q1)
+	d.SetNotificationCards(&cards)
+	failure := runningSession()
+	failure.ID = "offline"
+	failure.UpdatedAt = ""
+	d.state.Mut().Sessions.Insert(failure.ID, failure)
+	old := uint64(1)
+	(*d.sessionDetails.Mut())[failure.ID] = &SessionDetail{lastActivityAtMs: &old}
+	serveAttention(d, []string{failure.ID}, core.SessionAttentionUnreachable)
+	// A read during a publication sees the previous complete queue.
+	if got := ids(); !slices.Equal(got, initial) {
+		t.Fatalf("intermediate publication visible: %v", got)
+	}
+	d.EndPriorityPublication()
+	got := ids()
+	if len(got) != 4 || !slices.Equal(got[:2], initial) || got[2].sessionID != "q1" || got[2].event.ordinal != 2 || got[3].sessionID != "offline" {
+		t.Fatalf("arrivals not appended: %v", got)
+	}
+	deck := d.priorityDeck()
+	if !deck[3].unstamped {
+		t.Fatal("new failure showed transcript age as failure age")
+	}
+	if d.PriorityWaiting() != 4 {
+		t.Fatalf("unseen before visit %d", d.PriorityWaiting())
+	}
+	d.SetNotificationCards(&cards)
+	if again := ids(); !slices.Equal(got, again) {
+		t.Fatalf("republication reordered %v -> %v", got, again)
+	}
+	d.ShowPriority()
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if d.PriorityWaiting() != 0 {
+		t.Fatalf("live unseen %d", d.PriorityWaiting())
+	}
+	d.SelectActiveSession("q2")
+	d.BeginPriorityPublication()
+	q1.Entries = q1.Entries[1:]
+	cards.Insert("q1", q1)
+	i1.Entries = append(i1.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	cards.Insert("i1", i1)
+	d.SetNotificationCards(&cards)
+	d.EndPriorityPublication()
+	got = ids()
+	if len(got) != 4 || got[0] != initial[1] || got[1].event.ordinal != 2 || got[1].sessionID != "q1" || got[2].sessionID != "offline" || got[3].sessionID != "i1" || got[3].event.ordinal != 2 {
+		t.Fatalf("withdrawal or new arrival reordered survivors: %v", got)
+	}
+	if d.PriorityWaiting() != 1 {
+		t.Fatalf("unseen after visit %d", d.PriorityWaiting())
 	}
 }

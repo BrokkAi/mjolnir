@@ -838,37 +838,25 @@ func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
 	}
 }
 
-// Count lightweight event keys without building or sorting a deck on every
-// conversation frame. Only an overflowing feed needs the display order.
+// priorityTotals reads the same bounded queue as Activity; Decisions remains independent.
 func (d *DashboardState) priorityTotals() priorityTotals {
 	if snapshot := d.frameSnapshot; snapshot != nil && snapshot.counts != nil {
 		return *snapshot.counts
 	}
 	var counts priorityTotals
-	live := d.ViewingPriority() && d.PriorityTab() == PriorityTabActivity
-	count := func(key priorityCardKey) {
-		counts.activity++
-		if _, viewed := d.viewedActivity[key]; live || viewed {
-			return
-		}
-		counts.unseen++
-	}
-	candidates := d.priorityCandidates()
-	for i := range candidates {
-		candidate := &candidates[i]
-		decision := d.candidateIsDecision(candidate)
-		if decision {
+	for _, candidate := range d.priorityCandidates() {
+		if d.candidateIsDecision(&candidate) {
 			counts.decisions++
 		}
-		priorityActivityEvents(candidate, func(key priorityCardKey, _ int) {
-			count(key)
-		})
 	}
-	if counts.activity > priorityActivityLimit || len(d.activityEvicted) > 0 {
-		counts = priorityTotals{decisions: counts.decisions}
-		deck := d.priorityEntries(PriorityTabActivity)
+	d.reconcileActivity()
+	deck := d.activity.events
+	counts.activity = len(deck)
+	if !(d.ViewingPriority() && d.PriorityTab() == PriorityTabActivity) {
 		for i := range deck {
-			count(deck[i].key())
+			if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
+				counts.unseen++
+			}
 		}
 	}
 	if snapshot := d.frameSnapshot; snapshot != nil {

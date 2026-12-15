@@ -3,9 +3,11 @@ title: Priority and Decision Cards
 description: Triage Decision Cards and notifications in Priority, with Web Push and AFK support.
 ---
 
-In the terminal dashboard, desktop app and [Web UI](/web-viewer/), **Priority → Activity** shows up to 1,000 current events across sessions, with the newest at the bottom. Each update has its own summary. Consecutive events from the same session share a heading. If another session posts in between, the next update gets a fresh heading.
+In the terminal dashboard, desktop app and [Web UI](/web-viewer/), **Priority → Activity** shows up to 1,000 current events across sessions. Each update has its own summary. Consecutive events from the same session share a heading. If another session posts in between, the next update gets a fresh heading.
 
-The Activity count shows events still in the feed that you haven't seen since you last viewed Activity in that dashboard. It stays at zero while you're watching. Each new dashboard starts with its own count. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed. Once the feed drops its oldest event to make room, that dashboard won't bring it back when a newer event disappears.
+New events appear at the bottom in the order your dashboard receives them. If a session goes offline after hours of inactivity, its failure notice appears at the bottom even if the last message is hours old. Refreshing an existing summary keeps it in place. When the feed is full, the next arrival pushes the first event out.
+
+The Activity count shows events still in the feed that you haven't seen since you last viewed Activity in that dashboard. It stays at zero while you're watching. Each new dashboard starts with its own count. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed. Removing an event won't bring back an older one that the feed dropped.
 
 **Decisions** groups open Decision Cards and questions by session. Its count still shows everything awaiting a decision, even if you already saw it in Activity. Use Previous and Next to step between them.
 

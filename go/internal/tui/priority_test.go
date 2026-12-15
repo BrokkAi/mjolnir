@@ -63,12 +63,14 @@ func activePriorityID(dashboard *DashboardState) string {
 // Activity displays older cards above newer cards, reversing the tie order too.
 func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.T) {
 	dashboard := priorityDashboard()
+	dashboard.BeginPriorityPublication()
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_t", "d2", 20), // ties q2
 		decisionAt("dec_z", "d1", 35),
 		decisionAt("dec_b", "d1", 25), // ties dec_a
 		decisionAt("dec_a", "d2", 25),
 	})
+	dashboard.EndPriorityPublication()
 	want := []string{"i1", "q2", "dec_t", "dec_b", "dec_a", "q1", "dec_z"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q", got, want)
@@ -594,7 +596,9 @@ func TestGoldenPriorityViewport(t *testing.T) {
 	decisionPreview := decisionAt("long_decision", "d1", 1)
 	decisionPreview.Summary = strings.Repeat("A long decision summary needs a compact preview. ", 14)
 	decisionDashboard := priorityDashboard()
+	decisionDashboard.BeginPriorityPublication()
 	decisionDashboard.SetDecisionCards([]core.DecisionCard{decisionPreview})
+	decisionDashboard.EndPriorityPublication()
 	decisionDashboard.focusPriorityCard(priorityCardKey{sessionID: "q1"})
 	renderAppendDashboardGolden(&output, "Activity: decision preview", 100, 45, decisionDashboard)
 
@@ -897,7 +901,9 @@ func TestACardClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
 // card for it nor offers the button.
 func TestSkipDefersADecisionOnTheDecisionsTabAndLeavesActivityInOrder(t *testing.T) {
 	dashboard := priorityDashboard()
+	dashboard.BeginPriorityPublication()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "d1", 90), decisionAt("dec_old", "d1", 5), decisionAt("dec_other", "d2", 50)})
+	dashboard.EndPriorityPublication()
 	dashboard.focus = FocusNotifications
 	activity := []string{"dec_old", "i1", "q2", "q1", "dec_other", "dec_new"}
 	if got := entryIDs(dashboard); !slices.Equal(got, activity) {
@@ -1797,6 +1803,7 @@ func TestPriorityRemembersTheFallbackCardItLeft(t *testing.T) {
 // the millisecond, as the web viewer reads it.
 func TestFallbackTimestampsKeepTheirMilliseconds(t *testing.T) {
 	dashboard := priorityDashboard()
+	dashboard.BeginPriorityPublication()
 	session := runningSession()
 	session.ID = "broken"
 	session.Title = "Session broken"
@@ -1809,6 +1816,7 @@ func TestFallbackTimestampsKeepTheirMilliseconds(t *testing.T) {
 		t.Fatal(err)
 	}
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_half", "d1", created.UnixMilli())})
+	dashboard.EndPriorityPublication()
 	// Only these two are at a comparable time; the legacy fixtures are far older.
 	if got := entryIDs(dashboard); len(got) < 2 || got[len(got)-1] != "broken" || got[len(got)-2] != "dec_half" {
 		t.Fatalf("deck %q: the failure at .900 must sort after the decision at .500", got)

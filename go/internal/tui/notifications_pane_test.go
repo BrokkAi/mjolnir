@@ -685,8 +685,8 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 		t.Fatalf("shown %+v, want %+v", got, expected)
 	}
 	behind.SetConversationsOnScreen(nil)
-	if got, want := shown(behind), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
-		t.Fatalf("a conversation that is no longer drawn owes its entries again: %+v", got)
+	if got, want := shown(behind), []shownCard{{"q1", 2, 10}, {"q1", 2, 10}, {"i1", 1, 10}}; !slices.Equal(got, want) {
+		t.Fatalf("returning entries append after the survivor: %+v", got)
 	}
 }
 

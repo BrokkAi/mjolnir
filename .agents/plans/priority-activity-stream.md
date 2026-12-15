@@ -15,6 +15,7 @@ A person watching several agents should see each update arrive at the bottom of 
 - [x] (2026-12-15 04:42Z) Keep discarded events out of Activity when newer items disappear and open Activity from an unread badge.
 - [x] (2026-12-15 14:13Z) Project terminal events into visible rows once and use the same event identities for pointer and keyboard actions.
 - [x] (2026-12-15 14:32Z) Start keyboard movement in the visible feed, route the update count to Activity and verify browser scrolling with a delayed message.
+- [x] (2026-12-15 15:28Z) Append new events in the order the dashboard receives them. Check that old timestamps do not move an arrival above existing events and that opening a session from the bottom preserves live following on return.
 
 ## Surprises & Discoveries
 
@@ -38,7 +39,7 @@ The daemon, Mjolnir's background service, publishes one NotificationCard per ses
 
 ## Plan of Work
 
-First, expand each notification into its own timed items in go/internal/tui/priority.go and web/src/features/notifications/notificationsLogic.ts. Merge with visible decisions and failures, sort deterministically and take the newest 1000 before comparing neighbors. Key reads, selection and scroll by event. In go/internal/tui/priority_cards.go, go/internal/tui/priority_view.go and the shared React notification components draw one session header per consecutive run. Keep controls on their owning event. Verify with an interleaved fixture and a live append.
+First, expand each notification into its own events in go/internal/tui/priority.go and web/src/features/notifications/notificationsLogic.ts. Include visible decisions and failures. Seed the queue from the first snapshot. On each update keep surviving events in place, refresh their contents and append new arrivals. Drop events from the front above 1000 before comparing neighbors. Key reads, selection and scroll by event. In go/internal/tui/priority_cards.go, go/internal/tui/priority_view.go and the shared React notification components draw one session header per consecutive run. Keep controls on their owning event. Verify with an interleaved fixture and a live append.
 
 Second, track the identities seen on an Activity visit, refreshing them as events arrive while it stays visible. Use go/internal/tui/notifications_pane.go and the shared web stores for the counts. The terminal sidebar shows one count for all unseen events. It opens Activity. The separate decision preview opens Decisions. The Decisions tab counts all requests still open. Verify the count stays zero live, increments away and resets on return.
 
@@ -63,11 +64,13 @@ Compare full terminal render fixtures and shared browser view tests. Check the A
 
 ## Idempotence and Recovery
 
-The projection is rebuilt from the published state. Repeating a frame or receiving the same data twice must keep event count and identity stable. Remember only the identities of discarded events that are still being published. This keeps a dismissal from returning them to Activity and leaves room for a late arrival with an older timestamp. Tests use fixtures and can be rerun independently. No database migration or live installation is involved.
+The dashboard owns a FIFO queue. Repeating a frame or receiving the same data twice must keep event order, count and identity stable. The queue remembers which published events it already processed, including those dropped from the front. Test a filled queue receiving a failure from a previously idle session, followed by an update with an older timestamp. Both must append, including while Activity is closed. No database migration or live installation is involved.
 
 ## Artifacts and Notes
 
-The merged viewer passed 530 web and 36 desktop tests and both production builds. Terminal fixtures covered scrolling, resizing, selecting a continuation and loading three summaries while Activity stayed collapsed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
+Both production builds passed. Of 574 web tests, one expected an older event to be inserted above a retained event. After updating the fixture for FIFO, all 72 tests in that file passed. All 41 desktop tests passed. Chromium showed a failure from an idle session below 24 existing summaries, followed by a delayed completion with an even older timestamp. Returning to Activity from a session preserved both the live bottom and a position scrolled up in the feed in separate runs.
+
+Terminal fixtures covered scrolling, resizing, selecting a continuation and loading three summaries while Activity stayed collapsed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
 
 ## Interfaces and Dependencies
 
@@ -80,3 +83,5 @@ Revised 2026-12-15 after checking the limit against dismissals and late arrivals
 Revised 2026-12-15 after the review check-in. Moving the selected event to the front for actions and registering different controls based on header visibility made input depend on presentation. Both inputs should name an event in the same ordered list. When no collapsed selection is visible, start keyboard navigation with a visible event in the requested direction.
 
 Revised 2026-12-15 after checking long runs and older messages. Use existing card or session recency to order a completion or form without a timestamp. Its age remains unknown because the session may have changed since the question was asked. A failure has its own label and identity even when the session has an outstanding message. The shared React view keeps each event under one stable key when runs join or split. It uses the first visible event to show the session name after the heading scrolls away.
+
+On 2026-12-15 the user clarified that Activity is a FIFO queue from the dashboard's perspective. Historical timestamps help order the initial snapshot and events received together. No later arrival can overtake a retained event. A failure notice joins the tail when the client sees it. In the shared web and desktop view, following the bottom survives opening a session and going Back. A person reading older summaries keeps their position.

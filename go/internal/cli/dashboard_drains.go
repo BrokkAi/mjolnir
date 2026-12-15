@@ -114,6 +114,8 @@ func (c *dashboardContext) cancelBackgroundWork() {
 // The report is what lets a timer wakeup that had nothing of its own to show
 // still draw the message that rode with it.
 func (c *dashboardContext) drainFeeds() bool {
+	c.dashboard.BeginPriorityPublication()
+	defer c.dashboard.EndPriorityPublication()
 	c.cancelStalePathInput()
 	c.drainQuotaUpdates()
 	c.drainRuntimeState()
