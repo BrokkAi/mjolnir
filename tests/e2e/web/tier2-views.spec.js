@@ -480,10 +480,10 @@ test('targets and quota render readings and post their refresh actions', async (
     await page.goto(`${server.url}/#quota`);
     await expect(page.getByRole('heading', { name: 'Quota' }).first()).toBeVisible();
     await expect(page.getByText('fake subscription quota')).toBeVisible();
-    await expect(page.getByText('55% used')).toBeVisible();
-    await expect(page.getByRole('progressbar', { name: 'Weekly window usage' })).toHaveAttribute(
+    await expect(page.getByText('45% remaining')).toBeVisible();
+    await expect(page.getByRole('progressbar', { name: 'Weekly window remaining' })).toHaveAttribute(
       'aria-valuenow',
-      '55',
+      '45',
     );
     await page.getByRole('button', { name: 'Refresh quota for p1' }).click();
     await expect.poll(() =>

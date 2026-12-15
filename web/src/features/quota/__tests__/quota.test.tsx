@@ -83,18 +83,19 @@ describe('QuotaView', () => {
     expect(screen.getAllByText('Available').length).toBeGreaterThan(0);
     expect(screen.getByText('Claude usage')).toBeInTheDocument();
 
-    const fiveHour = screen.getByLabelText('5-hour window usage');
-    expect(fiveHour).toHaveAttribute('aria-valuenow', '82');
-    expect(screen.getByText('82% used')).toBeInTheDocument();
+    const fiveHour = screen.getByLabelText('5-hour window remaining');
+    expect(fiveHour).toHaveAttribute('aria-valuenow', '18');
+    expect(fiveHour.firstElementChild).toHaveStyle({ width: '18%' });
+    expect(screen.getByText('18% remaining')).toBeInTheDocument();
     expect(screen.getByText('Projects may exhaust before reset')).toBeInTheDocument();
     expect(screen.getByText('2 banked resets')).toBeInTheDocument();
     expect(screen.getByText('Resets in 1h 30m')).toBeInTheDocument();
 
-    // A `fable_remaining_percent` window shows remaining, with the bar filled by usage.
-    const weekly = screen.getByLabelText('Weekly window usage');
-    expect(weekly).toHaveAttribute('aria-valuenow', '65');
+    // A `fable_remaining_percent` window fills its bar with the remaining share too.
+    const weekly = screen.getByLabelText('Weekly window remaining');
+    expect(weekly).toHaveAttribute('aria-valuenow', '35');
+    expect(weekly.firstElementChild).toHaveStyle({ width: '35%' });
     expect(screen.getByText('35% remaining')).toBeInTheDocument();
-    expect(screen.getByText('65% used')).toBeInTheDocument();
     expect(screen.getByText('Resets in 2d 4h')).toBeInTheDocument();
 
     expect(screen.getByText('The API key is not configured.')).toBeInTheDocument();

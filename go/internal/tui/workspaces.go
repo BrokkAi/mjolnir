@@ -577,15 +577,6 @@ func workspacesStringsEqual(a, b *string) bool {
 	return *a == *b
 }
 
-// workspaceManagerGeneration is the open manager's generation, if the mode
-// is the workspace manager.
-func workspaceManagerGeneration(mode Mode) (uint64, bool) {
-	if manager, ok := mode.(ModeWorkspaceManager); ok {
-		return manager.generation, true
-	}
-	return 0, false
-}
-
 func workspaceManagerRef(mode Mode) *WorkspaceManager {
 	if manager, ok := mode.(ModeWorkspaceManager); ok {
 		return manager.WorkspaceManager
@@ -593,8 +584,20 @@ func workspaceManagerRef(mode Mode) *WorkspaceManager {
 	return nil
 }
 
-func workspaceManagerInMode(mode *Mode) *WorkspaceManager {
-	return workspaceManagerRef(*mode)
+// workspaceManagerForResults is the manager that owns the current
+// workspace-management generation, whether it is on screen or displaced by a
+// modal dialog.
+func (d *DashboardState) workspaceManagerForResults() *WorkspaceManager {
+	if manager := workspaceManagerRef(d.mode); manager != nil {
+		if manager.generation == d.workspaceManagementGeneration {
+			return manager
+		}
+		return nil
+	}
+	if d.workspaceManager != nil && d.workspaceManager.generation == d.workspaceManagementGeneration {
+		return d.workspaceManager
+	}
+	return nil
 }
 
 // sortWorkspaceEntries lists workspaces by name, whatever order the daemon
@@ -746,9 +749,18 @@ func (d *DashboardState) beginWorkspaceCommand(close bool) DashboardAction {
 // BeginWorkspaceManager opens the workspace manager and asks for its first
 // snapshot.
 func (d *DashboardState) BeginWorkspaceManager() DashboardAction {
+	// A mutation still in flight owns this manager: reopening while it runs
+	// shows that same manager so its result and refresh still land, instead
+	// of starting a new generation whose earlier list load can race the
+	// commit.
+	if manager := d.workspaceManagerForResults(); manager != nil && manager.busy != nil && *manager.busy != WorkspaceMutationLoad {
+		d.mode = ModeWorkspaceManager{manager}
+		return DashboardActionNone{}
+	}
 	d.workspaceManagementGeneration++
 	generation := d.workspaceManagementGeneration
 	manager := workspaceManagerLoading(generation, workspacesCloneString(*d.activeWorkspaceID.Get()))
+	d.workspaceManager = &manager
 	d.mode = ModeWorkspaceManager{&manager}
 	return DashboardActionLoadWorkspaceManagement{Generation: generation}
 }
@@ -775,7 +787,7 @@ func (d *DashboardState) FinishWorkspaceMutation(generation uint64, result Works
 	if !d.WorkspaceManagementIsCurrent(generation) {
 		return workspaceManagementOutcomeIgnored()
 	}
-	manager := workspaceManagerRef(d.mode)
+	manager := d.workspaceManagerForResults()
 	if manager == nil {
 		return workspaceManagementOutcomeIgnored()
 	}
@@ -834,7 +846,7 @@ func (d *DashboardState) WorkspaceManagementRevision() uint64 {
 // WorkspaceManagementAcceptsRefresh refuses a refresh superseded by later
 // work or while another mutation owns the manager.
 func (d *DashboardState) WorkspaceManagementAcceptsRefresh(generation, revision uint64) bool {
-	manager := workspaceManagerRef(d.mode)
+	manager := d.workspaceManagerForResults()
 	if manager == nil {
 		return false
 	}
@@ -843,11 +855,15 @@ func (d *DashboardState) WorkspaceManagementAcceptsRefresh(generation, revision 
 }
 
 // WorkspaceManagementIsCurrent reports whether a background workspace query
-// or mutation may still update the visible manager. This has the same mode
-// and generation guard as [DashboardState.FinishWorkspaceManagement].
+// or mutation still belongs to the current manager, visible or displaced by a
+// modal. This has the same generation guard as
+// [DashboardState.FinishWorkspaceManagement].
 func (d *DashboardState) WorkspaceManagementIsCurrent(generation uint64) bool {
-	current, ok := workspaceManagerGeneration(d.mode)
-	return generation == d.workspaceManagementGeneration && ok && current == generation
+	if generation != d.workspaceManagementGeneration {
+		return false
+	}
+	manager := d.workspaceManagerForResults()
+	return manager != nil && manager.generation == generation
 }
 
 // FinishWorkspaceManagement installs a manager snapshot, ignoring replies
@@ -865,7 +881,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 	d.workspaceManagementRevision++
 	activeWorkspaceID := workspacesCloneString(*d.activeWorkspaceID.Get())
 	_, foreground := d.mode.(ModeWorkspaceManager)
-	manager := workspaceManagerInMode(&d.mode)
+	manager := d.workspaceManagerForResults()
 	if manager == nil {
 		return workspaceManagementOutcomeIgnored()
 	}
@@ -892,7 +908,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 			busy := WorkspaceMutationLoad
 			manager.busy = &busy
 		}
-		return WorkspaceManagementOutcome{Foreground: true, Action: DashboardActionNone{}}
+		return WorkspaceManagementOutcome{Foreground: foreground, Action: DashboardActionNone{}}
 	}
 	closeWithoutConfirmation := false
 	sortWorkspaceEntries(entries)
@@ -1009,7 +1025,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 // WorkspaceDraftNotice shows message in the manager that asked for the
 // draft operation, or on the dashboard's notice bar once it has closed.
 func (d *DashboardState) WorkspaceDraftNotice(generation uint64, message string) {
-	if manager := workspaceManagerRef(d.mode); manager != nil && manager.generation == generation {
+	if manager := d.workspaceManagerForResults(); manager != nil && manager.generation == generation {
 		manager.success = &message
 	} else {
 		d.SetNotice(message)
