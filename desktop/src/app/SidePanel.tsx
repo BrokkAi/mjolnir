@@ -11,6 +11,7 @@ import { snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
 import { AttentionGlyph, Button, IconButton, withElements } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
+import { compareSessionCreation } from './sessionOrder';
 
 function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-8 text-center text-muted">{children}</div>;
@@ -285,7 +286,7 @@ function Agents({ session }: { session: SessionRow }) {
       const ids = new Set(root.subagent_session_ids ?? []);
       return Object.values({ ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows })
         .filter(row => row.subagent_parent_id === root.id && (Boolean(rows[row.id]) || ids.has(row.id)))
-        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        .sort(compareSessionCreation);
     },
     [rows, page.rows, root.id, root.subagent_session_ids],
   );
