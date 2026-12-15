@@ -394,8 +394,10 @@ func oraclePoolHandbackAnswersWith(tx Queryer, childID, handbackCmd, expectedInp
 		return true, nil
 	}
 	current := core.CarriedCommand(handbackCmd)
+	// Each step follows a stored link to an earlier command; the visited set
+	// ends a cycle, so the walk stops where the stored ancestry stops.
 	visited := map[string]struct{}{}
-	for range 16 {
+	for {
 		if _, seen := visited[current]; seen {
 			break
 		}
