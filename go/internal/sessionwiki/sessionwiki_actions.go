@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"golang.org/x/text/cases"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -40,43 +41,63 @@ type historyAction struct {
 	exitCode, durationMs, startedAtMs                          *int64
 }
 
-// historyActionMatches applies the same literal, action-level filters to every source.
-func historyActionMatches(a historyAction, q *core.HistoryQueryQueryActions, since, until *time.Time) bool {
-	if q.Tool != nil && !strings.EqualFold(a.tool, *q.Tool) && !strings.EqualFold(a.toolKind, *q.Tool) {
-		return false
+// historyActionMatcher applies literal, Unicode case-folded filters.
+func historyActionMatcher(q *core.HistoryQueryQueryActions, since, until *time.Time) func(historyAction) bool {
+	fold := cases.Fold()
+	var tool, command, search string
+	if q.Tool != nil {
+		tool = fold.String(*q.Tool)
 	}
-	if q.Command != nil && !strings.Contains(strings.ToLower(a.preview), strings.ToLower(*q.Command)) {
-		return false
+	if q.Command != nil {
+		command = fold.String(*q.Command)
 	}
 	if q.Search != nil {
-		needle := strings.ToLower(*q.Search)
-		snippet := ""
-		if a.errorSnippet != nil {
-			snippet = *a.errorSnippet
+		search = fold.String(*q.Search)
+	}
+	return func(a historyAction) bool {
+		var foldedTool string
+		if q.Tool != nil || q.Search != nil {
+			foldedTool = fold.String(a.tool)
 		}
-		if !strings.Contains(strings.ToLower(a.tool), needle) && !strings.Contains(strings.ToLower(a.preview), needle) && !strings.Contains(strings.ToLower(snippet), needle) {
+		if q.Tool != nil && foldedTool != tool && fold.String(a.toolKind) != tool {
 			return false
 		}
-	}
-	if q.FailedOnly && (a.isError == nil || !*a.isError) {
-		return false
-	}
-	if q.ExitCode != nil && (a.exitCode == nil || *a.exitCode != *q.ExitCode) {
-		return false
-	}
-	if q.MinDurationMs != nil && (a.durationMs == nil || *a.durationMs < *q.MinDurationMs) {
-		return false
-	}
-	if since != nil || until != nil {
-		if a.startedAtMs == nil {
+		var preview string
+		if q.Command != nil || q.Search != nil {
+			preview = fold.String(a.preview)
+		}
+		if q.Command != nil && !strings.Contains(preview, command) {
 			return false
 		}
-		at := time.UnixMilli(*a.startedAtMs)
-		if since != nil && at.Before(*since) || until != nil && at.After(*until) {
+		if q.Search != nil {
+			snippet := ""
+			if a.errorSnippet != nil {
+				snippet = fold.String(*a.errorSnippet)
+			}
+			if !strings.Contains(foldedTool, search) && !strings.Contains(preview, search) && !strings.Contains(snippet, search) {
+				return false
+			}
+		}
+		if q.FailedOnly && (a.isError == nil || !*a.isError) {
 			return false
 		}
+		if q.ExitCode != nil && (a.exitCode == nil || *a.exitCode != *q.ExitCode) {
+			return false
+		}
+		if q.MinDurationMs != nil && (a.durationMs == nil || *a.durationMs < *q.MinDurationMs) {
+			return false
+		}
+		if since != nil || until != nil {
+			if a.startedAtMs == nil {
+				return false
+			}
+			at := time.UnixMilli(*a.startedAtMs)
+			if since != nil && at.Before(*since) || until != nil && at.After(*until) {
+				return false
+			}
+		}
+		return true
 	}
-	return true
 }
 
 // historyActionCompare gives the stable order used by both paging and cursors.
@@ -153,6 +174,14 @@ func historySummarizeActions(actions []historyAction) historyActionSummary {
 	return summary
 }
 
+type historyActionCollection struct {
+	actions              []historyAction
+	omitted              []any
+	indexAvailable       bool
+	descendantsConsulted bool
+	incomplete           bool
+}
+
 // historyQueryActions keeps source selection separate from action-level filtering.
 func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryDeps, visibility *queryVisibility, caller *string, q *core.HistoryQueryQueryActions) (any, error) {
 	if q.ActionID != nil {
@@ -162,22 +191,15 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	if err != nil {
 		return nil, err
 	}
-	inputs := []string{}
+	var sessionIDs []string
 	if q.SessionIDs != nil {
-		inputs = append(inputs, (*q.SessionIDs)...)
+		sessionIDs = *q.SessionIDs
 	}
-	if q.SessionID != nil {
-		inputs = append(inputs, *q.SessionID)
-	}
+	inputs := core.MergedSearchHistorySessionIDs(sessionIDs, q.SessionID)
 	global := len(inputs) == 0
 	selected := map[string]bool{}
 	unresolved := []any{}
-	seenInputs := map[string]bool{}
 	for _, input := range inputs {
-		if seenInputs[input] {
-			continue
-		}
-		seenInputs[input] = true
 		target, ok := historySubstituteSelf(input, caller)
 		if !ok {
 			unresolved = append(unresolved, jsonvalue.Object{{Key: "input", Value: input}, {Key: "status", Value: "not_found"}})
@@ -248,33 +270,37 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	if err != nil {
 		return nil, err
 	}
-	coverage := "unavailable"
-	actions := []historyAction{}
+	collection := historyActionCollection{indexAvailable: available, incomplete: len(unresolved) > 0}
 	if available {
-		coverage = "complete"
 		for _, id := range scope {
 			indexed, valid, err := historyIndexedActions(conn, &files[id].row, nil)
 			if err != nil {
 				return nil, err
 			}
 			if !valid {
-				coverage = "partial"
+				collection.incomplete = true
 				continue
 			}
-			actions = append(actions, indexed...)
+			collection.actions = append(collection.actions, indexed...)
 		}
 	}
-	omitted := []any{}
 	if q.IncludeSubagents {
-		actions, omitted, err = historyActionsSubagents(ctx, actions, scope, files)
-		if err != nil {
+		if err := historyActionsSubagents(ctx, &collection, scope, files); err != nil {
 			return nil, err
 		}
 	}
-	matched := make([]historyAction, 0, len(actions))
-	for _, a := range actions {
+	coverage := "unavailable"
+	if collection.indexAvailable || collection.descendantsConsulted {
+		coverage = "complete"
+		if !collection.indexAvailable || collection.incomplete {
+			coverage = "partial"
+		}
+	}
+	matched := make([]historyAction, 0, len(collection.actions))
+	match := historyActionMatcher(q, since, until)
+	for _, a := range collection.actions {
 		a = historyProjectAction(a)
-		if historyActionMatches(a, q, since, until) {
+		if match(a) {
 			matched = append(matched, a)
 		}
 	}
@@ -300,8 +326,8 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 		})
 	}
 	result := jsonvalue.Object{{Key: "total_matched", Value: len(matched)}, {Key: "actions_coverage", Value: coverage}, {Key: "summary", Value: summary}}
-	if len(omitted) > 0 {
-		result.Set("omitted_purged_children", omitted)
+	if len(collection.omitted) > 0 {
+		result.Set("omitted_purged_children", collection.omitted)
 	}
 	if len(unresolved) > 0 {
 		result.Set("unresolved_sessions", unresolved)
@@ -449,28 +475,40 @@ func historyActionValue(a historyAction) jsonvalue.Object {
 	return v
 }
 
-func historyActionsSubagents(ctx context.Context, actions []historyAction, scope []string, files map[string]*searchHistoryFileMeta) ([]historyAction, []any, error) {
-	omitted := []any{}
+func historyActionsSubagents(ctx context.Context, collection *historyActionCollection, scope []string, files map[string]*searchHistoryFileMeta) error {
 	seenOmitted := map[string]bool{}
-	db, release, err := historyActionOpenQuery(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if db == nil {
-		return actions, omitted, nil
-	}
-	defer release()
+	var owned []string
 	for _, root := range scope {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		meta := files[root].row
-		if meta.Tool != mjolnirTool || !ownsMjolnirSession(meta.Path) {
+		row := &files[root].row
+		if row.Tool != mjolnirTool {
 			continue
 		}
+		if !ownsMjolnirSession(row.Path) {
+			collection.incomplete = true
+			continue
+		}
+		owned = append(owned, root)
+	}
+	if len(owned) == 0 {
+		return nil
+	}
+	db, release, err := historyActionOpenQuery(ctx)
+	if err != nil {
+		return err
+	}
+	if db == nil {
+		collection.incomplete = true
+		return nil
+	}
+	defer release()
+	for _, root := range owned {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		meta := files[root].row
 		rows, e := db.Query(`WITH RECURSIVE tree(member) AS (SELECT ?1 UNION SELECT a.child_session_id FROM tree JOIN subagent_accounting a ON a.parent_session_id=tree.member) SELECT tree.member, a.parent_session_id, a.task_name FROM tree LEFT JOIN subagent_accounting a ON a.child_session_id=tree.member ORDER BY tree.member`, root)
 		if e != nil {
-			return nil, nil, e
+			return e
 		}
 		type childInfo struct {
 			id           string
@@ -480,19 +518,19 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 		for rows.Next() {
 			if e = ctx.Err(); e != nil {
 				rows.Close()
-				return nil, nil, e
+				return e
 			}
 			var c childInfo
 			if e = rows.Scan(&c.id, &c.parent, &c.task); e != nil {
 				rows.Close()
-				return nil, nil, e
+				return e
 			}
 			children = append(children, c)
 		}
 		e = rows.Err()
 		rows.Close()
 		if e != nil {
-			return nil, nil, e
+			return e
 		}
 		owners := []string{root}
 		for _, child := range children {
@@ -502,7 +540,7 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 			var retained bool
 			e = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1) OR EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1)`, child.id).Scan(&retained)
 			if e != nil {
-				return nil, nil, e
+				return e
 			}
 			if !retained {
 				if !seenOmitted[child.id] {
@@ -513,7 +551,8 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 					if child.task.Valid && child.task.String != "" {
 						v.Set("task_name", brokksessionwiki.Redact(child.task.String))
 					}
-					omitted = append(omitted, v)
+					collection.omitted = append(collection.omitted, v)
+					collection.incomplete = true
 					seenOmitted[child.id] = true
 				}
 				continue
@@ -521,23 +560,23 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 			owners = append(owners, child.id)
 			rows, e = db.Query(`SELECT stable_id,created_at_ms,body_json FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' ORDER BY position`, child.id)
 			if e != nil {
-				return nil, nil, e
+				return e
 			}
 			for rows.Next() {
 				if e = ctx.Err(); e != nil {
 					rows.Close()
-					return nil, nil, e
+					return e
 				}
 				var stable, bodyJSON string
 				var created int64
 				if e = rows.Scan(&stable, &created, &bodyJSON); e != nil {
 					rows.Close()
-					return nil, nil, e
+					return e
 				}
 				body, err := core.DecodeTranscriptBody([]byte(bodyJSON))
 				if err != nil {
 					rows.Close()
-					return nil, nil, err
+					return err
 				}
 				tool, ok := body.(core.TranscriptBodyTool)
 				if !ok {
@@ -546,37 +585,37 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 				a, err := historyActionFromTool("managed_subagent", root, child.id, "", stable, created, tool)
 				if err != nil {
 					rows.Close()
-					return nil, nil, err
+					return err
 				}
 				a.sessionTitle = meta.Title
 				a.project = meta.Project
-				actions = append(actions, a)
+				collection.actions = append(collection.actions, a)
 			}
 			e = rows.Err()
 			rows.Close()
 			if e != nil {
-				return nil, nil, e
+				return e
 			}
 		}
 		for _, owner := range owners {
 			rows, e = db.Query(`SELECT child,stable_id,body FROM native_agent_transcript WHERE owner=?1 AND staging=0 ORDER BY child,position`, owner)
 			if e != nil {
-				return nil, nil, e
+				return e
 			}
 			for rows.Next() {
 				if e = ctx.Err(); e != nil {
 					rows.Close()
-					return nil, nil, e
+					return e
 				}
 				var child, stable, raw string
 				if e = rows.Scan(&child, &stable, &raw); e != nil {
 					rows.Close()
-					return nil, nil, e
+					return e
 				}
 				var item core.TranscriptItem
 				if e = json.Unmarshal([]byte(raw), &item); e != nil {
 					rows.Close()
-					return nil, nil, e
+					return e
 				}
 				tool, ok := item.Body.(core.TranscriptBodyTool)
 				if !ok {
@@ -585,20 +624,21 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 				a, err := historyActionFromTool("native_subagent", owner, child, child, stable, item.CreatedAtMs, tool)
 				if err != nil {
 					rows.Close()
-					return nil, nil, err
+					return err
 				}
 				a.sessionTitle = meta.Title
 				a.project = meta.Project
-				actions = append(actions, a)
+				collection.actions = append(collection.actions, a)
 			}
 			e = rows.Err()
 			rows.Close()
 			if e != nil {
-				return nil, nil, e
+				return e
 			}
 		}
 	}
-	return actions, omitted, nil
+	collection.descendantsConsulted = true
+	return nil
 }
 
 func historyActionFromTool(source, owner, session, child, stable string, created int64, body core.TranscriptBodyTool) (historyAction, error) {

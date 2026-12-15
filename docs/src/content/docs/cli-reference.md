@@ -589,13 +589,15 @@ mj new --workspace eval --bundle product --target builder \
   descendants). Filter with `--project`, `--tool`, `--command`, `--search`,
   `--failed`, `--exit-code`, `--min-duration-ms`, `--since`, and `--until`.
   `--command` matches literal text anywhere in the retained command or target
-  preview, ignoring case. Previews keep up to 256 characters for Mjolnir
+  preview. Both `--command` and `--search` use Unicode case folding, so
+  `STRASSE` matches `Straße`. Previews keep up to 256 characters for Mjolnir
   sessions and 120 for native imports. Longer scripts can have arguments
   beyond that range. Use `mj history action <action-id> --input` to inspect
   the original call while its details are available.
-  `--summary` prints counts and per-tool totals; otherwise results are bounded
-  and can be paged with `--cursor`. `mj history action <action-id>` drills into
-  one result. Use `--input` and `--output` to request retained details and
+  `--summary` prints counts and per-tool totals. Partial coverage means the
+  totals may omit actions from the requested sessions or their descendants.
+  Page through individual results with `--cursor`. Inspect one result with
+  `mj history action <action-id>`. Use `--input` and `--output` to request retained details and
   `--output-limit` to set the output byte limit. Credential masking is best
   effort. Check [what history can reveal](/sessions/#what-history-can-reveal)
   before sharing results. All history commands support `--json`.

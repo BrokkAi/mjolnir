@@ -652,6 +652,17 @@ as [`mj history`](/cli-reference/).
   the manifest. This read skips repository and native payloads, so it can
   succeed even if damage elsewhere prevents a restore.
 
+The `actions_coverage` field describes the requested sessions before action
+filters and pagination. With descendants included, it covers known managed
+children and retained, published native child records.
+
+- `complete` means all requested sources were checked. A search can be
+  complete even when no actions match.
+- `partial` means some history may be missing. Check `unresolved_sessions`
+  and `omitted_purged_children` for details. A parent from another Mjolnir
+  instance can also have descendants this instance cannot read.
+- `unavailable` means Mjolnir could consult no action source for the request.
+
 If another SessionWiki writer replaces an archived transcript, Mjolnir
 checks the saved source path, modification time, size and message count
 before using its action records. A mismatch excludes those actions and

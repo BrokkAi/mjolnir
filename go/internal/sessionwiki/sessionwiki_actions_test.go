@@ -42,6 +42,11 @@ func TestHistoryActionMatches(t *testing.T) {
 		{"tool kind", core.HistoryQueryQueryActions{Tool: actionPtr("EXECUTE")}, a, nil, nil, true},
 		{"tool missing", core.HistoryQueryQueryActions{Tool: actionPtr("other")}, a, nil, nil, false},
 		{"literal unicode", core.HistoryQueryQueryActions{Command: actionPtr("éCHO 100%_")}, a, nil, nil, true},
+		{"sigma preview", core.HistoryQueryQueryActions{Command: actionPtr("ΟΣ")}, historyAction{preview: "ος"}, nil, nil, true},
+		{"sharp s command", core.HistoryQueryQueryActions{Command: actionPtr("STRASSE"), Search: actionPtr("STRASSE")}, historyAction{preview: "Straße 100%_"}, nil, nil, true},
+		{"sharp s tool", core.HistoryQueryQueryActions{Tool: actionPtr("STRASSE")}, historyAction{tool: "Straße"}, nil, nil, true},
+		{"sharp s kind", core.HistoryQueryQueryActions{Tool: actionPtr("STRASSE")}, historyAction{toolKind: "Straße"}, nil, nil, true},
+		{"sigma snippet", core.HistoryQueryQueryActions{Search: actionPtr("ΟΣ")}, historyAction{errorSnippet: actionPtr("ος")}, nil, nil, true},
 		{"literal wildcard", core.HistoryQueryQueryActions{Command: actionPtr("%missing_")}, a, nil, nil, false},
 		{"snippet", core.HistoryQueryQueryActions{Search: actionPtr("BROKEN")}, a, nil, nil, true},
 		{"search absent", core.HistoryQueryQueryActions{Search: actionPtr("absent")}, a, nil, nil, false},
@@ -55,7 +60,7 @@ func TestHistoryActionMatches(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := historyActionMatches(tt.a, &tt.q, tt.since, tt.until); got != tt.want {
+			if got := historyActionMatcher(&tt.q, tt.since, tt.until)(tt.a); got != tt.want {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
@@ -293,6 +298,10 @@ func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 	if err != nil || id.Kind != "m" || id.Session != root {
 		t.Fatalf("owned identity: %#v %v", id, err)
 	}
+	missingStore, err := historyQueryInForDeps(wiki, historyTestRequest(core.HistoryQueryQueryActions{SessionID: &root, IncludeSubagents: true, Limit: 10}), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+	if err != nil || testJSONAt(testJSONOf(t, missingStore), "actions_coverage") != "partial" {
+		t.Fatalf("missing descendant store: %#v %v", missingStore, err)
+	}
 	path := store.DatabasePath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
@@ -315,6 +324,9 @@ func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 		t.Fatal(err)
 	}
 	value := testJSONOf(t, v)
+	if testJSONAt(value, "actions_coverage") != "partial" {
+		t.Fatalf("purged descendant coverage: %#v", value)
+	}
 	if testJSONAt(value, "total_matched") != int64(3) {
 		t.Fatalf("actions: %#v", value)
 	}
@@ -331,6 +343,77 @@ func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 	omitted := testJSONArray(t, testJSONAt(value, "omitted_purged_children"))
 	if len(omitted) != 1 || testJSONAt(omitted[0], "session_id") != "purged" || testJSONAt(omitted[0], "task_name") != "gone TOKEN=[redacted:secret]" {
 		t.Fatalf("omitted: %#v", omitted)
+	}
+	historyExec(t, db, `DELETE FROM subagent_accounting WHERE child_session_id='purged'`)
+	v, err = historyQueryInForDeps(wiki, historyTestRequest(q), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+	if err != nil || testJSONAt(testJSONOf(t, v), "actions_coverage") != "complete" {
+		t.Fatalf("complete descendant scan: %#v %v", v, err)
+	}
+	// A successfully consulted child source makes root-index absence partial,
+	// even if a later action filter removes every result.
+	historyExec(t, wiki, `DROP TABLE mj_tool_actions; DROP TABLE mj_tool_actions_sessions`)
+	q.Tool = actionPtr("not-a-tool")
+	v, err = historyQueryInForDeps(wiki, historyTestRequest(q), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value = testJSONOf(t, v)
+	if testJSONAt(value, "actions_coverage") != "partial" || testJSONAt(value, "total_matched") != int64(0) {
+		t.Fatalf("filtered child-only source: %#v", value)
+	}
+}
+
+func TestHistoryActionsWholeScopeCoverage(t *testing.T) {
+	TagsTestingLock(t)
+	wiki := TagsTestingIsolatedIndex(t)
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	for _, id := range []string{"owned", "foreign", "native"} {
+		tool := mjolnirTool
+		if id == "native" {
+			tool = "codex"
+		}
+		TagsTestingIndexRow(t, wiki, id, tool)
+		historyExec(t, wiki, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id=?1`, id)
+	}
+	historyExec(t, wiki, `UPDATE files SET path=?2 WHERE session_id='owned'`, "owned", filepath.Join(core.CurrentDataLayout().Root(), "sessions", "owned"))
+	historyExec(t, wiki, `UPDATE mj_tool_actions_sessions SET path=(SELECT path FROM files WHERE session_id='owned') WHERE session_id='owned'`)
+	run := func(q core.HistoryQueryQueryActions) any {
+		t.Helper()
+		value, err := historyQueryInForDeps(wiki, historyTestRequest(q), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testJSONOf(t, value)
+	}
+	for _, tc := range []struct {
+		name       string
+		ids        []string
+		include    bool
+		coverage   string
+		unresolved int
+	}{
+		{"mixed unresolved", []string{"native", "missing", "missing"}, false, "partial", 1},
+		{"all unresolved", []string{"missing"}, false, "partial", 1},
+		{"foreign descendant", []string{"foreign"}, true, "partial", 0},
+		{"native root intentional", []string{"native"}, true, "complete", 0},
+		{"missing descendant store", []string{"owned"}, true, "partial", 0},
+		{"empty intentional", []string{"native"}, false, "complete", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := run(core.HistoryQueryQueryActions{SessionIDs: &tc.ids, IncludeSubagents: tc.include, Limit: 10})
+			if testJSONAt(value, "actions_coverage") != tc.coverage {
+				t.Fatalf("coverage: %#v", value)
+			}
+			if tc.unresolved > 0 && len(testJSONArray(t, testJSONAt(value, "unresolved_sessions"))) != tc.unresolved {
+				t.Fatalf("unresolved selectors: %#v", value)
+			}
+		})
+	}
+	historyExec(t, wiki, `DROP TABLE mj_tool_actions; DROP TABLE mj_tool_actions_sessions`)
+	ids := []string{"owned"}
+	value := run(core.HistoryQueryQueryActions{SessionIDs: &ids, IncludeSubagents: true, Limit: 10})
+	if testJSONAt(value, "actions_coverage") != "unavailable" {
+		t.Fatalf("no source consulted: %#v", value)
 	}
 }
 
