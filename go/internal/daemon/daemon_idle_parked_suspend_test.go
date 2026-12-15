@@ -1599,6 +1599,110 @@ func TestIdleParkedWindowsRefusalNotifiesOnce(t *testing.T) {
 
 }
 
+// parkedPosixChildForWakeRecovery prepares a parked orchestrator whose idle
+// auto-suspend is recorded as Closing on a POSIX target, ready for recovery.
+func parkedPosixChildForWakeRecovery(t *testing.T) (*RuntimeState, string, string) {
+	t.Helper()
+	workspace, err := store.CreateWorkspace("Idle wake recovery")
+	resumeMust(t, err)
+	const parentID = "11111111111111111111111111111111"
+	const childID = "22222222222222222222222222222222"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	original := core.TargetTemplateSshBare{
+		SSH:             core.SshConnection{Host: "posix.test", Os: core.SshHostOsPosix},
+		WorkspacePrefix: ".local/share/hel/workspaces",
+		Permissions:     core.PermissionModeGuardian,
+	}
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["wake"] = original
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "wake"
+	settings := core.TargetRuntimeSettingsFromTemplate(original)
+	child.TargetRuntime = &settings
+	child.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: ".local/share/hel/workspaces/" + child.ID}
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	resumeMust(t, store.SaveParkedSubagentSession(&child, child.UpdatedAt))
+	_, err = store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil })
+	resumeMust(t, err)
+	return testRuntimeStateLoadingTheStore(t), child.ID, child.UpdatedAt
+}
+
+func switchWakeTargetToWindows(t *testing.T) {
+	t.Helper()
+	windows := core.TargetTemplateSshBare{
+		SSH:             core.SshConnection{Host: "posix.test", Os: core.SshHostOsWindows},
+		WorkspacePrefix: `.local\share\hel\workspaces`,
+		Permissions:     core.PermissionModeGuardian,
+	}
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["wake"] = windows
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+}
+
+func requireIdleParkedRecoveryRollback(t *testing.T, childID string, episode string) {
+	t.Helper()
+	snapshot, err := store.ActorSubmissionCheck(childID, nil)
+	resumeMust(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateParked || snapshot.AutoSuspended || snapshot.CloseKind != nil {
+		t.Fatalf("recovered refusal = %+v", snapshot)
+	}
+	durable := resumeDurableRecord(t, childID)
+	stored, err := store.LoadSubagent(childID)
+	if err != nil || stored == nil {
+		t.Fatalf("load child: %v", err)
+	}
+	_, current, ok := core.ParkedSince(durable, stored.ParkedAt)
+	if !ok || current != episode {
+		t.Fatalf("park episode = %q, want %q", current, episode)
+	}
+}
+
+func TestIdleParkedRecoveryRefusesChangedWakeTargetBeforeSuspend(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state, childID, episode := parkedPosixChildForWakeRecovery(t)
+	switchWakeTargetToWindows(t)
+	err := state.recoverSuspension(t.Context(), childID)
+	if err == nil || !strings.Contains(errorChainText(err), "#1957") {
+		t.Fatalf("recovery refusal = %v, want cross-OS wake refusal", err)
+	}
+	requireIdleParkedRecoveryRollback(t, childID, episode)
+}
+
+func TestIdleParkedRecoveryRefusesChangedWakeTargetFromAdmittedRecheck(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state, childID, episode := parkedPosixChildForWakeRecovery(t)
+	reached, proceed, remove := hookPair(&suspendPreparedTestHook)
+	defer remove()
+	done := make(chan error, 1)
+	go func() { done <- state.recoverSuspension(t.Context(), childID) }()
+	waitHook(t, reached, "idle recovery preparation")
+	switchWakeTargetToWindows(t)
+	proceed <- struct{}{}
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("recovery did not finish after the admitted recheck refused")
+	}
+	if err == nil || !strings.Contains(errorChainText(err), "#1957") {
+		t.Fatalf("recovery refusal = %v, want cross-OS wake refusal", err)
+	}
+	requireIdleParkedRecoveryRollback(t, childID, episode)
+}
+
 func TestIdleParkedChecksWakeDestination(t *testing.T) {
 	const id = "22222222222222222222222222222222"
 	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
