@@ -696,9 +696,6 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	if facts.AcpReady != nil && !*facts.AcpReady {
 		return no("harness session still opening")
 	}
-	if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
-		return no(quietProviderUnknown)
-	}
 	if facts.CapacityRetryArmed || state.Kind == ActivityStateRetry {
 		return no("provider retry armed")
 	}
@@ -714,6 +711,11 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	}
 	if state.HasWorkInFlight() {
 		return no("session state is not idle")
+	}
+	// A scan can settle an unknown inventory. Report any work that
+	// independently prevents admission before suggesting a refresh.
+	if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
+		return no(quietProviderUnknown)
 	}
 	if facts.CheckpointBarrier {
 		return Quiet{Kind: QuietBarrier}
@@ -1015,11 +1017,12 @@ func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdic
 		return verdict
 	}
 	quiet := QuietAt(facts, nowMs)
-	switch quiet.Kind {
-	case QuietYes:
-	case QuietBarrier:
+	// QuietAt reports work ahead of a held barrier. Admission needs both:
+	// refreshing the provider inventory cannot release someone else's barrier.
+	if facts.CheckpointBarrier && !quiet.IsYes() {
 		barrier("a checkpoint barrier is held")
-	case QuietNo:
+	}
+	if quiet.WorkInFlight() {
 		add(quiet.NoReason.blocker(facts))
 	}
 	if !noHarness {

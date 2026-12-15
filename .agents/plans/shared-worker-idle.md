@@ -9,11 +9,15 @@ Suspend should agree with Move, parking and upgrades when a session's only remai
 - [x] (2026-12-15 16:11Z) Reproduced the disagreement on one worker.
 - [x] (2026-12-15 17:30Z) Reproduced both disagreements through the reservation requests before modifying production code.
 - [x] (2026-12-15 17:35Z) Put stop decisions and typed reasons in core and use them for worker reservations.
-- [ ] Check agreement and existing safety cases, review and push.
+- [x] (2026-12-15 17:37Z) Passed focused and wider tests in five packages and lint.
+- [x] (2026-12-15 17:38Z) Addressed review feedback about refreshing Antigravity inventory while a separate blocker exists.
+- [ ] Verify the review fix and publish after review.
 
 ## Surprises & Discoveries
 
 The same Claude fixture reported `idle_is_idle=true` and `1 background command(s)` as its Suspend refusal. The worker counted processes before consulting the shared decision. Earlier fixes for mailbox notices and steering also had to edit that separate list. The replacement request could also proceed during a hook delivery, when a running tool is taking messages from the worker to give to the agent.
+
+Antigravity scans for background tasks outside the worker lock. Returning an unknown inventory as the first reason can therefore lose the initial observation of a user shell or another checkpoint. The shared verdict now reports those first.
 
 ## Decision Log
 
@@ -63,3 +67,5 @@ Created December 15 to track the shared decision and its regression coverage.
 Updated December 15 after testing both reservation paths to record the mailbox disagreement.
 
 Updated December 15 after implementation to describe verdict diagnostics and wider validation.
+
+Updated December 15 to record the ordering required before releasing the lock for an inventory refresh.
