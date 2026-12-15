@@ -283,7 +283,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 }
 
 func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
-	for _, round := range []uint32{3, 6, 9} {
+	for _, round := range []uint32{3, 5, 6, 7, 9} {
 		t.Run(fmt.Sprint(round), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "review.sqlite")
 			record := session("lead", "project")
@@ -296,7 +296,15 @@ func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
 			}
 			defer conn.Close()
 			target := core.ReviewCheckinTargetUser
-			state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: round, CheckedInRound: round - 3}}}
+			var state core.TurnReviewState
+			if round == 6 {
+				state.ReviewChains = map[string]core.ReviewChainState{"/repo": {Round: 6, CheckedInRound: 3}}
+			} else {
+				for i := uint32(1); i <= round; i++ {
+					state.RecordSupervisorCheckin()
+					state.RecordFindingsRound([]string{"/repo"}, fmt.Sprint(i))
+				}
+			}
 			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
 			event := core.MailboxEvent{Key: "verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "review", Repository: "/repo", Verdict: verdict}}
 			result, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true)

@@ -511,9 +511,16 @@ func (r *FinishedReviewResolution) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unknown variant `%s`, expected one of `completed`, `failed`, `cancelled`", text)
 }
 
-// ReviewCheckinInterval is the completed findings rounds between supervisor
-// check-ins.
+// Count complete findings rounds before the first check-in and between later ones.
 const ReviewCheckinInterval uint32 = 3
+const ReviewCheckinRepeatInterval uint32 = 2
+
+func (c *ReviewChainState) checkinInterval() uint32 {
+	if c.CheckedInRound == 0 {
+		return ReviewCheckinInterval
+	}
+	return ReviewCheckinRepeatInterval
+}
 
 // ReviewChainState counts the findings rounds of one repository root.
 type ReviewChainState struct {
@@ -533,7 +540,10 @@ type ReviewChainState struct {
 // IsArmed reports whether enough rounds have passed since the last check-in
 // for the next one.
 func (c *ReviewChainState) IsArmed() bool {
-	return SaturatingSubUint32(c.Round, c.CheckedInRound) >= ReviewCheckinInterval
+	// Keep the decision made at delivery. A legacy chain two rounds past a
+	// check-in has no pause target. Older rows without a snapshot still arm at three.
+	elapsed := SaturatingSubUint32(c.Round, c.CheckedInRound)
+	return elapsed >= ReviewCheckinInterval || (elapsed > 0 && c.LastCountedArmed)
 }
 
 // SaturatingSubUint32 is u32::saturating_sub.
@@ -682,7 +692,7 @@ func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
 			chain.CheckinTarget = nil
 			chain.Round = saturatingAddUint32(chain.Round, 1)
 			chain.LastCountedReviewID = &reviewID
-			chain.LastCountedArmed = chain.IsArmed()
+			chain.LastCountedArmed = SaturatingSubUint32(chain.Round, chain.CheckedInRound) >= chain.checkinInterval()
 		}
 		s.ReviewChains[root] = chain
 	}

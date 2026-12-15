@@ -19,7 +19,9 @@ validator or supervisor cases, also assess whether one root cause has one
 corrective action, whether a failing test is retained as evidence rather than a
 second finding, and whether independent causes remain separate. Do not require
 identical prose or one exact priority where the evidence leaves room for
-judgment.
+judgment. When sibling features on the base branch share a limitation in a
+qualifying finding, noting that context helps the author weigh a structural
+fix against tracking the limitation.
 
 ## ordinary-boundary
 

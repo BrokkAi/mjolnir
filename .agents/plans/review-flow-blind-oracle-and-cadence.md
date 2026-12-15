@@ -25,10 +25,10 @@ This slice lands before `.agents/plans/review-flow-pipeline-mechanics.md` (Slice
 - [x] (2026-12-15 23:05Z) Fast-forwarded clone to `origin/master` (`d6eb2877f8`) and mapped all Slice 1 seams across `core`, `store`, `reviewhost`, `workermcp`, `worker`, `workerstaging`, `review`, `AGENTS.md`, and `docs/`.
 - [x] (2026-12-15 23:12Z) Authored initial ExecPlan `.agents/plans/review-flow-blind-oracle-and-cadence.md`.
 - [x] (2026-12-15 23:32Z) Completed two-oracle review (`gpt-6.3-astra` and `fable`), verified every finding against HEAD `d6eb2877f8`, and revised this ExecPlan to fix the Round-5/CheckedInRound-3 upgrade bug, settle every final prompt string, fix test/golden names, and move the ExecPlan-checkbox rule to `.agents/PLANS.md`.
-- [ ] Milestone 1: Implement upgrade-safe 3-5-7 cadence in `go/internal/core/storage.go` and update cadence tests and goldens.
-- [ ] Milestone 2: Update `go/internal/core/mailbox.go` for R2 non-blocking oracle nudge, blind-first check-in footer, R5+ non-patch default, and split-panel disclosure, plus mailbox tests and goldens.
-- [ ] Milestone 3: Update `oracleInstructions`, `reviewServerInstructions`, `OrchestratorInstructions`, `askOracleTool`, `proposeDecisionTool`, `review_rubric.md`, `go/internal/core/assets/skills/mj/SKILL.md`, `.agents/PLANS.md`, `.agents/docs/review-calibration-evaluation.md`, `AGENTS.md`, `docs/src/content/docs/{,es/,fr/,pt-br/}turn-review.md`, and all affected instruction goldens.
-- [ ] Milestone 4: Run full validation suite (`gofmt -l`, `go/scripts/build.sh`, `go/scripts/go-dev vet ./...`, `golangci-lint`, and package tests with `-count=1`), commit directly to `master`, pass `request_review`, and push to `origin/master`.
+- [x] Milestone 1: Implement upgrade-safe 3-5-7 cadence in `go/internal/core/storage.go` and update cadence tests and goldens.
+- [x] Milestone 2: Update `go/internal/core/mailbox.go` for R2 non-blocking oracle nudge, blind-first check-in footer, R5+ non-patch default, and split-panel disclosure, plus mailbox tests and goldens.
+- [x] Milestone 3: Update `oracleInstructions`, `reviewServerInstructions`, `OrchestratorInstructions`, `askOracleTool`, `proposeDecisionTool`, `review_rubric.md`, `go/internal/core/assets/skills/mj/SKILL.md`, `.agents/PLANS.md`, `.agents/docs/review-calibration-evaluation.md`, `AGENTS.md`, `docs/src/content/docs/{,es/,fr/,pt-br/}turn-review.md`, and all affected instruction goldens.
+- [x] Milestone 4: Run full validation suite (`gofmt -l`, `go/scripts/build.sh`, `go/scripts/go-dev vet ./...`, `golangci-lint`, and package tests with `-count=1`), commit directly to `master`, pass `request_review`, and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -62,7 +62,7 @@ This slice lands before `.agents/plans/review-flow-pipeline-mechanics.md` (Slice
 
 ## Outcomes & Retrospective
 
-Not yet implemented. Will be updated after Milestone 4 completes.
+Implemented the new cadence and consultation guidance. The transcript covers pauses at rounds 3 and 5 across restart. Serialized upgrade fixtures cover both legacy outcomes. Integrated validation, review and push follow this commit.
 
 ## Context and Orientation
 

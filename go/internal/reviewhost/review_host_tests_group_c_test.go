@@ -864,6 +864,24 @@ func TestPushDeliveryRetriesSameMailboxKeyAfterFinalStateSaveFails(t *testing.T)
 	groupCShutdown(t, host)
 }
 
+func TestReviewChainUpgradeDoesNotPauseAnAlreadyDeliveredVerdict(t *testing.T) {
+	session := testSessionID("checkin-upgrade")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	state := environment.storedState()
+	state.ReviewChains = map[string]core.ReviewChainState{"/workspace/app": {Round: 5, CheckedInRound: 3, LastCountedReviewID: strPtr("legacy")}}
+	environment.setState(state)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
+	defer groupCShutdown(t, host)
+	child := openPush(t, manager, host, environment)
+	finishChild(t, host, environment, session, child, strPtr("a finding"))
+	waitUntilReviewResolves(t, host, session)
+	chain := environment.storedState().ReviewChains["/workspace/app"]
+	if chain.Round != 6 || !chain.IsArmed() || chain.CheckinTarget == nil || *chain.CheckinTarget != core.ReviewCheckinTargetCard {
+		t.Fatalf("missing new pause: %+v", chain)
+	}
+}
+
 func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T) {
 	session := testSessionID("checkin-final-retry")
 	manager := newFakeManager(t, session)
