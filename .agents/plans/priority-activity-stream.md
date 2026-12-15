@@ -11,7 +11,7 @@ A person watching several agents should see each update arrive at the bottom of 
 - [x] (2026-12-15 04:18Z) Located the two renderers, stack entries and existing counts.
 - [x] (2026-12-15 04:27Z) Project the stream, keep actions attached to each event and follow the newest summary.
 - [x] (2026-12-15 04:27Z) Track viewed events independently of session reads in each client.
-- [ ] Exercise the terminal, browser and desktop paths, review and push.
+- [x] (2026-12-15 04:33Z) Exercise terminal fixtures, browser interactions and desktop builds.
 
 ## Surprises & Discoveries
 
@@ -23,7 +23,7 @@ On 2026-12-15 Codex chose the existing live Priority sources and client-local vi
 
 ## Outcomes & Retrospective
 
-The terminal projection, compact rendering and badges work in focused tests. A Chromium fixture verified the header sequence and live Activity count. Broader checks are in progress.
+The terminal render fixtures and shared React tests cover compact summaries, event limits, grouping and badge behavior. A Chromium fixture verified the header sequence and live Activity count. Expanding a long item at the bottom initially scrolled past its start. Clicking an item now pauses automatic scrolling, and the same fixture preserved the clicked header position.
 
 ## Context and Orientation
 
@@ -56,7 +56,7 @@ The projection is rebuilt from the published state. Repeating a frame or receivi
 
 ## Artifacts and Notes
 
-Record final checks here. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
+The terminal golden checks, 104 notification tests, 35 desktop tests and both production builds passed. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
 
 ## Interfaces and Dependencies
 

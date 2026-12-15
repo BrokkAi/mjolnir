@@ -1,17 +1,18 @@
 // Priority: Decision Cards, live vanilla elicitations, and every session
-// that needs the person in one newest-first feed, with AFK and this
+// that needs the person in one oldest-first feed, with AFK and this
 // device's push controls in the header. Decisions
 // groups the cards and elicitations by session.
 // The shell reports activity for auto-AFK; `operatorPresence` owns the AFK
 // request so this button and the desktop app's controls agree.
 
 import { CheckCircle2 } from 'lucide-react';
+import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { SessionRow } from '../../api/types';
-import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
+import type { DecisionCard, SessionRow } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
+import { setActivityViewing, useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
@@ -24,14 +25,39 @@ import {
   dismissalTarget,
   notificationsIgnored,
   publishedDismissal,
+  relativeTime,
   type AcceptedDismissal,
   flattenDecisionGroups,
   hasLiveElicitation,
   inboxItems,
   openRouteFor,
-  priorityEntries,
+  activityEntries,
   visibleDecisionCards,
 } from './notificationsLogic';
+
+function ActivityDecision({ card, row, workspaceName, showHeader, now }: {
+  card: DecisionCard;
+  row: SessionRow;
+  workspaceName?: string;
+  showHeader: boolean;
+  now: number;
+}) {
+  const draft = useUiStore(state => state.decisionDrafts[card.decision_id]);
+  const [open, setOpen] = useState(() => Boolean(draft?.draft || draft?.selected || draft?.pending || draft?.error));
+  useEffect(() => { if (draft?.error) setOpen(true); }, [draft?.error]);
+  return (
+    <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className={`group min-w-0 ${showHeader ? 'border-t border-line pt-3' : 'pt-0'}`}>
+      <summary className="cursor-pointer break-words text-sm font-semibold text-fg">
+        {showHeader && <span className="mr-2 text-xs text-muted">
+          {row.title || row.id}{workspaceName ? ` · ${workspaceName}` : ''} · {t('Decision')} · {relativeTime(card.created_at_ms, now)}
+        </span>}
+        <h2 className="inline">{card.headline}</h2>
+        {card.summary && <p className="line-clamp-2 break-words text-sm font-normal text-muted group-open:hidden">{card.summary}</p>}
+      </summary>
+      <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} showSession={false} showHeadline={false} />
+    </details>
+  );
+}
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export interface NotificationsViewProps {
@@ -61,12 +87,19 @@ function anchorOf(entry: Element, main: Element): PriorityAnchor | null {
  * Each tab keeps its own place, so switching tabs restores the other one.
  * Listeners go on unmount, before the next screen resets the scrollport.
  */
-function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTab, barRef: RefObject<HTMLElement | null>): void {
+function useRememberedScroll(
+  ref: RefObject<HTMLElement | null>,
+  tab: PriorityTab,
+  barRef: RefObject<HTMLElement | null>,
+  entries: readonly unknown[],
+): void {
+  const updateEntries = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const main = ref.current?.closest('main');
     if (!main) return;
     const ui = useUiStore.getState();
-    main.scrollTop = ui.priorityScrollTop[tab];
+    let following = tab === 'activity' && !ui.priorityAnchor.activity && !ui.priorityScrollTop.activity;
+    main.scrollTop = following ? main.scrollHeight : ui.priorityScrollTop[tab];
     const target = ui.priorityAnchor[tab];
     const entry = target
       ? Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === target.key)
@@ -87,6 +120,13 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
 
     const onScroll = () => {
       const state = useUiStore.getState();
+      following = tab === 'activity' && main.scrollHeight > 0 &&
+        main.scrollHeight - main.clientHeight - main.scrollTop <= 32;
+      if (following) {
+        state.setPriorityScrollTop(tab, 0);
+        state.setPriorityAnchor(tab, null);
+        return;
+      }
       state.setPriorityScrollTop(tab, main.scrollTop);
       const mainTop = main.getBoundingClientRect().top;
       const top = Array.from(main.querySelectorAll(ENTRY)).find(el => el.getBoundingClientRect().bottom > mainTop);
@@ -96,15 +136,42 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
       const source = event.target as Element | null;
       // A click in a session group's header anchors on that group's first card.
       const touched = source?.closest(ENTRY) ?? source?.closest('[data-decision-session-group]')?.querySelector(ENTRY);
-      if (touched) useUiStore.getState().setPriorityAnchor(tab, anchorOf(touched, main));
+      if (touched) {
+        following = false;
+        const state = useUiStore.getState();
+        state.setPriorityScrollTop(tab, main.scrollTop);
+        state.setPriorityAnchor(tab, anchorOf(touched, main));
+      }
     };
+    updateEntries.current = () => {
+      if (tab !== 'activity') return;
+      if (following) {
+        main.scrollTop = main.scrollHeight;
+      } else {
+        const anchor = useUiStore.getState().priorityAnchor.activity;
+        const element = anchor && Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === anchor.key);
+        if (anchor && element) main.scrollTop += offsetIn(element, main) - anchor.offset;
+      }
+    };
+    const observer = tab === 'activity' && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => { if (following) main.scrollTop = main.scrollHeight; })
+      : null;
+    if (ref.current) observer?.observe(ref.current);
     main.addEventListener('scroll', onScroll, { passive: true });
     main.addEventListener('click', onClick, true);
     return () => {
+      updateEntries.current = null;
+      observer?.disconnect();
       main.removeEventListener('scroll', onScroll);
       main.removeEventListener('click', onClick, true);
     };
   }, [ref, tab, barRef]);
+  const previous = useRef<{ tab: PriorityTab; entries: readonly unknown[] } | null>(null);
+  useLayoutEffect(() => {
+    const last = previous.current;
+    previous.current = { tab, entries };
+    if (last?.tab === tab && last.entries !== entries) updateEntries.current?.();
+  }, [tab, entries]);
 }
 
 export default function NotificationsView({ emptyAction }: NotificationsViewProps) {
@@ -117,6 +184,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
+  useEffect(() => {
+    setActivityViewing(tab === 'activity');
+    return () => setActivityViewing(false);
+  }, [tab]);
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
   // Retire optimistic dismissals once the server stream moves past the dismissed target.
@@ -138,7 +209,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
   const pendingDecisionId = useUiStore(state => state.pendingDecisionId);
   const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
-  useRememberedScroll(rootRef, tab, navRef);
 
   const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
 
@@ -146,7 +216,13 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
-  const entries = useMemo(() => priorityEntries(items, visibleCards), [items, visibleCards]);
+  const entries = useMemo(() => activityEntries(rows, decisionCards, launchFailures).filter(entry => entry.kind !== 'notification' || !acceptedMatches(entry.item.row, accepted)), [rows, decisionCards, launchFailures, accepted]);
+  useRememberedScroll(rootRef, tab, navRef, entries);
+  const lastNotification = useMemo(() => {
+    const last = new Map<string, string>();
+    for (const entry of entries) if (entry.kind === 'notification') last.set(entry.sessionId, entry.id);
+    return last;
+  }, [entries]);
   const groups = useMemo(
     () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
     [elicitationRows, rowMap, visibleCards],
@@ -310,15 +386,16 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     [dispatchAction],
   );
 
-  const activityCount = entries.length + launchFailures.length;
+  const activityCount = entries.length;
+  const activitySinceViewed = useActivitySinceViewed();
   const awaitingCount = useMemo(() => {
     const shownIds = new Set(items.map(item => item.row.id));
     let unshownElicitations = 0;
     for (const row of elicitationRows) {
       if (!shownIds.has(row.id)) unshownElicitations += 1;
     }
-    return activityCount + unshownElicitations;
-  }, [activityCount, elicitationRows, items]);
+    return items.length + visibleCards.length + launchFailures.length + unshownElicitations;
+  }, [elicitationRows, items, visibleCards, launchFailures]);
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
@@ -367,7 +444,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         <div role="tablist" aria-label={t('Priority views')} className="flex flex-wrap gap-2">
           {(
             [
-              ['activity', tf('Activity (%d)', activityCount)],
+              ['activity', tf('Activity (%d)', activitySinceViewed)],
               ['decisions', tf('Decisions (%d)', decisionCount)],
             ] as [PriorityTab, string][]
           ).map(([value, label]) => (
@@ -530,33 +607,48 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             </section>
           ) : (
             <>
-              <LaunchFailureAlerts rows={sessionsById} from="priority" />
-              {entries.length > 0 && (
-                <ul role="list" className="flex min-w-0 flex-col gap-3">
-                  {entries.map(entry => {
-                    if (entry.kind === 'decision') {
-                      const row = rowMap.get(entry.card.session_id)!;
-                      return (
-                        <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
-                          <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
-                        </li>
-                      );
-                    }
-                    const { item } = entry;
+              <ul role="list" className="flex min-w-0 flex-col gap-1">
+                {entries.map((entry, index) => {
+                  const previous = entries[index - 1];
+                  const showHeader = !entry.sessionId || previous?.kind === 'launch' || previous?.sessionId !== entry.sessionId;
+                  if (entry.kind === 'launch') return (
+                    <li key={entry.id} role="listitem">
+                      <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" />
+                    </li>
+                  );
+                  if (entry.kind === 'decision') {
+                    const row = rowMap.get(entry.sessionId)!;
                     return (
-                      <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
-                        <NotificationItem
-                          item={item}
-                          workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
+                      <li key={entry.id} role="listitem" data-priority-entry={entry.id}>
+                        <ActivityDecision
+                          card={entry.card}
+                          row={row}
+                          workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined}
+                          showHeader={showHeader}
                           now={now}
-                          onDismiss={onDismiss}
-                          onMute={onMute}
                         />
                       </li>
                     );
-                  })}
-                </ul>
-              )}
+                  }
+                  const { item } = entry;
+                  const showDismiss = lastNotification.get(entry.sessionId) === entry.id;
+                  return (
+                    <li key={entry.id} role="listitem" className="min-w-0" data-priority-entry={entry.id}>
+                      <NotificationItem
+                        item={item}
+                        part={entry.part}
+                        completion={entry.completion}
+                        showHeader={showHeader}
+                        showDismiss={showDismiss}
+                        workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
+                        now={now}
+                        onDismiss={onDismiss}
+                        onMute={onMute}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
             </>
           )}
         </div>

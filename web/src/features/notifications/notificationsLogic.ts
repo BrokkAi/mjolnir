@@ -8,6 +8,7 @@ import type {
   NotificationStackEntry,
   SessionAttention,
   SessionRow,
+  ViewerLaunchFailure,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
 import { countsDecisionCard } from '../../stores/selectors';
@@ -185,11 +186,6 @@ export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, 
   );
 }
 
-/** When an ordinary notification was raised; the key Priority orders it by. */
-export function inboxItemTimestamp(item: InboxItem): number {
-  return item.timestamp;
-}
-
 /** Open Decision Cards whose session exists and is not muted; review check-ins ignore muting. */
 export function visibleDecisionCards(
   cards: readonly DecisionCard[],
@@ -202,36 +198,69 @@ export function visibleDecisionCards(
   });
 }
 
-export type PriorityEntry =
-  | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
-  | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
+/** A chronological projection shared by Activity and its attention badge. */
+export type ActivityEntry =
+  | { kind: 'decision'; id: string; timestampMs: number; sessionId: string; card: DecisionCard }
+  | {
+      kind: 'notification'; id: string; timestampMs: number; sessionId: string;
+      item: InboxItem; part: 'entry' | 'form' | 'fallback'; completion?: NotificationStackEntry;
+    }
+  | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure };
 
-/**
- * The unified Priority feed, newest first. Ties put Decision Cards before
- * notifications, then order by id, matching the Go TUI.
- * Nothing is dropped: a session's prose question is not the same question as
- * its Decision Card, and the Decisions tab is how to focus.
- * `cards` must already be visible (see `visibleDecisionCards`).
- */
-export function priorityEntries(
-  items: readonly InboxItem[],
+export function activityEntries(
+  rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
-): PriorityEntry[] {
-  const entries: PriorityEntry[] = cards.map(card => ({
-    kind: 'decision',
-    id: card.decision_id,
-    timestampMs: card.created_at_ms,
-    card,
+  failures: readonly ViewerLaunchFailure[],
+): ActivityEntry[] {
+  const allRows = Array.from(rows);
+  const items = inboxItems(allRows);
+  const visible = visibleDecisionCards(cards, new Map(allRows.map(row => [row.id, row])));
+  const result: ActivityEntry[] = visible.map(card => ({
+    kind: 'decision', id: `decision:${card.decision_id}`,
+    timestampMs: card.created_at_ms, sessionId: card.session_id, card,
   }));
   for (const item of items) {
-    entries.push({ kind: 'notification', id: item.row.id, timestampMs: inboxItemTimestamp(item), item });
+    const { row } = item;
+    const card = row.notification_card;
+    for (const completion of card?.entries ?? []) {
+      result.push({
+        kind: 'notification', id: `completion:${row.id}:${completion.completed_ordinal}`,
+        timestampMs: completion.completed_at_ms ?? card?.since_ms ?? item.timestamp,
+        sessionId: row.id, item, part: 'entry', completion,
+      });
+    }
+    if (card?.form) {
+      result.push({
+        kind: 'notification',
+        id: `form:${row.id}:${card.holder ?? row.id}:${card.form.request_id}:${card.form.raised_at_ms ?? 0}`,
+        timestampMs: card.form.raised_at_ms ?? card.since_ms ?? item.timestamp,
+        sessionId: row.id, item, part: 'form',
+      });
+    }
+    if (!card || isFailedSession(row) || (!card.entries.length && !card.form)) {
+      result.push({
+        kind: 'notification', id: `notification:${row.id}`,
+        timestampMs: isFailedSession(row) ? sessionTimestamp(row) : item.timestamp,
+        sessionId: row.id, item, part: 'fallback',
+      });
+    }
   }
-  return entries.sort(
-    (left, right) =>
-      right.timestampMs - left.timestampMs ||
-      (left.kind === right.kind ? 0 : left.kind === 'decision' ? -1 : 1) ||
-      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
-  );
+  for (const failure of failures) {
+    result.push({
+      kind: 'launch', id: `launch-failure:${failure.id}`,
+      timestampMs: failure.created_at_ms ?? 0, sessionId: failure.session_id ?? null, failure,
+    });
+  }
+  return result.sort((a, b) =>
+    a.timestampMs - b.timestampMs ||
+    (a.kind === 'decision' ? 1 : 0) - (b.kind === 'decision' ? 1 : 0) ||
+    (a.kind === 'decision' && b.kind === 'decision'
+      ? b.id.localeCompare(a.id)
+      : (b.sessionId ?? '').localeCompare(a.sessionId ?? '')) ||
+    (a.kind === 'notification' && b.kind === 'notification' && a.completion && b.completion
+      ? a.completion.completed_ordinal - b.completion.completed_ordinal
+      : a.id.localeCompare(b.id)),
+  ).slice(-1000);
 }
 
 /** One thing the Decisions tab asks the person to answer, newest first. */

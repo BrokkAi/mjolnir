@@ -536,12 +536,6 @@
       ],
       "other": "%d missing"
     },
-    "%d needs attention": {
-      "in": [
-        "web/src/components/shell/NavContent.tsx"
-      ],
-      "other": "%d need attention"
-    },
     "%d needs you": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -1175,6 +1169,11 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
+    "Actions": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "Actions for %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
@@ -1193,6 +1192,8 @@
     },
     "Activity (%d)": {
       "in": [
+        "web/src/components/shell/MobileHeader.tsx",
+        "web/src/components/shell/NavContent.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
@@ -2397,7 +2398,8 @@
     },
     "Decision": {
       "in": [
-        "web/src/features/notifications/DecisionCardItem.tsx"
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Decision navigation": {
@@ -2919,11 +2921,6 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
-    "Form waiting": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
     "From %s / %s to %s / %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -3213,8 +3210,7 @@
     },
     "Important update": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "In place: only the harness and profile are replaced. The environment and workspace stay.": {
@@ -3852,8 +3848,7 @@
     },
     "Muted": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Name": {
@@ -4609,12 +4604,6 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
-    "Priority, %d needs attention": {
-      "in": [
-        "web/src/components/shell/MobileHeader.tsx"
-      ],
-      "other": "Priority, %d need attention"
-    },
     "Probe failed": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -4741,8 +4730,7 @@
     },
     "Question waiting": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Queue choice locked to %s: the previous destination already admitted it.": {
@@ -5250,11 +5238,6 @@
     "Review check-in · Round %d": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx"
-      ]
-    },
-    "Review findings": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Review mode": {
@@ -6920,11 +6903,6 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
-    "Updated %s": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
     "Updating…": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -7020,8 +6998,7 @@
     },
     "Waiting for your input": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Weekly Pace": {

@@ -7,8 +7,8 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { relativeTime } from './notificationsLogic';
 
-export function DecisionCardItem({ card, row, workspaceName, now, active }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean;
+export function DecisionCardItem({ card, row, workspaceName, now, active, showSession = true, showHeadline = true }: {
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -49,12 +49,12 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
       {checkin && <ActionCardBadge tone="warn">
         {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
       </ActionCardBadge>}
-      {workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span>
+      {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{card.suspended ? t('Suspended — resume to answer') : row.attention === 'working' ? t('● working') : t('Idle')}</span>
       {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>{t('Resume')}</button>}
     </div>
-    <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>
+    {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>}
     {card.recommendation && <div className="mt-2"><MarkdownContent text={card.recommendation} compact /></div>}
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}
     {card.evidence?.map((block, i) => <section key={i} className="mt-3 min-w-0">

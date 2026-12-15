@@ -21,8 +21,8 @@ it('accepts older snapshots and renders live delta cards interleaved with inbox 
   expect(screen.queryByText('Choose direction')).not.toBeInTheDocument();
   act(() => { useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't', decision_cards: [newer] }, sessions: [], detail_changed: [], interned: {} }); });
   const items = screen.getAllByRole('listitem');
-  expect(within(items[0]).getByText('Choose direction')).toBeInTheDocument();
-  expect(within(items[1]).getByText('Session one')).toBeInTheDocument();
+  expect(within(items[0]).getByText('Session one')).toBeInTheDocument();
+  expect(within(items[1]).getByText('Choose direction')).toBeInTheDocument();
   expect(attentionCount([row], undefined, [card, { ...card, decision_id: 'd2' }])).toBe(1);
   expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [{ ...card, hidden_in_priority: true }])).toBe(0);
 });
@@ -138,7 +138,7 @@ it('streams sorted cards, updates context and suspension, and removes cards', ()
     store.applyFrame({ kind: 'decision_cards_synced' });
   });
   expect(useSessionStore.getState().decisionCards.map(c => c.decision_id)).toEqual(['a', 'b', 'd1']);
-  expect(screen.getAllByRole('listitem').slice(0, 3).map(item => within(item).getByRole('heading').textContent)).toEqual(['First', 'Second', 'Choose direction']);
+  expect(screen.getAllByRole('listitem').slice(0, 3).map(item => within(item).getByRole('heading').textContent)).toEqual(['Choose direction', 'Second', 'First']);
   act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...first, suspended: true, context_qa: [{ id: 'new', question: 'Added?', answer: 'Yes' }] } }); });
   expect(screen.getByText('Suspended — resume to answer')).toBeInTheDocument();
   expect(screen.getByText(/Added\?/)).toBeInTheDocument();
@@ -284,4 +284,13 @@ it('tracks only fully synchronized decision-card cursors across deltas and reset
   expect(useSessionStore.getState().decisionCardsCursor).toBeNull();
   store.handleSignedOut();
   expect(useSessionStore.getState().decisionCardsCursor).toBeNull();
+});
+
+it('reopens an Activity decision with a draft after returning', () => {
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [card] });
+  useUiStore.setState({ priorityTab: 'activity' });
+  useUiStore.getState().setDecisionDraft(card.decision_id, { draft: 'Keep this answer' });
+  render(<NotificationsView />);
+  expect(screen.getByText('Choose direction').closest('details')).toHaveAttribute('open');
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('Keep this answer');
 });

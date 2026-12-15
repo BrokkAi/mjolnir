@@ -4,6 +4,7 @@ import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
+import { installActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
@@ -465,6 +466,7 @@ function usePowerEvents(): void {
 }
 
 export function App() {
+  useEffect(() => installActivitySinceViewed(), []);
   const language = useLanguage();
   useConfiguredLanguage();
   useDesktopThemeSync();

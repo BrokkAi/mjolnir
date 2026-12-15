@@ -3,6 +3,7 @@ import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, 
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
+import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
@@ -101,7 +102,7 @@ export function TitleBar() {
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
-  const attention = useAttentionCount();
+  const attention = useActivitySinceViewed();
   const navigate = (next: Route) => useUiStore.getState().navigate(next);
   const ThemeIcon = THEME_ICON[theme];
   return (

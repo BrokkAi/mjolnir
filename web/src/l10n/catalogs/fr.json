@@ -209,10 +209,6 @@
       "one": "%d manquante",
       "other": "%d manquantes"
     },
-    "%d needs attention": {
-      "one": "%d demande votre attention",
-      "other": "%d demandent votre attention"
-    },
     "%d needs you": {
       "one": "%d vous attend",
       "other": "%d vous attendent"
@@ -441,6 +437,7 @@
     "Access": "Accès",
     "Acknowledge every repository with uncommitted changes.": "Confirmez chaque dépôt qui a des modifications non commitées.",
     "Acknowledge the checkout conversion to resume.": "Confirmez la conversion de la copie de travail pour reprendre.",
+    "Actions": "Actions",
     "Actions for %s": "Actions pour %s",
     "Actions for the session on screen": "Actions de la session à l'écran",
     "Activity": "Activité",
@@ -791,7 +788,6 @@
     "Forecast / Models": "Prévision / modèles",
     "Forecast: ": "Prévision : ",
     "Forecast: none": "Prévision : aucune",
-    "Form waiting": "Formulaire en attente",
     "From %s / %s to %s / %s.": "De %s / %s vers %s / %s.",
     "Full detail": "Détail complet",
     "Full output is unavailable": "La sortie complète est indisponible",
@@ -1114,10 +1110,6 @@
     "Priority": "Priorité",
     "Priority (%s)": "Priorité (%s)",
     "Priority views": "Vues de Priorité",
-    "Priority, %d needs attention": {
-      "one": "Priorité, %d demande votre attention",
-      "other": "Priorité, %d demandent votre attention"
-    },
     "Probe failed": "Échec de la sonde",
     "Profile": "Profil",
     "Profile (subscription)": "Profil (abonnement)",
@@ -1236,7 +1228,6 @@
     "Review and opt-outs": "Relecture et exclusions",
     "Review check-in": "Point d'étape de relecture",
     "Review check-in · Round %d": "Point d'étape de relecture · cycle %d",
-    "Review findings": "Constats de relecture",
     "Review mode": "Mode de relecture",
     "Review on push": "Relecture au push",
     "Review: %s": "Relecture : %s",
@@ -1562,7 +1553,6 @@
     "Up": "Remonter",
     "Update Mjolnir": "Mettre à jour Mjolnir",
     "Updated": "Mise à jour",
-    "Updated %s": "Mis à jour %s",
     "Updating…": "Mise à jour…",
     "Upgrade container": "Mettre à niveau le conteneur",
     "Uploading": "Téléversement en cours",

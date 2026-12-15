@@ -209,10 +209,6 @@
       "one": "%d ausente",
       "other": "%d ausentes"
     },
-    "%d needs attention": {
-      "one": "%d requiere atención",
-      "other": "%d requieren atención"
-    },
     "%d needs you": {
       "one": "%d te necesita",
       "other": "%d te necesitan"
@@ -441,6 +437,7 @@
     "Access": "Acceso",
     "Acknowledge every repository with uncommitted changes.": "Confirma cada repositorio con cambios sin commit.",
     "Acknowledge the checkout conversion to resume.": "Confirma la conversión de la copia de trabajo para reanudar.",
+    "Actions": "Acciones",
     "Actions for %s": "Acciones de %s",
     "Actions for the session on screen": "Acciones de la sesión en pantalla",
     "Activity": "Actividad",
@@ -791,7 +788,6 @@
     "Forecast / Models": "Previsión / modelos",
     "Forecast: ": "Previsión: ",
     "Forecast: none": "Previsión: ninguna",
-    "Form waiting": "Formulario pendiente",
     "From %s / %s to %s / %s.": "De %s / %s a %s / %s.",
     "Full detail": "Detalle completo",
     "Full output is unavailable": "La salida completa no está disponible",
@@ -1114,10 +1110,6 @@
     "Priority": "Prioridad",
     "Priority (%s)": "Prioridad (%s)",
     "Priority views": "Vistas de Prioridad",
-    "Priority, %d needs attention": {
-      "one": "Prioridad, %d requiere atención",
-      "other": "Prioridad, %d requieren atención"
-    },
     "Probe failed": "Error de sondeo",
     "Profile": "Perfil",
     "Profile (subscription)": "Perfil (suscripción)",
@@ -1236,7 +1228,6 @@
     "Review and opt-outs": "Revisión y exclusiones",
     "Review check-in": "Consulta de revisión",
     "Review check-in · Round %d": "Consulta de revisión · ronda %d",
-    "Review findings": "Hallazgos de la revisión",
     "Review mode": "Modo de revisión",
     "Review on push": "Revisión al hacer push",
     "Review: %s": "Revisión: %s",
@@ -1562,7 +1553,6 @@
     "Up": "Subir",
     "Update Mjolnir": "Actualizar Mjolnir",
     "Updated": "Actualización",
-    "Updated %s": "Actualizado %s",
     "Updating…": "Actualizando…",
     "Upgrade container": "Actualizar el contenedor",
     "Uploading": "Subiendo",

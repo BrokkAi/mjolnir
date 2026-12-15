@@ -6,7 +6,7 @@ import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
-import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, priorityEntries } from '../notificationsLogic';
+import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, activityEntries } from '../notificationsLogic';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
@@ -141,7 +141,7 @@ describe('Priority feed', () => {
     expect(useUiStore.getState().route).toEqual({ name: 'workspace' });
   });
 
-  it('interleaves cards and notifications newest first, decisions before notifications on a tie', () => {
+  it('interleaves cards and notifications oldest first, notifications before decisions on a tie', () => {
     const rows = [
       liveRow('s1', { title: 'Old failure', attention: 'failed', last_message_at_ms: NOW - 5_000 }),
       liveRow('s2', { title: 'Tied failure', attention: 'failed', last_message_at_ms: NOW - 3_000 }),
@@ -155,7 +155,7 @@ describe('Priority feed', () => {
     ];
     hydrate(rows, cards);
     render(<NotificationsView />);
-    expect(order()).toEqual([expect.stringContaining('Newest failure'), 'Decide a', 'Decide b', expect.stringContaining('Tied failure'), 'Decide c', expect.stringContaining('Old failure')]);
+    expect(order()).toEqual([expect.stringContaining('Old failure'), 'Decide c', expect.stringContaining('Tied failure'), 'Decide b', 'Decide a', expect.stringContaining('Newest failure')]);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Priority');
   });
 
@@ -165,7 +165,7 @@ describe('Priority feed', () => {
       [decision('d1', 's2', NOW - 5_000)],
     );
     render(<NotificationsView />);
-    expect(order()).toEqual([expect.stringContaining('Ran tools then failed'), 'Decide d1']);
+    expect(order()).toEqual(['Decide d1', expect.stringContaining('Ran tools then failed')]);
   });
 
   it('orders equal-timestamp notifications by id, not by badge, to match the Go TUI', () => {
@@ -175,13 +175,13 @@ describe('Priority feed', () => {
     ];
     // `inboxItems` ranks needs-input first; the Priority feed breaks the tie by id.
     expect(inboxItems(rows).map(item => item.row.id)).toEqual(['b', 'a']);
-    expect(priorityEntries(inboxItems(rows), []).map(entry => entry.id)).toEqual(['a', 'b']);
+    expect(activityEntries(rows, [], []).map(entry => entry.id)).toEqual(['notification:b', 'notification:a']);
   });
 
   it('switches between Activity and Decisions, persists the tab, and offers a way back when no decisions are open', () => {
     hydrate([liveRow('s1', { title: 'Failure', attention: 'failed', last_message_at_ms: NOW })], []);
     render(<NotificationsView />);
-    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (0)' }));
     expect(useUiStore.getState().priorityTab).toBe('decisions');
     expect(screen.getByText('No decisions waiting')).toBeInTheDocument();
@@ -195,7 +195,7 @@ describe('Priority feed', () => {
     hydrate([liveRow('s1', { title: 'Failure', attention: 'failed', last_message_at_ms: NOW }), liveRow('s2', { title: 'Asker' })], [decision('d', 's2', NOW)]);
     render(<NotificationsView />);
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Activity (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByText('Decide d')).toBeInTheDocument();
     expect(screen.queryByText('Failure')).not.toBeInTheDocument();
   });
@@ -212,8 +212,8 @@ describe('Priority feed', () => {
       ],
     );
     render(<NotificationsView />);
-    expect(screen.getByRole('tab', { name: 'Activity (4)' })).toBeInTheDocument();
-    expect(screen.getAllByTestId(/^notification-/).map(el => el.getAttribute('data-testid'))).toEqual(['notification-s1', 'notification-s2']);
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^notification-/).map(el => el.getAttribute('data-testid'))).toEqual(['notification-s2', 'notification-s1']);
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
 
@@ -235,7 +235,7 @@ describe('Priority feed', () => {
     expect(attentionCount([muted], undefined, cards)).toBe(1);
     hydrate([muted], cards);
     render(<NotificationsView />);
-    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
     expect(screen.queryByText('Decide plain')).not.toBeInTheDocument();
     expect(screen.queryAllByTestId(/^notification-/)).toHaveLength(0);
@@ -249,7 +249,7 @@ describe('Priority feed', () => {
       decision('plain', 's1', NOW - 1),
     ]);
     render(<NotificationsView />);
-    const [checkin, plain] = screen.getAllByRole('article');
+    const [plain, checkin] = screen.getAllByRole('article');
     expect(within(checkin).getByText('Review check-in · Round 3 · feature-x')).toBeInTheDocument();
     expect(within(checkin).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
     expect(within(checkin).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
@@ -315,6 +315,103 @@ describe('Priority navigation', () => {
     expect(screen.getByLabelText('Quick Reply')).toBeEnabled();
   });
 
+  it('follows new Activity at the bottom and preserves the anchor when scrolled away', () => {
+    const restore = fakeLayout({ stack: true });
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+    let contentHeight = 800;
+    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
+    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    try {
+      const failure = (id: string, time: number) => liveRow(id, { title: id, attention: 'failed', last_message_at_ms: time });
+      hydrate([failure('a', 1), failure('b', 2), failure('c', 3)], []);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      contentHeight = 900;
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, d: failure('d', 4) } })));
+      expect(main.scrollTop).toBe(900);
+      main.scrollTop = 50;
+      fireEvent.scroll(main);
+      contentHeight = 1000;
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, e: failure('e', 5) } })));
+      expect(main.scrollTop).toBe(50);
+    } finally {
+      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
+      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
+      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
+      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
+      restore();
+    }
+  });
+
+  it('stops following when a decision is opened at the bottom, including after it grows', () => {
+    const restore = fakeLayout({ stack: true });
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+    let contentHeight = 800;
+    let onResize: ResizeObserverCallback | undefined;
+    class Observer {
+      constructor(callback: ResizeObserverCallback) { onResize = callback; }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', Observer);
+    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
+    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    try {
+      hydrate([liveRow('s1')], [decision('d', 's1', NOW)]);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      expect(useUiStore.getState().priorityScrollTop.activity).toBe(0);
+      expect(useUiStore.getState().priorityAnchor.activity).toBeNull();
+      fireEvent.click(screen.getByText('Decide d'));
+      expect(useUiStore.getState().priorityAnchor.activity?.key).toBe('decision:d');
+      contentHeight = 1600;
+      act(() => onResize?.([], {} as ResizeObserver));
+      expect(main.scrollTop).toBe(400);
+    } finally {
+      vi.unstubAllGlobals();
+      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
+      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
+      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
+      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
+      restore();
+    }
+  });
+
+  it('returns to the new bottom after leaving Activity while following', () => {
+    const restore = fakeLayout({ stack: true });
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+    let contentHeight = 800;
+    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
+    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    try {
+      hydrate([liveRow('s1', { attention: 'failed' })], []);
+      const view = render(<main><NotificationsView /></main>);
+      const main = view.container.querySelector('main')!;
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      expect(useUiStore.getState().priorityScrollTop.activity).toBe(0);
+      expect(useUiStore.getState().priorityAnchor.activity).toBeNull();
+      view.unmount();
+      contentHeight = 1200;
+      const returned = render(<main><NotificationsView /></main>);
+      expect(returned.container.querySelector('main')!.scrollTop).toBe(1200);
+    } finally {
+      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
+      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
+      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
+      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
+      restore();
+    }
+  });
+
   it('returns to the entry the person opened, not the old pixel offset, when entries arrive above it', async () => {
     const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
     const originalRect = Element.prototype.getBoundingClientRect;
@@ -340,18 +437,18 @@ describe('Priority navigation', () => {
       await screen.findByRole('tablist', { name: 'Priority views' });
       const main = container.querySelector('main') as HTMLElement;
 
-      // Order is s3, s2, s1. Scroll 150px, then open s1 (index 2, 50px below the top).
+      // Order is s1, s2, s3. Scroll 150px, then open s3 (index 2, 50px below the top).
       main.scrollTop = 150;
       fireEvent.scroll(main);
-      fireEvent.click(screen.getByRole('button', { name: 'Fail s1' }));
-      expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'notification:s1', offset: 50 });
+      fireEvent.click(screen.getByRole('button', { name: 'Fail s3' }));
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'notification:s3', offset: 50 });
       await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Priority views' })).not.toBeInTheDocument());
 
-      // A newer entry arrives while the person is away: s1 is now index 3.
-      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s4: failure('s4', 0) } })));
+      // An older entry arrives while the person is away: s3 is now index 3.
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s4: failure('s4', 4_000) } })));
       act(() => useUiStore.getState().navigate({ name: 'priority' }));
       await screen.findByRole('tablist', { name: 'Priority views' });
-      // Raw pixels (150) would leave s1 at 150px; the anchor puts it back at 50px.
+      // Raw pixels (150) would leave s3 at 150px; the anchor puts it back at 50px.
       expect(main.scrollTop).toBe(250);
     } finally {
       Object.defineProperty(Element.prototype, 'scrollTop', original);
@@ -380,12 +477,12 @@ describe('Priority navigation', () => {
       const failure = (id: string, age: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: NOW - age });
       hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
       mockFetch({});
-      // Left while scrolled 500px into an expanded s1; it is collapsed now.
-      useUiStore.setState({ priorityScrollTop: { activity: 900, decisions: 0 }, priorityAnchor: { activity: { key: 'notification:s1', offset: -500 }, decisions: null } });
+      // Left while scrolled 500px into an expanded s3; it is collapsed now.
+      useUiStore.setState({ priorityScrollTop: { activity: 900, decisions: 0 }, priorityAnchor: { activity: { key: 'notification:s3', offset: -500 }, decisions: null } });
       const { container } = render(<AppShell><RouteOutlet /></AppShell>);
       await screen.findByRole('tablist', { name: 'Priority views' });
       const main = container.querySelector('main') as HTMLElement;
-      // s1 is the third entry (index 2, 240px down). Its top lands at 0, not 500px past.
+      // s3 is the third entry (index 2, 240px down). Its top lands at 0, not 500px past.
       expect(main.scrollTop).toBe(240);
     } finally {
       Object.defineProperty(Element.prototype, 'scrollTop', original);
@@ -620,7 +717,7 @@ describe('Decisions tab', () => {
 
     // Only the person-owned elicitation counts, in both tabs.
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.queryByTestId('notification-sub')).not.toBeInTheDocument();
     expect(screen.queryByTestId('notification-sub2')).not.toBeInTheDocument();
     expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
@@ -1293,7 +1390,7 @@ describe('Decisions tab', () => {
     fireEvent.click(screen.getByText('Confirm selection'));
     await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity (0)' }));
     expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
     fireEvent.click(screen.getByText('Confirm selection'));
     expect(dispatch).toHaveBeenCalledTimes(1);
@@ -1316,7 +1413,7 @@ describe('Decisions tab', () => {
       fireEvent.scroll(main);
       expect(useUiStore.getState().priorityScrollTop).toEqual({ activity: 150, decisions: 80 });
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Activity (0)' }));
       expect(main.scrollTop).toBe(150);
       fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
       expect(main.scrollTop).toBe(80);
@@ -1537,7 +1634,7 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
     expect(useSessionStore.getState().attentionCount).toBe(1);
     expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByText('A session could not be started')).toBeInTheDocument();
     expect(screen.getByText('Clone failed.')).toBeInTheDocument();
     expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
@@ -1554,6 +1651,7 @@ describe('Decisions tab', () => {
       const failures = [1, 2, 3, 4, 5, 6].map(index => ({
         id: `lf-${index}`,
         workspace_id: 'w1',
+        created_at_ms: index,
         error: `Failure ${index}.`,
         ...(index === 3 ? { session_id: 's-fail-3' } : {}),
       }));
@@ -1879,7 +1977,7 @@ describe('Decisions tab', () => {
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
 
     // Activity shows the compact form while the answer remains in flight.
-    fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity (0)' }));
     expect(screen.getByRole('button', { name: 'Show form message' })).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
 

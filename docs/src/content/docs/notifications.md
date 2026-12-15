@@ -3,7 +3,11 @@ title: Priority and Decision Cards
 description: Triage Decision Cards and notifications in Priority, with Web Push and AFK support.
 ---
 
-Mjolnir brings decisions and session attention together in **Priority** in the terminal dashboard and [Web UI](/web-viewer/). **Activity** is a chronological, newest-first scrolling stream of fully expanded Decision Cards, notifications, forms, important updates and failures; Decision Cards come before notifications on ties. **Decisions** shows fully expanded open Decision Cards grouped by session, with Previous and Next arrows to step between them. Unrelated prose questions remain visible alongside open cards.
+In the terminal dashboard, desktop app and [Web UI](/web-viewer/), **Priority → Activity** shows the latest 1,000 events across sessions, with the newest at the bottom. Each update has its own summary. Consecutive events from the same session share a heading. If another session posts in between, the next update gets a fresh heading.
+
+The Activity count shows new events since you last viewed Activity in that dashboard. It stays at zero while you're watching. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed.
+
+**Decisions** groups open Decision Cards and questions by session. Its count still shows everything awaiting a decision, even if you already saw it in Activity. Use Previous and Next to step between them.
 
 ## Decision Cards
 
@@ -13,7 +17,7 @@ Choose an option, send an inline Quick Reply, or dismiss an eligible card. The r
 
 ## Priority in the terminal and Web UI
 
-Priority is pinned at the top of the terminal Sessions list with a waiting count. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between decisions. The Web UI navigation opens **Priority** at `/#priority`; `/#notifications` and `/#notifications/<id>` remain transparent aliases for bookmarks and Web Push URLs. Forms remain outstanding until answered; eligible notifications can be dismissed. Client read receipts are separate.
+Priority is pinned at the top of the terminal Sessions list with separate counts for open decisions and new updates. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between decisions. The Web UI navigation opens **Priority** at `/#priority`; `/#notifications` and `/#notifications/<id>` remain transparent aliases for bookmarks and Web Push URLs. Forms remain outstanding until answered; eligible notifications can be dismissed. Client read receipts are separate.
 
 The `prefix+o` attention walk selects failures first, then unreachable sessions, sessions waiting for input, and unread answers across workspaces. **Settings → Advanced → Session order → Priority** is a separate session list layout.
 

@@ -1,3 +1,4 @@
+import { useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { tc } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
@@ -17,6 +18,7 @@ export function BottomNav() {
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
   const navigate = useUiStore(state => state.navigate);
   const attention = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   const signedIn = useSessionStore(state => state.auth === 'signed_in');
   const shown = effectiveRoute(route, implicit, attention > 0, validRemembered);
   if (!signedIn || !isTopLevelRoute(shown)) return null;
@@ -45,9 +47,9 @@ export function BottomNav() {
                   <Icon className="size-5" strokeWidth={current ? 2.4 : 1.75} aria-hidden />
                 </span>
                 {item.label()}
-                {item.name === 'priority' && attention > 0 && (
+                {item.name === 'priority' && activityCount > 0 && (
                   <span className="absolute right-[calc(50%-22px)] top-1.5">
-                    <AttentionBadge count={attention} />
+                    <AttentionBadge count={activityCount} />
                   </span>
                 )}
               </button>

@@ -1,6 +1,7 @@
+import { useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { BarChart3, Bell, LayoutGrid, LogOut, Gauge, Monitor, Moon, Server, Settings, Sun } from 'lucide-react';
 import type { ComponentType } from 'react';
-import { t, tc, tn } from '../../l10n';
+import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
@@ -28,7 +29,7 @@ export function AttentionBadge({ count }: { count: number }) {
   return (
     <span
       className="ml-auto min-w-5 rounded-full bg-danger px-1.5 text-center text-[11px] font-semibold leading-5 text-white"
-      aria-label={tn(count, '%d needs attention', '%d need attention', count)}
+      aria-label={tf('Activity (%d)', count)}
     >
       {count > 99 ? '99+' : count}
     </span>
@@ -76,6 +77,7 @@ export function NavContent() {
   const signOut = useSessionStore(state => state.signOut);
   const version = useSessionStore(state => state.meta?.server_version);
   const attention = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   // An implicit route is the default screen; highlight whichever the shell shows.
   const active = effectiveRoute(route, implicit, attention > 0, validRemembered).name;
 
@@ -101,7 +103,7 @@ export function NavContent() {
             >
               <Icon className="size-[18px]" aria-hidden />
               {item.label()}
-              {item.name === 'priority' && <AttentionBadge count={attention} />}
+              {item.name === 'priority' && <AttentionBadge count={activityCount} />}
             </button>
           );
         })}

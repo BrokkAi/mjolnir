@@ -880,6 +880,7 @@ export interface ViewerReviewConfig {
 }
 
 export interface ViewerLaunchFailure {
+  created_at_ms?: number;
   id: string;
   workspace_id: string;
   session_id?: string;
