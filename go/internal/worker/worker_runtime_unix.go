@@ -333,7 +333,7 @@ func quiescePrecheck(relay *DurableRelay, request core.RelayRequest) *core.Relay
 	}
 	switch decision := core.SourceCutMachineQuiescenceOf(complete, refusal); decision.Kind {
 	case core.SourceCutMachineQuiescenceAlreadyComplete:
-		if err := core.ValidateAcceptedScope(relay.Root(), quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, true); err != nil {
+		if _, err := core.ValidateAcceptedScope(relay.Root(), quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, true); err != nil {
 			body := compactionError(core.RelayErrorCodeInternal, err.Error())
 			return &body
 		}
@@ -1948,7 +1948,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// must drain writers before it can admit a checkpoint barrier.
 	if capture := config.SuspendCapture; checkpointOnly && !durableRelay.SealedByClose() && capture != nil {
 		config.SuspendCapture = nil
-		if err := core.ValidateCaptureAcceptance(root, capture); err != nil {
+		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
 		}
 		if err := quiesceCheckpointCheckout(root, config.SessionID, capture); err != nil {

@@ -434,3 +434,23 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		t.Fatalf("receipt error = %s", message)
 	}
 }
+
+func TestSuspendAttachedCheckpointDrainsOnlyMarkedWriters(t *testing.T) {
+	root := t.TempDir()
+	id, err := core.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := core.SuspendCapture{Operation: "op", Checkout: root, SkipCheckoutHolders: true}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root) // The checkpoint launcher's own cwd would block a strict capture.
+	child := spawnMarkedChild(t, id)
+	if err := quiesceCheckpointCheckout(root, id, &capture); err != nil {
+		t.Fatal(err)
+	}
+	if entry, found, err := processTableLookup(uint32(child.Process.Pid)); err != nil || found && !entry.zombie {
+		t.Fatal("marked writer survived checkpoint capture")
+	}
+}

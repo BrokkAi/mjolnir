@@ -108,7 +108,7 @@ func disappeared(err error) error {
 
 func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, cooperative bool) error {
 	if !cooperative {
-		if err := core.ValidateCaptureAcceptance(root, capture); err != nil {
+		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
 		}
 	}
@@ -192,6 +192,9 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			waitingFor = progress.RemainingPids
 		}
 		time.Sleep(workerStopPollInterval)
+	}
+	if capture.SkipCheckoutHolders {
+		return nil
 	}
 	holders, err := checkoutHolders(capture.Checkout)
 	if err != nil {

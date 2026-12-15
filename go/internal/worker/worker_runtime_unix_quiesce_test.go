@@ -166,6 +166,16 @@ func TestQuiescenceCompletedReceiptValidatesTheAcceptedScope(t *testing.T) {
 	if !rejected(request(root, []string{"wrong"})) {
 		t.Fatal("wrong child sessions were accepted")
 	}
+	scope.SkipCheckoutHolders = true
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, scope); err != nil {
+		t.Fatal(err)
+	}
+	if !rejected(request(root, scope.ChildSessions)) {
+		t.Fatal("cut-checked quiescence reused an attached suspend receipt")
+	}
+	if _, err := requestQuiescenceOnHost(root, scope.Operation, root, scope.ChildSessions, func(bool) { t.Fatal("unexpected fence") }); err == nil {
+		t.Fatal("publication accepted an attached suspend receipt")
+	}
 	if err := os.Remove(filepath.Join(root, core.WorkerSuspendAccepted)); err != nil {
 		t.Fatal(err)
 	}

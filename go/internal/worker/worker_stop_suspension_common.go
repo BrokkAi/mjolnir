@@ -29,7 +29,7 @@ func (s *SuspendSignal) pollRequest() (*core.SuspendRequest, error) {
 		s.lastRejected = nil
 		return nil, nil
 	}
-	if err := core.ValidateAcceptedScope(s.root, request.Operation, request.Checkout, request.ChildSessions, false); err != nil {
+	if _, err := core.ValidateAcceptedScope(s.root, request.Operation, request.Checkout, request.ChildSessions, false); err != nil {
 		if s.lastRejected == nil || !suspendRequestEqual(*s.lastRejected, request) {
 			slog.Warn("ignoring persisted suspend request whose scope does not match acceptance",
 				"operation", request.Operation, "error", err)
@@ -53,13 +53,13 @@ func suspendRequestEqual(a, b core.SuspendRequest) bool {
 // called with true before the request is published, so the caller's
 // admission closes first, and with false if the publication failed and left
 // no request behind. wake is whether to signal the worker.
-func requestWithGate(root string, operation string, checkout string, childSessions []string, requireAcceptedScope bool, wake bool, setQuiesced func(bool)) (*core.SuspendRequest, error) {
+func requestWithGate(root string, operation string, checkout string, childSessions []string, requireExclusive bool, wake bool, setQuiesced func(bool)) (*core.SuspendRequest, error) {
 	expected := core.SuspendCapture{
 		Operation:     operation,
 		Checkout:      checkout,
 		ChildSessions: childSessions,
 	}
-	if err := core.ValidateAcceptedScope(root, expected.Operation, expected.Checkout, expected.ChildSessions, requireAcceptedScope); err != nil {
+	if _, err := core.ValidateAcceptedScope(root, expected.Operation, expected.Checkout, expected.ChildSessions, requireExclusive); err != nil {
 		return nil, err
 	}
 	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendReceipt)
@@ -217,8 +217,9 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 			Checkout:      request.Checkout,
 			ChildSessions: request.ChildSessions,
 		}
-		outcome := core.ValidateAcceptedScope(root, capture.Operation, capture.Checkout, capture.ChildSessions, false)
+		accepted, outcome := core.ValidateAcceptedScope(root, capture.Operation, capture.Checkout, capture.ChildSessions, false)
 		if outcome == nil {
+			capture.SkipCheckoutHolders = accepted.SkipsCheckoutHolders()
 			outcome = terminateSessionProcesses(root, sessionID, &capture, true)
 		}
 		receipt := core.SuspendReceipt{Operation: capture.Operation}

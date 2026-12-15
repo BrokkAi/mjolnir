@@ -130,7 +130,7 @@ func borrowedWindowsIdentity(root, childID string) (*core.WorkerIdentity, error)
 
 func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, cooperative bool) error {
 	if !cooperative {
-		if err := core.ValidateCaptureAcceptance(root, capture); err != nil {
+		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
 		}
 		resume, err := core.PauseWindowsWorkerSpawns()

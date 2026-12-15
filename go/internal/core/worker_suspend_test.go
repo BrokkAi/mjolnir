@@ -43,6 +43,11 @@ func TestSuspendFilesWriteTextAsSerdeDoes(t *testing.T) {
 			value: SuspendProgress{Operation: "op<1>&\u2028"},
 			want:  "{\"operation\":\"op<1>&\u2028\",\"remaining_pids\":[]}",
 		},
+		{
+			name:  WorkerSuspendAccepted,
+			value: SuspendCapture{Operation: "op", Checkout: "repo"},
+			want:  `{"operation":"op","checkout":"repo","child_sessions":[]}`,
+		},
 	}
 	for _, c := range cases {
 		path := filepath.Join(root, c.name)
@@ -63,5 +68,30 @@ func TestSuspendFilesWriteTextAsSerdeDoes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(request, cases[0].value) {
 		t.Fatalf("reread %#v", request)
+	}
+}
+
+func TestSuspendCaptureMustMatchAcceptedHolderPolicy(t *testing.T) {
+	root := t.TempDir()
+	strict := SuspendCapture{Operation: "op", Checkout: "repo"}
+	shared := strict
+	shared.SkipCheckoutHolders = true
+	for _, wire := range []any{"op", strict, shared} {
+		if err := WorkerSuspendWrite(root, WorkerSuspendAccepted, wire); err != nil {
+			t.Fatal(err)
+		}
+		for _, capture := range []SuspendCapture{strict, shared} {
+			_, err := ValidateCaptureAcceptance(root, &capture)
+			expected, _ := wire.(SuspendCapture)
+			if (err == nil) != (capture.SkipCheckoutHolders == expected.SkipCheckoutHolders) {
+				t.Fatalf("accepted %+v, launch %+v: %v", wire, capture, err)
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, WorkerSuspendAccepted), []byte(`{"operation":"op","checkout":"repo","child_sessions":[],"skip_checkout_holders":null}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateCaptureAcceptance(root, &strict); err == nil {
+		t.Fatal("null accepted as a strict scope")
 	}
 }

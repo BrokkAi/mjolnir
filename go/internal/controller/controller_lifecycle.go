@@ -356,7 +356,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				}
 				quotaMove := exclusivity == latchExclusivityQuota
 				stopped := func() error {
-					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend)
+					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, false)
 					capable, err := attempt.workerCapable(executor)
 					if err != nil {
 						return err
