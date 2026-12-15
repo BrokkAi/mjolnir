@@ -541,7 +541,7 @@ func TestSingleInterruptExcludesUntargetableAutonomousGoal(t *testing.T) {
 		t.Fatalf("parent interrupt = %v, count = %d; want true, 2", parent.Interrupt, parent.InterruptCount)
 	}
 	commands = verdJoinSubmissions(manager, nil, func() {
-		outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "parent", false)
+		outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "parent", "")
 	})
 	if outcomeErr != nil {
 		t.Fatal(outcomeErr)
@@ -664,7 +664,7 @@ func TestNonpromptInterruptUsesTheCurrentWorkerOffer(t *testing.T) {
 		}
 		var outcomeErr error
 		commands := verdJoinSubmissions(manager, nil, func() {
-			outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "child", false)
+			outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "child", "")
 		})
 		if outcomeErr != nil {
 			t.Fatal(outcomeErr)
@@ -719,7 +719,7 @@ func TestPendingCancellationWithActivePromptNeverFallsBackToRawCancel(t *testing
 
 	var outcomeErr error
 	commands := verdJoinSubmissions(manager, nil, func() {
-		outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "child", false)
+		outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "child", "")
 	})
 	if outcomeErr == nil {
 		t.Fatal("a pending cancellation was submitted")
@@ -742,7 +742,7 @@ func TestPendingCancellationWithActivePromptNeverFallsBackToRawCancel(t *testing
 		t.Fatalf("child interrupt = %v, member = %v; want true, true", child.Interrupt, child.InterruptMember)
 	}
 	commands = verdJoinSubmissions(manager, nil, func() {
-		outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "child", false)
+		outcomeErr = runtime.submitTurnInterrupt(t.Context(), &capture, "child", "")
 	})
 	if outcomeErr != nil {
 		t.Fatal(outcomeErr)
@@ -766,6 +766,51 @@ func verdOverlapCapture(interrupt core.RelayCommand) wiretypes.RuntimeProjection
 	verdInsertSubagentLink(&capture, "grandparent", "parent")
 	verdInsertSubagentLink(&capture, "parent", "child")
 	return capture
+}
+
+func TestInterruptCommandIDsMarkOnlyInterruptAllDescendantPrompts(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, root string
+		turn               core.TurnInterruptTarget
+		markedID           string
+	}{
+		{name: "descendant", target: "child", root: "parent", turn: core.TurnInterruptTargetActivePrompt{CommandID: "p1"}, markedID: "p1"},
+		{name: "root", target: "child", root: "child", turn: core.TurnInterruptTargetActivePrompt{CommandID: "p1"}},
+		{name: "single", target: "child", turn: core.TurnInterruptTargetActivePrompt{CommandID: "p1"}},
+		{name: "autonomous descendant", target: "child", root: "parent", turn: core.TurnInterruptTargetAutonomous{StartOrdinal: 42}, markedID: core.HarnessTurnID(42)},
+		{name: "autonomous root", target: "child", root: "child", turn: core.TurnInterruptTargetAutonomous{StartOrdinal: 42}},
+		{name: "autonomous single", target: "child", turn: core.TurnInterruptTargetAutonomous{StartOrdinal: 42}},
+		{name: "other target", target: "child", root: "parent", turn: core.TurnInterruptTargetGoalResume{CommandID: "goal"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newTestRemoteManager(t, "parent", "child")
+			isolateTestStore(t)
+			runtime := testRuntimeStateWithManager(t, manager)
+			var cancel core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: tc.turn}
+			var capture wiretypes.RuntimeProjection
+			verdInsertActivePromptSession(&capture, tc.target, "p1", core.TurnControls{Status: core.TurnControlStatusReady, Interrupt: cancel})
+			if _, active := tc.turn.(core.TurnInterruptTargetActivePrompt); !active {
+				editOperational(t, &capture, tc.target, func(live *core.RelayOperationalState) { live.ActivePrompt = nil })
+			}
+			var submitErr error
+			commands := verdJoinSubmissions(manager, nil, func() {
+				submitErr = runtime.submitTurnInterrupt(t.Context(), &capture, tc.target, tc.root)
+			})
+			if submitErr != nil {
+				t.Fatal(submitErr)
+			}
+			if len(commands) != 1 || commands[0].sessionID != tc.target || !equalCommands(commands[0].command, cancel) {
+				t.Fatalf("commands = %v, want one cancel for %s", commands, tc.target)
+			}
+			prefix := "interrupt-turn"
+			if tc.markedID != "" {
+				prefix = core.DescendantInterruptPrefix(tc.markedID)
+			}
+			if !strings.HasPrefix(commands[0].commandID, prefix+"-") {
+				t.Fatalf("command ID = %q, want prefix %q", commands[0].commandID, prefix+"-")
+			}
+		})
+	}
 }
 
 // Hard-won: #1624: overlapping Interrupt All from different roots sent duplicate cancels to a shared child.
@@ -807,6 +852,9 @@ func TestOverlappingInterruptAllFromDifferentRootsDeduplicatesSharedChild(t *tes
 	}
 	if len(commands) != 1 || commands[0].sessionID != "child" || !equalCommands(commands[0].command, cancelP1) {
 		t.Fatalf("commands = %v, want one %v for child", commands, cancelP1)
+	}
+	if !strings.HasPrefix(commands[0].commandID, core.DescendantInterruptPrefix("p1")+"-") {
+		t.Fatalf("command ID = %q, want descendant interrupt for p1", commands[0].commandID)
 	}
 
 	// Back-to-back call against the same stale pre-update projection is also deduplicated.

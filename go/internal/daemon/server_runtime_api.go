@@ -2871,7 +2871,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		// report. Use the latest turn's reason, leaving failures actionable.
 		if turn := child.progress.Answer; turn != nil && (child.state == "interrupted" || child.state == "completed") {
 			reason := turn.Outcome.Result().Reason
-			finished.SuppressWake = reason != nil && *reason == core.OutcomeReasonRequestedCancellation
+			if reason != nil && *reason == core.OutcomeReasonRequestedCancellation {
+				finished.CancelledTurn = turn
+			}
 		}
 		if child.record != nil {
 			finished.ObservedState = child.record.State

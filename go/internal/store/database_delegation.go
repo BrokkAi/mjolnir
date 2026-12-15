@@ -548,7 +548,7 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 // SubagentFinishReport is one finished child's report for
 // EnqueueSubagentReports, with the finish identity it tells.
 type SubagentFinishReport struct {
-	SuppressWake      bool
+	CancelledTurn     *core.MaterializedTurnOutcome
 	ObservedState     core.SessionState
 	ObservedUpdatedAt string
 	Identity          core.SubagentFinishIdentity
@@ -872,7 +872,20 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			case core.SettlementPlanSkip:
 				continue
 			}
-			wake := !finished.SuppressWake
+			// Only descendants of the interrupted root have a parent inside
+			// the interrupted tree. Their worker journal records the interrupt
+			// before the resulting cancellation, even across daemon handoff.
+			var quiet bool
+			if turn := finished.CancelledTurn; turn != nil {
+				pattern := core.DescendantInterruptPrefix(turn.CommandID) + "-*"
+				if err := transaction.QueryRow(`SELECT EXISTS(
+					SELECT 1 FROM materialized_accepted_commands
+					WHERE session_id=?1 AND command_id GLOB ?2 AND discarded=0
+					  AND accepted_ordinal < ?3)`, childID, pattern, turn.CompletedOrdinal).Scan(&quiet); err != nil {
+					return false, err
+				}
+			}
+			wake := !quiet
 			event, err := subagentFinishedEvent(key, report, wake)
 			if err != nil {
 				return false, err

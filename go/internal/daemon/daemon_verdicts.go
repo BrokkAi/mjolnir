@@ -1041,17 +1041,17 @@ func (r *RuntimeState) interruptTurn(ctx context.Context, id string) error {
 	if verdict := runtimeArg.Verdicts.GetShared(id); verdict == nil || !verdict.Interrupt {
 		return errors.New("no turn to interrupt")
 	}
-	return r.submitTurnInterrupt(ctx, &runtimeArg, id, false)
+	return r.submitTurnInterrupt(ctx, &runtimeArg, id, "")
 }
 
-func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wiretypes.RuntimeProjection, id string, includeQuestion bool) error {
+func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wiretypes.RuntimeProjection, id, interruptAllRoot string) error {
 	view := runtimeArg.Sessions.GetShared(id)
 	var live *core.RelayOperationalState
 	if view != nil && view.Operational != nil {
 		live = view.Operational.Get()
 	}
 	var question *core.InferredQuestion
-	if includeQuestion && !hasWaitingForm(view) {
+	if interruptAllRoot != "" && !hasWaitingForm(view) {
 		if found, ok := semanticQuestion(runtimeArg, id); ok {
 			question = &found
 		}
@@ -1091,7 +1091,19 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wire
 			if err != nil {
 				return err
 			}
-			commandID, err := core.NewCommandID("interrupt-turn")
+			prefix := "interrupt-turn"
+			if interruptAllRoot != "" && interruptAllRoot != id {
+				switch target := key.(type) {
+				case interruptTargetKeyActivePrompt:
+					prefix = core.DescendantInterruptPrefix(target.promptID)
+				case interruptTargetKeyTurnTarget:
+					if autonomous, ok := target.value.(core.TurnInterruptTargetAutonomous); ok {
+						prefix = core.DescendantInterruptPrefix(core.HarnessTurnID(autonomous.StartOrdinal))
+					}
+				default:
+				}
+			}
+			commandID, err := core.NewCommandID(prefix)
 			if err != nil {
 				return err
 			}
@@ -1149,7 +1161,7 @@ func (r *RuntimeState) interruptAllInCapture(ctx context.Context, runtimeArg *wi
 				results[index] = worker.StopBackgroundTask(ctx, "native-agent:"+agent.SessionID)
 				return
 			}
-			results[index] = r.submitTurnInterrupt(ctx, runtimeArg, id, true)
+			results[index] = r.submitTurnInterrupt(ctx, runtimeArg, id, root)
 		}()
 	}
 	dispatched.Wait()

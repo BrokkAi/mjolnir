@@ -21,14 +21,16 @@ func TestReconcileCancelledChildReportDoesNotWakeParent(t *testing.T) {
 	requested := core.OutcomeReasonRequestedCancellation
 	lost := core.OutcomeReasonOwnerLostOnRestart
 	cases := []struct {
-		id, command, state string
-		outcome            core.TurnOutcomeKind
-		handback, wake     bool
+		id, command, state, receipt string
+		outcome                     core.TurnOutcomeKind
+		handback, wake              bool
 	}{
-		{"cancelled-child", "task-1", "interrupted", core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}, false, false},
-		{"completed-child", "task-1", "completed", core.TurnOutcomeKindCompleted{StopReason: "end_turn"}, true, true},
-		{"lost-child", "task-1", "interrupted", core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &lost}, false, true},
-		{"empty-wake-child", "mailbox-wake-12345678", "completed", core.TurnOutcomeKindInterrupted{Message: "cancelled", Reason: &requested}, false, false},
+		{"cancelled-child", "task-1", "interrupted", "task-1", core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}, false, false},
+		{"completed-child", "task-1", "completed", "", core.TurnOutcomeKindCompleted{StopReason: "end_turn"}, true, true},
+		{"lost-child", "task-1", "interrupted", "task-1", core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &lost}, false, true},
+		{"empty-wake-child", "mailbox-wake-12345678", "completed", "mailbox-wake-12345678", core.TurnOutcomeKindInterrupted{Message: "cancelled", Reason: &requested}, false, false},
+		{"single-cancel-child", "task-1", "interrupted", "", core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}, false, true},
+		{"unrelated-receipt-child", "task-1", "interrupted", "other-turn", core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}, false, true},
 	}
 	backend, exports := activeReportBackend(nil)
 	for _, child := range cases {
@@ -43,6 +45,21 @@ func TestReconcileCancelledChildReportDoesNotWakeParent(t *testing.T) {
 		conversation.LastTurnOutcome = &turn
 		if err := store.SaveMaterializedSession(&conversation); err != nil {
 			t.Fatal(err)
+		}
+		if child.receipt != "" {
+			id, err := core.NewCommandID(core.DescendantInterruptPrefix(child.receipt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := store.OpenConnection(store.DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = conn.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES (?1,?2,8,'digest')`, child.id, id)
+			closeErr := conn.Close()
+			if err != nil || closeErr != nil {
+				t.Fatalf("insert receipt: %v; close: %v", err, closeErr)
+			}
 		}
 		if child.handback {
 			recorded, err := store.RecordSubagentHandback(child.id, &core.SubagentHandback{CommandID: child.command, Message: "done", RecordedAtMs: 1})
