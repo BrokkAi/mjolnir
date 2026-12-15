@@ -16,9 +16,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import socket
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -30,6 +28,7 @@ import urllib.request
 import uuid
 
 from podman_cleanup import remove_isolated_podman_overlay
+from reliability_lab import web_viewer_access
 
 
 class ScenarioFailure(RuntimeError):
@@ -353,48 +352,6 @@ class SteerLab:
         })
         (self.artifacts / "isolated-config.toml").write_text(config_text, encoding="utf-8")
 
-    def daemon_request(self, action: dict[str, object], request_id: int = 1) -> object:
-        metadata_path = self.data / "daemon.json"
-        deadline = time.monotonic() + 30
-        while not metadata_path.is_file() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if not metadata_path.is_file():
-            raise ScenarioFailure("isolated daemon did not publish daemon.json")
-        metadata = json.loads(metadata_path.read_text())
-        host, port_text = str(metadata["address"]).rsplit(":", 1)
-        if host.startswith("[") and host.endswith("]"):
-            host = host[1:-1]
-        envelope = {
-            "protocol_version": metadata["protocol_version"],
-            "request_id": request_id,
-            "token": metadata["token"],
-            "action": action,
-        }
-        body = json.dumps(envelope, separators=(",", ":")).encode()
-        with socket.create_connection((host, int(port_text)), timeout=10) as stream:
-            stream.sendall(struct.pack(">I", len(body)) + body)
-
-            def receive_exact(length: int) -> bytes:
-                chunks = bytearray()
-                while len(chunks) < length:
-                    chunk = stream.recv(length - len(chunks))
-                    if not chunk:
-                        raise ScenarioFailure("isolated daemon response frame was truncated")
-                    chunks.extend(chunk)
-                return bytes(chunks)
-
-            while True:
-                length = struct.unpack(">I", receive_exact(4))[0]
-                response = json.loads(receive_exact(length))
-                if response.get("request_id") != request_id:
-                    raise ScenarioFailure("isolated daemon crossed request identities")
-                result = response.get("result")
-                if not isinstance(result, dict) or "Ok" not in result:
-                    raise ScenarioFailure(f"isolated daemon action failed: {response!r}")
-                reply = result["Ok"]
-                if reply.get("reply") != "reply_chunk":
-                    return reply.get("value")
-
     def get_api(self, path: str) -> dict:
         request = urllib.request.Request(
             self.api_url + path,
@@ -428,7 +385,7 @@ class SteerLab:
         info = json.loads(self.cli("api-info", "--json", case="setup"))
         self.api_url = info["base_url"]
         self.api_token = self.cli("api-token", case="setup").strip()
-        access = self.daemon_request({"action": "web_viewer_access"}, request_id=2)
+        access = web_viewer_access(self.data, timeout=10)
         if not isinstance(access, dict) or "Ready" not in access:
             raise ScenarioFailure(f"isolated viewer did not become ready: {access!r}")
         ready = access["Ready"]

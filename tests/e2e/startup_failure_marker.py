@@ -68,9 +68,9 @@ def run(lab, args):
         assert status == 204, (status, body)
 
     def record():
-        return lab.daemon_request({
-            "action": "session_record", "arguments": {"session_id": session},
-        })["value"]
+        value = lab.session_record(session)
+        assert value is not None, session
+        return value
 
     def bridge_requests():
         return [

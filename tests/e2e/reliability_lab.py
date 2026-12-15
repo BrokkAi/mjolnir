@@ -273,6 +273,196 @@ def daemon_request(
 
 
 
+def daemon_http_request(
+    data: pathlib.Path,
+    method: str,
+    path: str,
+    body: object | None = None,
+    *,
+    timeout: float = 5 * TIMEOUT_SCALE,
+) -> tuple[int, object | None]:
+    """Call the daemon loopback HTTP API published for an isolated data directory.
+
+    `path` includes its `/api/v1` prefix. A non-success HTTP status is an
+    ordinary result so callers can handle responses such as a missing record;
+    connection failures propagate as OSError.
+    """
+    endpoint = json.loads((data / "api-endpoint.json").read_text())
+    request = urllib.request.Request(
+        f"http://{endpoint['address']}{path}",
+        data=None if body is None else json.dumps(body).encode(),
+        method=method,
+        headers={
+            "Authorization": "Bearer " + endpoint["token"],
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = response.read()
+            return response.status, json.loads(payload) if payload else None
+    except urllib.error.HTTPError as error:
+        payload = error.read()
+        try:
+            value = json.loads(payload) if payload else None
+        except json.JSONDecodeError:
+            value = payload.decode("utf-8", "replace")
+        return error.code, value
+
+
+def _require_http(status: int, value: object | None, what: str, expected: int = 200) -> object:
+    if status != expected:
+        raise ScenarioFailure(f"{what} failed ({status}): {value!r}")
+    return value
+
+
+def session_record(
+    data: pathlib.Path, session_id: str, *, timeout: float = 5 * TIMEOUT_SCALE
+) -> dict[str, object] | None:
+    segment = urllib.parse.quote(session_id, safe="")
+    status, value = daemon_http_request(
+        data, "GET", f"/api/v1/sessions/{segment}/record", timeout=timeout
+    )
+    if status == 404:
+        return None
+    value = _require_http(status, value, f"session record {session_id}")
+    if not isinstance(value, dict) or "record" not in value:
+        raise ScenarioFailure(f"session record {session_id} carries no record: {value!r}")
+    return value["record"]
+
+
+def web_viewer_access(
+    data: pathlib.Path, *, timeout: float = 5 * TIMEOUT_SCALE
+) -> object:
+    status, value = daemon_http_request(
+        data, "GET", "/api/v1/terminal/web-viewer/access", timeout=timeout
+    )
+    return _require_http(status, value, "web viewer access")
+
+
+def api_credential(data: pathlib.Path, *, timeout: float = 5 * TIMEOUT_SCALE) -> str:
+    status, value = daemon_http_request(
+        data, "GET", "/api/v1/terminal/api-credential", timeout=timeout
+    )
+    return _require_http(status, value, "API credential")
+
+
+def inspect_web_listener(
+    data: pathlib.Path, *, timeout: float = 5 * TIMEOUT_SCALE
+) -> list[dict[str, object]]:
+    status, value = daemon_http_request(
+        data, "GET", "/api/v1/terminal/web-viewer/listeners", timeout=timeout
+    )
+    return _require_http(status, value, "web listener inspection")
+
+
+def recover_web_viewer(
+    data: pathlib.Path, action: object, *, timeout: float = 5 * TIMEOUT_SCALE
+) -> None:
+    status, value = daemon_http_request(
+        data, "POST", "/api/v1/terminal/web-viewer/recover", {"action": action}, timeout=timeout
+    )
+    _require_http(status, value, "web viewer recovery")
+
+
+def submit_session_command(
+    data: pathlib.Path,
+    session_id: str,
+    command_id: str,
+    command: object,
+    *,
+    timeout: float = 5 * TIMEOUT_SCALE,
+) -> object:
+    segment = urllib.parse.quote(session_id, safe="")
+    status, value = daemon_http_request(
+        data,
+        "POST",
+        f"/api/v1/sessions/{segment}/commands",
+        {"command_id": command_id, "command": command, "inherited_draft": None},
+        timeout=timeout,
+    )
+    return _require_http(status, value, f"session command {command_id}")
+
+
+def runtime_changes(
+    data: pathlib.Path,
+    *,
+    cursor: object | None = None,
+    wait: bool = False,
+    subagent_parents: list[str] | tuple[str, ...] = (),
+    timeout: float = 5 * TIMEOUT_SCALE,
+) -> object:
+    status, value = daemon_http_request(
+        data,
+        "POST",
+        "/api/v1/runtime/changes",
+        {"cursor": cursor, "wait": wait, "subagent_parents": list(subagent_parents)},
+        timeout=timeout,
+    )
+    return _require_http(status, value, "runtime changes")
+
+
+def prepare_move_session(
+    data: pathlib.Path, selection: dict[str, object], *, timeout: float = 5 * TIMEOUT_SCALE
+) -> dict[str, object]:
+    status, value = daemon_http_request(
+        data, "POST", "/api/v1/moves/prepare", selection, timeout=timeout
+    )
+    value = _require_http(status, value, "move preparation")
+    if not isinstance(value, dict):
+        raise ScenarioFailure(f"move preparation carries no object: {value!r}")
+    return value
+
+
+def move_session(
+    data: pathlib.Path,
+    preparation: dict[str, object],
+    *,
+    queue: str | None = None,
+    acknowledge_interruption: bool = False,
+    timeout: float = 5 * TIMEOUT_SCALE,
+) -> dict[str, object]:
+    selection = preparation.get("selection")
+    if not isinstance(selection, dict) or not isinstance(selection.get("session_id"), str):
+        raise ScenarioFailure(f"move preparation has no session id: {preparation!r}")
+    segment = urllib.parse.quote(selection["session_id"], safe="")
+    body: dict[str, object] = {
+        "preparation": preparation,
+        "acknowledge_interruption": acknowledge_interruption,
+    }
+    if queue is not None:
+        body["queue"] = queue
+    status, value = daemon_http_request(
+        data,
+        "POST",
+        f"/api/v1/sessions/{segment}/lifecycle/move",
+        body,
+        timeout=timeout,
+    )
+    value = _require_http(status, value, "move")
+    if not isinstance(value, dict):
+        raise ScenarioFailure(f"move carries no outcome: {value!r}")
+    return value
+
+
+def restart_session(
+    data: pathlib.Path,
+    session_id: str,
+    *,
+    acknowledge_container_recreation: bool = False,
+    timeout: float = 5 * TIMEOUT_SCALE,
+) -> None:
+    segment = urllib.parse.quote(session_id, safe="")
+    status, value = daemon_http_request(
+        data,
+        "POST",
+        f"/api/v1/sessions/{segment}/lifecycle/restart",
+        {"acknowledge_container_recreation": acknowledge_container_recreation},
+        timeout=timeout,
+    )
+    _require_http(status, value, f"restart session {session_id}", expected=204)
+
+
 class PtyClient:
     def __init__(self, name: str, command: list[str], env: dict[str, str], capture: pathlib.Path):
         master, slave = pty.openpty()
@@ -1094,23 +1284,81 @@ pull_policy = "never"
     def terminal_request(
         self, path: str, body: object, *, timeout: float = 5 * TIMEOUT_SCALE
     ) -> object:
-        endpoint = json.loads((self.data / "api-endpoint.json").read_text())
-        request = urllib.request.Request(
-            f"http://{endpoint['address']}{path}",
-            data=json.dumps(body).encode(),
-            method="POST",
-            headers={
-                "Authorization": "Bearer " + endpoint["token"],
-                "Content-Type": "application/json",
-            },
+        status, value = daemon_http_request(self.data, "POST", path, body, timeout=timeout)
+        if not 200 <= status < 300:
+            raise ScenarioFailure(f"terminal request {path} failed ({status}): {value!r}")
+        return value
+
+    def session_record(
+        self, session_id: str, *, timeout: float = 5 * TIMEOUT_SCALE
+    ) -> dict[str, object] | None:
+        return session_record(self.data, session_id, timeout=timeout)
+
+    def web_viewer_access(self, *, timeout: float = 5 * TIMEOUT_SCALE) -> object:
+        return web_viewer_access(self.data, timeout=timeout)
+
+    def submit_session_command(
+        self,
+        session_id: str,
+        command_id: str,
+        command: object,
+        *,
+        timeout: float = 5 * TIMEOUT_SCALE,
+    ) -> object:
+        return submit_session_command(
+            self.data, session_id, command_id, command, timeout=timeout
         )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = response.read()
-                return json.loads(payload) if payload else None
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace")
-            raise ScenarioFailure(f"terminal request {path} failed ({error.code}): {detail}") from error
+
+    def runtime_changes(
+        self,
+        *,
+        cursor: object | None = None,
+        wait: bool = False,
+        subagent_parents: list[str] | tuple[str, ...] = (),
+        timeout: float = 5 * TIMEOUT_SCALE,
+    ) -> object:
+        return runtime_changes(
+            self.data,
+            cursor=cursor,
+            wait=wait,
+            subagent_parents=subagent_parents,
+            timeout=timeout,
+        )
+
+    def prepare_move_session(
+        self, selection: dict[str, object], *, timeout: float = 5 * TIMEOUT_SCALE
+    ) -> dict[str, object]:
+        return prepare_move_session(self.data, selection, timeout=timeout)
+
+    def move_session(
+        self,
+        preparation: dict[str, object],
+        *,
+        queue: str | None = None,
+        acknowledge_interruption: bool = False,
+        timeout: float = 5 * TIMEOUT_SCALE,
+    ) -> dict[str, object]:
+        return move_session(
+            self.data,
+            preparation,
+            queue=queue,
+            acknowledge_interruption=acknowledge_interruption,
+            timeout=timeout,
+        )
+
+    def restart_session(
+        self,
+        session_id: str,
+        *,
+        acknowledge_container_recreation: bool = False,
+        timeout: float = 5 * TIMEOUT_SCALE,
+    ) -> None:
+        restart_session(
+            self.data,
+            session_id,
+            acknowledge_container_recreation=acknowledge_container_recreation,
+            timeout=timeout,
+        )
 
     def request(
         self, method: str, path: str, body: object | None = None, *, timeout: float = 5 * TIMEOUT_SCALE
