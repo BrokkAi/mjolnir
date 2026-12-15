@@ -5447,6 +5447,9 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if tree.external {
 			result.Notices = append(result.Notices, fmt.Sprintf("External linked worktree %s -> %s; restored inside the clone; external files on bare hosts are not deleted", tree.directory, tree.relative))
 		}
+	}
+	result.Worktrees, err = collectLinkedWorktrees(len(nested), func(i int) (NestedInventory, error) {
+		tree := nested[i]
 		var children []string
 		for _, other := range nested {
 			if child, ok := checkpointStripPrefix(other.directory, tree.directory); ok && child != "" {
@@ -5455,10 +5458,10 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		}
 		nestedKey := CheckoutKey{RepositoryID: key.RepositoryID, CheckoutPath: gitJoin(key.CheckoutPath, tree.relative)}
 		inventory, err := inventoryCollect(runner, tree.directory, raw, children, nestedKey, originOverride, historyCutoff)
-		if err != nil {
-			return WorkspaceInventory{}, err
-		}
-		result.Worktrees = append(result.Worktrees, NestedInventory{Path: tree.relative, Inventory: inventory})
+		return NestedInventory{Path: tree.relative, Inventory: inventory}, err
+	})
+	if err != nil {
+		return WorkspaceInventory{}, err
 	}
 	roots := []string{checkout}
 	var modules []string
