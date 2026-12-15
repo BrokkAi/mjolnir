@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"sort"
@@ -175,11 +176,38 @@ func historySummarizeActions(actions []historyAction) historyActionSummary {
 }
 
 type historyActionCollection struct {
-	actions              []historyAction
-	omitted              []any
-	indexAvailable       bool
-	descendantsConsulted bool
-	incomplete           bool
+	actions    []historyAction
+	omitted    []any
+	consulted  bool
+	incomplete bool
+}
+
+func (c *historyActionCollection) coverage() string {
+	if !c.incomplete {
+		return "complete"
+	}
+	if c.consulted {
+		return "partial"
+	}
+	return "unavailable"
+}
+
+func (c *historyActionCollection) collectIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, indices map[int]bool) error {
+	indexed, valid, err := historyIndexedActions(conn, row, indices)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		c.incomplete = true
+		return nil
+	}
+	c.consulted = true
+	if len(c.actions) == 0 {
+		c.actions = indexed
+	} else {
+		c.actions = append(c.actions, indexed...)
+	}
+	return nil
 }
 
 // historyQueryActions keeps source selection separate from action-level filtering.
@@ -270,18 +298,12 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	if err != nil {
 		return nil, err
 	}
-	collection := historyActionCollection{indexAvailable: available, incomplete: len(unresolved) > 0}
+	collection := historyActionCollection{incomplete: len(unresolved) > 0 || !available}
 	if available {
 		for _, id := range scope {
-			indexed, valid, err := historyIndexedActions(conn, &files[id].row, nil)
-			if err != nil {
+			if err := collection.collectIndexed(conn, &files[id].row, nil); err != nil {
 				return nil, err
 			}
-			if !valid {
-				collection.incomplete = true
-				continue
-			}
-			collection.actions = append(collection.actions, indexed...)
 		}
 	}
 	if q.IncludeSubagents {
@@ -289,13 +311,7 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 			return nil, err
 		}
 	}
-	coverage := "unavailable"
-	if collection.indexAvailable || collection.descendantsConsulted {
-		coverage = "complete"
-		if !collection.indexAvailable || collection.incomplete {
-			coverage = "partial"
-		}
-	}
+	coverage := collection.coverage()
 	matched := make([]historyAction, 0, len(collection.actions))
 	match := historyActionMatcher(q, since, until)
 	for _, a := range collection.actions {
@@ -492,11 +508,20 @@ func historyActionsSubagents(ctx context.Context, collection *historyActionColle
 	if len(owned) == 0 {
 		return nil
 	}
-	db, release, err := historyActionOpenQuery(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if db == nil {
+	db, release, err := historyActionOpenQuery(ctx)
+	if err != nil || db == nil {
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
+		}
+		if historyWasInterrupted(err) {
+			return err
+		}
+		if err != nil {
+			slog.Warn("could not open descendant action store, omitting descendant actions", "error", err)
+		}
 		collection.incomplete = true
 		return nil
 	}
@@ -637,7 +662,7 @@ func historyActionsSubagents(ctx context.Context, collection *historyActionColle
 			}
 		}
 	}
-	collection.descendantsConsulted = true
+	collection.consulted = true
 	return nil
 }
 

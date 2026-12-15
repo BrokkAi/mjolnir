@@ -48,22 +48,17 @@ func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *History
 	if err != nil {
 		return nil, err
 	}
-	coverage := "unavailable"
-	actions := []historyAction{}
+	collection := historyActionCollection{incomplete: !available}
 	if available {
-		coverage = "partial"
-		indexed, valid, err := historyIndexedActions(conn, row, indices)
-		if err != nil {
+		if err := collection.collectIndexed(conn, row, indices); err != nil {
 			return nil, err
 		}
-		if valid {
-			coverage = "complete"
-			actions = indexed
-			for i := range actions {
-				actions[i] = historyProjectAction(actions[i])
-			}
-		}
 	}
+	actions := collection.actions
+	for i := range actions {
+		actions[i] = historyProjectAction(actions[i])
+	}
+	coverage := collection.coverage()
 	errorActions := []historyAction{}
 	slow := []historyAction{}
 	for _, action := range actions {

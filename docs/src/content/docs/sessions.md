@@ -658,16 +658,19 @@ children and retained, published native child records.
 
 - `complete` means all requested sources were checked. A search can be
   complete even when no actions match.
-- `partial` means some history may be missing. Check `unresolved_sessions`
-  and `omitted_purged_children` for details. A parent from another Mjolnir
-  instance can also have descendants this instance cannot read.
-- `unavailable` means Mjolnir could consult no action source for the request.
+- `partial` means Mjolnir checked at least one source but could not check
+  them all. Check `unresolved_sessions` and `omitted_purged_children` for
+  details. If Mjolnir can verify which sessions are visible but cannot
+  open the descendant store, it still returns the indexed parent actions.
+- `unavailable` means Mjolnir could check none of the requested sources.
+  For example, this happens when every session ID is unresolved.
 
 If another SessionWiki writer replaces an archived transcript, Mjolnir
 checks the saved source path, modification time, size and message count
-before using its action records. A mismatch excludes those actions and
-sets `actions_coverage` to `partial`. A replacement that preserves all four
-values can go undetected.
+before using its action records. A mismatch excludes those actions. Coverage
+is `unavailable` if that was the only source and `partial` if Mjolnir could
+check another source. A replacement that preserves all four values can go
+undetected.
 
 ### What history can reveal
 

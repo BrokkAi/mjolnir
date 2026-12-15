@@ -352,7 +352,7 @@ func TestHistoryV3AggregateForeignRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	value := testJSONOf(t, result)
-	if got := testJSONAt(value, "actions_coverage"); got != "partial" {
+	if got := testJSONAt(value, "actions_coverage"); got != "unavailable" {
 		t.Fatalf("coverage %v", got)
 	}
 	if got := testJSONAt(testJSONAt(value, "actions"), "total"); got != int64(0) {
@@ -446,8 +446,8 @@ func TestHistoryV3AggregateCoverageAndSamples(t *testing.T) {
 		return testJSONOf(t, v)
 	}
 	value := run()
-	if testJSONAt(value, "actions_coverage") != "partial" {
-		t.Fatalf("partial: %#v", value)
+	if testJSONAt(value, "actions_coverage") != "unavailable" {
+		t.Fatalf("unavailable: %#v", value)
 	}
 	if observations := testJSONArray(t, testJSONAt(value, "observations")); len(observations) != 0 {
 		t.Fatalf("partial witness returned observations: %#v", observations)

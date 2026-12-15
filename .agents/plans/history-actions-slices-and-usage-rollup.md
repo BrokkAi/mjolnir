@@ -48,6 +48,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-15 03:56Z) Round 17 adds four exact OAuth field names to the shared credential matcher. Full history summaries use the request context for usage queries and process each turn as it is read.
 - [x] (2026-12-15 04:12Z) Round 18 chose the metadata saved in the durable archive to validate archived actions. A rewritten source that preserves path, modification time, size and message count remains indistinguishable. Cache rebuilds deliberately set size and modification time to zero, so the durable archive owns those values for historical reads. Restoring a live source still requires a matching source record.
 - [x] (2026-12-15 04:44Z) Round 21 chose one coverage status for the whole requested scope. Account for unresolved selectors, invalid index records and known omissions from requested descendants before filtering or paging. Do not infer missing native records from an empty published transcript. Use Unicode folding for literal action filters without changing cursor inputs or full-text ranking.
+- [x] (2026-12-15 04:50Z) Round 22 counts a source as checked only after validating the selected session's action records or completing a requested descendant scan. A gap with no checked source means unavailable. Once visibility is established, a failed descendant store open leaves usable parent actions in the response. Ownership checks and cancellation remain mandatory.
 
 ## Surprises & Discoveries
 

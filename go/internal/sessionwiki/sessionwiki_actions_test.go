@@ -276,6 +276,48 @@ func TestHistoryActionsStoreQueryCancellation(t *testing.T) {
 	}
 }
 
+func TestHistoryActionsUnreadableDescendantStore(t *testing.T) {
+	TagsTestingLock(t)
+	wiki := TagsTestingIsolatedIndex(t)
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	root := "owned"
+	TagsTestingIndexRow(t, wiki, root, mjolnirTool)
+	historyExec(t, wiki, `UPDATE files SET path=?2 WHERE session_id=?1`, root, filepath.Join(core.CurrentDataLayout().Root(), "sessions", root))
+	historyExec(t, wiki, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id=?1`, root)
+	historyExec(t, wiki, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview) VALUES (?1,0,'kept','shell','visible')`, root)
+	// SQLite cannot open a directory as the operational database, regardless
+	// of the test user's permissions.
+	if err := os.MkdirAll(store.DatabasePath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	q := core.HistoryQueryQueryActions{SessionID: &root, IncludeSubagents: true, Limit: 10}
+	run := func(ctx context.Context) (any, error) {
+		return historyQueryInForDepsContext(ctx, wiki, historyTestRequest(q), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+	}
+	result, err := run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := testJSONOf(t, result)
+	actions := testJSONArray(t, testJSONAt(value, "actions"))
+	if testJSONAt(value, "actions_coverage") != "partial" || len(actions) != 1 || testJSONAt(actions[0], "stable_id") != "kept" {
+		t.Fatalf("unreadable descendant store: %#v", value)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request: %v", err)
+	}
+	if _, _, err := historyActionOpenQuery(context.Background()); err == nil {
+		t.Fatal("detail-path store open suppressed the error")
+	}
+	historyExec(t, wiki, `DROP TABLE mj_tool_actions; DROP TABLE mj_tool_actions_sessions`)
+	result, err = run(context.Background())
+	if err != nil || testJSONAt(testJSONOf(t, result), "actions_coverage") != "unavailable" {
+		t.Fatalf("both sources unavailable: %#v %v", result, err)
+	}
+}
+
 func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 	TagsTestingLock(t)
 	wiki := TagsTestingIsolatedIndex(t)
@@ -361,15 +403,20 @@ func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 	if testJSONAt(value, "actions_coverage") != "partial" || testJSONAt(value, "total_matched") != int64(0) {
 		t.Fatalf("filtered child-only source: %#v", value)
 	}
+	historyExec(t, db, `DELETE FROM materialized_transcript_items; DELETE FROM native_agent_transcript`)
+	v, err = historyQueryInForDeps(wiki, historyTestRequest(q), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+	if err != nil || testJSONAt(testJSONOf(t, v), "actions_coverage") != "partial" {
+		t.Fatalf("empty successful descendant scan: %#v %v", v, err)
+	}
 }
 
 func TestHistoryActionsWholeScopeCoverage(t *testing.T) {
 	TagsTestingLock(t)
 	wiki := TagsTestingIsolatedIndex(t)
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
-	for _, id := range []string{"owned", "foreign", "native"} {
+	for _, id := range []string{"owned", "foreign", "native", "stale"} {
 		tool := mjolnirTool
-		if id == "native" {
+		if id == "native" || id == "stale" {
 			tool = "codex"
 		}
 		TagsTestingIndexRow(t, wiki, id, tool)
@@ -377,6 +424,7 @@ func TestHistoryActionsWholeScopeCoverage(t *testing.T) {
 	}
 	historyExec(t, wiki, `UPDATE files SET path=?2 WHERE session_id='owned'`, "owned", filepath.Join(core.CurrentDataLayout().Root(), "sessions", "owned"))
 	historyExec(t, wiki, `UPDATE mj_tool_actions_sessions SET path=(SELECT path FROM files WHERE session_id='owned') WHERE session_id='owned'`)
+	historyExec(t, wiki, `UPDATE files SET path=path || '.changed' WHERE session_id='stale'`)
 	run := func(q core.HistoryQueryQueryActions) any {
 		t.Helper()
 		value, err := historyQueryInForDeps(wiki, historyTestRequest(q), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
@@ -393,7 +441,9 @@ func TestHistoryActionsWholeScopeCoverage(t *testing.T) {
 		unresolved int
 	}{
 		{"mixed unresolved", []string{"native", "missing", "missing"}, false, "partial", 1},
-		{"all unresolved", []string{"missing"}, false, "partial", 1},
+		{"all unresolved", []string{"missing"}, false, "unavailable", 1},
+		{"all stale", []string{"stale"}, false, "unavailable", 0},
+		{"mixed stale", []string{"native", "stale"}, false, "partial", 0},
 		{"foreign descendant", []string{"foreign"}, true, "partial", 0},
 		{"native root intentional", []string{"native"}, true, "complete", 0},
 		{"missing descendant store", []string{"owned"}, true, "partial", 0},
@@ -409,9 +459,14 @@ func TestHistoryActionsWholeScopeCoverage(t *testing.T) {
 			}
 		})
 	}
+	project := "no-such-project"
+	value := run(core.HistoryQueryQueryActions{Project: &project, Limit: 10})
+	if testJSONAt(value, "actions_coverage") != "complete" {
+		t.Fatalf("intentionally empty project scope: %#v", value)
+	}
 	historyExec(t, wiki, `DROP TABLE mj_tool_actions; DROP TABLE mj_tool_actions_sessions`)
 	ids := []string{"owned"}
-	value := run(core.HistoryQueryQueryActions{SessionIDs: &ids, IncludeSubagents: true, Limit: 10})
+	value = run(core.HistoryQueryQueryActions{SessionIDs: &ids, IncludeSubagents: true, Limit: 10})
 	if testJSONAt(value, "actions_coverage") != "unavailable" {
 		t.Fatalf("no source consulted: %#v", value)
 	}
@@ -481,7 +536,7 @@ func TestHistoryActionsProjectAndUnavailable(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("matcher built %d times", calls)
 	}
-	if testJSONAt(testJSONOf(t, v), "actions_coverage") != "partial" {
+	if testJSONAt(testJSONOf(t, v), "actions_coverage") != "unavailable" {
 		t.Fatalf("coverage: %#v", v)
 	}
 	historyExec(t, db, `DROP TABLE mj_tool_actions; DROP TABLE mj_tool_actions_sessions`)
