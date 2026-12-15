@@ -71,9 +71,10 @@ class Regression(Lab):
         assert self.request("POST", "/auth/session", {"code": code})[0] == 204
 
     def record(self, session):
-        reply = self.daemon_request({"action": "session_record", "arguments": {"session_id": session}})
-        value = reply["value"]
-        return value.get("record", value)
+        record = self.session_record(session)
+        if record is None:
+            raise ScenarioFailure(f"session {session} has no record")
+        return record
 
     def container(self, session):
         return self.record(session)["target"]["container_id"]
@@ -120,10 +121,11 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     def prompt(self, session, text):
         command = "container-regression-" + uuid.uuid4().hex
-        self.daemon_request({"action": "submit_session_command", "arguments": {
-            "session_id": session, "command_id": command,
-            "command": {"type": "prompt", "data": {"prompt": [{"type": "text", "text": text}]}},
-        }}, timeout=WAIT)
+        self.submit_session_command(
+            session, command,
+            {"type": "prompt", "data": {"prompt": [{"type": "text", "text": text}]}},
+            timeout=WAIT,
+        )
         self.wait(lambda: self.working(session), f"accepted prompt {text}")
         return command
 
@@ -399,7 +401,7 @@ def unused_timer_wait():
         assert self.working(session)["command_id"] == first
         self.check_storage(session, original, manual=True)
         self.release(session, "hold across daemon upgrade and cancellation")
-        self.daemon_request({"action": "restart_session", "arguments": {"session_id": session, "acknowledge_container_recreation": True}}, timeout=WAIT)
+        self.restart_session(session, acknowledge_container_recreation=True, timeout=WAIT)
         assert self.inspect(session)["Id"] == original["Id"]
         self.check_storage(session, original, manual=True)
         self.restart(SOURCE_HOOK)

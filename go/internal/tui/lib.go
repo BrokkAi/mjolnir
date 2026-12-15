@@ -745,9 +745,11 @@ type DashboardActionImportSession struct {
 // the resume dialog. Answers can arrive out of order, so the request id
 // decides which one the dialog keeps.
 type DashboardActionSearchArchivedSessions struct {
-	RequestID uint64
-	Query     string
-	UserOnly  bool
+	RequestID  uint64
+	Query      string
+	UserOnly   bool
+	MostRecent bool
+	Tab        client.WikiSearchTab
 }
 
 // DashboardActionLoadResumeRecord fetches the whole record of the Mjolnir row
@@ -1778,7 +1780,12 @@ type DashboardState struct {
 	// distinguishes its tabs from the pinned manager button.
 	workspaceControlFocus         WorkspaceControlFocus
 	workspaceManagementGeneration uint64
-	renderChangeSnapshot          RenderChangeSnapshot
+	workspaceManagementRevision   uint64
+	// workspaceManager is the manager for workspaceManagementGeneration. It
+	// stays reachable while another modal displaces the manager so a mutation
+	// already in flight still receives its result and refresh.
+	workspaceManager     *WorkspaceManager
+	renderChangeSnapshot RenderChangeSnapshot
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,7 +102,9 @@ func (f *launcherFixture) environment(path ...string) []string {
 		name, _, _ := strings.Cut(entry, "=")
 		upper := strings.ToUpper(name)
 		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "GH_") || strings.HasPrefix(upper, "GITHUB_") ||
-			strings.HasPrefix(upper, "SLOPCOP_") || upper == "PATH" || upper == "HOME" || upper == "XDG_CONFIG_HOME" || upper == gitProbeEnv {
+			strings.HasPrefix(upper, "SSH_") || strings.HasPrefix(upper, "SLOPCOP_") ||
+			upper == "PATH" || upper == "HOME" || upper == "USERPROFILE" || upper == "HOMEDRIVE" || upper == "HOMEPATH" ||
+			upper == "XDG_CONFIG_HOME" || upper == "DISPLAY" || upper == "WAYLAND_DISPLAY" || upper == gitProbeEnv {
 			continue
 		}
 		environment = append(environment, entry)
@@ -112,6 +115,7 @@ func (f *launcherFixture) environment(path ...string) []string {
 	return append(environment,
 		"PATH="+strings.Join(path, string(os.PathListSeparator)),
 		"HOME="+f.setup,
+		"USERPROFILE="+f.setup,
 		"GIT_CONFIG_GLOBAL="+filepath.Join(f.setup, "gitconfig"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
@@ -124,13 +128,23 @@ func (f *launcherFixture) environment(path ...string) []string {
 // resolves it under, from the launcher directory.
 func (f *launcherFixture) run(environment []string, directory, program string, input string, args ...string) (stdout, stderr string, status int) {
 	f.t.Helper()
-	command := exec.Command(launcherPath(f.bin, program), args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, launcherPath(f.bin, program), args...)
 	command.Dir = directory
 	command.Env = environment
-	command.Stdin = strings.NewReader(input)
+	if input == "" {
+		command.Stdin = nil
+	} else {
+		command.Stdin = strings.NewReader(input)
+	}
+	command.WaitDelay = 2 * time.Second
 	var out, errors bytes.Buffer
 	command.Stdout, command.Stderr = &out, &errors
 	err := command.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		f.t.Fatalf("run %s timed out: stdout %q, stderr %q", program, out.String(), errors.String())
+	}
 	status = 0
 	if exit, ok := err.(*exec.ExitError); ok {
 		status = exit.ExitCode()
@@ -318,7 +332,7 @@ func TestGitSSHLauncherDisablesKeysOnlyForGitHub(t *testing.T) {
 		t.Skip("ssh is not installed")
 	}
 	config := filepath.Join(f.setup, "ssh_config")
-	text := "Host github-work\n    HostName github.com\n    PubkeyAuthentication yes\n    ControlMaster auto\n    ControlPath /existing-authenticated-socket\nHost internal-work\n    HostName internal.example.invalid\n    PubkeyAuthentication yes\n"
+	text := "Host github-work\n    HostName github.com\n    PubkeyAuthentication yes\n    BatchMode yes\n    ControlMaster auto\n    ControlPath /existing-authenticated-socket\nHost internal-work\n    HostName internal.example.invalid\n    PubkeyAuthentication yes\n    BatchMode yes\n"
 	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}

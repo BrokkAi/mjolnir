@@ -90,7 +90,7 @@ const staleAuthorizationRetryReason = "New authorization arrived while the previ
 var reviewerExitGrace = 5 * time.Second
 
 // reviewerSupervisorSpec is the reviewer's supervisor spec, beside the
-// session's (Unix workers only).
+// session's, when the reviewer stages a private profile.
 const reviewerSupervisorSpec = "acp-supervisor-guardian.json"
 
 // HostSlot is a held lock on a guardian's reviewer host (Rust a tokio
@@ -516,15 +516,16 @@ type ReviewerLaunch struct {
 	profile string
 }
 
-// reviewerStagesProfile: Rust stages the reviewer's home on Unix only.
-var reviewerStagesProfile = runtime.GOOS != "windows"
+func reviewerStagesProfile(harness core.HarnessKind) bool {
+	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode
+}
 
 // reviewerLaunch is the session's launch, narrowed for a reviewer. A
 // production bridge is the worker's ACP supervisor, which takes the harness
 // environment from its spec file, so the reviewer gets a spec of its own
 // beside the session's.
 func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
-	if reviewerStagesProfile && spec.BridgeSpecPath != nil {
+	if reviewerStagesProfile(spec.Harness) && spec.BridgeSpecPath != nil {
 		path := *spec.BridgeSpecPath
 		supervisor, err := AcpSupervisorSpecRead(path)
 		if err != nil {
@@ -570,7 +571,7 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 	}
 	args := slices.Clone(spec.Args)
 	profile := ""
-	if reviewerStagesProfile {
+	if reviewerStagesProfile(spec.Harness) {
 		if profile, err = reviewerProfileStage(spec.Harness, environment, args); err != nil {
 			return ReviewerLaunch{}, err
 		}
@@ -595,9 +596,6 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 	reviewerRemoveSessionEnvironment(environment)
 	switch harness {
 	case core.HarnessKindOpenCode:
-		if !reviewerStagesProfile {
-			return nil, errors.New("an OpenCode reviewer needs a Unix worker")
-		}
 		return opencodeReviewerEnvironment(environment)
 	case core.HarnessKindCodex:
 		config := jsonvalue.Object{}

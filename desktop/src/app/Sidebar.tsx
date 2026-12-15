@@ -12,6 +12,7 @@ import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './Sess
 import { openPriority } from './sessionNavigation';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
+import { compareSessionCreation } from './sessionOrder';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 let mountedStoppedRows: SessionRow[] = [];
@@ -61,10 +62,7 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   const needle = filter.trim().toLowerCase();
   const roots = tree.roots
     .filter(row => matchesRow(tree, row, needle, serverMatched))
-    .sort(
-      (a, b) =>
-        rank(tree.treeAttention(a)) - rank(tree.treeAttention(b)) || lastActivityMs(b) - lastActivityMs(a),
-    );
+    .sort(compareSessionCreation);
 
   if (groupBy === 'attention') {
     return ATTENTION_GROUPS.map(group => ({

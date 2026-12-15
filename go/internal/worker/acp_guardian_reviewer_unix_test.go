@@ -179,6 +179,77 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 	}
 }
 
+func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "session & %PATH%", "profile")
+	credential := filepath.Join(home, core.HarnessKindKimi.CredentialFileName())
+	if err := core.AtomicWrite(credential, []byte("synthetic login")); err != nil {
+		t.Fatal(err)
+	}
+	config := "default_model = 'synthetic-model'\n[providers.synthetic]\nbase_url = 'https://example.invalid'\n[permission]\n[[permission.rules]]\npattern = 'mcp__mj-agents__handback'\ndecision = 'allow'\n"
+	if err := core.AtomicWrite(filepath.Join(home, "config.toml"), []byte(config)); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.AtomicWrite(filepath.Join(home, "mcp.json"), []byte(`{"mcpServers":{"mj-agents":{}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{"SYNTHETIC_PROVIDER": "retained"}
+	core.HarnessKindKimi.ConfigureStagedHomeEnvironment(home, environment)
+	supervisorPath := filepath.Join(root, "acp-supervisor.json")
+	supervisor := AcpSupervisorSpec{Command: "kimi", Environment: environment, Cwd: root}
+	if err := supervisor.writeSpec(supervisorPath); err != nil {
+		t.Fatal(err)
+	}
+	spec := LaunchSpec{
+		Harness: core.HarnessKindKimi, Command: "worker",
+		Args:        []string{"worker", "acp-supervisor", "--spec", supervisorPath},
+		Environment: map[string]string{}, BridgeSpecPath: &supervisorPath,
+	}
+	launch, err := reviewerLaunch(&spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reviewerRemoveProfile(launch.profile) })
+	if launch.profile == "" || len(launch.args) == 0 {
+		t.Fatal("reviewer did not stage its own supervisor profile")
+	}
+	staged, err := AcpSupervisorSpecRead(launch.args[len(launch.args)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewerHome := core.HarnessKindKimi.HomeFromEnvironment(staged.Environment[core.HarnessKindKimi.HomeEnv()])
+	if reviewerHome == home || !strings.HasPrefix(reviewerHome, launch.profile) {
+		t.Fatalf("reviewer home %q is not in %q", reviewerHome, launch.profile)
+	}
+	if staged.Environment["SYNTHETIC_PROVIDER"] != "retained" {
+		t.Fatal("supervisor provider environment was lost")
+	}
+	data, err := os.ReadFile(filepath.Join(reviewerHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := toml.Unmarshal(data, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := parsed["permission"]; ok {
+		t.Fatal("session permissions reached the reviewer")
+	}
+	if parsed["default_model"] != "synthetic-model" || parsed["providers"] == nil {
+		t.Fatalf("provider configuration was lost: %v", parsed)
+	}
+	if _, err := os.Stat(filepath.Join(reviewerHome, "mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("reviewer inherited MCP configuration: %v", err)
+	}
+	if login, err := os.ReadFile(filepath.Join(reviewerHome, core.HarnessKindKimi.CredentialFileName())); err != nil || string(login) != "synthetic login" {
+		t.Fatalf("reviewer login %q: %v", login, err)
+	}
+	reviewerRemoveProfile(launch.profile)
+	if login, err := os.ReadFile(credential); err != nil || string(login) != "synthetic login" {
+		t.Fatalf("session login after reviewer cleanup %q: %v", login, err)
+	}
+}
+
 func acpFeaturesJSONFile(t *testing.T, path string) any {
 	t.Helper()
 	data, err := os.ReadFile(path)

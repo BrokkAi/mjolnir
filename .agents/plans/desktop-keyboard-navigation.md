@@ -48,6 +48,8 @@ Returning to Priority removes both message boxes. Keep the conversations open if
 
 The web and desktop test suites, localization checks, both typechecks and builds, the Go server compile check and Go lint passed. Electron checks with an isolated simulated service covered held Ctrl+Tab in both directions, moving focus to a pane as it loads, draft retention, dragging the divider and resizing with keys. Send & Next stayed in the current conversation when the queue was empty.
 
+In Electron on Linux, delaying the Decisions page in a copy of the built app reproduced a jump to the wrong card when Enter repeated. After the fix both the held and released cases opened the requested card. F6 handed focus to a newly writable message box only when focus stayed on its pane. Back and direct links preserved the same composer, draft and attachment when moving a split conversation to the main pane.
+
 ## Context and Orientation
 
 `desktop/src/app/App.tsx` routes keyboard and native menu commands. `desktop/src/app/Chrome.tsx` lists shortcuts and palette actions. The main conversation is a route in the shared web UI store, and `desktop/src/app/store.ts` holds the second pane and saved layout. The renderer is the browser page running the app. `desktop/electron/preload.ts` exposes a restricted interface to Electron's main process, which owns the native window. The daemon is the background service that accepts messages and publishes session state.

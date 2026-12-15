@@ -403,6 +403,13 @@ func (d dashboardBackend) SetupWarmProfileCapabilities(ctx context.Context, requ
 	return d.RuntimeState.WarmProfileCapabilities(ctx, request)
 }
 
+// ReloadConfig installs a configuration saved through the viewer's settings
+// routes before the response returns, so an immediate follow-up such as
+// opening the new profile's sign-in terminal sees it.
+func (d dashboardBackend) ReloadConfig(ctx context.Context) error {
+	return d.RuntimeState.ReloadController(ctx)
+}
+
 // dashboardBackend satisfies `server.DashboardBackend`, checked by the
 // compiler rather than by an assertion when the runtime is exported.
 var _ server.DashboardBackend = dashboardBackend{}

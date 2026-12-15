@@ -112,10 +112,14 @@ approves or denies each action; a profile with `claude_permission_mode =
 "manual"` asks you before every action that needs permission instead, and
 `"accept-edits"` asks for everything but file edits.
 Kimi Code, OpenCode, and DSH ship no reviewer of their own, and none of them
-has a sandbox: commands run directly on the host. Under configured approvals
-Kimi Code asks before the tools its permission rules do not allow, and DSH,
-with dsh-acp's `permission_mode` `ask`, asks before every write, command, and
-MCP tool call (only its file tools are confined to the workspace roots).
+has a sandbox: commands run directly on the host. Under configured approvals,
+Kimi Code asks about tools its permission rules do not allow. Mjolnir
+pre-approves its own MCP tools by exact name, such as
+`mcp__mj-memory__read_session`. Your Kimi `ask` and `deny` rules still take
+precedence. DSH, with dsh-acp's `permission_mode` `ask`, asks before every
+write, command, and MCP tool call (only its file tools are confined to the
+workspace roots).
+
 OpenCode allows every tool by default. Mjolnir's plugin changes that default
 so the guardian reviews commands and MCP calls. OpenCode's explicit permission
 rules take precedence. An `allow` rule skips review for matching actions,
@@ -331,8 +335,9 @@ your credentials, and Mjolnir's data directory directly, so a narrower API token
 would not contain it. Each worker's control socket follows the same rule: any
 process running as the same user on the worker's machine can connect to it and
 use every method it serves. The `/api/v1/settings` and `/api/v1/viewer` routes
-require a signed web viewer cookie and refuse the token: Settings, the phone
-sign-in details, dictation, and the desktop app's terminal. Profiles, targets, and other settings in `config.toml` can be
+require a signed web viewer cookie and refuse the token: Settings, managed
+profile setup, the interactive profile sign-in terminal, the phone sign-in
+details, dictation, and the desktop app's terminal. Profiles, targets, and other settings in `config.toml` can be
 changed through the dashboard, Web UI settings, or the file itself.
 
 Sessions in containers and on remote targets are not given the `api-token`
@@ -545,7 +550,8 @@ any other data disclosed to the agent and model provider.
 
 A signed-in viewer is you. Besides prompts, lifecycle commands and Settings, it
 can read the Web UI's address, six-digit code and QR login URL (the desktop
-app's **Open on your phone**), and it can open a shell in a live session's
+app's **Open on your phone**), run a profile's interactive sign-in flow on the
+daemon's machine, and open a shell in a live session's
 working directory on that session's target (the desktop app's terminal). On a
 bare local or SSH target that shell runs as your account there. The session's
 worker runs the shell, with the worker's own environment, and keeps the last

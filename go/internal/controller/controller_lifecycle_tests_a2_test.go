@@ -366,7 +366,6 @@ func TestForceStopWithoutARecoveryArchiveDoesNotTouchTheTarget(t *testing.T) {
 }
 
 func TestDestroyingRetryBlocksCleanupWhenTheArchiveGateChanged(t *testing.T) {
-	lifecycleAIgnoredOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -512,7 +511,6 @@ func TestInterruptedCloseErrorPreservesDestroyingPhase(t *testing.T) {
 }
 
 func TestForceDestroyFromRunningRemovesTargetWorktreeBranchAndArchive(t *testing.T) {
-	lifecycleAIgnoredOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -564,7 +562,6 @@ func TestForceDestroyFromRunningRemovesTargetWorktreeBranchAndArchive(t *testing
 
 // Hard-won: 472aff0b: default force destroy removed the generated branch with its checkout
 func TestForceDestroyKeepsTheBranchAndRemovesTheCheckoutByDefault(t *testing.T) {
-	lifecycleAIgnoredOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	if !inIsolatedStore(t) {
 		return
 	}

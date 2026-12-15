@@ -39,9 +39,7 @@ def create_source(lab):
 def destroy_session(lab, session):
     lab.cli("destroy", "--session", session)
     lab.wait(
-        lambda: lab.daemon_request({
-            "action": "session_record", "arguments": {"session_id": session},
-        })["value"] is None,
+        lambda: lab.session_record(session) is None,
         "isolated session destruction",
     )
 
@@ -96,24 +94,14 @@ def move_to_bare(lab):
     digest = add_keep_payload(lab, session, source, checkout)
     # The fixture bind is only needed by the Podman worker. LocalBare can
     # already see these paths, so remove the bind through Move preparation.
-    preparation = lab.daemon_request({
-        "action": "prepare_move_session",
-        "arguments": {
-            "session_id": session,
-            "target_template_id": "localhost",
-            "clear_resource_allocation": True,
-            "additional_mounts": [],
-        },
+    preparation = lab.prepare_move_session({
+        "session_id": session,
+        "target_template_id": "localhost",
+        "clear_resource_allocation": True,
+        "additional_mounts": [],
     }, timeout=120)
-    assert preparation["reply"] == "move_preparation", preparation
-    result = lab.daemon_request({
-        "action": "move_session",
-        "arguments": {
-            "preparation": preparation["value"],
-            "acknowledge_interruption": True,
-        },
-    }, timeout=180)
-    assert result["value"]["outcome"] == "completed", result
+    result = lab.move_session(preparation, acknowledge_interruption=True, timeout=180)
+    assert result["outcome"] == "completed", result
     after = lab.record(session)
     assert after["target_template_id"] == "localhost", after
     checkout = Path(after["managed_worktree"]["worktree_root"])

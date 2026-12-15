@@ -592,7 +592,6 @@ func TestPodmanClosePersistsStoppedBeforeDeferredStorageCleanup(t *testing.T) {
 }
 
 func TestVerifiedCloseRetiresManagedCheckoutButKeepsArchiveAndBranch(t *testing.T) {
-	lifecycleAIgnoredOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -646,7 +645,6 @@ func TestVerifiedCloseRetiresManagedCheckoutButKeepsArchiveAndBranch(t *testing.
 }
 
 func TestForceStopReusesVerifiedArchiveAndLeavesSessionResumable(t *testing.T) {
-	lifecycleAIgnoredOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	if !inIsolatedStore(t) {
 		return
 	}

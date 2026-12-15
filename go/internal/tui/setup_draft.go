@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
-
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -753,23 +751,20 @@ func (d *SetupDialog) createManagedProfileAndLogin(capabilities *core.ProfileCap
 		d.prepare()
 		return DashboardActionNone{}
 	}
-	profileID := d.availableProfileID(kind.ID())
-	home := kind.ManagedProfileHome(profileID)
-	// The kind's own defaults, so the profile holds only fields its kind
-	// reads, the same as a profile added on the Profiles page.
-	profile := client.Defaults(
-		[]string{"profiles", profileID},
-		jsonvalue.Object{{Key: "kind", Value: string(kind)}},
-	)
-	setupValueInsert(&profile, nil, "home", home)
-	setupValueInsert(&d.draft, []string{"profiles"}, profileID, profile)
+	result, err := client.AddManagedProfile(&d.draft, kind, nil)
+	if err != nil {
+		notice := l10n.T("Choose an agent to set up.")
+		d.notice = &notice
+		return DashboardActionNone{}
+	}
 	d.managedSetup = nil
-	if _, keyOnly := kind.APIKeyVariable(); keyOnly {
+	if !result.SignIn {
 		// The key is in Mjolnir's environment, so the profile needs no sign-in.
 		return d.save(capabilities)
 	}
 	notice := l10n.F("Created %s. Next, Mjolnir prepares it and opens sign-in.", kind.DisplayName())
 	d.notice = &notice
+	profileID := result.ProfileID
 	d.pendingLogin = &profileID
 	return d.save(capabilities)
 }
@@ -786,16 +781,13 @@ func (d *SetupDialog) saveManagedKey(capabilities *core.ProfileCapabilitiesSnaps
 		entry.err = &message
 		return DashboardActionNone{}
 	}
-	profileID := d.availableProfileID(entry.kind.ID())
-	home := entry.kind.ManagedProfileHome(profileID)
-	profile := client.Defaults(
-		[]string{"profiles", profileID},
-		jsonvalue.Object{{Key: "kind", Value: string(entry.kind)}},
-	)
-	setupValueInsert(&profile, nil, "home", home)
-	setupValueInsert(&profile, nil, "environment", jsonvalue.Object{{Key: envKey, Value: jsonvalue.Object{{Key: "from_secret", Value: envKey}}}})
-	setupValueInsert(&d.draft, []string{"profiles"}, profileID, profile)
-	d.pendingSecrets = map[string]string{envKey: value}
+	result, err := client.AddManagedProfile(&d.draft, entry.kind, &value)
+	if err != nil {
+		message := l10n.F("Enter %s to save it.", envKey)
+		entry.err = &message
+		return DashboardActionNone{}
+	}
+	d.pendingSecrets = result.Secrets
 	d.managedSetup = nil
 	d.managedKey = nil
 	return d.save(capabilities)
@@ -807,20 +799,4 @@ func (d *SetupDialog) leaveManagedKey() {
 	d.managedKey = nil
 	d.form = chat.NewDialog[SetupControl]()
 	d.prepare()
-}
-
-func (d *SetupDialog) availableProfileID(base string) string {
-	profiles, ok := setupValueObject(setupValueGet(d.draft, "profiles"))
-	if !ok {
-		panic("profiles is an object")
-	}
-	if _, found := profiles.Get(base); !found {
-		return base
-	}
-	for suffix := 2; ; suffix++ {
-		candidate := fmt.Sprintf("%s-%d", base, suffix)
-		if _, found := profiles.Get(candidate); !found {
-			return candidate
-		}
-	}
 }

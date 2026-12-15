@@ -607,36 +607,63 @@ func ReassignResumableSessionWorkspace(sessionID, workspaceID string) error {
 
 func ReassignResumableSessionWorkspaceAt(path, sessionID, workspaceID string) error {
 	return workspacesImmediate(path, func(tx *Transaction) error {
-		var currentWorkspace, state string
-		if err := tx.QueryRow(`SELECT c.workspace_id, s.state
+		return reassignResumableSessionWorkspaceTx(tx, sessionID, workspaceID, true)
+	})
+}
+
+// ValidateResumableSessionWorkspaceAssignment checks the read-only conditions
+// for moving a resumable session and its detached drafts to workspaceID.
+func ValidateResumableSessionWorkspaceAssignment(sessionID, workspaceID string) error {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	_, err = validateResumableSessionWorkspaceAssignment(connection, sessionID, workspaceID, true)
+	return err
+}
+
+func validateResumableSessionWorkspaceAssignment(conn Queryer, sessionID, workspaceID string, requireResumable bool) (bool, error) {
+	var currentWorkspace, state string
+	if err := conn.QueryRow(`SELECT c.workspace_id, s.state
                FROM session_contexts c
                JOIN sessions s USING(session_id)
               WHERE c.session_id = ?1`, sessionID).Scan(&currentWorkspace, &state); err != nil {
-			return fmt.Errorf("find resumable session %s: %w", core.RustDebugString(sessionID), err)
-		}
+		return false, fmt.Errorf("find resumable session %s: %w", core.RustDebugString(sessionID), err)
+	}
+	if requireResumable {
 		switch storedSessionState(state) {
 		case core.SessionStateStopped, core.SessionStateLost, core.SessionStateError:
 		default:
-			return fmt.Errorf("session %s is not resumable", sessionID)
+			return false, fmt.Errorf("session %s is not resumable", sessionID)
 		}
-		var destinationExists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", workspaceID).Scan(&destinationExists); err != nil {
-			return err
-		}
-		if !destinationExists {
-			return workspacesUnknown(workspaceID)
-		}
-		if currentWorkspace != workspaceID {
-			if _, err := tx.Exec(`UPDATE detached_drafts SET workspace_id = ?2
-              WHERE session_id = ?1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("UPDATE session_contexts SET workspace_id = ?2 WHERE session_id = ?1", sessionID, workspaceID); err != nil {
-				return err
-			}
-		}
+	}
+	var destinationExists bool
+	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", workspaceID).Scan(&destinationExists); err != nil {
+		return false, err
+	}
+	if !destinationExists {
+		return false, workspacesUnknown(workspaceID)
+	}
+	return currentWorkspace != workspaceID, nil
+}
+
+func reassignResumableSessionWorkspaceTx(conn Queryer, sessionID, workspaceID string, requireResumable bool) error {
+	changed, err := validateResumableSessionWorkspaceAssignment(conn, sessionID, workspaceID, requireResumable)
+	if err != nil {
+		return err
+	}
+	if !changed {
 		return nil
-	})
+	}
+	if _, err := conn.Exec(`UPDATE detached_drafts SET workspace_id = ?2
+              WHERE session_id = ?1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
+		return err
+	}
+	if _, err := conn.Exec("UPDATE session_contexts SET workspace_id = ?2 WHERE session_id = ?1", sessionID, workspaceID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // SetSessionsWorkspace moves sessions to another workspace, all together or

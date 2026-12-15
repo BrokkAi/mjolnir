@@ -3300,24 +3300,17 @@ func applyProfileConfiguration(
 		}
 		if privateStagedHome(root, config.SessionID, home) {
 			sessionID := config.SessionID
-			role := subagentRole
 			extraMCPServers := slices.Clone(config.McpServers)
-			githubSubscribe := config.GithubSubscribe
 			if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
 				if stepCtx.Err() != nil {
 					return struct{}{}, errors.New("preparation cancelled before configuring the Kimi profile")
-				}
-				if err := configureKimiSubagentMCPWithGithub(root, sessionID, home, role, reviewTools, githubSubscribe); err != nil {
-					return struct{}{}, err
 				}
 				return struct{}{}, configureExtraMCPProfile(root, sessionID, home, core.HarnessKindKimi, extraMCPServers)
 			}); err != nil {
 				return false, false, nil, err
 			}
-			profileRegistration = true
-		} else {
-			profileRegistration = false
 		}
+		profileRegistration = false
 	case config.Harness == core.HarnessKindDsh:
 		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
 		if err != nil {

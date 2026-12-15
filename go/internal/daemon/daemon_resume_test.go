@@ -453,6 +453,61 @@ func TestDisconnectedLocalResumeDoesNotReturnEarly(t *testing.T) {
 	}
 }
 
+// A controller refusal after the daemon's own checks must leave the session
+// and its detached draft in the original workspace, not the requested one.
+func TestRefusedResumeKeepsSessionAndDraftInOriginalWorkspace(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+	source, err := store.CreateWorkspace("Resume source")
+	resumeMust(t, err)
+	destination, err := store.CreateWorkspace("Resume destination")
+	resumeMust(t, err)
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["resume-local"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := runtimeTestSession("11111111111111111111111111111111", source.ID, core.SessionStateStopped)
+	session.TargetTemplateID = "resume-local"
+	resumeRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	session.TargetRuntime = &resumeRuntime
+	missingArchive := core.CheckpointMetadata{
+		ArchivePath:   filepath.Join(t.TempDir(), "missing.hel.zip"),
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-09-03T00:00:00Z",
+		EventFrontier: 1,
+	}
+	session.Checkpoint = &missingArchive
+	resumeSaveSession(t, &session)
+	resumeMust(t, store.SaveTerminalDraft(session.ID, "terminal-a", 42, 1, core.DetachedSessionDraft{Text: "unfinished draft"}))
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.ResumeSession(ctx, resumeRequest(session.ID, destination.ID, session.LastProfile, session.TargetTemplateID))
+	if err == nil || !strings.Contains(errorChainText(err), "no recovery copy verifies") {
+		t.Fatalf("resume with an unverifiable recovery copy: %v", err)
+	}
+	stored := resumeDurableRecord(t, session.ID)
+	if stored == nil {
+		t.Fatal("refused resume removed the session")
+	}
+	if stored.WorkspaceID != source.ID {
+		t.Fatalf("refused resume moved session to workspace %q", stored.WorkspaceID)
+	}
+	if stored.State != core.SessionStateStopped {
+		t.Fatalf("state after refused resume = %v", stored.State)
+	}
+	original, err := store.ListDetachedDrafts(source.ID)
+	resumeMust(t, err)
+	moved, err := store.ListDetachedDrafts(destination.ID)
+	resumeMust(t, err)
+	if len(original) != 1 || original[0].Text != "unfinished draft" || len(moved) != 0 {
+		t.Fatalf("drafts after refused resume: original=%+v destination=%+v", original, moved)
+	}
+}
+
 // Hard-won: 41e5b2ddd: a phone Resume could outlive cancellation while queued for workspace admission.
 func TestCancellingResumeRetiresItsWorkspaceWaitWithoutAdmission(t *testing.T) {
 	isolateTestStore(t)
@@ -906,7 +961,7 @@ func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T)
 	if stored.Sessions.ContainsKey(parentID) || stored.Sessions.ContainsKey(childID) {
 		t.Fatalf("an archived session kept its record: %v", slices.Collect(stored.Sessions.Keys()))
 	}
-	rows, err := sessionwiki.QueryRows("quokka", 10, func(string) bool { return false }, true, false)
+	rows, err := sessionwiki.QueryRows(ctx, "quokka", 10, func(string) bool { return false }, nil, nil, true, false, false, "", nil)
 	resumeMust(t, err)
 	var ids []string
 	for _, row := range rows {

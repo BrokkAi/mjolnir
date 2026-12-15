@@ -308,8 +308,6 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 	return array, nil
 }
 
-// configureKimiSubagentMCP binds stdio servers to a runtime through Kimi's
-// private MCP profile.
 // configureDshNativeSubagents: DSH composes every profile over a home-level
 // `cordis.patch.yml`, the supported deployment seam for removing plugins. A
 // session whose delegation policy suppresses native sub-agents gets DSH's
@@ -454,54 +452,6 @@ func mcodeConfigSetBool(mapping *yaml.Node, key string, value bool) {
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: text})
 }
 
-func configureKimiSubagentMCPWithGithub(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool, githubSubscribe bool) error {
-	path := filepath.Join(home, "mcp.json")
-	if !(filepath.IsAbs(root) && privateStagedHome(root, sessionID, home) && regularFileOrAbsent(path)) {
-		return errors.New("cannot register the Kimi session tools outside a private staged profile")
-	}
-	command := workerRootExecutable(root)
-	socket := filepath.Join(root, SubagentSocket)
-	return editProfileJSON(path, "staged Kimi MCP configuration", func(config *jsonvalue.Object) error {
-		servers, err := subagentsObjectEntry(config, "mcpServers", "Kimi mcpServers must be an object")
-		if err != nil {
-			return err
-		}
-		servers.SwapDelete(core.LegacyClaudeMCPServer)
-		servers.Set(core.UtilMCPServer, jsonvalue.Object{
-			{Key: "transport", Value: "stdio"},
-			{Key: "command", Value: command},
-			{Key: "args", Value: subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindKimi, githubSubscribe))},
-			{Key: "runtime_id", Value: "local"},
-		})
-		if role == nil {
-			servers.SwapDelete(core.SubagentMCPServer)
-			servers.SwapDelete(core.ReviewMCPServer)
-			config.Set("mcpServers", servers)
-			return nil
-		}
-		servers.Set(core.SubagentMCPServer, jsonvalue.Object{
-			{Key: "transport", Value: "stdio"},
-			{Key: "command", Value: command},
-			{Key: "args", Value: []any{"worker", "subagent-mcp", "--socket", socket, "--harness", "kimi", "--role", role.ID()}},
-			{Key: "runtime_id", Value: "local"},
-		})
-		// The review tools ride the same socket and harness channel as
-		// `mj-agents`; without review the entry leaves, as Claude's does.
-		if reviewTools {
-			servers.Set(core.ReviewMCPServer, jsonvalue.Object{
-				{Key: "transport", Value: "stdio"},
-				{Key: "command", Value: command},
-				{Key: "args", Value: subagentsStringArray(role.ReviewServerArgs(socket, "kimi"))},
-				{Key: "runtime_id", Value: "local"},
-			})
-		} else {
-			servers.SwapDelete(core.ReviewMCPServer)
-		}
-		config.Set("mcpServers", servers)
-		return nil
-	})
-}
-
 // managedMCPServersFile records the server names Mjolnir last wrote into a
 // staged harness file.
 const managedMCPServersFile = "mj-managed-mcp-servers.json"
@@ -562,7 +512,7 @@ func configureExtraMCPProfile(root string, sessionID string, home string, harnes
 	default:
 		return fmt.Errorf("read MCP server record %s: %w", managedPath, err)
 	}
-	if len(servers) == 0 && len(previous) == 0 {
+	if harness != core.HarnessKindKimi && len(servers) == 0 && len(previous) == 0 {
 		return nil
 	}
 	registered := map[string]struct{}{}
@@ -571,9 +521,17 @@ func configureExtraMCPProfile(root string, sessionID string, home string, harnes
 	}
 	managed := map[string]struct{}{}
 	if err := editProfileJSON(path, "staged MCP configuration", func(config *jsonvalue.Object) error {
+		if _, exists := config.Get("mcpServers"); !exists && len(servers) == 0 {
+			return nil
+		}
 		entries, err := subagentsObjectEntry(config, "mcpServers", fmt.Sprintf("mcpServers in %s must be a JSON object", path))
 		if err != nil {
 			return err
+		}
+		if harness == core.HarnessKindKimi {
+			for _, name := range core.ReservedMcpServerNames {
+				entries.SwapDelete(name)
+			}
 		}
 		for _, name := range previous {
 			if _, kept := registered[name]; !kept {
@@ -610,6 +568,9 @@ func configureExtraMCPProfile(root string, sessionID string, home string, harnes
 		return nil
 	}); err != nil {
 		return err
+	}
+	if len(servers) == 0 && len(previous) == 0 {
+		return nil
 	}
 	// Name order keeps the sidecar stable.
 	names := slices.Sorted(maps.Keys(managed))

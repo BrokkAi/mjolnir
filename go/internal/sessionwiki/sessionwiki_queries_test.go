@@ -5,7 +5,9 @@
 package sessionwiki
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,6 +181,25 @@ func assertIDs(t testing.TB, got []string, want ...string) {
 	}
 }
 
+func TestQueryRowsStopsWhenItsContextIsCancelled(t *testing.T) {
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	defer skipWhileQueryDependenciesUnported(t)
+	TagsTestingIndexRow(t, connection, "listed", mjolnirTool)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := QueryRows(ctx, "listed", 10, sessionMembership(nil), nil, nil, true, false, false, "", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("QueryRows with a cancelled context = %v, want context.Canceled", err)
+	}
+	visibility := newQueryVisibilityContext(ctx, &topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	if _, err := queryRowsFrom(ctx, connection, "", 10, sessionMembership(nil), true, false, visibility); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queryRowsFrom with a cancelled context = %v, want context.Canceled", err)
+	}
+	if _, err := queryRowsTabbedFrom(ctx, connection, "", 10, nil, nil, false, false, client.WikiSearchTabSuspended, visibility, sessionMembership(nil)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queryRowsTabbedFrom with a cancelled context = %v, want context.Canceled", err)
+	}
+}
+
 func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t *testing.T) {
 	TagsTestingLock(t)
 	connection := TagsTestingIsolatedIndex(t)
@@ -190,14 +211,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, sessionMembership(nil), true, false, visibility)
+	rows, err := queryRowsFrom(t.Context(), connection, "", 10, sessionMembership(nil), true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, sessionMembership(nil), true, false, visibility)
+	_, err = queryRowsFrom(t.Context(), connection, "listed", 10, sessionMembership(nil), true, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -956,43 +977,289 @@ func TestRoleFilterKeepsAFullPageAfterMoreThan200ToolOnlyHits(t *testing.T) {
 		}
 	}
 
-	rows, err := queryRowsForTest(query, 200, false)
+	// A full page of message hits must not evaluate title matches. Parsing
+	// this native title-only session would increment the shared cache's count.
+	nativeID := "7f3a1c20-0b11-4a55-9e0d-2c8a5d6f1b44"
+	nativePath := filepath.Join(t.TempDir(), "rollout-2026-09-18T09-15-00-"+nativeID+".jsonl")
+	metadata := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"source\":\"cli\"}}\n", nativeID)
+	if err := os.WriteFile(nativePath, []byte(metadata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	TagsTestingIndexRow(t, connection, "title-only", "codex")
+	if _, err := connection.Exec("UPDATE files SET path = ?2, title = 'quokka kalimba title', ended = '2026-02-01T00:00:00Z' WHERE session_id = 'title-only'", "title-only", nativePath); err != nil {
+		t.Fatal(err)
+	}
+	olderNativeID := "7f3a1c20-0b11-4a55-9e0d-2c8a5d6f1b45"
+	olderNativePath := filepath.Join(t.TempDir(), "rollout-2026-09-18T09-15-00-"+olderNativeID+".jsonl")
+	olderMetadata := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"source\":\"cli\"}}\n", olderNativeID)
+	if err := os.WriteFile(olderNativePath, []byte(olderMetadata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	TagsTestingIndexRow(t, connection, "title-older", "codex")
+	if _, err := connection.Exec("UPDATE files SET path = ?2, title = 'quokka kalimba older', ended = '2026-01-01T00:00:00Z' WHERE session_id = 'title-older'", "title-older", olderNativePath); err != nil {
+		t.Fatal(err)
+	}
+	cache := mjimport.NewNativeScanCache()
+	visibility := newQueryVisibility(&topLevelSnapshot{}, cache)
+	rows, err := queryRowsFrom(t.Context(), connection, query, 200, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatalf("search a full conversational page: %v", err)
 	}
 	if len(rows) != 200 {
 		t.Fatalf("the page holds %d rows, want 200", len(rows))
 	}
+	if parsed := cache.ParsedFiles(); parsed != 0 {
+		t.Fatalf("a full message page parsed %d native title matches, want 0", parsed)
+	}
 	for _, row := range rows {
 		if !strings.HasPrefix(row.ID, "conversation-") {
 			t.Errorf("row %s is not a conversation", row.ID)
 		}
 	}
-}
 
-func TestFullTextSearchFillsItsResultLimitAfterSkippingSubAgents(t *testing.T) {
-	TagsTestingLock(t)
-	connection := TagsTestingIsolatedIndex(t)
-	defer skipWhileQueryDependenciesUnported(t)
-	for _, session := range []struct{ id, kind, text string }{
-		{"sub", "sub", "restic restic restic restic"},
-		{"main", "main", "restic cleanup"},
-	} {
-		TagsTestingIndexRow(t, connection, session.id, "codex")
-		queryTestSetKind(t, connection, session.id, session.kind)
-		queryTestInsertMessage(t, connection, session.id, "user", session.text)
+	// With one place left, only the newest title match is read and returned.
+	if _, err := connection.Exec("INSERT INTO msgs(msgs, rowid, text) SELECT 'delete', id, text FROM messages WHERE session_id = 'conversation-199'"); err != nil {
+		t.Fatal(err)
 	}
-
-	rows, err := queryRowsForTest("restic", 1, false)
+	if _, err := connection.Exec("DELETE FROM messages WHERE session_id = 'conversation-199'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("DELETE FROM files WHERE session_id = 'conversation-199'"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = queryRowsFrom(t.Context(), connection, query, 200, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{}
-	for _, row := range rows {
-		ids = append(ids, row.ID)
+	if len(rows) != 200 {
+		t.Fatalf("one remaining place returned %d rows, want 200", len(rows))
 	}
-	if !slices.Equal(ids, []string{"main"}) {
-		t.Errorf("ids = %q, want [main]", ids)
+	if rows[len(rows)-1].ID != "title-only" {
+		t.Fatalf("one remaining place returned %s last, want title-only", rows[len(rows)-1].ID)
+	}
+	if parsed := cache.ParsedFiles(); parsed != 1 {
+		t.Fatalf("one remaining place parsed %d native title matches, want 1", parsed)
+	}
+}
+
+func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	defer skipWhileQueryDependenciesUnported(t)
+	const (
+		ownedNative  = "0a000000-0000-4000-8000-000000000001"
+		childNative  = "0a000000-0000-4000-8000-000000000002"
+		sharedNative = "0a000000-0000-4000-8000-000000000011"
+	)
+	index := func(id, tool, path, kind, title, text, ended string, archived bool) {
+		TagsTestingIndexRow(t, connection, id, tool)
+		queryTestSetKind(t, connection, id, kind)
+		if text != "" {
+			queryTestInsertMessage(t, connection, id, "user", text)
+		}
+		var archivedAt any
+		if archived {
+			archivedAt = "2026-01-01T00:00:00Z"
+		}
+		if _, err := connection.Exec(`UPDATE files SET path = ?2, title = ?3, started = '2020-01-01T00:00:00Z',
+			ended = ?4, archived_at = ?5 WHERE session_id = ?1`, id, path, title, ended, archivedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every tab has an older message match and a newer title-only match.
+	// Newer active, child, owned-native and other-tab matches must not take
+	// the one place on its page in either order.
+	index("suspended-message", mjolnirTool, "/checkpoints/suspended-message", "main", "held", "restic held", "2026-01-01T00:00:00Z", false)
+	index("suspended-title", mjolnirTool, "/checkpoints/suspended-title", "main", "restic held title", "unrelated", "2026-02-01T00:00:00Z", false)
+	index("active-held", mjolnirTool, "/checkpoints/active-held", "main", "active", "restic active", "2026-12-01T00:00:00Z", false)
+	index("child-held", mjolnirTool, "/checkpoints/child-held", "main", "child", "restic child", "2026-11-01T00:00:00Z", false)
+	index("archived-active", mjolnirTool, "/checkpoints/archived-active", "main", "active archive", "restic active archive", "2026-10-01T00:00:00Z", true)
+
+	index("archived-message", "codex", "/native/archived-message.jsonl", "main", "archive", "restic archive", "2026-03-01T00:00:00Z", true)
+	index("archived-title", "codex", "/native/archived-title.jsonl", "main", "restic archive title", "unrelated", "2026-04-01T00:00:00Z", true)
+	index("import-message", "codex", "/native/0a000000-0000-4000-8000-000000000003.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
+	index("archived-import-copy", "codex", "/retained/0a000000-0000-4000-8000-000000000003.jsonl", "main", "copied", "archiveduniqueterm", "2028-05-01T00:00:00Z", true)
+	index("archived-other-harness", "claude-code", "/retained/claude/0a000000-0000-4000-8000-000000000003.jsonl", "main", "different harness", "", "2028-05-01T00:00:00Z", true)
+	index("archived-owned-copy", "codex", "/retained/"+ownedNative+".jsonl", "main", "owned archive", "", "2028-05-01T00:00:00Z", true)
+	index("import-title", "codex", "/native/0a000000-0000-4000-8000-000000000004.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
+	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
+	index("shared-codex", "codex", "/native/"+sharedNative+".jsonl", "main", "cross harness", "", "2026-05-01T00:00:00Z", false)
+	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
+	index("kind-child", "codex", "/native/kind-child.jsonl", "sub", "kind child", "restic kind child", "2026-07-01T00:00:00Z", false)
+	index("claude-path-child", "claude-code", "/native/parent/subagents/child.jsonl", "main", "restic path child", "restic path child", "2026-12-19T00:00:00Z", false)
+	index("unjoinable", "codex", "/native/no-id.jsonl", "main", "restic unjoinable", "restic unjoinable", "2027-12-18T00:00:00Z", false)
+	index("unsupported-tool", "unknown", "/native/unsupported.jsonl", "main", "restic unsupported", "restic unsupported", "2026-12-18T00:00:00Z", false)
+	index("checkout-native", "codex", "/native/checkout.jsonl", "main", "restic checkout", "restic checkout", "2026-12-17T00:00:00Z", false)
+	if _, err := connection.Exec("UPDATE files SET project = '/managed/checkout/project' WHERE session_id = 'checkout-native'"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Title matching covers every admitted session, not only the newest.
+	if _, err := connection.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2001)
+		INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, started, ended)
+		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2026-01-01T00:00:00Z', '2030-01-01T00:00:00Z' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]struct{}{
+		"suspended-message": {}, "suspended-title": {}, "active-held": {}, "child-held": {}, "archived-active": {},
+	}
+	active := map[string]struct{}{"active-held": {}, "archived-active": {}}
+	ownership := &topLevelSnapshot{}
+	ownership.adoptedNative = map[store.NativeConversationKey]struct{}{
+		{Harness: core.HarnessKindCodex, NativeSessionID: ownedNative}:   {},
+		{Harness: core.HarnessKindClaude, NativeSessionID: sharedNative}: {},
+	}
+	ownership.childSessionIDs = map[string]struct{}{"child-held": {}}
+	ownership.childNativeIDs = map[string]struct{}{childNative: {}}
+	ownership.localCheckoutRoots = []string{"/managed/checkout"}
+	index("unicode-title", mjolnirTool, "/checkpoints/unicode-title", "main", "Équipe", "unrelated", "2026-02-15T00:00:00Z", false)
+	live["unicode-title"] = struct{}{}
+	for _, tc := range []struct {
+		name       string
+		tab        client.WikiSearchTab
+		rankedWant string
+		recentWant string
+	}{
+		{"suspended", client.WikiSearchTabSuspended, "suspended-message", "suspended-title"},
+		{"archived", client.WikiSearchTabArchived, "archived-message", "archived-title"},
+		{"import", client.WikiSearchTabImport, "import-message", "import-title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, order := range []struct {
+				recent bool
+				want   string
+			}{{false, tc.rankedWant}, {true, tc.recentWant}} {
+				rows, err := queryRowsTabbedFrom(t.Context(), connection, "restic", 1, live, active, false, order.recent, tc.tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].ID != order.want {
+					t.Fatalf("recent=%v rows = %+v, want %s", order.recent, rows, order.want)
+				}
+				if tc.tab == client.WikiSearchTabSuspended && (rows[0].HelSessionID == nil || *rows[0].HelSessionID != order.want) {
+					t.Fatalf("recent=%v HelSessionID = %v, want %s", order.recent, rows[0].HelSessionID, order.want)
+				}
+			}
+		})
+	}
+	for _, recent := range []bool{false, true} {
+		importRows, err := queryRowsTabbedFrom(t.Context(), connection, "archiveduniqueterm", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(importRows) != 1 || importRows[0].ID != "archived-import-copy" {
+			t.Fatalf("recent=%v archived-only Import search = %+v", recent, importRows)
+		}
+		copies, err := queryRowsTabbedFrom(t.Context(), connection, "copied", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(copies) != 0 {
+			t.Fatalf("recent=%v: importable archived copy appeared: %+v", recent, copies)
+		}
+		for query, want := range map[string]string{"different harness": "archived-other-harness", "owned archive": "archived-owned-copy"} {
+			rows, err := queryRowsTabbedFrom(t.Context(), connection, query, 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].ID != want {
+				t.Fatalf("recent=%v query=%q: got %+v, want %s", recent, query, rows, want)
+			}
+		}
+	}
+	for _, recent := range []bool{false, true} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "équipe", 1, live, active, false, recent, client.WikiSearchTabSuspended, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != "unicode-title" {
+			t.Fatalf("recent=%v Unicode title rows = %+v, want unicode-title", recent, rows)
+		}
+	}
+
+	rows, err := queryRowsTabbedFrom(t.Context(), connection, "restic", 1, live, active, true, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "import-message" {
+		t.Fatalf("user-only rows = %+v, want no title match", rows)
+	}
+
+	index("opencode-hit", "opencode", "/data/opencode.db\x1fses_testNative123", "main", "unique open code", "", "2027-01-01T00:00:00Z", false)
+	openRows, err := queryRowsTabbedFrom(t.Context(), connection, "unique open code", 1, live, active, false, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(openRows) != 1 || openRows[0].NativeID == nil || *openRows[0].NativeID != "ses_testNative123" {
+		t.Fatalf("OpenCode result: %+v", openRows)
+	}
+	for _, recent := range []bool{false, true} {
+		byID, err := queryRowsTabbedFrom(t.Context(), connection, "SES_TEST", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(byID) != 1 || byID[0].ID != "opencode-hit" {
+			t.Fatalf("recent=%v OpenCode ID search = %+v", recent, byID)
+		}
+		cross, err := queryRowsTabbedFrom(t.Context(), connection, "cross harness", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cross) != 1 || cross[0].ID != "shared-codex" {
+			t.Fatalf("recent=%v cross-harness import = %+v", recent, cross)
+		}
+	}
+
+	// Two indexed copies of one native transcript join the same Import row:
+	// the page lists the session once, and a word only the older copy holds
+	// still finds it.
+	index("copy-old", "codex", "/native/a/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy with an earlier turn", "2027-02-01T00:00:00Z", false)
+	index("copy-new", "codex", "/native/b/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2027-02-01T00:00:00Z", false)
+	index("copy-archived", "codex", "/native/c/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2028-02-01T00:00:00Z", true)
+	if _, err := connection.Exec("UPDATE files SET mtime = CASE session_id WHEN 'copy-old' THEN 100 ELSE 200 END WHERE session_id IN ('copy-old', 'copy-new')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, recent := range []bool{false, true} {
+		copies, err := queryRowsTabbedFrom(t.Context(), connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(copies) != 1 || (copies[0].ID != "copy-old" && copies[0].ID != "copy-new" && copies[0].ID != "copy-archived") {
+			t.Fatalf("recent=%v copies = %+v, want the session once", recent, copies)
+		}
+		older, err := queryRowsTabbedFrom(t.Context(), connection, "earlier", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(older) != 1 || older[0].ID != "copy-old" {
+			t.Fatalf("recent=%v older-copy match = %+v, want copy-old", recent, older)
+		}
+	}
+	index("copy-other", "codex", "/native/0a000000-0000-4000-8000-000000000012.jsonl", "main", "copy", "duplicated copy", "2026-01-01T00:00:00Z", false)
+	for _, recent := range []bool{false, true} {
+		copies, err := queryRowsTabbedFrom(t.Context(), connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(copies) != 2 || (copies[0].ID != "copy-other" && copies[1].ID != "copy-other") {
+			t.Fatalf("recent=%v duplicate copies left the page unfilled: %+v", recent, copies)
+		}
+	}
+
+	// An exact ID remains ahead of message and activity matches in both orders.
+	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "the ID abcdef1234567890 appears here", "2026-01-01T00:00:00Z", true)
+	index("mentions-id", "codex", "/native/mentions.jsonl", "main", "mention", "abcdef1234567890", "2026-12-01T00:00:00Z", true)
+	for _, recent := range []bool{false, true} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != "abcdef1234567890" {
+			t.Fatalf("recent=%v ID rows = %+v, want the pasted ID first", recent, rows)
+		}
+		if rows[0].Snippet == nil || !strings.Contains(*rows[0].Snippet, "abcdef1234567890") || !strings.Contains(*rows[0].Snippet, "\x02") {
+			t.Fatalf("recent=%v ID match lacks highlighted message snippet: %+v", recent, rows[0].Snippet)
+		}
 	}
 }
 
@@ -1028,7 +1295,8 @@ func TestWikiMembershipKeepsStoppedAndLostSessionsInCapturedSnapshot(t *testing.
 	var records core.SnapshotMap[string, core.SessionRecord]
 	records.Insert("stopped", core.SessionRecord{ID: "stopped", State: core.SessionStateStopped})
 	records.Insert("lost", core.SessionRecord{ID: "lost", State: core.SessionStateLost})
-	known := records.ContainsKey
+	captured := records
+	known := captured.ContainsKey
 	records.Remove("stopped")
 	if !known("stopped") || !known("lost") || known("archived") {
 		t.Fatal("membership did not retain the captured session snapshot")
@@ -1050,7 +1318,11 @@ func TestWikiMembershipKeepsStoppedAndLostSessionsInCapturedSnapshot(t *testing.
 			t.Fatalf("row %s: session id = %v", entry.id, row.HelSessionID)
 		}
 	}
-	matches, err := textMatchesIn(connection, "quokka", known, false, &topLevelSnapshot{})
+	held := map[string]struct{}{}
+	for id := range captured.Keys() {
+		held[id] = struct{}{}
+	}
+	matches, err := textMatchesIn(connection, "quokka", held, false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1098,7 +1370,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		{"phrase-only-in-tool", [][2]string{{"tool", "USD before credits"}}},
 	})
 	initialLive := textSearchLive("said-by-user", "said-by-agent", "only-in-tool", "both")
-	found, err := textMatchesIn(connection, "zebra", sessionMembership(initialLive), false, &topLevelSnapshot{})
+	found, err := textMatchesIn(connection, "zebra", initialLive, false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1147,7 +1419,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		"\"\"",
 		"\" \"",
 	} {
-		found, err := textMatchesIn(connection, query, sessionMembership(live), false, &topLevelSnapshot{})
+		found, err := textMatchesIn(connection, query, live, false, &topLevelSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1213,15 +1485,17 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 	})
 	live := textSearchLive("assistant-only", "user-said")
 
-	all, err := textMatchesIn(connection, "quokka", sessionMembership(live), false, &topLevelSnapshot{})
+	all, err := textMatchesIn(connection, "quokka", live, false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The shorter user message ranks ahead of the longer assistant message,
+	// rather than the sessions being returned in session-ID order.
 	assertTextMatches(t, all, textSearchMatches(
-		"assistant-only", client.SessionTextMatchKindAgent,
 		"user-said", client.SessionTextMatchKindUser,
+		"assistant-only", client.SessionTextMatchKindAgent,
 	))
-	onlyUser, err := textMatchesIn(connection, "quokka", sessionMembership(live), true, &topLevelSnapshot{})
+	onlyUser, err := textMatchesIn(connection, "quokka", live, true, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1236,24 +1510,24 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	rows, err := queryRowsFrom(connection, "quokka", 10, sessionMembership(nil), false, false, visibility)
+	rows, err := queryRowsFrom(t.Context(), connection, "quokka", 10, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "quokka", 10, sessionMembership(nil), false, true, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, "quokka", 10, sessionMembership(nil), false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
 	// Both fixture sessions are titled "an indexed session", which no
 	// message says: a title match alone lists them, but not with the filter.
-	rows, err = queryRowsFrom(connection, "indexed", 10, sessionMembership(nil), false, false, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, "indexed", 10, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "indexed", 10, sessionMembership(nil), false, true, visibility)
+	rows, err = queryRowsFrom(t.Context(), connection, "indexed", 10, sessionMembership(nil), false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1288,6 +1562,25 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 	if !hasHit(preview) {
 		t.Fatalf("user-said preview must still hit with the filter: %+v", preview)
 	}
+
+	// A better-scoring non-live session must not enter the ranking or change
+	// the live sessions' order.
+	TagsTestingIndexRow(t, connection, "non-live", "mjolnir")
+	queryTestInsertMessage(t, connection, "non-live", "user", "quokka")
+	all, err = textMatchesIn(connection, "quokka", live, false, &topLevelSnapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, all, textSearchMatches(
+		"user-said", client.SessionTextMatchKindUser,
+		"assistant-only", client.SessionTextMatchKindAgent,
+	))
+	// A nil connection proves that no live IDs returns before querying.
+	none, err := textMatchesIn(nil, "quokka", nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, none, textSearchMatches())
 }
 
 func mapsEqualKeys(left, right map[string]struct{}) bool {
@@ -1310,20 +1603,20 @@ func TestShortTokensMatchWithExplicitPrefixes(t *testing.T) {
 		{"b", [][2]string{{"assistant", "zoo"}}},
 		{"c", [][2]string{{"tool", "zoo"}}},
 	})
-	got, err := textMatchesIn(connection, "zo*", sessionMembership(textSearchLive("a", "b", "c")), false, &topLevelSnapshot{})
+	got, err := textMatchesIn(connection, "zo*", textSearchLive("a", "b", "c"), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser, "b", client.SessionTextMatchKindAgent))
+	assertTextMatches(t, got, textSearchMatches("b", client.SessionTextMatchKindAgent, "a", client.SessionTextMatchKindUser))
 	for _, query := range []string{"P2", "v2"} {
-		got, err := textMatchesIn(connection, query, sessionMembership(textSearchLive("a")), false, &topLevelSnapshot{})
+		got, err := textMatchesIn(connection, query, textSearchLive("a"), false, &topLevelSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser))
 	}
 	// Punctuation is handled by the native tokenizer.
-	got, err = textMatchesIn(connection, "%z", sessionMembership(textSearchLive("a")), false, &topLevelSnapshot{})
+	got, err = textMatchesIn(connection, "%z", textSearchLive("a"), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

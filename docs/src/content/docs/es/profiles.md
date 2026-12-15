@@ -219,7 +219,7 @@ de aislamiento. Consulta
 
 ## Antigravity
 
-Mjolnir fija Antigravity 1.5.30 para su entorno de ejecución gestionado. El ejecutable es
+Mjolnir fija Antigravity 1.5.31 para su entorno de ejecución gestionado. El ejecutable es
 `agy`; una instalación ya presente debe estar en el PATH o en `~/.local/bin/agy` en
 el destino. La detección de perfiles comprueba `MJ_ANTIGRAVITY_HOME` y `~/.gemini`;
 usa **Iniciar sesión** en Perfiles de agente o `mj login --profile <profile>` para iniciar sesión.
@@ -1272,7 +1272,7 @@ la ruta absoluta resultante, nunca un ejecutable compatible arbitrario del
 
 Para Codex, Claude y Muse, Mjolnir usa Node.js 22 o posterior con npm y npx
 cuando el `PATH` de la sesión ya proporciona esa pila. La alternativa con npx de DSH necesita
-Node.js 24.9 o posterior. Si no, Mjolnir descarga la distribución fijada de Node.js 24.22.1
+Node.js 24.9 o posterior. Si no, Mjolnir descarga la distribución fijada de Node.js 24.24.0
 con su cliente HTTPS interno, verifica su suma de comprobación SHA-256
 publicada y la instala en `$XDG_CACHE_HOME/mjolnir/node` (o en
 `$HOME/.cache/mjolnir/node`). El directorio `bin` gestionado se antepone para el
@@ -1294,7 +1294,7 @@ Mjolnir gestiona `@brokkai/dsh-acp@0.8.4` en su caché de harness y lo incluye e
 las imágenes de sesión. Se puede reutilizar un `dsh-acp` compatible que ya esté en el `PATH` del destino;
 si no, Mjolnir instala el paquete fijado. Necesita Node.js 24.9 o
 posterior. Mjolnir reutiliza un Node.js del sistema compatible o proporciona su Node.js gestionado
-24.22.1 cuando hace falta. El paquete de npm incluye el puente nativo y el entorno de ejecución
+24.24.0 cuando hace falta. El paquete de npm incluye el puente nativo y el entorno de ejecución
 de DSH fijado. Se admiten Linux y macOS, en x86-64 y ARM64. Linux necesita glibc
 2.34 o posterior, así que las distribuciones musl como Alpine no pueden ejecutarlo.
 Mjolnir informa de un requisito previo que falta y deja intacto el worker existente; no

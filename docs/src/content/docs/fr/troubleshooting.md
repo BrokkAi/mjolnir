@@ -193,7 +193,7 @@ sur cette machine et via SSH ne lancent pas un harness ambiant depuis ce
 chemin : elles utilisent exactement la version gérée par Mjolnir, et les
 harness basés sur Node réutilisent un Node.js compatible de l'hôte. DSH gère
 `@brokkai/dsh-acp@0.8.4` dans son cache de harness et a besoin de Node.js 24.9
-ou d'une version plus récente ; Mjolnir fournit un Node.js 24.22.1 géré si
+ou d'une version plus récente ; Mjolnir fournit un Node.js 24.24.0 géré si
 nécessaire. Un `dsh-acp` compatible déjà présent dans le `PATH` peut être
 réutilisé. Kimi, Grok, Muse et OpenCode téléchargent et vérifient de même leurs
 artefacts épinglés sans nécessiter `curl`, `tar` ni un programme d'installation shell du

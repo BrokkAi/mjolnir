@@ -111,69 +111,6 @@ func StageClaudeKeychainLoginForTarget(profile *core.HarnessProfile, host core.H
 	return nil
 }
 
-// ConfigureKimiHistoryMCP: Kimi's runtime-aware engine cannot infer a
-// runtime identity from an ACP stdio server. Add Hel's history server to
-// the session-private profile instead, where Kimi's native schema can bind
-// it to the target's local runtime. historySocket is nil when the session
-// has none.
-func ConfigureKimiHistoryMCP(profileStage, workerRoot string, historySocket *string) error {
-	path := pathJoin(profileStage, "mcp.json")
-	return EditStagedJSONObject(path, "staged Kimi MCP configuration", func(root map[string]any) error {
-		entry, ok := root["mcpServers"]
-		if !ok {
-			entry = map[string]any{}
-			root["mcpServers"] = entry
-		}
-		servers, ok := entry.(map[string]any)
-		if !ok {
-			return fmt.Errorf("mcpServers in staged Kimi MCP configuration %s must be a JSON object", path)
-		}
-
-		// The worker root and the socket are paths on the target, which is
-		// POSIX even when the controller runs on Windows.
-		worker := core.Join(workerRoot, "hel")
-		socketIsAbsolute := historySocket == nil || core.IsAbsolute(*historySocket)
-		var server map[string]any
-		if core.IsAbsolute(worker) && socketIsAbsolute {
-			args := []any{"worker", "memory-mcp"}
-			if historySocket != nil {
-				args = append(args, "--history-socket", core.Text(*historySocket))
-			}
-			server = map[string]any{
-				"transport":  "stdio",
-				"command":    core.Text(worker),
-				"args":       args,
-				"runtime_id": "local",
-			}
-		} else {
-			worker := core.Text(worker)
-			workerExpression := "\"$HOME/$1\""
-			if core.IsAbsolute(worker) {
-				workerExpression = "\"$1\""
-			}
-			script := "exec " + workerExpression + " worker memory-mcp"
-			args := []any{"-c", script, "mj-memory", worker}
-			if historySocket != nil {
-				if core.IsAbsolute(*historySocket) {
-					script += " --history-socket \"$2\""
-				} else {
-					script += " --history-socket \"$HOME/$2\""
-				}
-				args[1] = script
-				args = append(args, core.Text(*historySocket))
-			}
-			server = map[string]any{
-				"transport":  "stdio",
-				"command":    "sh",
-				"args":       args,
-				"runtime_id": "local",
-			}
-		}
-		servers["mj-memory"] = server
-		return nil
-	})
-}
-
 // ConfigureClaudeMailboxHook adds the worker-owned mailbox drain to
 // Claude's session-private settings. The command is finalized on the worker
 // because remote worker roots are home-relative while staging runs on the

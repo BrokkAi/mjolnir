@@ -8,6 +8,7 @@
 package sessionwiki
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,12 +16,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func topLevelTestWrite(t testing.TB, path string, text string) {
@@ -125,7 +129,7 @@ func TestCompressedCodexRolloutsIndexParentsAndExcludeChildren(t *testing.T) {
 	if _, err := topLevelPrune(connection, excluded, ownership); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	rows, err := queryRowsFrom(connection, "", 10, sessionMembership(nil), false, false, newQueryVisibility(ownership, cache))
+	rows, err := queryRowsFrom(t.Context(), connection, "", 10, sessionMembership(nil), false, false, newQueryVisibility(ownership, cache))
 	if err != nil {
 		t.Fatalf("query rows: %v", err)
 	}
@@ -205,7 +209,7 @@ func TestCodexHistorySurvivesPreparationAndPrunesNativeAndOwnedChildren(t *testi
 		if pruned != 2 {
 			t.Errorf("pass %d: pruned %d sessions, want 2", pass, pruned)
 		}
-		rows, err := queryRowsFrom(connection, "", 10, sessionMembership(nil), false, false, newQueryVisibility(ownership, cache))
+		rows, err := queryRowsFrom(t.Context(), connection, "", 10, sessionMembership(nil), false, false, newQueryVisibility(ownership, cache))
 		if err != nil {
 			t.Fatalf("pass %d: query rows: %v", pass, err)
 		}
@@ -453,4 +457,206 @@ func TestPruningRemovesLiveArchivedAndMisclassifiedChildrenIncludingCuration(t *
 		t.Errorf("search found %d sessions, want 1", len(hits))
 	}
 	exec("INSERT INTO msgs(msgs, rank) VALUES ('integrity-check', 1)")
+}
+
+func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000002.jsonl")
+	row := brokksessionwiki.SessionRow{SessionID: path, Path: path, Tool: "codex", Kind: "main"}
+	visibility := func() *queryVisibility { return newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()) }
+	if tabChild(visibility(), &row, 1, 10) {
+		t.Fatal("missing source classified as child")
+	}
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000002","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
+	if !tabChild(visibility(), &row, 1, 10) {
+		t.Fatal("missing source was remembered after the child appeared")
+	}
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000002"}}`+"\n")
+	if !tabChild(visibility(), &row, 1, 10) {
+		t.Fatal("warm lookup reread the changed source")
+	}
+	// The index records whole seconds and compares size, so a rewrite
+	// within the same second shows only as a new size.
+	if tabChild(visibility(), &row, 1, 20) {
+		t.Fatal("new index size under the same mtime did not reclassify the source")
+	}
+
+	// A source that cannot be read is skipped, but not remembered: once it
+	// reads again the next search classifies it under the same index token.
+	unreadable := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000003.jsonl")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failing := brokksessionwiki.SessionRow{SessionID: unreadable, Path: unreadable, Tool: "codex", Kind: "main"}
+	if !tabChild(visibility(), &failing, 1, 10) {
+		t.Fatal("unreadable source was admitted")
+	}
+	if err := os.Remove(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	topLevelTestWrite(t, unreadable, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000003"}}`+"\n")
+	if tabChild(visibility(), &failing, 1, 10) {
+		t.Fatal("a source that reads again stayed skipped under the same index token")
+	}
+
+	retainedPath := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000004.jsonl")
+	retained := brokksessionwiki.SessionRow{SessionID: retainedPath, Path: retainedPath, Tool: "codex", Kind: "main", Archived: true}
+	if tabChild(visibility(), &retained, 7, 20) {
+		t.Fatal("archived missing source classified as child")
+	}
+	tabChildMemo.Lock()
+	decision, found := tabChildMemo.entries[tabChildKey{retained.SessionID, retained.Path}]
+	tabChildMemo.Unlock()
+	if !found || !decision.archived || decision.mtime != 7 || decision.size != 20 {
+		t.Fatalf("archived missing source was not memoised: %+v, found=%v", decision, found)
+	}
+	topLevelTestWrite(t, retainedPath, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
+	if tabChild(visibility(), &retained, 7, 20) {
+		t.Fatal("archived source was reread instead of using retained metadata")
+	}
+	retained.Archived = false
+	if !tabChild(visibility(), &retained, 7, 20) {
+		t.Fatal("restored live source reused the archived decision")
+	}
+}
+
+func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
+	const child = "MJ_TEST_WIKI_WARM_SYNC"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("sessionwiki", "TestIndexerSyncWarmsTabChildMemo")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	path := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000004.jsonl")
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004"}}`+"\n")
+	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'codex', ?, '', '', 1, 10, 0)`, path, path); err != nil {
+		t.Fatal(err)
+	}
+	retainedPath := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000005.jsonl")
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if err := warmTabChildren(stopped, connection, mjimport.NewNativeScanCache()); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	if err := warmTabChildren(context.Background(), connection, mjimport.NewNativeScanCache()); err != nil {
+		t.Fatal(err)
+	}
+	gate.ExpireDrainForTest()
+	tabChildMemo.Lock()
+	_, remembered := tabChildMemo.entries[tabChildKey{path, path}]
+	tabChildMemo.Unlock()
+	if remembered {
+		t.Fatal("cancelled or draining warm-up classified a source")
+	}
+	owner := newIndexer()
+	started, release, warmed := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
+	go owner.run()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	go owner.runWarm(ctx, func(ctx context.Context) {
+		select {
+		case <-started:
+		default:
+			close(started)
+			<-release
+		}
+		owner.warmChildren(ctx)
+		warmed <- struct{}{}
+	})
+	wiki := WikiIndexer{inner: owner}
+	if err := wiki.SyncNow(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := wiki.SyncNow(ctx, false); err != nil {
+		t.Fatalf("sync while warm-up is blocked: %v", err)
+	}
+	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, archived_at) VALUES (?, 'claude-code', ?, '', '', 2, 11, 0, '2099-01-01')`, retainedPath, retainedPath); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	for range 2 {
+		select {
+		case <-warmed:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	tabChildMemo.Lock()
+	retained, found := tabChildMemo.entries[tabChildKey{retainedPath, retainedPath}]
+	tabChildMemo.Unlock()
+	if !found || !retained.archived || retained.child {
+		t.Fatalf("warm-up did not memoise the missing archived source: %+v, found=%v", retained, found)
+	}
+	var mtime, size int64
+	if err := connection.QueryRow("SELECT mtime, size FROM files WHERE path = ?", path).Scan(&mtime, &size); err != nil {
+		t.Fatal(err)
+	}
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
+	if err := warmTabChildren(ctx, connection, mjimport.NewNativeScanCache()); err != nil {
+		t.Fatal(err)
+	}
+	row := brokksessionwiki.SessionRow{SessionID: path, Path: path, Tool: "codex", Kind: "main"}
+	if tabChild(newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()), &row, mtime, size) {
+		t.Fatal("sync did not warm the indexed decision")
+	}
+}
+
+func TestWarmLoopStopsOnCancellationAndSkipsDrain(t *testing.T) {
+	const child = "MJ_TEST_WIKI_WARM_DRAIN"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("sessionwiki", "TestWarmLoopStopsOnCancellationAndSkipsDrain")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	defer gate.ExpireDrainForTest()
+	owner := newIndexer()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	passed := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		owner.runWarm(ctx, func(context.Context) { passed <- struct{}{} })
+		close(done)
+	}()
+	owner.warmNotify <- struct{}{}
+	// A second send waits until the first wake was consumed, without sleeps.
+	owner.warmNotify <- struct{}{}
+	cancel()
+	<-done
+	select {
+	case <-passed:
+		t.Fatal("warm pass ran while draining")
+	default:
+	}
+	gate.ExpireDrainForTest()
+	owner = newIndexer()
+	ctx, cancel = context.WithCancel(context.Background())
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		owner.runWarm(ctx, func(context.Context) {
+			close(started)
+			<-release
+		})
+		close(finished)
+	}()
+	owner.warmNotify <- struct{}{}
+	<-started
+	owner.warmNotify <- struct{}{}
+	cancel()
+	close(release)
+	<-finished
+	// The inert test indexer never starts a goroutine or waits for cancellation.
+	InertWikiIndexer().RunWarm(context.Background())
 }

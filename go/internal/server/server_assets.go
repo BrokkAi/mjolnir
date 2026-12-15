@@ -177,13 +177,31 @@ const contentSecurityPolicy = "default-src 'none'; " +
 	"img-src 'self' data: blob:; " +
 	"font-src 'self'; " +
 	"connect-src 'self'; " +
+	"frame-src 'self'; " +
 	"manifest-src 'self'; " +
 	"base-uri 'none'; " +
 	"form-action 'none'; " +
 	"frame-ancestors 'none'"
 
+// loginTerminalContentSecurityPolicy is the sign-in terminal frame's
+// document. xterm.js writes inline styles, so this one document alone permits
+// them; scripts, fonts and connections stay same-origin, and only this
+// origin may frame it.
+const loginTerminalContentSecurityPolicy = "default-src 'none'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"base-uri 'none'; " +
+	"form-action 'none'; " +
+	"frame-ancestors 'self'"
+
 func viewer(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	return embeddedResponse("/index.html"), nil
+}
+
+func loginTerminalViewer(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	return embeddedResponse("/login-terminal.html"), nil
 }
 
 // hashedAsset serves content-hashed bundles under `/assets/`: present in this
@@ -398,7 +416,11 @@ func securityHeaders(state *serverState, r *http.Request, next Next) (*Response,
 	path := r.URL.EscapedPath()
 	live := strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/auth/")
 	response := next(r)
-	response.Header.Set("Content-Security-Policy", contentSecurityPolicy)
+	policy := contentSecurityPolicy
+	if path == "/login-terminal" || path == "/login-terminal.html" {
+		policy = loginTerminalContentSecurityPolicy
+	}
+	response.Header.Set("Content-Security-Policy", policy)
 	response.Header.Set("X-Content-Type-Options", "nosniff")
 	response.Header.Set("Referrer-Policy", "no-referrer")
 	if live {

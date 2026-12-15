@@ -351,32 +351,14 @@ type managedKeyEntry struct {
 	err *string
 }
 
-var managedSetupHarnesses = [10]core.HarnessKind{
-	core.HarnessKindCodex,
-	core.HarnessKindClaude,
-	core.HarnessKindKimi,
-	core.HarnessKindGrok,
-	core.HarnessKindMuse,
-	core.HarnessKindMuseNative,
-	core.HarnessKindOpenCode,
-	core.HarnessKindAntigravity,
-	core.HarnessKindDsh,
-	core.HarnessKindMcode,
-}
+var managedSetupHarnesses = client.ManagedSetupHarnesses
 
 // obviouslyNoInteractiveLogin: a profile whose authentication obviously needs
 // no interactive login, using only configuration already in memory. Codex
 // custom providers are decided by the background status read because their
 // provider file is I/O.
 func obviouslyNoInteractiveLogin(profile *core.HarnessProfile) bool {
-	if _, ok := profile.Kind.APIKeyVariable(); ok {
-		return true
-	}
-	if profile.Kind != core.HarnessKindClaude {
-		return false
-	}
-	value, ok := profile.Environment.Get("CLAUDE_CODE_USE_BEDROCK")
-	return ok && (value == "1" || value == "true" || value == "TRUE")
+	return client.ObviousNoInteractiveLogin(profile)
 }
 
 // SetupDialog is the Settings dialog.

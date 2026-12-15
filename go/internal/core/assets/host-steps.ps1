@@ -84,14 +84,24 @@ function Invoke-MjChecked([string[]]$Command, [string]$Output = 'inherit') {
 $MjIdentityLabels = '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}'
 $MjContainerIdentity = '{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}'
 
+# Get-MjEngineName is how a message names the engine a step drives, and the
+# one place that refuses an engine this script does not know.
+function Get-MjEngineName([string]$Engine) {
+    switch -CaseSensitive ($Engine) {
+        'podman' { return 'Podman' }
+        'docker' { return 'Docker' }
+        default { Stop-MjStep 2 "unknown container engine '$Engine'" }
+    }
+}
+
 # Test-MjResource is 'present', 'absent' or 'unknown', from one successful
 # listing: the listing's own status proves the engine could answer.
-function Test-MjResource([string]$Kind, [string]$Name) {
+function Test-MjResource([string]$Engine, [string]$Kind, [string]$Name) {
     if (-not $Name) { return 'unknown' }
     if ($Kind -eq 'container') {
-        $listing = Invoke-MjProgram @('podman', 'container', 'ls', '--all', '--no-trunc', '--format', '{{.ID}} {{.Names}}') capture
+        $listing = Invoke-MjProgram @($Engine, 'container', 'ls', '--all', '--no-trunc', '--format', '{{.ID}} {{.Names}}') capture
     } else {
-        $listing = Invoke-MjProgram @('podman', 'volume', 'ls', '--format', '{{.Name}}') capture
+        $listing = Invoke-MjProgram @($Engine, 'volume', 'ls', '--format', '{{.Name}}') capture
     }
     if ($script:MjStatus -ne 0) { return 'unknown' }
     foreach ($line in ([string]$listing -split "`n")) {
@@ -106,55 +116,58 @@ function Test-MjResource([string]$Kind, [string]$Name) {
 
 # Assert-MjOwnContainer is whether the container exists and is this session's;
 # it fails on one that is someone else's.
-function Assert-MjOwnContainer([string]$Container, [string]$Session) {
-    switch (Test-MjResource 'container' $Container) {
+function Assert-MjOwnContainer([string]$Engine, [string]$Container, [string]$Session) {
+    $name = Get-MjEngineName $Engine
+    switch (Test-MjResource $Engine 'container' $Container) {
         'present' { }
         'absent' { return $false }
-        default { Stop-MjStep 1 'could not determine whether the Podman session container exists' }
+        default { Stop-MjStep 1 "could not determine whether the $name session container exists" }
     }
-    $identity = Invoke-MjProgram @('podman', 'container', 'inspect', '--format', $MjContainerIdentity, $Container) capture
+    $identity = Invoke-MjProgram @($Engine, 'container', 'inspect', '--format', $MjContainerIdentity, $Container) capture
     if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
     if ($identity -cne "true|$Session") {
-        Stop-MjStep 2 'refusing to operate on a Podman container Mjolnir does not own for this session'
+        Stop-MjStep 2 "refusing to operate on a $name container Mjolnir does not own for this session"
     }
     return $true
 }
 
-function Remove-MjOwnedVolume([string]$Volume, [string]$Session, [string]$What) {
-    switch (Test-MjResource 'volume' $Volume) {
+function Remove-MjOwnedVolume([string]$Engine, [string]$Volume, [string]$Session, [string]$What) {
+    $null = Get-MjEngineName $Engine
+    switch (Test-MjResource $Engine 'volume' $Volume) {
         'present' { }
         'absent' { return }
         default { Stop-MjStep 1 "could not determine whether the $What exists" }
     }
-    $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture
+    $identity = Invoke-MjProgram @($Engine, 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture
     if ($script:MjStatus -ne 0) { Stop-MjStep 1 '' }
     if ($identity -cne "true|$Session") { Stop-MjStep 2 "refusing to remove foreign $What $Volume" }
-    Invoke-MjChecked @('podman', 'volume', 'rm', '--force', $Volume) discard
+    Invoke-MjChecked @($Engine, 'volume', 'rm', '--force', $Volume) discard
 }
 
-function Initialize-MjTemporaryVolume([string]$Volume, [string]$Session) {
+function Initialize-MjTemporaryVolume([string]$Engine, [string]$Volume, [string]$Session) {
     if (-not $Volume) { return }
-    $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture -Quiet
+    $identity = Invoke-MjProgram @($Engine, 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture -Quiet
     if ($script:MjStatus -ne 0) {
-        Invoke-MjChecked @('podman', 'volume', 'create', '--driver', 'local', '--label', 'dev.mj.managed=true', '--label', "dev.mj.session=$Session", $Volume) discard
+        Invoke-MjChecked @($Engine, 'volume', 'create', '--driver', 'local', '--label', 'dev.mj.managed=true', '--label', "dev.mj.session=$Session", $Volume) discard
         # Another process may have created the name between the two commands;
         # the engine then succeeds without applying these labels.
-        $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture
+        $identity = Invoke-MjProgram @($Engine, 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture
         if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
     }
-    if ($identity -cne "true|$Session") { Stop-MjStep 1 "refusing foreign podman temporary volume $Volume" }
+    if ($identity -cne "true|$Session") { Stop-MjStep 1 "refusing foreign $Engine temporary volume $Volume" }
 }
 
-function Initialize-MjWorkspaceVolume([string]$Volume, [string]$Session) {
-    $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture -Quiet
+function Initialize-MjWorkspaceVolume([string]$Engine, [string]$Volume, [string]$Session) {
+    $name = Get-MjEngineName $Engine
+    $identity = Invoke-MjProgram @($Engine, 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture -Quiet
     if ($script:MjStatus -eq 0) {
-        if ($identity -cne "true|$Session") { Stop-MjStep 1 "refusing foreign Podman volume $Volume" }
+        if ($identity -cne "true|$Session") { Stop-MjStep 1 "refusing foreign $name volume $Volume" }
         return
     }
-    Invoke-MjChecked @('podman', 'volume', 'create', '--label', 'dev.mj.managed=true', '--label', "dev.mj.session=$Session", $Volume) discard
-    $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture
+    Invoke-MjChecked @($Engine, 'volume', 'create', '--label', 'dev.mj.managed=true', '--label', "dev.mj.session=$Session", $Volume) discard
+    $identity = Invoke-MjProgram @($Engine, 'volume', 'inspect', '--format', $MjIdentityLabels, $Volume) capture
     if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
-    if ($identity -cne "true|$Session") { Stop-MjStep 1 "Podman volume $Volume does not carry the expected Mjolnir identity" }
+    if ($identity -cne "true|$Session") { Stop-MjStep 1 "$name volume $Volume does not carry the expected Mjolnir identity" }
 }
 
 # Get-MjHelperState asks a host workspace helper about a resource.
@@ -167,64 +180,69 @@ function Get-MjHelperState([string[]]$Helper, [string]$Resource) {
 # Undo-MjLaunch removes what a failed launch created: the container, then the
 # storage it owned. It reports what it could not remove and never fails.
 function Undo-MjLaunch($Step) {
+    $engine = [string]$Step.engine
+    $name = Get-MjEngineName $engine
     $session = [string]$Step.session
     $container = [string]$Step.container
     try {
-        $identity = Invoke-MjProgram @('podman', 'container', 'inspect', '--format', $MjContainerIdentity, $container) capture -Quiet
+        $identity = Invoke-MjProgram @($engine, 'container', 'inspect', '--format', $MjContainerIdentity, $container) capture -Quiet
         if ($script:MjStatus -eq 0) {
-            if ($identity -cne "true|$session") { Stop-MjStep 1 "refusing to remove foreign podman container $container" }
-            Invoke-MjChecked @('podman', 'rm', '--force', $container) discard
+            if ($identity -cne "true|$session") { Stop-MjStep 1 "refusing to remove foreign $engine container $container" }
+            Invoke-MjChecked @($engine, 'rm', '--force', $container) discard
         } else {
-            Invoke-MjChecked @('podman', 'info') discard
+            Invoke-MjChecked @($engine, 'info') discard
         }
     } catch {
         if ($_.Exception.Message) { Write-MjError $_.Exception.Message }
-        Write-MjError "Podman container cleanup failed; retained storage for session $session"
+        Write-MjError "$name container cleanup failed; retained storage for session $session"
         return
     }
     try {
         $temporary = [string]$Step.temporaryVolume
         if ($temporary) {
-            $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, $temporary) capture -Quiet
+            $identity = Invoke-MjProgram @($engine, 'volume', 'inspect', '--format', $MjIdentityLabels, $temporary) capture -Quiet
             if ($script:MjStatus -eq 0) {
-                if ($identity -cne "true|$session") { Stop-MjStep 1 "refusing to remove foreign podman temporary volume $temporary" }
-                Invoke-MjChecked @('podman', 'volume', 'rm', '--force', $temporary) discard
+                if ($identity -cne "true|$session") { Stop-MjStep 1 "refusing to remove foreign $engine temporary volume $temporary" }
+                Invoke-MjChecked @($engine, 'volume', 'rm', '--force', $temporary) discard
             } else {
-                Invoke-MjChecked @('podman', 'info') discard
+                Invoke-MjChecked @($engine, 'info') discard
             }
         }
     } catch {
         if ($_.Exception.Message) { Write-MjError $_.Exception.Message }
-        Write-MjError "Podman temporary storage cleanup failed for session $session"
+        Write-MjError "$name temporary storage cleanup failed for session $session"
     }
     try {
         if ($Step.helper) {
             Invoke-MjChecked (@($Step.helper) + @('destroy', [string]$Step.resource)) discard
         } elseif ($Step.volume) {
-            $identity = Invoke-MjProgram @('podman', 'volume', 'inspect', '--format', $MjIdentityLabels, [string]$Step.volume) capture -Quiet
+            $identity = Invoke-MjProgram @($engine, 'volume', 'inspect', '--format', $MjIdentityLabels, [string]$Step.volume) capture -Quiet
             if ($script:MjStatus -eq 0 -and $identity -ceq "true|$session") {
-                Invoke-MjChecked @('podman', 'volume', 'rm', '--force', [string]$Step.volume) discard
+                Invoke-MjChecked @($engine, 'volume', 'rm', '--force', [string]$Step.volume) discard
             }
         }
     } catch {
         if ($_.Exception.Message) { Write-MjError $_.Exception.Message }
-        Write-MjError "Podman workspace cleanup failed for session $session"
+        Write-MjError "$name workspace cleanup failed for session $session"
     }
 }
 
 function Start-MjSessionContainer($Step) {
+    $engine = [string]$Step.engine
+    $null = Get-MjEngineName $engine
     $session = [string]$Step.session
     $container = [string]$Step.container
     if ($Step.image) {
         # A launch that may not download its image reports an absent one, and
-        # creates nothing.
-        Invoke-MjProgram @('podman', 'image', 'exists', [string]$Step.image)
+        # creates nothing. Only Podman can ask without downloading it.
+        if ($engine -cne 'podman') { Stop-MjStep 2 "$engine cannot check for an image before a launch" }
+        Invoke-MjProgram @($engine, 'image', 'exists', [string]$Step.image)
         if ($script:MjStatus -eq 1) { Stop-MjStep ([int]$Step.missingStatus) ([string]$Step.missingMarker) }
         if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
     }
     $started = $false
     try {
-        Initialize-MjTemporaryVolume ([string]$Step.temporaryVolume) $session
+        Initialize-MjTemporaryVolume $engine ([string]$Step.temporaryVolume) $session
         if ($Step.helper) {
             $helper = @($Step.helper)
             $resource = [string]$Step.resource
@@ -236,11 +254,13 @@ function Start-MjSessionContainer($Step) {
             }
             if ((Get-MjHelperState $helper $resource) -cne 'present') { Stop-MjStep 1 "workspace helper did not create $resource" }
         } elseif ($Step.volume) {
-            Initialize-MjWorkspaceVolume ([string]$Step.volume) $session
+            Initialize-MjWorkspaceVolume $engine ([string]$Step.volume) $session
         }
-        Invoke-MjChecked (@('podman') + @($Step.run))
+        Invoke-MjChecked (@($engine) + @($Step.run))
         if ($Step.temporaryVolume) {
-            Invoke-MjChecked @('podman', 'exec', $container, 'sh', '-c', 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp')
+            $exec = @($engine, 'exec')
+            if ($Step.execUser) { $exec += @('--user', [string]$Step.execUser) }
+            Invoke-MjChecked ($exec + @($container, 'sh', '-c', 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'))
         }
         $started = $true
     } finally {
@@ -263,30 +283,40 @@ function Initialize-MjContainerHome($Step) {
 }
 
 function Stop-MjSessionContainer($Step) {
+    $engine = [string]$Step.engine
+    $name = Get-MjEngineName $engine
     $container = [string]$Step.container
-    if (-not (Assert-MjOwnContainer $container ([string]$Step.session))) { return }
-    Invoke-MjProgram @('podman', 'stop', '--time', '0', '--ignore', $container) discard
+    if (-not (Assert-MjOwnContainer $engine $container ([string]$Step.session))) { return }
+    # Only Podman can be told to ignore a container that is already gone; the
+    # ownership check above has just found this one.
+    $stop = @($engine, 'stop', '--time', '0')
+    if ($engine -ceq 'podman') { $stop += '--ignore' }
+    Invoke-MjProgram ($stop + @($container)) discard
     # A second successful listing must still show the container before it is read.
-    switch (Test-MjResource 'container' $container) {
+    switch (Test-MjResource $engine 'container' $container) {
         'present' {
-            $running = Invoke-MjProgram @('podman', 'container', 'inspect', '--format', '{{.State.Running}}', $container) capture
+            $running = Invoke-MjProgram @($engine, 'container', 'inspect', '--format', '{{.State.Running}}', $container) capture
             if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
-            if ($running -cne 'false') { Stop-MjStep 1 'Podman session container is still running' }
+            if ($running -cne 'false') { Stop-MjStep 1 "$name session container is still running" }
         }
         'absent' { }
-        default { Stop-MjStep 1 'could not determine whether the Podman session container stopped' }
+        default { Stop-MjStep 1 "could not determine whether the $name session container stopped" }
     }
 }
 
 function Remove-MjSessionContainer($Step) {
+    $engine = [string]$Step.engine
+    $name = Get-MjEngineName $engine
     $container = [string]$Step.container
-    if (-not (Assert-MjOwnContainer $container ([string]$Step.session))) { return }
-    Invoke-MjProgram @('podman', 'rm', '--force', '--ignore', $container) discard
+    if (-not (Assert-MjOwnContainer $engine $container ([string]$Step.session))) { return }
+    $remove = @($engine, 'rm', '--force')
+    if ($engine -ceq 'podman') { $remove += '--ignore' }
+    Invoke-MjProgram ($remove + @($container)) discard
     # Confirm engine health before accepting absence.
-    switch (Test-MjResource 'container' $container) {
+    switch (Test-MjResource $engine 'container' $container) {
         'absent' { }
-        'present' { Stop-MjStep 1 'Podman session container is still present' }
-        default { Stop-MjStep 1 'could not determine whether the Podman session container was removed' }
+        'present' { Stop-MjStep 1 "$name session container is still present" }
+        default { Stop-MjStep 1 "could not determine whether the $name session container was removed" }
     }
 }
 
@@ -310,15 +340,17 @@ function Confirm-MjAbsent($Step) {
         if ($state -eq 'present') { Stop-MjStep 1 '' }
         if ($state -ne 'absent') { Stop-MjStep 2 '' }
     }
-    & $check (Test-MjResource 'container' ([string]$Step.container))
-    & $check (Test-MjResource 'volume' ([string]$Step.temporaryVolume))
+    $engine = [string]$Step.engine
+    $null = Get-MjEngineName $engine
+    & $check (Test-MjResource $engine 'container' ([string]$Step.container))
+    & $check (Test-MjResource $engine 'volume' ([string]$Step.temporaryVolume))
     if ($Step.helper) {
         $state = Invoke-MjProgram (@($Step.helper) + @('status', [string]$Step.resource)) capture
         if ($script:MjStatus -ne 0) { Stop-MjStep 2 '' }
         if ($state -ceq 'present') { Stop-MjStep 1 '' }
         if ($state -cne 'absent') { Stop-MjStep 2 '' }
     } elseif ($Step.volume) {
-        & $check (Test-MjResource 'volume' ([string]$Step.volume))
+        & $check (Test-MjResource $engine 'volume' ([string]$Step.volume))
     }
 }
 
@@ -349,7 +381,9 @@ function Invoke-MjStep([string]$Op, $Step) {
         'launch' { Start-MjSessionContainer $Step }
         'init-home' { Initialize-MjContainerHome $Step }
         'exists' {
-            switch (Test-MjResource 'container' ([string]$Step.container)) {
+            $engine = [string]$Step.engine
+            $null = Get-MjEngineName $engine
+            switch (Test-MjResource $engine 'container' ([string]$Step.container)) {
                 'present' { }
                 'absent' { Stop-MjStep 1 '' }
                 default { Stop-MjStep 125 '' }
@@ -357,7 +391,7 @@ function Invoke-MjStep([string]$Op, $Step) {
         }
         'stop' { Stop-MjSessionContainer $Step }
         'remove-container' { Remove-MjSessionContainer $Step }
-        'remove-volume' { Remove-MjOwnedVolume ([string]$Step.volume) ([string]$Step.session) ([string]$Step.what) }
+        'remove-volume' { Remove-MjOwnedVolume ([string]$Step.engine) ([string]$Step.volume) ([string]$Step.session) ([string]$Step.what) }
         'remove-host-workspace' { Remove-MjHostWorkspace $Step }
         'remove-tree' { Remove-MjTree ([string]$Step.path) }
         'confirm-absent' { Confirm-MjAbsent $Step }

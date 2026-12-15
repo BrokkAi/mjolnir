@@ -483,6 +483,7 @@ type ConfirmationInstallMbx struct {
 type ConfirmationCloseFailed struct {
 	SessionID string
 	Error     string
+	Previous  Mode
 }
 
 // ConfirmationSuspendInterrupt is a suspension the worker refused because a
@@ -491,6 +492,7 @@ type ConfirmationSuspendInterrupt struct {
 	SessionID string
 	Error     string
 	Consent   core.SuspendConsent
+	Previous  Mode
 }
 
 type ConfirmationSuspendSession struct {
@@ -1323,14 +1325,16 @@ func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs [
 // ShowCloseFailure shows the recovery choices after a checkpointed close
 // could not finish.
 func (d *DashboardState) ShowCloseFailure(sessionID string, message string) {
-	dialog := d.confirmDialog(ConfirmationCloseFailed{SessionID: sessionID, Error: message})
+	previous := d.mode
+	dialog := d.confirmDialog(ConfirmationCloseFailed{SessionID: sessionID, Error: message, Previous: previous})
 	d.mode = ModeConfirm{&dialog}
 }
 
 // ShowSuspendInterruptConfirmation offers to interrupt the running turn a
 // refused suspension ran into.
 func (d *DashboardState) ShowSuspendInterruptConfirmation(sessionID string, message string, consent core.SuspendConsent) {
-	dialog := d.confirmDialog(ConfirmationSuspendInterrupt{SessionID: sessionID, Error: message, Consent: consent})
+	previous := d.mode
+	dialog := d.confirmDialog(ConfirmationSuspendInterrupt{SessionID: sessionID, Error: message, Consent: consent, Previous: previous})
 	d.mode = ModeConfirm{&dialog}
 }
 
@@ -1820,6 +1824,10 @@ func (d *DashboardState) handleConfirmationControls(dialog ConfirmDialog, event 
 			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationConvertRawCheckout:
 			d.restoreDismissedMode(confirmation.Previous)
+		case ConfirmationCloseFailed:
+			d.restoreDismissedMode(confirmation.Previous)
+		case ConfirmationSuspendInterrupt:
+			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationDestroyStopped:
 			d.restoreAfterConfirmation(confirmation.Reopen)
 		default:
@@ -1918,7 +1926,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		}
 		return DashboardActionNone{}
 	case ConfirmationSuspendInterrupt:
-		d.CancelModal()
+		d.restoreDismissedMode(c.Previous)
 		if index == 0 {
 			return DashboardActionNone{}
 		}
@@ -1928,16 +1936,17 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		}
 		return DashboardActionSuspend{SessionID: c.SessionID, Consent: consent}
 	case ConfirmationCloseFailed:
+		d.restoreDismissedMode(c.Previous)
 		switch index {
 		case 1:
-			d.CancelModal()
 			return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{}}
 		case 2:
-			d.CancelModal()
 			return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{
 				WithoutCheckpoint:   true,
 				ConfirmNoCheckpoint: true,
 			}}
+		default:
+			return DashboardActionNone{}
 		}
 	case ConfirmationSuspendSession:
 		if c.ConfirmingHistoryOnly && !c.ConfirmingDiscardAllUntracked {
@@ -2072,6 +2081,10 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 }
 
 func (d *DashboardState) restoreDismissedMode(mode Mode) DashboardAction {
+	if mode == nil {
+		d.CancelModal()
+		return DashboardActionNone{}
+	}
 	d.mode = mode
 	return DashboardActionNone{}
 }

@@ -92,6 +92,9 @@ func waitForLatchSession(ctx context.Context, t *testing.T, channels *sessionrun
 func shutdownLatchSessionManager(ctx context.Context, t *testing.T, channels *sessionruntime.SessionManagerChannels) {
 	t.Helper()
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	ended, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	requireNoError(t, sessionruntime.RelayProxiesEndedForTest(ended))
 }
 
 // latchALiveCheckpoint starts a session manager against a live relay and

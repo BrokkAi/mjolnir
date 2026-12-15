@@ -13,7 +13,32 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+func TestRenameWorkspaceRefusesAStaleWorkspaceAsPrecondition(t *testing.T) {
+	if !inIsolatedStore(t, "TestRenameWorkspaceRefusesAStaleWorkspaceAsPrecondition") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	workspace, err := store.CreateWorkspace("Before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CloseWorkspace(workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := request(app, http.MethodPatch, "/api/v1/workspaces/"+workspace.ID, jsonAPIHeaders, `{"name":"After"}`)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This workspace no longer exists.") {
+		t.Fatalf("renaming a deleted workspace: status = %d: %s", response.Code, response.Body.String())
+	}
+}
 
 func TestViewerCookieReachesProfileQueryBackend(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{profileBackend: true}, nil)

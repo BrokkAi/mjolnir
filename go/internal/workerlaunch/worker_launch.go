@@ -469,13 +469,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 		sharedPaths = append(sharedPaths, legacy[:]...)
 	}
-	// A session without project memory gets no replica, no baseline and
-	// no history server: nothing of the workspace's memory reaches it.
-	if !backend.HostOS().IsWindows() && projectMemory != nil && projectMemory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
-		if err := workerstaging.ConfigureKimiHistoryMCP(profileStage, workerRoot, projectMemory.HistorySocket); err != nil {
-			return fail(err)
-		}
-	}
 	if core.DeliveredByStaging(profile.Kind) {
 		// Rust's `Result<String, String>`: the index text, or the reason it
 		// is unavailable when indexFailed.

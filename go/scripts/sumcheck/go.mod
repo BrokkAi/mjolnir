@@ -1,6 +1,6 @@
 module github.com/BrokkAi/mjolnir/go/scripts/sumcheck
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/alecthomas/go-check-sumtype v0.5.0

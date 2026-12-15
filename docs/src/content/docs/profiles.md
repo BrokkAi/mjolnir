@@ -217,7 +217,7 @@ boundary. See
 
 ## Antigravity
 
-Mjolnir pins Antigravity 1.5.30 for its managed runtime. The executable is
+Mjolnir pins Antigravity 1.5.31 for its managed runtime. The executable is
 `agy`; an ambient installation must be on PATH or at `~/.local/bin/agy` on
 the target. Profile discovery checks `MJ_ANTIGRAVITY_HOME` and `~/.gemini`;
 use **Sign in** in Agent Profiles or `mj login --profile <profile>` to sign in.
@@ -885,9 +885,12 @@ mj login --profile codex-work
 You can also sign in without leaving the dashboard: press `prefix+s` to open
 Settings, choose **Agent Profiles**, select a profile, and choose **Sign in**. Mjolnir
 hands the terminal to the same login flow and resumes the dashboard when it
-finishes. The Agent Profiles list shows each saved profile's status beside it —
-`signed in`, `signed out`, `credential expired`, or the API-key and no-login
-cases — so a signed-out profile is visible before a session fails. When Mjolnir
+finishes. The desktop app and the Web UI offer the same Agent Profiles controls:
+**Detect profiles**, **Set up managed**, and **Sign in**, with the login
+terminal drawn in the window. The Agent Profiles list shows each saved profile's
+status beside it — `signed in`, `signed out`, `credential expired`, or the
+API-key and no-login cases — so a signed-out profile is visible before a session
+fails. When Mjolnir
 cannot inspect a login, the row says why instead (for example, Claude Code's
 macOS Keychain item). `credential expired` means the harness recorded an
 access-token expiry that has passed;
@@ -1011,8 +1014,9 @@ Mjolnir then adds its own files to the staged home:
   merged into `config.toml`;
 - for a Codex profile with a custom provider, the generated `models.json` and
   the `config.toml` line that points at it;
-- for Kimi Code on a target other than this machine, the `mj-memory` history
-  MCP server in `mcp.json`;
+- for Kimi Code under configured approvals, one `permission.rules` entry in
+  `config.toml` for each tool Mjolnir registers over ACP. The worker updates
+  these grants when Kimi starts or restarts and removes obsolete grants;
 - for Muse, the permission profile in its settings;
 - for OpenCode under an unconstrained policy, the `"permission": "allow"`
   setting in `opencode.json`;
@@ -1273,7 +1277,7 @@ only the resulting absolute path—never an arbitrary compatible executable from
 
 For Codex, Claude, and Muse, Mjolnir uses Node.js 22 or newer with npm and npx
 when the session `PATH` already provides that stack. DSH's npx fallback needs
-Node.js 24.9 or newer. Otherwise Mjolnir downloads the pinned Node.js 24.22.1
+Node.js 24.9 or newer. Otherwise Mjolnir downloads the pinned Node.js 24.24.0
 distribution with its internal HTTPS client, verifies its published SHA-256
 checksum, and installs it under `$XDG_CACHE_HOME/mjolnir/node` (or
 `$HOME/.cache/mjolnir/node`). The managed `bin` directory is prepended for the
@@ -1295,7 +1299,7 @@ Mjolnir manages `@brokkai/dsh-acp@0.8.4` in its harness cache and bakes it into
 session images. A compatible `dsh-acp` already on the target's `PATH` may be
 reused; otherwise Mjolnir installs the pinned package. It needs Node.js 24.9 or
 newer. Mjolnir reuses a compatible system Node.js or supplies its managed Node.js
-24.22.1 when needed. The npm package bundles the native bridge and pinned DSH
+24.24.0 when needed. The npm package bundles the native bridge and pinned DSH
 runtime. Linux and macOS, on x86-64 and ARM64, are supported. Linux needs glibc
 2.34 or newer, so musl distributions such as Alpine cannot run it.
 Mjolnir reports a missing prerequisite and leaves the existing worker alone; it

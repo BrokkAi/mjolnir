@@ -444,16 +444,47 @@ func control(
 			return err
 		}
 	}
+	method, params := controlRequest(session, action, goal)
+	var result json.RawMessage
+	if spec != nil && spec.goalControlAfterReceipt != nil {
+		requestCtx, cancelRequest := context.WithCancel(ctx)
+		defer cancelRequest()
+		calls := make(chan error, 1)
+		go func() { calls <- connection.Call(requestCtx, method, params, &result) }()
+		timeout := spec.goalControlAfterReceipt()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		var err error
+		select {
+		case err = <-calls:
+		case <-timer.C:
+			cancelRequest()
+			err = <-calls
+			if err == nil {
+				return nil
+			}
+			if ctx.Err() == nil {
+				return fmt.Errorf("goal resume acknowledgement timed out; current execution must be reconciled before retrying: %w",
+					errGoalDeadlineElapsed)
+			}
+		case <-ctx.Done():
+			cancelRequest()
+			err = <-calls
+		}
+		return finishGoalControl(ctx, events, resumeID, err)
+	}
 	// Timeout and SDK internal errors cannot prove rejection.
 	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	method, params := controlRequest(session, action, goal)
-	var result json.RawMessage
 	err := connection.Call(deadline, method, params, &result)
 	if err != nil && ctx.Err() == nil && errors.Is(deadline.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("goal resume acknowledgement timed out; current execution must be reconciled before retrying: %w",
 			errGoalDeadlineElapsed)
 	}
+	return finishGoalControl(ctx, events, resumeID, err)
+}
+
+func finishGoalControl(ctx context.Context, events *RuntimeEventSender, resumeID *uint64, err error) error {
 	if err != nil {
 		if err := recordResumeRejection(ctx, events, resumeID, goalRPCError(err)); err != nil {
 			return err

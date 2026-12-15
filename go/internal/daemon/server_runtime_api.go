@@ -246,7 +246,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	// (Rust provides a default body.)
-	WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error)
+	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error)
 	// (Rust provides a default body.)
 	WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error)
 	// (Rust provides a default body.)
@@ -703,8 +703,8 @@ func (r *RuntimeState) WikiSyncWatch(ctx context.Context, epoch string, after ui
 }
 
 // Rust: `ExportRuntime::wiki_search`.
-func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
-	return r.WikiSearch(ctx, query, limit, userOnly)
+func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+	return r.WikiSearch(ctx, query, limit, userOnly, recent, tab)
 }
 
 // Rust: `ExportRuntime::wiki_brief`.
@@ -4087,11 +4087,17 @@ func liveAgentSelection(projection *wiretypes.RuntimeProjection, detail *store.S
 		}
 	}
 	sameProfile := currentProfile != nil && *currentProfile == detail.Relation.ProfileID
+	// The stored selection belongs to the profile that ran that turn; it may
+	// differ from the profile the listing displays when a profile switch and
+	// a new turn landed after the projection was captured. A nil
+	// SelectionProfile is a legacy turn with no recorded profile.
+	selectionMatchesProfile := detail.SelectionProfile == nil ||
+		(currentProfile != nil && *detail.SelectionProfile == *currentProfile)
 	choose := func(live *string, stored *string, relation *string) *string {
 		if live != nil {
 			return live
 		}
-		if stored != nil {
+		if selectionMatchesProfile && stored != nil {
 			value := *stored
 			return &value
 		}
@@ -5941,8 +5947,8 @@ func (a *ApiBackend) WikiSyncWatch(ctx context.Context, epoch string, after uint
 }
 
 // Rust: `SubagentBackend::wiki_search`.
-func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
-	return a.exports.WikiSearch(ctx, query, limit, userOnly)
+func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+	return a.exports.WikiSearch(ctx, query, limit, userOnly, recent, tab)
 }
 
 // Rust: `SubagentBackend::request_ui`.

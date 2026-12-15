@@ -77,6 +77,18 @@ func serveStandInHarness(input io.Reader, output io.Writer) int {
 					text = append(text, block.Text)
 				}
 			}
+			promptText := strings.Join(text, " ")
+			if path, found := strings.CutPrefix(promptText, "write-file "); found {
+				path = strings.TrimSpace(path)
+				if path == "" || filepath.IsAbs(path) || strings.Contains(path, "..") {
+					fmt.Fprintf(os.Stderr, "stand-in harness: invalid write-file path %q\n", path)
+					return 1
+				}
+				if err := os.WriteFile(path, []byte("changed by stand-in\n"), 0o666); err != nil {
+					fmt.Fprintf(os.Stderr, "stand-in harness: write-file %s: %v\n", path, err)
+					return 1
+				}
+			}
 			if !send(map[string]any{
 				"method": "session/update",
 				"params": map[string]any{

@@ -55,7 +55,7 @@ import (
 
 // MbxVersion is the mbx release Mjolnir installs for host setup and Nitro
 // guests.
-const MbxVersion = "1.30.0"
+const MbxVersion = "2.1.0"
 
 // RawProjectContextID is the stable context identity for a bare project at
 // the serialized path boundary.
