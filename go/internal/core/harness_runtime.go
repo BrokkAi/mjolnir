@@ -297,12 +297,12 @@ const (
 	CodexACPPackage    = "@brokkai/codex-acp"
 	CodexACPVersion    = "1.16.0"
 	CodexCLIVersion    = "0.177.1"
-	ClaudeACPVersion   = "0.108.0"
-	ClaudeCLIVersion   = "2.1.326"
+	ClaudeACPVersion   = "0.117.1"
+	ClaudeCLIVersion   = "2.1.347"
 	KimiVersion        = "2.6.3"
 	GrokVersion        = "1.0.89"
 	MuseACPPackage     = "@brokkai/muse-acp"
-	MuseACPVersion     = "0.28.0"
+	MuseACPVersion     = "0.29.0"
 	MuseVersion        = "1.4.28-R10562.1"
 	OpencodeVersion    = "2.2.7"
 	DshACPVersion      = "0.8.4"
@@ -315,7 +315,7 @@ func HarnessNodeMinimumVersion(kind HarnessKind) string {
 	if kind == HarnessKindDsh {
 		return DshACPMinimumNodeVersion
 	}
-	// @minimax-ai/code 0.8.2 requires 22.19+ and excludes Node 23 and 27+.
+	// @minimax-ai/code 0.8.8 requires 22.19+ and excludes Node 23 and 27+.
 	if kind == HarnessKindMcode {
 		return "22.19.0"
 	}
@@ -904,11 +904,11 @@ func (kind HarnessKind) LazyHelperExecutables() []string {
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
 	case HarnessKindMcode:
-		return HarnessPin{InstallID: "mcode-0.8.2", DisplayVersion: "MiniMax Code 0.8.2", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
+		return HarnessPin{InstallID: "mcode-0.8.8", DisplayVersion: "MiniMax Code 0.8.8", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:
 		return HarnessPin{InstallID: "antigravity-1.5.30", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
-		return HarnessPin{InstallID: "muse-acp-0.28.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.28.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+		return HarnessPin{InstallID: "muse-acp-0.29.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.29.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindMuseNative:
 		return HarnessPin{InstallID: "muse-native-1.4.28-R10562.1", DisplayVersion: "Muse Code 1.4.28-R10562.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
@@ -919,7 +919,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindClaude:
 		// pkg2 approved the native install script. pkg3 requires the
 		// installed CLI to run before issuing a receipt.
-		return HarnessPin{InstallID: "claude-agent-acp-0.108.0_claude-2.1.326_pkg3", DisplayVersion: "claude-agent-acp 0.108.0 + Claude Code 2.1.326", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
+		return HarnessPin{InstallID: "claude-agent-acp-0.117.1_claude-2.1.347_pkg3", DisplayVersion: "claude-agent-acp 0.117.1 + Claude Code 2.1.347", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
 	case HarnessKindKimi:
 		return HarnessPin{InstallID: "kimi-2.6.3", DisplayVersion: "Kimi Code 2.6.3", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
 	case HarnessKindGrok:
