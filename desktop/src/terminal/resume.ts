@@ -1,8 +1,7 @@
-export type TerminalResumeAction = 'defer' | 'reattach' | 'abort' | 'attach';
+export type TerminalResumeAction = 'reattach' | 'abort' | 'attach';
 
-/** Never repeat an initial create request on a wake until its shell id is known. */
-export function terminalResumeAction(hasShell: boolean, retryPending: boolean, attachInFlight: boolean): TerminalResumeAction {
-  if (!hasShell) return 'defer';
+/** Wake retires the current attempt, including initial shell discovery. */
+export function terminalResumeAction(retryPending: boolean, attachInFlight: boolean): TerminalResumeAction {
   if (retryPending) return 'reattach';
   if (attachInFlight) return 'abort';
   return 'attach';

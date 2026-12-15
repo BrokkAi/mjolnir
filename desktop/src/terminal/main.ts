@@ -170,19 +170,25 @@ async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<v
     // Keep only its tail queued while the result is unknown.
     if (!sizing) typed = requestQueue.slice(chunk.length);
     const queuedAfterAttempt = typed;
-    let response: Response;
+    let response: Response | undefined;
+    // Typeahead can include Enter after an incomplete command. Rotate the
+    // queue at cancellation so a late rejection cannot consume fresh typing.
+    const onAbort = () => discardUncertainInput(ownerShell, queuedAfterAttempt);
+    if (!sizing) owner.signal.addEventListener('abort', onAbort, { once: true });
     try {
       response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input, signal: owner.signal });
-      await response.arrayBuffer().catch(() => undefined);
     } catch {
-      if (!sizing) discardUncertainInput(ownerShell, queuedAfterAttempt);
       break;
+    } finally {
+      if (!sizing) {
+        owner.signal.removeEventListener('abort', onAbort);
+        if (!response?.ok) discardUncertainInput(ownerShell, queuedAfterAttempt);
+      }
     }
+    if (!response) break;
+    await response.arrayBuffer().catch(() => undefined);
     // A non-success response does not prove whether the worker accepted bytes.
-    if (!response.ok) {
-      if (!sizing) discardUncertainInput(ownerShell, queuedAfterAttempt);
-      break;
-    }
+    if (!response.ok) break;
     if (sizing && shell === ownerShell && resizeVersion === requestResizeVersion) {
       resized = false;
     }
@@ -426,8 +432,7 @@ window.addEventListener('message', event => {
   const data = event.data as { source?: unknown; command?: unknown; type?: unknown } | null;
   if (event.source === window.parent && data?.type === 'mj-system-resume') {
     if (disposed || phase === 'ended') return;
-    const action = terminalResumeAction(shell !== null, retryTimer !== null, attempt !== null);
-    if (action === 'defer') return;
+    const action = terminalResumeAction(retryTimer !== null, attempt !== null);
     failures = 0;
     if (action === 'reattach') {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
