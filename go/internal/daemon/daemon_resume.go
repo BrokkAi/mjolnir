@@ -835,30 +835,39 @@ func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID
 	return r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
 }
 
-// Discard the record of a session that ended as `Lost`: its managed
-// target is gone, it has no checkpoint to resume from, and the only
-// action it still offers is Destroy. Keeping it would leave a tombstone
-// the person has to find and delete by hand.
-//
+// Configuration removal does not prove physical loss. A retired parked
+// child keeps its placement and recovery copy even after host name reuse.
+// Spot fencing clears the target, so its suppression is delivery-only.
+func shouldKeepLostSession(loaded *controller.Controller, sessionID string) (bool, error) {
+	session := loaded.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Target == nil {
+		return false, nil
+	}
+	if _, removed := controller.RemovedPlacementLoss(session, &loaded.Config); removed {
+		return true, nil
+	}
+	return store.IsParkedHostLossSuppressed(sessionID)
+}
+
+// Discard a lost session only when its target is gone.
 // The branch stays, and so does a checkout that holds uncommitted
 // changes: nothing here was confirmed by a person, so nothing here may
 // discard work. A teardown that fails leaves the row where it is, with
 // its cause, and says so.
 func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string) {
 	short := core.ShortID(sessionID)
-	removed, err := blocking(ctx, func() (bool, error) {
+	keep, err := blocking(ctx, func() (bool, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return false, err
 		}
-		session := loaded.State.Sessions.GetShared(sessionID)
-		return session != nil && controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config), nil
+		return shouldKeepLostSession(&loaded, sessionID)
 	})
 	if err != nil {
 		slog.Warn("could not check removed host before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
-	if removed {
+	if keep {
 		return
 	}
 	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
@@ -878,8 +887,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		if err != nil {
 			return ownedClone{}, err
 		}
-		if session := loaded.State.Sessions.GetShared(sessionID); session != nil &&
-			controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
+		if keep, err := shouldKeepLostSession(&loaded, sessionID); err != nil {
+			return ownedClone{}, err
+		} else if keep {
 			return ownedClone{}, errors.New("host removed from configuration; keeping lost session")
 		}
 		checkoutRecord, err := loaded.State.Checkout(sessionID)
@@ -1168,7 +1178,9 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				if session == nil {
 					return nil, errors.New("session disappeared before lost cleanup")
 				}
-				if controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
+				if keep, err := shouldKeepLostSession(&loaded, sessionID); err != nil {
+					return nil, err
+				} else if keep {
 					return nil, errors.New("host removed from configuration; keeping lost session")
 				}
 			}

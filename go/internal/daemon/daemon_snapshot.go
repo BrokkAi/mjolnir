@@ -59,7 +59,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
 		for session := range owner.activeRecords() {
-			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected {
+			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected && session.State != core.SessionStateParked {
 				continue
 			}
 			if active, ok := owner.lifecycle[session.ID]; ok &&
@@ -196,6 +196,12 @@ func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID strin
 	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, false)
 }
 
+func releasePlacementConfig(guard *core.ConfigReadGuard, sessionID string) {
+	if err := guard.Close(); err != nil {
+		slog.Warn("could not release the configuration lock", "session_id", sessionID, "error", err)
+	}
+}
+
 func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
 	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, true)
 }
@@ -219,8 +225,9 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 		}
 	}
 	type missingTargetWrite struct {
-		state   core.SessionState
-		changed bool
+		state     core.SessionState
+		changed   bool
+		wasParked bool
 	}
 	failureReported := false
 	var changed missingTargetWrite
@@ -234,11 +241,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 				if err != nil {
 					return missingTargetWrite{}, err
 				}
-				defer func() {
-					if closeErr := guard.Close(); closeErr != nil {
-						slog.Warn("could not release the configuration lock", "session_id", sessionID, "error", closeErr)
-					}
-				}()
+				defer releasePlacementConfig(guard, sessionID)
 				session, err := store.ReadDurableSessionRecord(sessionID)
 				if err != nil {
 					return missingTargetWrite{}, err
@@ -249,6 +252,8 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 				if _, lost := controller.RemovedPlacementLoss(session, &config); !lost {
 					return missingTargetWrite{}, nil
 				}
+				state, written, err := store.MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
+				return missingTargetWrite{state: state, changed: written, wasParked: session.State == core.SessionStateParked}, err
 			}
 			state, written, err := store.MarkSessionTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
 			if err != nil {
@@ -291,6 +296,8 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 		// A removed configuration entry leaves the worker's fate unknown.
 		if changed.state == core.SessionStateLost && !checkRemoved {
 			r.discardLostSession(ctx, sessionID)
+		} else if changed.wasParked {
+			slog.Info("retired parked session on removed host", "session_id", sessionID)
 		} else {
 			r.pushNotice(sessionID, detail)
 		}

@@ -2752,3 +2752,70 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	}
 	resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
 }
+
+func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	machine, err := core.NewMachineID("removed")
+	resumeMust(t, err)
+	owner := runtimeTestSession("owner", parent.WorkspaceID, core.SessionStateRunning)
+	owner.TargetTemplateID = "removed"
+	owner.MachineID = &machine
+	target := core.TargetLocatorSshPodman{Host: "removed.example.test", ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	owner.Target = target
+	relation := runtimeTestSubagent(owner.ID, parent.ID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &owner, relation, true)
+	borrower := owner
+	borrower.ID = "borrower"
+	target.BorrowedFrom = &owner.ID
+	borrower.Target = target
+	resumeRegisterSubagent(t, &borrower, runtimeTestSubagent(borrower.ID, owner.ID), false)
+	for _, child := range []*core.SessionRecord{&borrower, &owner} {
+		child.State = core.SessionStateParked
+		resumeMust(t, store.SaveParkedSubagentSession(child, child.UpdatedAt))
+	}
+	_, err = store.PublishGeneration(owner.ID, 1, 1, "build", "{}", false)
+	resumeMust(t, err)
+	configure := func(machines string) {
+		t.Helper()
+		resumeMust(t, os.MkdirAll(filepath.Dir(core.ConfigPath()), 0o755))
+		resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n"+machines), 0o600))
+	}
+	configure("[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n")
+	state, _ := resumeStoreRuntimeWithManager(t)
+	if got := state.removedHostObservations(); len(got) != 0 {
+		t.Fatalf("renamed host queued for retirement: %v", got)
+	}
+	configure("")
+	resumeMust(t, state.ReloadController(t.Context()))
+	tasks := async.NewJoinSet[string]()
+	enqueueRemovedHosts(state, tasks, removedHostRefreshes{})
+	for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {
+		resumeMust(t, result.Err)
+	}
+	publication, err := state.runtimePublication()
+	resumeMust(t, err)
+	configure("[machines.removed]\nkind = \"ssh\"\nhost = \"new.example.test\"\n")
+	for _, id := range []string{owner.ID, borrower.ID} {
+		saved := resumeDurableRecord(t, id)
+		if saved.State != core.SessionStateLost || saved.Target == nil || saved.LastError == nil || *saved.LastError != "Session target was removed from configuration" {
+			t.Fatalf("retired %s = %+v", id, saved)
+		}
+		if got, found := publication.Metadata.SessionAttention.Get(id); !found || got != core.SessionAttentionInactive {
+			t.Fatalf("attention for %s = %q, found %t", id, got, found)
+		}
+		state.discardLostSession(t.Context(), id)
+		if record := resumeDurableRecord(t, id); record == nil || record.State != core.SessionStateLost {
+			t.Fatalf("after host name reuse %s = %+v", id, record)
+		}
+	}
+	mirror, err := store.LoadPublishedGeneration(owner.ID)
+	resumeMust(t, err)
+	if notices := resumeNoticeTexts(state); mirror == nil || len(notices) != 0 {
+		t.Fatalf("mirror = %+v, notices = %v", mirror, notices)
+	}
+}
