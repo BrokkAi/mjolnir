@@ -237,7 +237,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		// An explicit request must work as given, even on harnesses that
 		// would silently launch a stored Mjolnir policy as native.
 		if selection.Subagents != nil || selection.OracleChoice != nil {
-			checkOverrides = !preparePolicyEqual(policy, admissionPolicy) || !prepareChoiceEqual(oracleChoice, source.OracleChoice)
+			checkOverrides = selection.OracleChoice != nil || !preparePolicyEqual(policy, admissionPolicy)
 			admissionPolicy = policy
 		}
 	}

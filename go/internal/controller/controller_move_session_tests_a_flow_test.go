@@ -376,6 +376,11 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil {
 		t.Fatal("same-policy Move accepted an unavailable oracle")
 	}
+	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = oracleMove.OracleChoice
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
+		t.Fatalf("explicitly reselecting an unavailable oracle: %v", err)
+	}
+	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = nil
 	kimi := "kimi"
 	unsupported := selection
 	unsupported.ProfileID = &kimi

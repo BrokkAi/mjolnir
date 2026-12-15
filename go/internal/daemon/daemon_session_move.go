@@ -625,7 +625,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						return core.MoveOutcome{}, err
 					}
 					defer release()
-					return loaded.MoveSessionManagedControlledWithAdmission(
+					outcome, err := loaded.MoveSessionManagedControlledWithAdmission(
 						ctx,
 						&sessionAdmission,
 						catalog,
@@ -635,6 +635,10 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						manager,
 						func() { accepted.SendReplace(&async.Result[struct{}]{}) },
 					)
+					if err == nil && outcome.Outcome == "completed" {
+						state.noticeMoveDelegationDowngrade(&loaded, source)
+					}
+					return outcome, err
 				})
 		}()
 		if err != nil {
@@ -659,6 +663,32 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	}
 	r.setLifecycleResumeDestination(sessionID, profileID, targetID)
 	return result, nil
+}
+
+// A completed Move can retain an owner's choice even when its new harness
+// cannot launch Mjolnir delegation. Tell every surface what is now active.
+func (r *RuntimeState) noticeMoveDelegationDowngrade(loaded *controller.Controller, source *core.SessionRecord) {
+	if source.Subagents == nil {
+		return
+	}
+	previous := source.Subagents.ForLaunch(source.HarnessKind, nil)
+	if !previous.UsesMjolnir() {
+		return
+	}
+	owns, known := loaded.State.OwnsEnvironment(source.ID)
+	destination := loaded.State.Sessions.GetShared(source.ID)
+	if !known || !owns || destination == nil || !destination.Subagents.UsesMjolnir() {
+		return
+	}
+	policy := destination.Subagents.ForLaunch(destination.HarnessKind, nil)
+	if !policy.IsNative() {
+		return
+	}
+	words := joinNotices([]l10n.Message{
+		l10n.Msg("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", destination.LastProfile, destination.HarnessKind.DisplayName(), "native"),
+		l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."),
+	})
+	r.pushSurfaceNoticeWords(source.ID, words, &words)
 }
 
 func moveLifecycleRequestKey(request core.MoveSessionRequest, quotaKey any) (string, error) {

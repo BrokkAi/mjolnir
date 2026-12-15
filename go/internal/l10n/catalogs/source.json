@@ -12605,7 +12605,8 @@
     },
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Profile %s is no longer configured, so this session uses profile %s.": {
@@ -17145,7 +17146,8 @@
     },
     "The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
