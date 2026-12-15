@@ -731,49 +731,88 @@ func escapeLike(s string) string {
 // the order scanResolveRow reads.
 const resolveCols = "session_id, tool, path, project, title, started, ended, msg_count, kind"
 
-// Resolve finds exact native IDs first, then short IDs or native prefixes. It resolves a (possibly abbreviated) session id to its file
-// row(s). Matches on the sessionwiki short id (prefix) AND on the tool's own
-// native id (the codex rollout / claude transcript UUID, full or prefix), so
-// a harness "tower" row - which knows only the native id - can be reopened
-// directly. Short-id behavior is unchanged: the native scan only runs for
-// native-shaped queries, and never displaces an existing short-id match on a
-// plain-hex prefix (see NativeIDPrefixQuery).
-func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
-	exact, err := ResolveExactNativeID(conn, idPrefix)
-	if err != nil || len(exact) != 0 {
-		return exact, err
+// ResolveMatchKind identifies how an indexed session matched an input.
+type ResolveMatchKind uint8
+
+const (
+	ResolveNativePrefix ResolveMatchKind = iota + 1
+	ResolveNativeLiteral
+	ResolveShortID
+	ResolveExactSessionID
+)
+
+type ResolveMatch struct {
+	Row  SessionRow
+	Kind ResolveMatchKind
+}
+
+// SelectResolveMatches keeps only the best match kind, after any visibility filter.
+func SelectResolveMatches(matches []ResolveMatch) []SessionRow {
+	var best ResolveMatchKind
+	for _, match := range matches {
+		if match.Kind > best {
+			best = match.Kind
+		}
 	}
-	out, err := resolveByShortID(conn, idPrefix)
+	var rows []SessionRow
+	seen := map[string]struct{}{}
+	for _, match := range matches {
+		if match.Kind != best {
+			continue
+		}
+		if _, ok := seen[match.Row.SessionID]; ok {
+			continue
+		}
+		seen[match.Row.SessionID] = struct{}{}
+		rows = append(rows, match.Row)
+	}
+	return rows
+}
+
+// Resolve returns every matching session and its match kind; callers can
+// filter visibility before applying SelectResolveMatches.
+func Resolve(conn store.Queryer, id string) ([]ResolveMatch, error) {
+	if id == "" {
+		return nil, nil
+	}
+	var matches []ResolveMatch
+	short, err := resolveByShortID(conn, id)
 	if err != nil {
 		return nil, err
 	}
-
-	// Native-id join. A plain-hex prefix stays short-id-only when it already
-	// matched something (no new ambiguity); a dashed prefix is unambiguously a
-	// UUID (short ids have no dashes) so it always broadens to the native scan.
-	nativeOK := NativeIDPrefixQuery(idPrefix) && (len(out) == 0 || strings.Contains(idPrefix, "-"))
-	if nativeOK {
-		native, err := resolveByNativeID(conn, idPrefix)
+	for _, row := range short {
+		kind := ResolveShortID
+		if row.SessionID == id {
+			kind = ResolveExactSessionID
+		}
+		matches = append(matches, ResolveMatch{Row: row, Kind: kind})
+	}
+	exact, err := ResolveExactNativeID(conn, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range exact {
+		matches = append(matches, ResolveMatch{Row: row, Kind: ResolveNativeLiteral})
+	}
+	if NativeIDPrefixQuery(id) {
+		prefix, err := resolveByNativeID(conn, id)
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range native {
-			if len(out) >= 10 {
-				break
-			}
-			known := false
-			for _, existing := range out {
-				if existing.SessionID == row.SessionID {
-					known = true
-					break
-				}
-			}
-			if !known {
-				out = append(out, row)
-			}
+		for _, row := range prefix {
+			matches = append(matches, ResolveMatch{Row: row, Kind: ResolveNativePrefix})
 		}
 	}
-	return out, nil
+	return matches, nil
+}
+
+// ResolveOrdered applies the shared precedence when no visibility filter is needed.
+func ResolveOrdered(conn store.Queryer, id string) ([]SessionRow, error) {
+	matches, err := Resolve(conn, id)
+	if err != nil {
+		return nil, err
+	}
+	return SelectResolveMatches(matches), nil
 }
 
 // ResolveExactNativeID returns rows with the literal stored native ID.
@@ -785,7 +824,7 @@ func ResolveExactNativeID(conn store.Queryer, id string) ([]SessionRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s FROM files f WHERE %s = ?1 COLLATE BINARY LIMIT 10`, resolveCols, summarySQL, tagsSQL, identity, identity)
+	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s FROM files f WHERE %s = ?1 COLLATE BINARY`, resolveCols, summarySQL, tagsSQL, identity, identity)
 	return queryRows(conn, query, []any{id}, scanResolveRow)
 }
 
@@ -797,7 +836,7 @@ func resolveByShortID(conn store.Queryer, idPrefix string) ([]SessionRow, error)
 		return nil, err
 	}
 	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s
-         FROM files f WHERE session_id LIKE ?1 ESCAPE '\' LIMIT 10`, resolveCols, summarySQL, tagsSQL, identity)
+         FROM files f WHERE session_id LIKE ?1 ESCAPE '\'`, resolveCols, summarySQL, tagsSQL, identity)
 	return queryRows(conn, query, []any{escapeLike(idPrefix) + "%"}, scanResolveRow)
 }
 
@@ -812,7 +851,7 @@ func resolveByNativeID(conn store.Queryer, prefix string) ([]SessionRow, error) 
 		return nil, err
 	}
 	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s
-         FROM files f WHERE (%s LIKE ?2 ESCAPE '\' OR (%s IS NULL AND path LIKE ?1 ESCAPE '\')) LIMIT 500`, resolveCols, summarySQL, tagsSQL, identity, identity, identity)
+         FROM files f WHERE (%s LIKE ?2 ESCAPE '\' OR (%s IS NULL AND path LIKE ?1 ESCAPE '\'))`, resolveCols, summarySQL, tagsSQL, identity, identity, identity)
 	rows, err := conn.Query(query, "%"+escapeLike(prefix)+"%", escapeLike(prefix)+"%")
 	if err != nil {
 		return nil, err
@@ -837,9 +876,6 @@ func resolveByNativeID(conn store.Queryer, prefix string) ([]SessionRow, error) 
 		}
 		if ok && strings.HasPrefix(asciiLowercase(id), want) {
 			out = append(out, row)
-			if len(out) >= 10 {
-				break
-			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1034,7 +1070,7 @@ func Related(conn store.Queryer, sessionID string, limit int) ([]SessionRow, err
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := Resolve(conn, sessionID)
+	resolved, err := ResolveOrdered(conn, sessionID)
 	if err != nil {
 		return nil, err
 	}

@@ -56,7 +56,7 @@ func qrySeed(t *testing.T, conn *store.Connection, tool, path string) string {
 
 func qryResolve(t *testing.T, conn store.Queryer, prefix string) []SessionRow {
 	t.Helper()
-	rows, err := Resolve(conn, prefix)
+	rows, err := ResolveOrdered(conn, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +151,30 @@ func TestResolveByStoredNativeID(t *testing.T) {
 	}
 	if got := qryResolve(t, c, "projecta"); len(got) != 0 {
 		t.Fatalf("arbitrary prefix matched: %+v", got)
+	}
+
+	// Raw matches retain each kind; shared ordering selects the exact session ID.
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool, native_id) VALUES('/source/session', 'Case:ID', 'dsh', NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool, native_id) VALUES('/source/native', 'other', 'dsh', 'Case:ID')"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Resolve(c, "Case:ID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundShort, foundLiteral bool
+	for _, hit := range raw {
+		foundShort = foundShort || hit.Row.SessionID == "Case:ID" && hit.Kind == ResolveExactSessionID
+		foundLiteral = foundLiteral || hit.Row.SessionID == "other" && hit.Kind == ResolveNativeLiteral
+	}
+	if !foundShort || !foundLiteral {
+		t.Fatalf("raw resolve omitted match kinds: %+v", raw)
+	}
+	ordered := SelectResolveMatches(raw)
+	if len(ordered) != 1 || ordered[0].SessionID != "Case:ID" {
+		t.Fatalf("ordered resolve: %+v", ordered)
 	}
 
 }

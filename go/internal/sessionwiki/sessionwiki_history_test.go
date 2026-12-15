@@ -626,6 +626,43 @@ func TestLookupsPointChildrenToParentsAndNameEveryAmbiguousCandidate(t *testing.
 		t.Fatalf("cross-harness match should be ambiguous: %s", message)
 	}
 
+	// A hidden child's literal ID must not hide a visible SessionWiki prefix.
+	TagsTestingIndexRow(t, connection, "hidden-native", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id='abcd1234' WHERE session_id='hidden-native'")
+	TagsTestingIndexRow(t, connection, "abcd1234-visible", "mjolnir")
+	historyAddMessages(t, connection, "abcd1234-visible", "visible prefix")
+	prefixOwner := testSnapshotChild("child-prefix", "aaaa0001")
+	prefixOwner.childNativeIDs = map[core.NativeIdentity]struct{}{core.NativeIdentityKey(core.HarnessKindDsh, "abcd1234"): {}}
+	value, err = historyQueryInWith(connection, historyReadRequest("abcd1234"), &prefixOwner, cache)
+	if err != nil {
+		t.Fatalf("visible session prefix: %v", err)
+	}
+	testJSONExpect(t, "visible session prefix", testJSONAt(testJSONOf(t, value), "session_id"), `"abcd1234-visible"`)
+
+	// The same visibility-first rule applies to a visible native-ID prefix.
+	TagsTestingIndexRow(t, connection, "hidden-native-prefix", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id='abcd5678' WHERE session_id='hidden-native-prefix'")
+	TagsTestingIndexRow(t, connection, "visible-native-prefix", "codex")
+	historyExec(t, connection, "UPDATE files SET native_id='abcd5678-0000-4000-8000-000000000001' WHERE session_id='visible-native-prefix'")
+	historyAddMessages(t, connection, "visible-native-prefix", "visible native prefix")
+	prefixOwner.childNativeIDs[core.NativeIdentityKey(core.HarnessKindDsh, "abcd5678")] = struct{}{}
+	value, err = historyQueryInWith(connection, historyReadRequest("abcd5678"), &prefixOwner, cache)
+	if err != nil {
+		t.Fatalf("visible native prefix: %v", err)
+	}
+	testJSONExpect(t, "visible native prefix", testJSONAt(testJSONOf(t, value), "session_id"), `"visible-native-prefix"`)
+
+	// An exact SessionWiki ID wins over another row's literal native ID.
+	TagsTestingIndexRow(t, connection, "literal-native-owner", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id='exact-session-id' WHERE session_id='literal-native-owner'")
+	TagsTestingIndexRow(t, connection, "exact-session-id", "mjolnir")
+	historyAddMessages(t, connection, "exact-session-id", "exact session")
+	value, err = historyQueryInWith(connection, historyReadRequest("exact-session-id"), &topLevelSnapshot{}, cache)
+	if err != nil {
+		t.Fatalf("exact session ID: %v", err)
+	}
+	testJSONExpect(t, "exact session ID", testJSONAt(testJSONOf(t, value), "session_id"), `"exact-session-id"`)
+
 }
 
 // Hard-won: live-audit: leading context rows used up `limit` before any matching message was returned.

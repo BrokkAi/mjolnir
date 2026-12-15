@@ -123,7 +123,7 @@ func TestFullModeArchivesAndRehydratesOutputWithoutAddingItToFts(t *testing.T) {
 	if err := rehydrateArchive(conn); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := Resolve(conn, "full-session")
+	rows, err := ResolveOrdered(conn, "full-session")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestSummaryModePreservesArchivedOutputAndFullModeMarksLiveRowsStale(t *test
 	if rehydrated == nil || *rehydrated != toolOutputTestOutput {
 		t.Fatalf("rehydrated output: %v", rehydrated)
 	}
-	rows, err := Resolve(conn, "archived")
+	rows, err := ResolveOrdered(conn, "archived")
 	if err != nil {
 		t.Fatal(err)
 	}

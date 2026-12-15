@@ -341,30 +341,24 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 	if err != nil {
 		return nil, err
 	}
-	for _, sessionID := range ownership.nativeSessionIDs(id) {
+	for sessionID, kind := range ownership.nativeSessionCandidates(id) {
 		rows, err := brokksessionwiki.Resolve(conn, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			if row.SessionID == sessionID {
-				candidates = append(candidates, row)
+		for _, match := range rows {
+			if match.Row.SessionID == sessionID {
+				candidates = append(candidates, brokksessionwiki.ResolveMatch{Row: match.Row, Kind: kind})
 			}
 		}
 	}
-	seen := map[string]struct{}{}
-	var visible []brokksessionwiki.SessionRow
-	for i := range candidates {
-		row := &candidates[i]
-		if visibility.isChildLenient(row) {
-			continue
+	visibleMatches := candidates[:0]
+	for _, candidate := range candidates {
+		if !visibility.isChildLenient(&candidate.Row) {
+			visibleMatches = append(visibleMatches, candidate)
 		}
-		if _, duplicate := seen[row.SessionID]; duplicate {
-			continue
-		}
-		seen[row.SessionID] = struct{}{}
-		visible = append(visible, *row)
 	}
+	visible := brokksessionwiki.SelectResolveMatches(visibleMatches)
 	resolved := func(index int) (sessionLookup, error) {
 		row := visible[index]
 		if err := historyFillTimes(conn, &row); err != nil {
@@ -372,24 +366,7 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 		}
 		return sessionLookupResolved{row: row}, nil
 	}
-	if position := slices.IndexFunc(visible, func(row brokksessionwiki.SessionRow) bool { return row.SessionID == id }); position >= 0 {
-		return resolved(position)
-	}
-	// Literal identity wins over every folded prefix, including managed rows.
-	literal := func(row brokksessionwiki.SessionRow) bool {
-		if row.NativeID != nil && *row.NativeID == id {
-			return true
-		}
-		for key, session := range ownership.nativeToSession {
-			if session == row.SessionID && key.NativeSessionID == id {
-				return true
-			}
-		}
-		return false
-	}
-	if slices.ContainsFunc(visible, literal) {
-		visible = slices.DeleteFunc(visible, func(row brokksessionwiki.SessionRow) bool { return !literal(row) })
-	}
+
 	// Prefer a managed row only when all rows represent the same conversation.
 	identity := func(row brokksessionwiki.SessionRow) (core.NativeIdentity, bool) {
 		if row.Tool != mjolnirTool {

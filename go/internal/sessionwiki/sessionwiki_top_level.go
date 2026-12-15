@@ -315,6 +315,23 @@ func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
 	return prefixes
 }
 
+// nativeSessionCandidates retains both literal and prefix matches until visibility is known.
+func (s *topLevelSnapshot) nativeSessionCandidates(id string) map[string]brokksessionwiki.ResolveMatchKind {
+	matches := map[string]brokksessionwiki.ResolveMatchKind{}
+	for key, session := range s.nativeToSession {
+		var kind brokksessionwiki.ResolveMatchKind
+		if key.NativeSessionID == id {
+			kind = brokksessionwiki.ResolveNativeLiteral
+		} else if (strings.Contains(id, "-") || strings.HasPrefix(core.ASCIILowercase(id), "ses_")) && brokksessionwiki.NativeIDPrefixQuery(id) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), core.ASCIILowercase(id)) {
+			kind = brokksessionwiki.ResolveNativePrefix
+		}
+		if kind > matches[session] {
+			matches[session] = kind
+		}
+	}
+	return matches
+}
+
 // knownTopLevel is the top-level session Mjolnir records under idOrPrefix
 // or a prefix only it has, whether or not SessionWiki has indexed it yet.
 func (s *topLevelSnapshot) knownTopLevel(idOrPrefix string) (string, bool) {

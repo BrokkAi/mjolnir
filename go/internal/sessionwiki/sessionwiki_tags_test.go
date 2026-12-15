@@ -86,7 +86,7 @@ func TestTheCrateReportsTheSameTagsOnItsOwnRow(t *testing.T) {
 	}
 
 	defer SkipWhileBrokkSessionwikiUnported(t)
-	rows, err := brokksessionwiki.Resolve(connection, "session-1")
+	rows, err := brokksessionwiki.ResolveOrdered(connection, "session-1")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}

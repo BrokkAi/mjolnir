@@ -2895,7 +2895,7 @@ func queryRowsFrom(ctx context.Context, source store.Queryer, query string, limi
 	// the title and project lookups below apply.
 	var named []brokksessionwiki.SessionRow
 	if !userOnly {
-		named, err = idLike(ctx, conn, query)
+		named, err = idLike(ctx, conn, query, visibility)
 		if err != nil {
 			return nil, err
 		}
@@ -3158,19 +3158,22 @@ func fillSessionTags(ctx context.Context, conn contextQueryer, rows []client.Wik
 // shows. The length keeps short hex words such as "face" or "added" from
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
-func idLike(ctx context.Context, conn contextQueryer, query string) ([]brokksessionwiki.SessionRow, error) {
+func idLike(ctx context.Context, conn contextQueryer, query string, visibility *queryVisibility) ([]brokksessionwiki.SessionRow, error) {
 	source := boundContextQueryer{ctx: ctx, conn: conn}
-	var rows []brokksessionwiki.SessionRow
-	var err error
-	if idLikeQuery(query) {
-		rows, err = brokksessionwiki.Resolve(source, query)
-	} else {
-		rows, err = brokksessionwiki.ResolveExactNativeID(source, query)
-	}
+	matches, err := brokksessionwiki.Resolve(source, query)
 	if err != nil {
 		return nil, fmt.Errorf("look up a pasted session id: %w", err)
 	}
-	return rows, nil
+	visible := matches[:0]
+	for _, match := range matches {
+		if !idLikeQuery(query) && match.Kind != brokksessionwiki.ResolveNativeLiteral {
+			continue
+		}
+		if !visibility.isChildLenient(&match.Row) {
+			visible = append(visible, match)
+		}
+	}
+	return brokksessionwiki.SelectResolveMatches(visible), nil
 }
 
 // admittedSessions is how many distinct sessions among candidates may take a
@@ -3881,7 +3884,7 @@ func IndexedWithMessages(sessionIDs []string) (map[string]struct{}, error) {
 	indexed := map[string]struct{}{}
 	for _, sessionID := range sessionIDs {
 		key := sessionsDir + "/" + sessionID
-		rows, err := brokksessionwiki.Resolve(connection, sessionID)
+		rows, err := brokksessionwiki.ResolveOrdered(connection, sessionID)
 		if err != nil {
 			return nil, fmt.Errorf("look up a stopped session in the SessionWiki index: %w", err)
 		}
@@ -3907,7 +3910,7 @@ func openReadonly() (*store.Connection, error) {
 // prefixes, which is right for a person typing and wrong for a client
 // passing an id back.
 func rowByID(conn store.Queryer, id string) (*brokksessionwiki.SessionRow, error) {
-	rows, err := brokksessionwiki.Resolve(conn, id)
+	rows, err := brokksessionwiki.ResolveOrdered(conn, id)
 	if err != nil {
 		return nil, fmt.Errorf("look up an indexed session: %w", err)
 	}

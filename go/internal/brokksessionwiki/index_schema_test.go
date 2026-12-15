@@ -381,7 +381,7 @@ func TestAV9IndexUpgradesToV10AndKeepsEveryDurableRow(t *testing.T) {
 	}
 	defer func() { conn.Close() }()
 
-	if rows, err := Resolve(conn, "live1"); err != nil || len(rows) != 1 {
+	if rows, err := ResolveOrdered(conn, "live1"); err != nil || len(rows) != 1 {
 		t.Fatalf("resolve live1: %d, %v", len(rows), err)
 	}
 	hits, err := Search(conn, "platypus", 10, nil, nil)
@@ -432,7 +432,7 @@ func TestAV9IndexUpgradesToV10AndKeepsEveryDurableRow(t *testing.T) {
 	}
 
 	// ...is back in the live cache, flagged archived, searchable and readable.
-	rows, err := Resolve(conn, "old1")
+	rows, err := ResolveOrdered(conn, "old1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestAV9IndexUpgradesToV10AndKeepsEveryDurableRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sid := range []string{"old1", newSessionID} {
-		rows, err := Resolve(conn, sid)
+		rows, err := ResolveOrdered(conn, sid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -537,7 +537,7 @@ func TestV9LargeConversationRepairsKeepTheirRevisionGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			if rows, err := Resolve(conn, "live1"); err != nil || len(rows) != 1 {
+			if rows, err := ResolveOrdered(conn, "live1"); err != nil || len(rows) != 1 {
 				t.Fatalf("resolve live1: %d, %v", len(rows), err)
 			}
 			hits, err := Search(conn, "platypus", 10, nil, nil)

@@ -257,7 +257,7 @@ func TestArchiveSurvivesSchemaBumpRehydration(t *testing.T) {
 	t.Cleanup(func() { conn.Close() })
 
 	// Back in the live cache, flagged archived.
-	rows, err := Resolve(conn, "arc1")
+	rows, err := ResolveOrdered(conn, "arc1")
 	qryMust(t, err)
 	if len(rows) != 1 {
 		t.Fatalf("got %d rows", len(rows))
@@ -335,7 +335,7 @@ func TestArchiveOnPruneServesAndForgets(t *testing.T) {
 	qryMust(t, Sync(conn, &claude))
 
 	// Kept, flagged archived; search still works.
-	resolved, err := Resolve(conn, sid)
+	resolved, err := ResolveOrdered(conn, sid)
 	qryMust(t, err)
 	if len(resolved) == 0 {
 		t.Fatal("pruned session must be kept")
@@ -359,7 +359,7 @@ func TestArchiveOnPruneServesAndForgets(t *testing.T) {
 
 	// forget removes it for good.
 	qryMust(t, Forget(conn, sid))
-	if after, err := Resolve(conn, sid); err != nil || len(after) != 0 {
+	if after, err := ResolveOrdered(conn, sid); err != nil || len(after) != 0 {
 		t.Fatalf("got %d rows, %v", len(after), err)
 	}
 }
