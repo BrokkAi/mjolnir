@@ -145,9 +145,9 @@ In `go/internal/sessionwiki`, extend `TestFullTextSearchPageLimitAndRecentSessio
 
 In `go/internal/tui`, extend the resume dialog tests so a MuseNative profile's scan row joins a `muse` index hit.
 
-End to end (Milestone 5): build with `go/scripts/build.sh`, start an isolated instance (clear the session's default-instance variables on the command line):
+End to end (Milestone 5): a named instance alone is NOT isolated. It shares the SessionWiki index at `~/.local/share/sessionwiki/index.db` unless `SESSIONWIKI_DATA` is set, and a fresh instance discovers the real harness homes at startup. A run on 2026-12-15 wrote to that shared index this way (see Surprises & Discoveries). Before any retry, set `SESSIONWIKI_DATA` to a new scratch directory, write the instance's config so its profiles point only at fixture homes (and confirm startup does not add discovered profiles), and check with `lsof` that no other process has either index open. Build with `go/scripts/build.sh`, then start the instance with the default-instance variables cleared:
 
-    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance native-id-test daemon status
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID SESSIONWIKI_DATA=<scratch dir> go/bin/mj --instance <fresh name> daemon status
 
 point it at a home containing a DSH ACP record and a Muse session (copy small fixtures into the instance's configured profile homes), wait for the index sync, open the dashboard, open the Sessions dialog (Ctrl+\ then g), switch to Import, type a word from the DSH session, and observe it listed and importable. Stop the instance afterwards with `mj --instance native-id-test daemon stop` and confirm its PID exited.
 
