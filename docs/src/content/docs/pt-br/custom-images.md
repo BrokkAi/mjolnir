@@ -55,7 +55,7 @@ harness usam os próprios artefatos diretos ou pacotes fixados. O Mjolnir
 reutiliza o Node.js e o npm compatíveis da imagem ou baixa e verifica o Node.js
 fixado no cache do usuário com o próprio cliente HTTPS. O DSH precisa do Node.js
 24.9 ou mais recente; quando a imagem não tem um ambiente de execução
-compatível, o Mjolnir fornece um Node.js 24.22.1 gerenciado. A instalação dos
+compatível, o Mjolnir fornece um Node.js 24.24.0 gerenciado. A instalação dos
 harness não exige `curl`, `tar` nem um instalador de fornecedor baseado em
 shell. O Codex também usa a instalação fixada quando a versão da ponte da imagem
 difere da versão fixada pelo Mjolnir. A seleção e a instalação terminam antes
@@ -74,7 +74,7 @@ imagem personalizada, o Mjolnir reutiliza um `dsh-acp` compatível no `PATH`
 quando disponível; caso contrário, instala o pacote npm fixado no próprio cache
 gerenciado de harness. O pacote empacota os binários da versão e o ambiente de
 execução fixado do DSH e precisa do Node.js 24.9 ou mais recente. O Mjolnir
-fornece um Node.js 24.22.1 gerenciado quando a imagem não tem um ambiente de
+fornece um Node.js 24.24.0 gerenciado quando a imagem não tem um ambiente de
 execução compatível. No Linux, é necessária a glibc 2.34 ou mais recente,
 portanto imagens musl como a Alpine não conseguem executar o DSH.
 

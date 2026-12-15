@@ -614,6 +614,7 @@ func TestResumeLocalRefusalsPreserveWorkspaceAndDraft(t *testing.T) {
 		{"running_windows_to_posix", "#1957"},
 		{"blocked_ec2", "EC2 Spot host"},
 		{"changed_windows_connection", "connection settings changed"},
+		{"removed_target", "unknown target"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, err := store.CreateWorkspace("Resume refusal source " + tc.name)
@@ -632,15 +633,22 @@ func TestResumeLocalRefusalsPreserveWorkspaceAndDraft(t *testing.T) {
 				config.Targets["windows"] = selectedWin
 				config.Targets["posix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 				config.Targets["ec2"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "ec2.test", Os: core.SshHostOsPosix, IdentityFile: &identity}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+				config.Targets["local"] = core.TargetTemplateLocalBare{}
 				return struct{}{}, nil
 			})
 			resumeMust(t, err)
 			session := runtimeTestSession(id, source.ID, core.SessionStateStopped)
 			requestTarget := "windows"
-			if tc.name == "blocked_ec2" {
+			switch tc.name {
+			case "blocked_ec2":
 				session.TargetTemplateID = "ec2"
 				requestTarget = "ec2"
-			} else {
+			case "removed_target":
+				session.TargetTemplateID = "local"
+				requestTarget = "local"
+				settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+				session.TargetRuntime = &settings
+			default:
 				session.TargetTemplateID = "windows"
 				settings := core.TargetRuntimeSettingsFromTemplate(originalWin)
 				session.TargetRuntime = &settings
@@ -666,7 +674,23 @@ func TestResumeLocalRefusalsPreserveWorkspaceAndDraft(t *testing.T) {
 			if tc.name == "blocked_ec2" {
 				state.markEc2OperationDead(identity, "ec2", operation, "terminated")
 			}
-			err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: destination.ID, ProfileID: session.LastProfile, TargetTemplateID: requestTarget})
+			request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: destination.ID, ProfileID: session.LastProfile, TargetTemplateID: requestTarget}
+			if tc.name == "removed_target" {
+				reached, proceed, removeHook := hookPair(&resumeProvisioningTestHook)
+				defer removeHook()
+				done := make(chan error, 1)
+				go func() { done <- state.ResumeSession(t.Context(), request) }()
+				waitHook(t, reached, "resume provisioning")
+				_, _, updateErr := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+					delete(config.Targets, requestTarget)
+					return struct{}{}, nil
+				})
+				resumeMust(t, updateErr)
+				proceed <- struct{}{}
+				err = <-done
+			} else {
+				err = state.ResumeSession(t.Context(), request)
+			}
 			if err == nil || !strings.Contains(errorChainText(err), tc.message) {
 				t.Fatalf("resume refusal = %v, want %q", err, tc.message)
 			}

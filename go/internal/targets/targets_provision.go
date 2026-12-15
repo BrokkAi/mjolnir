@@ -136,8 +136,8 @@ func ProvisionPlanNamed(
 		if err := core.ValidateSSH(ssh); err != nil {
 			return core.CommandPlan{}, err
 		}
-		if ssh.Os.IsWindows() {
-			return core.CommandPlan{}, errors.New("a managed clone is not supported on a Windows target (#1791); " +
+		if !core.TargetsTargetTemplateManagedCloneSupported(template) {
+			return core.CommandPlan{}, errors.New("a Windows host reached over SSH cannot have a managed clone yet (#1791); " +
 				"the session runs in the selected checkout")
 		}
 		workspace, err := core.WorkspaceFor(template, sessionID)

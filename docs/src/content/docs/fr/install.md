@@ -1,7 +1,7 @@
 ---
 title: Installer Mjolnir
 description: Installer le contrôleur Mjolnir 2 et ses workers fournis sous Linux, macOS, WSL2 ou Windows natif.
-sourceHash: "37dd05573664"
+sourceHash: "e0ded980c920"
 ---
 
 Le contrôleur de Mjolnir s'exécute sous Linux et macOS. Sous Windows, utilisez une distribution Linux sous WSL2 ; un build Windows natif est aussi publié en préversion (consultez [Windows natif](#windows-natif-préversion)).
@@ -80,8 +80,11 @@ Le programme d'installation exige le fichier SHA-256 associé à la version et i
 fichiers installés, y compris un `mj.exe` en cours d'exécution.
 
 Le bundle de préversion ne contient que des workers de session Linux : les sessions s'exécutent donc sur
-des cibles en conteneur ou SSH. Les sessions bare locales ne sont pas disponibles. Les conteneurs
-via le moteur Linux de Docker Desktop n'ont pas encore été vérifiés de bout en bout.
+des cibles en conteneur ou SSH. Les sessions bare locales ne sont pas disponibles. La cible
+`podman` intégrée fonctionne avec une machine Podman, par exemple depuis Podman Desktop ;
+consultez [Windows natif](/fr/podman/#windows-natif). La cible `docker` intégrée fonctionne
+avec le moteur Linux de Docker Desktop ; consultez
+[Windows natif](/fr/docker/#windows-natif).
 
 ## Homebrew
 
@@ -106,6 +109,8 @@ Un `mj` issu d'une version Rust (v3.1.0 ou antérieure) atteint le build Go par 
 Lorsque `mj` trouve le démon en train d'exécuter un autre build, il ne remplace le démon que si son propre build est plus récent : une version ultérieure ou, au sein d'une même version, un build d'un commit ultérieur, ou, pour un même commit, celui dont l'exécutable a été installé en dernier. Un `mj` plus ancien, comme une copie périmée placée plus tôt dans `PATH`, utilise le démon plus récent et le signale. Lorsque `mj` ne peut pas déterminer quel build est le plus récent, il conserve aussi le démon en cours d'exécution et le signale ; `mj daemon restart` le remplace alors.
 
 La vérification contacte l'endpoint propre au canal — GitHub Releases, le registre npm ou le tap Homebrew sur GitHub — et elle est entièrement ignorée pour les commandes non interactives, les builds de développement, ou lorsque `MJOLNIR_NO_UPDATE_CHECK` est défini. Définissez cette variable pour désactiver complètement les vérifications automatiques de mise à jour.
+
+`mj update` effectue la même mise à niveau sans poser de question, pour un script ou un autre programme : il installe la version plus récente correspondant à votre méthode d'installation, puis se termine, sans rien redémarrer. La prochaine commande `mj` qui se connecte remplace le démon en cours d'exécution. Lors d'une exécution par `npx`, il affiche la commande à lancer, et sur un build de développement, il ne change rien. `mj update --json` affiche un seul objet JSON au lieu d'une phrase : `outcome` (`up_to_date`, `updated`, `manual` ou `development_build`), `current` et, lorsqu'une version plus récente existe, `latest` et, pour `manual`, la `command`. L'[application de bureau](/fr/desktop/) l'exécute toutes les heures : un `mj` qui n'est utilisé que par l'application reste donc à jour. Comme vous le demandez explicitement, `mj update` s'exécute même lorsque `MJOLNIR_NO_UPDATE_CHECK` est défini.
 
 ## npm ou npx
 
@@ -175,9 +180,11 @@ mj doctor
 Mjolnir exécute un agent de code et peut installer sa propre copie épinglée lorsque vous vous
 connectez. Choisissez **Configurer un agent géré** sur l'écran d'accueil ou dans Paramètres →
 Profils d'agent ; Mjolnir crée le profil et ouvre la connexion. Si vous avez déjà
-un agent installé et connecté, **Détecter les profils** le trouve. DSH ne nécessite aucune
-connexion dans Mjolnir : il utilise la clé d'API enregistrée dans DSH, ou `DEEPSEEK_API_KEY`
-exportée avant de démarrer `mj`, et la découverte le propose. Allez ensuite dans un répertoire de projet et exécutez `mj` :
+un agent installé et connecté, **Détecter les profils** le trouve. DSH et
+MiniMax Code ne nécessitent aucune connexion dans Mjolnir : chacun a donc besoin de sa clé d'API,
+soit `DEEPSEEK_API_KEY`, soit `MINIMAX_API_KEY`. Exportez-la avant de démarrer `mj`, ou laissez-la
+non définie : la configuration gérée vous demande alors la clé et l'enregistre dans `secrets.toml`,
+à côté de `config.toml`. Allez ensuite dans un répertoire de projet et exécutez `mj` :
 
 ```sh
 cd path/to/your/repository

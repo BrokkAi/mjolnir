@@ -360,7 +360,7 @@ func TestNativeProfilesSearchAndReconcileOnlyTheirOwnHome(t *testing.T) {
 			}
 		}
 
-		rows, err := queryRowsFrom(connection, "remember", 100, sessionMembership(nil), false, false,
+		rows, err := queryRowsFrom(t.Context(), connection, "remember", 100, sessionMembership(nil), false, false,
 			newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()))
 		if err != nil {
 			t.Fatalf("query the rows: %v", err)

@@ -41,6 +41,7 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL('index.html', import.meta.url)),
         terminal: fileURLToPath(new URL('terminal.html', import.meta.url)),
+        loginTerminal: fileURLToPath(new URL('login-terminal.html', import.meta.url)),
       },
     },
   },

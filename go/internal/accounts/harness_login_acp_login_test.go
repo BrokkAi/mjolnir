@@ -49,7 +49,7 @@ func acpWriteTools(tools string) {
 	for _, name := range []string{"node", "npm", "npx"} {
 		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n"
 		if name == "node" {
-			body = "#!/bin/sh\nprintf '%s\\n' " + core.PosixQuote(fmt.Sprintf(`{"version":"v24.22.1","execPath":%q}`, filepath.Join(tools, "node"))) + "\n"
+			body = "#!/bin/sh\nprintf '%s\\n' " + core.PosixQuote(fmt.Sprintf(`{"version":"v%s","execPath":%q}`, core.NodeVersion, filepath.Join(tools, "node"))) + "\n"
 		}
 		acpWriteScript(tools, name, body)
 	}

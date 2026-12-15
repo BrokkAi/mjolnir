@@ -536,7 +536,7 @@ func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, call
 		return nil, err
 	}
 	defer release()
-	ownership, err := currentSnapshot()
+	ownership, err := currentSnapshotContext(budget.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -575,9 +575,12 @@ func historyQueryInForDeps(conn store.Queryer, request *core.HistoryRequest, own
 }
 
 func historyQueryInForDepsContext(ctx context.Context, conn store.Queryer, request *core.HistoryRequest, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache, callerSessionID *string, deps *HistoryDeps) (any, error) {
-	visibility := newQueryVisibility(ownership, cache)
+	visibility := newQueryVisibilityContext(ctx, ownership, cache)
 	visibility.historyDeps = deps
 	value, err := historyRunQueryContext(ctx, conn, request, visibility, callerSessionID)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -666,7 +669,7 @@ func historyRunQueryContext(ctx context.Context, conn store.Queryer, request *co
 		}, callerSessionID, visibility)
 	case core.HistoryQuerySearchSessions:
 		count := historyLimit(historyInt(query.Limit))
-		rows, err := queryRowsFrom(conn, query.Query, count, func(string) bool { return false }, true, false, visibility)
+		rows, err := queryRowsFrom(visibility.ctx, conn, query.Query, count, func(string) bool { return false }, true, false, visibility)
 		if err != nil {
 			return nil, err
 		}

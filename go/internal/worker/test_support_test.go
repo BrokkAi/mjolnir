@@ -6,6 +6,8 @@ package worker
 
 import (
 	"fmt"
+	"log"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"time"
@@ -79,6 +81,24 @@ func testSupportGit(repository string, arguments ...string) string {
 // tests install a global subscriber that keeps every callsite asking the
 // scoped one. log/slog has no callsite cache, so there is nothing to do.
 func scopedLogCaptureSeesEveryCallsite() {}
+
+// testSupportUseSlog replaces the global logger until restore runs. slog.SetDefault
+// with a custom handler also rewires the standard log package's output, and
+// restoring the default slog.Logger does not undo that, so restore must put
+// log's writer and flags back as well; otherwise later tests log into this
+// test's handler (and a synctest test would replace its channels with
+// bubble-owned ones).
+func testSupportUseSlog(logger *slog.Logger) (restore func()) {
+	previousLogger := slog.Default()
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	slog.SetDefault(logger)
+	return func() {
+		slog.SetDefault(previousLogger)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	}
+}
 
 // launchConfig is a Codex launch whose harness home is profileHome, shared by
 // the tests on every platform.

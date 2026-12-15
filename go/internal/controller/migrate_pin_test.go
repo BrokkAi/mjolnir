@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Separate-process roles for tests: the test binary re-runs itself as a pin
@@ -41,6 +42,7 @@ func pinTestCommand(role string, db string, dir string) *exec.Cmd {
 	}
 	command := exec.Command(executable, "-test.run", "^"+pinTestChild+"$", "-test.v")
 	command.Env = append(os.Environ(),
+		targets.IsolatedTestChildEnv+"=1",
 		pinTestRole+"="+role,
 		pinTestDB+"="+db,
 		pinTestDir+"="+dir,

@@ -192,6 +192,52 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 	}
 }
 
+// The listing's displayed profile and the stored turn selection can come
+// from different reads: a profile switch plus a new turn after the
+// projection was captured must not attribute the new profile's model and
+// effort to the profile the entry displays.
+func TestListAgentsChecksStoredSelectionAgainstTheDisplayedProfile(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := connection.Close(); err != nil {
+			t.Errorf("close store connection: %v", err)
+		}
+	}()
+	if _, err := connection.Exec(`UPDATE subagent_sessions
+         SET record_json = json_set(record_json, '$.model', 'spawn-model', '$.effort', 'low')
+         WHERE child_session_id = 'child-1'`); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 5)
+	switched := apiParentRecord("child-1", "switched-profile")
+	if err := store.SaveSession(&switched); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,model,effort)
+         VALUES ('child-1','switched-turn','switched-profile','other-model','high')`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, agents, _ := parseListing(t, runListing(t, projection, core.SubagentToolActionListAgents{}))
+	listingWantIDs(t, agents, "child-1")
+	for key, want := range map[string]any{
+		"profile_id": "helper",
+		"model":      "spawn-model",
+		"effort":     "low",
+	} {
+		if got, _ := agents[0].Get(key); got != want {
+			t.Errorf("child-1 %s = %#v, want %#v", key, got, want)
+		}
+	}
+}
+
 // listingWorkerChild stores one worker child of parent-1 with the given
 // record state and target, its relation cloned from base.
 func listingWorkerChild(t *testing.T, base core.SubagentRecord, id string, state core.SessionState, target string, tweak func(*core.SessionRecord)) {

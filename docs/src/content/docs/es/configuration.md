@@ -758,7 +758,7 @@ workers bare, incluidos los de localhost, SSH y EC2, resuelven un entorno de
 ejecución fijado exacto a partir de su caché gestionada. Mjolnir gestiona allí
 `@brokkai/dsh-acp@0.8.4` y lo incorpora a las imágenes de sesión; se puede
 reutilizar un `dsh-acp` compatible del destino que esté en el `PATH`. DSH
-necesita Node.js 24.9 o posterior, y Mjolnir proporciona un Node.js 24.22.1
+necesita Node.js 24.9 o posterior, y Mjolnir proporciona un Node.js 24.24.0
 gestionado cuando hace falta.
 Los contenedores usan el entorno de ejecución que proporciona su imagen o la
 alternativa documentada del instalador. El comando `mj login` invoca el comando

@@ -3,7 +3,7 @@ title: Install Mjolnir
 description: Install the Mjolnir 2 controller and its bundled workers on Linux, macOS, WSL2, or native Windows.
 ---
 
-Mjolnir's controller runs on Linux and macOS. On Windows, use a Linux distribution under WSL2; a native Windows build is also published as a preview (see [Native Windows](#native-windows-preview)).
+Mjolnir's controller runs on Linux, macOS, and native Windows as a preview (see [Native Windows](#native-windows-preview)); on Windows, a Linux distribution under WSL2 also works.
 
 The release installer is the simplest route. The npm package and the Homebrew formula install the same release bundle. Mjolnir is written in Go, and a release is one build of it for each platform; to work on Mjolnir itself, see [Build from source](#build-from-source). If your `mj` is version 3.1.0 or older, see [Moving from a Rust release](#moving-from-a-rust-release).
 
@@ -18,7 +18,7 @@ The installer selects the release for the current Linux or macOS architecture, v
 - `mj`, the terminal controller and CLI
 - `mj-voice-worker`, used for local dictation
 - static x86_64 and ARM64 Linux session workers for remote and container targets
-- on macOS, a native `mj-worker` for local bare sessions
+- on macOS, a native `mj-worker` for local bare sessions (the native Windows archive carries `mj-worker.exe`)
 
 On Linux, `mj` and `mj-voice-worker` load the system's glibc through the
 standard GNU loader; only the session workers are static binaries. Alpine and
@@ -78,11 +78,16 @@ user `Path` unless `MJOLNIR_NO_MODIFY_PATH` is set. `MJOLNIR_INSTALL_DIR` and
 `MJOLNIR_VERSION` work as they do for `install.sh`. Re-running it replaces the
 installed files, including a running `mj.exe`.
 
-The preview bundle carries only Linux session workers, so sessions run on
-container or SSH targets. Local bare sessions are unavailable. The built-in
-`podman` target works with a Podman machine, for example from Podman Desktop;
-see [Native Windows](/podman/#native-windows). Containers through Docker
-Desktop's Linux engine have not been verified end to end yet.
+The bundle carries the Linux session workers for container and SSH targets
+and `mj-worker.exe` for local bare sessions on the Windows controller. A local
+bare session can run in the selected checkout or in a managed clone under
+`.mj\clones\<session id>`; the managed clone leaves the selected checkout
+untouched. A Windows host reached over SSH is not a local bare session and
+still runs only in the selected checkout. The built-in `podman` target works
+with a Podman machine, for example from Podman Desktop; see
+[Native Windows](/podman/#native-windows). The built-in `docker` target works
+with Docker Desktop's Linux engine; see
+[Native Windows](/docker/#native-windows).
 
 ## Homebrew
 
@@ -182,7 +187,8 @@ have an agent installed and signed in, **Detect profiles** finds it. DSH and
 MiniMax Code have no sign-in in Mjolnir, so each needs its API key, either
 `DEEPSEEK_API_KEY` or `MINIMAX_API_KEY`. Export it before you start `mj`, or leave
 it unset and managed setup asks for the key and saves it to `secrets.toml` beside
-`config.toml`. Then go to a project directory and run `mj`:
+`config.toml`. The desktop app and Web UI offer the same Agent Profiles setup and
+sign-in in Settings. Then go to a project directory and run `mj`:
 
 ```sh
 cd path/to/your/repository

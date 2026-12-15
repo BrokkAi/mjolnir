@@ -153,9 +153,6 @@ func TestAConversionArchiveCarriesTheCheckoutsRemoteAndTheConversation(t *testin
 const convRawConversionTestChild = "MJ_RAW_CONVERSION_TEST_CHILD"
 
 func TestAFailedRawConversionPreservesBundleContextAndCheckpoint(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
-	}
 	if runtime.GOOS == "darwin" {
 		t.Skip("local Podman is unavailable on macOS; Linux provides the target proof")
 	}

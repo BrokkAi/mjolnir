@@ -2589,13 +2589,13 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	// A managed checkout stores no project directory: its path derives from
 	// the descriptor, and the new triggers still queue it.
 	managed := session("managed", "project")
-	source := "/srv/project"
+	source := core.LocalPathFixture("/srv/project")
 	managed.ProjectDirectory = nil
 	managed.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: source + "/app",
+		SourceProjectDirectory: core.Join(source, "app"),
 		SourceRepository:       source,
-		WorktreeRoot:           source + "/.mj/clones/managed",
+		WorktreeRoot:           core.Join(source, ".mj/clones/managed"),
 		Branch:                 "main",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,

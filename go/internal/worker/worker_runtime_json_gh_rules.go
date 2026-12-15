@@ -200,13 +200,17 @@ type jsonGhRulesRule struct {
 	effect   string
 }
 
-// permissionlessTools are the OpenCode 2.2.7 tools that change something
-// without consulting its permissions, so neither its rules nor the
-// guardian's hook would ever see them. Under configured approvals they are
+// permissionlessTools are the tools that change something without
+// consulting OpenCode's permissions, so neither its rules nor the
+// guardian's hook would ever see them. The first twelve are the OpenCode
+// 2.2.7 set; the last five are 2.5.1 additions from the same audit
+// (automation_create now consults permissions, as do machine_copy/move).
+// Entries stay after their tools are renamed or removed, because older
+// container images still run them. Under configured approvals they are
 // denied; OpenCode then does not offer them. `worktree_remove` consults only
 // `edit`, which an inside-the-workspace removal passes, so it goes too.
 // Mjolnir sessions use none of them.
-var permissionlessTools = [12]string{
+var permissionlessTools = [17]string{
 	"worktree_create",
 	"worktree_remove",
 	"session_move",
@@ -219,6 +223,11 @@ var permissionlessTools = [12]string{
 	"schedule_delete",
 	"console_watch_watch",
 	"console_watch_unwatch",
+	"automation_pause",
+	"automation_resume",
+	"automation_delete",
+	"machine_unforward",
+	"opencode_session_interrupt",
 }
 
 // The guardian's OpenCode plugin, one directory per mode. Only the session

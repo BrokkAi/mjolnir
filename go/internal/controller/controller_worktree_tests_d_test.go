@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -62,9 +61,6 @@ func worktreeTestsArchiveInput(session core.SessionManifest, bundleID string, ca
 }
 
 func TestLegacyLinkedWorktreeOriginDeltaCaptureAndRestoreAsClone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
-	}
 	for _, withOrigin := range []bool{true, false} {
 		temp := t.TempDir()
 		source := filepath.Join(temp, "source")
@@ -220,12 +216,12 @@ func TestLegacyLinkedWorktreeOriginDeltaCaptureAndRestoreAsClone(t *testing.T) {
 		}
 		session, err := os.ReadFile(filepath.Join(upgradedClone.WorktreeRoot, "session.txt"))
 		requireNoError(t, err)
-		if string(session) != "committed\n" {
+		if string(session) != "committed\n" && string(session) != "committed\r\n" {
 			t.Fatalf("session.txt = %q", session)
 		}
 		readme, err := os.ReadFile(filepath.Join(upgradedClone.WorktreeRoot, "README.md"))
 		requireNoError(t, err)
-		if string(readme) != "unstaged edit\n" {
+		if string(readme) != "unstaged edit\n" && string(readme) != "unstaged edit\r\n" {
 			t.Fatalf("README.md = %q", readme)
 		}
 		if stashes := store.TestGit(upgradedClone.WorktreeRoot, []string{"stash", "list"}); stashes != "" {
@@ -282,9 +278,6 @@ func TestPlanWorkspaceToRawOriginDeltaSkipsSourceOriginRefreshAndLaunchBranch(t 
 }
 
 func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAndDetachingOnBranchCollision(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
-	}
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	source := filepath.Join(temp, "source")
@@ -412,12 +405,12 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 	}
 	session, err := os.ReadFile(filepath.Join(upgradedClone.WorktreeRoot, "session.txt"))
 	requireNoError(t, err)
-	if string(session) != "unstaged edit\n" {
+	if string(session) != "unstaged edit\n" && string(session) != "unstaged edit\r\n" {
 		t.Fatalf("session.txt = %q", session)
 	}
 	untracked, err := os.ReadFile(filepath.Join(upgradedClone.WorktreeRoot, "untracked.txt"))
 	requireNoError(t, err)
-	if string(untracked) != "untracked\n" {
+	if string(untracked) != "untracked\n" && string(untracked) != "untracked\r\n" {
 		t.Fatalf("untracked.txt = %q", untracked)
 	}
 
@@ -730,14 +723,7 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateStopped
-	// Windows is a controller, not a local POSIX target. Keep the host paths
-	// above for real Git I/O, and use a target path in the persisted record.
 	persistedWorktree := worktree
-	if runtime.GOOS == "windows" {
-		persistedWorktree.SourceRepository = "/fixture/source"
-		persistedWorktree.SourceProjectDirectory = persistedWorktree.SourceRepository
-		persistedWorktree.WorktreeRoot = core.Join(persistedWorktree.SourceRepository, filepath.Join(".mj", "clones", sessionID))
-	}
 	recorded := persistedWorktree
 	session.ManagedWorktree = &recorded
 	requireNoError(t, store.SaveSession(&session))
@@ -784,7 +770,7 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	}
 	readme, err := os.ReadFile(filepath.Join(worktreeRoot, "README.md"))
 	requireNoError(t, err)
-	if string(readme) != "base\n" {
+	if string(readme) != "base\n" && string(readme) != "base\r\n" {
 		t.Fatalf("README.md = %q", readme)
 	}
 	if _, err := os.Stat(external); err != nil {

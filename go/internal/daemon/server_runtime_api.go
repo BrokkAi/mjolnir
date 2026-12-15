@@ -4096,11 +4096,17 @@ func liveAgentSelection(projection *wiretypes.RuntimeProjection, detail *store.S
 		}
 	}
 	sameProfile := currentProfile != nil && *currentProfile == detail.Relation.ProfileID
+	// The stored selection belongs to the profile that ran that turn; it may
+	// differ from the profile the listing displays when a profile switch and
+	// a new turn landed after the projection was captured. A nil
+	// SelectionProfile is a legacy turn with no recorded profile.
+	selectionMatchesProfile := detail.SelectionProfile == nil ||
+		(currentProfile != nil && *detail.SelectionProfile == *currentProfile)
 	choose := func(live *string, stored *string, relation *string) *string {
 		if live != nil {
 			return live
 		}
-		if stored != nil {
+		if selectionMatchesProfile && stored != nil {
 			value := *stored
 			return &value
 		}

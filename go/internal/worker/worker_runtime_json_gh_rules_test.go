@@ -90,11 +90,11 @@ func TestOpencodeNativeOverlayPreservesJsoncAndLegacyDefaults(t *testing.T) {
 	// Managed denials follow the person's rules and cover only their own tools.
 	if !slices.Equal(resources, []string{
 		"gh *", "*", "rm *", ".env", "*", "*", "*", "*", "*", "*", "*", "*",
-		"*", "*", "*", "*", "*",
+		"*", "*", "*", "*", "*", "*", "*", "*", "*", "*",
 	}) {
 		t.Fatalf("resources = %q", resources)
 	}
-	if !slices.Equal(actions[len(actions)-13:], []string{
+	if !slices.Equal(actions[len(actions)-18:], []string{
 		"worktree_create",
 		"worktree_remove",
 		"session_move",
@@ -107,6 +107,11 @@ func TestOpencodeNativeOverlayPreservesJsoncAndLegacyDefaults(t *testing.T) {
 		"schedule_delete",
 		"console_watch_watch",
 		"console_watch_unwatch",
+		"automation_pause",
+		"automation_resume",
+		"automation_delete",
+		"machine_unforward",
+		"opencode_session_interrupt",
 		"execute",
 	}) {
 		t.Fatalf("actions = %q", actions)
@@ -148,6 +153,11 @@ func TestOpencodeRulesApplyInEveryApprovalModeAndStayIdempotent(t *testing.T) {
 					[]string{"schedule_delete", "deny"},
 					[]string{"console_watch_watch", "deny"},
 					[]string{"console_watch_unwatch", "deny"},
+					[]string{"automation_pause", "deny"},
+					[]string{"automation_resume", "deny"},
+					[]string{"automation_delete", "deny"},
+					[]string{"machine_unforward", "deny"},
+					[]string{"opencode_session_interrupt", "deny"},
 				)
 			}
 			expected = append(expected, []string{"execute", "deny"})
@@ -192,7 +202,7 @@ func TestOpencodeRulesPreserveProfileRules(t *testing.T) {
 		{".env", "ask"},
 		{"gh *", "deny"},
 	}
-	for range 13 {
+	for range 18 {
 		expected = append(expected, []string{"*", "deny"})
 	}
 	got := jsonGhRulesTestRules(t, updated, "resource", "effect")

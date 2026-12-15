@@ -166,9 +166,10 @@ func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *tes
 		repository := CommittedRepository(t)
 		config := ResumeCompatibilityConfig()
 		controller := ConfigOnlyController(config)
-		// A Windows target runs in the selected checkout only (#1791), so it
-		// offers no managed worktree and creates none by default.
-		offered := !config.Targets["local-bare"].HostOS().IsWindows()
+		// A local Windows target offers and defaults to a managed clone for a
+		// primary checkout like any other controller.
+		offered := true
+		defaultCreate := true
 		root, err := core.EvalSymlinks(repository)
 		requireNoError(t, err)
 		result, err := controller.PreflightNewSession("", "local-bare", &root, core.ProcessExecutor{})
@@ -179,8 +180,8 @@ func TestBarePreflightResolvesDirectoryAndWorktreeDefaultsWithoutMutation(t *tes
 		if result.ManagedWorktree.Available != offered {
 			t.Fatalf("a managed worktree is available = %v, want %v", result.ManagedWorktree.Available, offered)
 		}
-		if result.ManagedWorktree.DefaultCreate != offered {
-			t.Fatalf("a managed worktree is created by default = %v, want %v", result.ManagedWorktree.DefaultCreate, offered)
+		if result.ManagedWorktree.DefaultCreate != defaultCreate {
+			t.Fatalf("a managed worktree is created by default = %v, want %v", result.ManagedWorktree.DefaultCreate, defaultCreate)
 		}
 		if result.LocalChangesExcluded {
 			t.Fatal("local changes are excluded")

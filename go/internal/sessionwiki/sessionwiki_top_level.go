@@ -6,6 +6,7 @@ package sessionwiki
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -318,13 +319,26 @@ func (s *topLevelSnapshot) knownTopLevel(idOrPrefix string) (string, bool) {
 // currentSnapshot loads the ownership snapshot used to classify rows a
 // standalone SessionWiki sync may have discovered independently.
 func currentSnapshot() (topLevelSnapshot, error) {
+	return currentSnapshotContext(context.Background())
+}
+
+func currentSnapshotContext(ctx context.Context) (topLevelSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return topLevelSnapshot{}, err
+	}
 	state, err := store.LoadState()
 	if err != nil {
 		return topLevelSnapshot{}, fmt.Errorf("load session ownership for SessionWiki: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return topLevelSnapshot{}, err
+	}
 	logged, err := store.SessionNativeConversations()
 	if err != nil {
 		return topLevelSnapshot{}, fmt.Errorf("load the native conversation log for SessionWiki: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return topLevelSnapshot{}, err
 	}
 	return topLevelSnapshotFromState(&state, logged), nil
 }
@@ -333,8 +347,18 @@ func currentSnapshot() (topLevelSnapshot, error) {
 // child, using the same bounded summary parser and cache as sync-side
 // discovery.
 func nativeIsChild(kind core.HarnessKind, path string, cache *mjimport.NativeScanCache) (bool, error) {
+	return nativeIsChildContext(context.Background(), kind, path, cache)
+}
+
+func nativeIsChildContext(ctx context.Context, kind core.HarnessKind, path string, cache *mjimport.NativeScanCache) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	eligible, err := cache.IndexEligible(kind, path)
 	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	return !eligible, nil
@@ -352,9 +376,21 @@ func isChild(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache
 	return child, err
 }
 
+func isChildContext(ctx context.Context, row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, error) {
+	child, _, err := childDecisionContext(ctx, row, snapshot, cache)
+	return child, err
+}
+
 // childDecision reports whether its answer is cacheable as well as the
 // decision; an absent live source must be tried again under the same token.
 func childDecision(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, bool, error) {
+	return childDecisionContext(context.Background(), row, snapshot, cache)
+}
+
+func childDecisionContext(ctx context.Context, row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	if snapshot.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
 		return true, false, nil
 	}
@@ -377,6 +413,9 @@ func childDecision(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot,
 	if _, named := brokksessionwiki.NativeIDOf(row.Path); !named || strings.ContainsRune(row.Path, storeKeySeparator) {
 		return false, false, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	exists, err := pathTryExists(row.Path)
 	if err != nil {
 		return false, false, fmt.Errorf("check indexed source %s: %w", row.Path, err)
@@ -384,7 +423,7 @@ func childDecision(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot,
 	if !exists {
 		return false, false, nil
 	}
-	child, err := nativeIsChild(kind, row.Path, cache)
+	child, err := nativeIsChildContext(ctx, kind, row.Path, cache)
 	if err != nil {
 		return false, false, fmt.Errorf("classify indexed %s session %s: %w", row.Tool, row.SessionID, err)
 	}
@@ -422,6 +461,7 @@ func rootCause(err error) error {
 // read must never fail wholesale because one row is unreadable. Each session
 // is classified at most once per query.
 type queryVisibility struct {
+	ctx         context.Context
 	historyDeps *HistoryDeps
 	ownership   *topLevelSnapshot
 	cache       *mjimport.NativeScanCache
@@ -430,7 +470,11 @@ type queryVisibility struct {
 }
 
 func newQueryVisibility(ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) *queryVisibility {
-	return &queryVisibility{ownership: ownership, cache: cache, classified: map[string]queryVisibilityClass{}}
+	return newQueryVisibilityContext(context.Background(), ownership, cache)
+}
+
+func newQueryVisibilityContext(ctx context.Context, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) *queryVisibility {
+	return &queryVisibility{ctx: ctx, ownership: ownership, cache: cache, classified: map[string]queryVisibilityClass{}}
 }
 
 type queryVisibilityClass uint8
@@ -455,9 +499,15 @@ func (v *queryVisibility) classify(row *brokksessionwiki.SessionRow) queryVisibi
 	if result, ok := v.classified[row.SessionID]; ok {
 		return result
 	}
-	child, err := isChild(row, v.ownership, v.cache)
+	if v.ctx.Err() != nil {
+		return queryUnclassifiable
+	}
+	child, err := isChildContext(v.ctx, row, v.ownership, v.cache)
 	result := queryVisible
 	if err != nil {
+		if v.ctx.Err() != nil {
+			return queryUnclassifiable
+		}
 		slog.Warn("skipping an indexed session whose source could not be classified",
 			"session_id", row.SessionID, "error", err.Error())
 		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)",

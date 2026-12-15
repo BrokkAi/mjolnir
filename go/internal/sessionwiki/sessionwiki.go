@@ -1671,7 +1671,7 @@ func (i *indexer) warmChildren(ctx context.Context) {
 	connection, err := readableIndex()
 	if err == nil && connection != nil {
 		defer connection.Close()
-		var snapshot store.Queryer
+		var snapshot contextQueryer
 		var release func()
 		snapshot, release, err = readSnapshot(connection)
 		if err == nil {
@@ -2812,6 +2812,18 @@ func ensureSearchTokenizer(conn store.Queryer) error {
 	if err != nil {
 		return err
 	}
+	return checkSearchTokenizer(spec)
+}
+
+func ensureSearchTokenizerContext(ctx context.Context, conn contextQueryer) error {
+	spec, err := brokksessionwiki.TokenizerSpec(boundContextQueryer{ctx: ctx, conn: conn})
+	if err != nil {
+		return err
+	}
+	return checkSearchTokenizer(spec)
+}
+
+func checkSearchTokenizer(spec string) error {
 	if isTrigramTokenizer(spec) {
 		return errors.New("session history index is migrating to porter unicode61; retry shortly")
 	}
@@ -2874,7 +2886,10 @@ func migrateTokenizer(conn store.Queryer) error {
 // message matches to the user's own messages. An empty tab keeps the untabbed
 // rank search used by agents and the web viewer; recent applies only to a tab.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[store.NativeConversationKey]struct{}) ([]client.WikiRow, error) {
+func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[store.NativeConversationKey]struct{}) ([]client.WikiRow, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2887,20 +2902,28 @@ func QueryRows(query string, limit int, hasSession func(string) bool, live, acti
 		return []client.WikiRow{}, nil
 	}
 	defer connection.Close()
-	ownership, err := currentSnapshot()
+	ownership, err := currentSnapshotContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if tab != "" {
 		ownership.adoptedNative = adopted
 	}
-	visibility := newQueryVisibility(&ownership, mjimport.NativeScanCacheShared())
+	visibility := newQueryVisibilityContext(ctx, &ownership, mjimport.NativeScanCacheShared())
 	if tab != "" {
-		return queryRowsTabbedFrom(connection, query, limit, live, active, userOnly, recent, tab, visibility, hasSession)
+		rows, err := queryRowsTabbedFrom(ctx, connection, query, limit, live, active, userOnly, recent, tab, visibility, hasSession)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return rows, err
 	}
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, hasSession, includeToolMatches, userOnly, visibility)
+	rows, err := queryRowsFrom(ctx, connection, query, limit, hasSession, includeToolMatches, userOnly, visibility)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return rows, err
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2941,35 +2964,74 @@ func MjolnirSessionIDs() (map[string]struct{}, error) {
 	return ids, nil
 }
 
+// contextQueryer is a connection or transaction whose statements can run
+// under a context, so a cancelled search interrupts SQLite.
+type contextQueryer interface {
+	store.Queryer
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
+}
+
+// boundContextQueryer runs a store.Queryer's non-context statements under ctx.
+// It carries ctx to brokksessionwiki queries whose API predates context
+// parameters; direct queries in this package use the context methods instead.
+// A statement returned by Prepare still needs a context to run, so callers
+// must not prepare through this wrapper.
+type boundContextQueryer struct {
+	ctx  context.Context
+	conn contextQueryer
+}
+
+func (q boundContextQueryer) Exec(query string, args ...any) (sql.Result, error) {
+	return q.conn.ExecContext(q.ctx, query, args...)
+}
+
+func (q boundContextQueryer) Query(query string, args ...any) (*sql.Rows, error) {
+	return q.conn.QueryContext(q.ctx, query, args...)
+}
+
+func (q boundContextQueryer) QueryRow(query string, args ...any) *sql.Row {
+	return q.conn.QueryRowContext(q.ctx, query, args...)
+}
+
+func (q boundContextQueryer) Prepare(query string) (*sql.Stmt, error) {
+	return q.conn.PrepareContext(q.ctx, query)
+}
+
 // readSnapshot is Rust's `connection.is_autocommit().then(||
 // connection.unchecked_transaction())`: a connection that is not inside a
 // transaction reads one snapshot for all the statements of a query. A
 // *store.Transaction is already inside one. release ends the snapshot.
-func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
-	connection, ok := conn.(*store.Connection)
-	if !ok {
-		return conn, func() {}, nil
+func readSnapshot(conn store.Queryer) (contextQueryer, func(), error) {
+	if connection, ok := conn.(*store.Connection); ok {
+		transaction, err := connection.Begin()
+		if err != nil {
+			return nil, nil, err
+		}
+		return transaction, func() {
+			// A read-only snapshot has nothing to lose; Rust drops it the same way.
+			_ = transaction.Rollback()
+		}, nil
 	}
-	transaction, err := connection.Begin()
-	if err != nil {
-		return nil, nil, err
+	if snapshot, ok := conn.(contextQueryer); ok {
+		return snapshot, func() {}, nil
 	}
-	return transaction, func() {
-		// A read-only snapshot has nothing to lose; Rust drops it the same way.
-		_ = transaction.Rollback()
-	}, nil
+	return nil, nil, fmt.Errorf("SessionWiki read requires a store connection or transaction")
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(string) bool, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
-	conn, release, err := readSnapshot(conn)
+func queryRowsFrom(ctx context.Context, source store.Queryer, query string, limit int, hasSession func(string) bool, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+	conn, release, err := readSnapshot(source)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	bound := boundContextQueryer{ctx: ctx, conn: conn}
 	limit = min(max(limit, 1), MaxWikiLimit)
 	query = strings.TrimSpace(query)
 	if query == "" {
-		recent, err := brokksessionwiki.Recent(conn, MaxWikiLimit, nil, nil, nil, true)
+		recent, err := brokksessionwiki.Recent(bound, MaxWikiLimit, nil, nil, nil, true)
 		if err != nil {
 			return nil, fmt.Errorf("list recent SessionWiki sessions: %w", err)
 		}
@@ -2978,19 +3040,25 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(
 			if len(visible) >= limit {
 				break
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if visibility.isChildLenient(&row) {
 				continue
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			visible = append(visible, wikiRow(row, nil, hasSession))
 		}
-		if err := fillSessionTags(conn, visible); err != nil {
+		if err := fillSessionTags(ctx, conn, visible); err != nil {
 			return nil, err
 		}
 		return visible, nil
 	}
 	// Only a text search reads the FTS table; listing recent sessions must keep
 	// working while the tokenizer migrates.
-	if err := ensureSearchTokenizer(conn); err != nil {
+	if err := ensureSearchTokenizerContext(ctx, conn); err != nil {
 		return nil, err
 	}
 	// The untabbed search still admits only top-level sessions. Tabbed
@@ -3004,7 +3072,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(
 	var hits []searchCandidate
 	var matchExpression *string
 	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
-		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, limit, admitted)
+		candidates, err := searchCandidates(ctx, conn, fts, includeToolMatches, userOnly, limit, admitted)
 		if err != nil {
 			return nil, err
 		}
@@ -3019,7 +3087,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(
 	// the title and project lookups below apply.
 	var named []brokksessionwiki.SessionRow
 	if !userOnly {
-		named, err = idLike(conn, query)
+		named, err = idLike(ctx, conn, query)
 		if err != nil {
 			return nil, err
 		}
@@ -3041,7 +3109,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(
 		for _, candidate := range candidates {
 			known[candidate.row.SessionID] = struct{}{}
 		}
-		titled, err := namedLike(conn, query, limit-admittedCount, known, admitted)
+		titled, err := namedLike(ctx, conn, query, limit-admittedCount, known, admitted)
 		if err != nil {
 			return nil, err
 		}
@@ -3049,28 +3117,23 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(
 			candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
 		}
 	}
-	var snippetOf *sql.Stmt
-	if matchExpression != nil {
-		snippetOf, err = conn.Prepare("SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2")
-		if err != nil {
-			return nil, err
-		}
-		defer snippetOf.Close()
-	}
 	for _, hit := range candidates {
 		if len(rows) >= limit {
 			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if _, seen := found[hit.row.SessionID]; seen || !admitted(&hit.row) {
 			continue
 		}
 		found[hit.row.SessionID] = struct{}{}
-		if hit.messageID == 0 || snippetOf == nil {
+		if hit.messageID == 0 || matchExpression == nil {
 			rows = append(rows, wikiRow(hit.row, nil, hasSession))
 			continue
 		}
 		var snippet string
-		if err := snippetOf.QueryRow(hit.messageID, *matchExpression).Scan(&snippet); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2", hit.messageID, *matchExpression).Scan(&snippet); err != nil {
 			return nil, err
 		}
 		plain := strings.NewReplacer("\u0002", "", "\u0003", "").Replace(snippet)
@@ -3079,7 +3142,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(
 		}
 		rows = append(rows, wikiRow(hit.row, &snippet, hasSession))
 	}
-	if err := fillSessionTags(conn, rows); err != nil {
+	if err := fillSessionTags(ctx, conn, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -3094,7 +3157,7 @@ type searchCandidate struct {
 // searchCandidates is one representative message per admitted session, at
 // most limit of them, in rank order. Sessions that admitted refuses are read
 // past without counting. userOnly keeps only the user's own messages.
-func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
+func searchCandidates(ctx context.Context, conn contextQueryer, fts string, includeToolMatches bool, userOnly bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
 	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
@@ -3103,12 +3166,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	if includeToolMatches {
 		args[1] = int64(1)
 	}
-	statement, err := conn.Prepare(query)
-	if err != nil {
-		return nil, err
-	}
-	defer statement.Close()
-	rows, err := statement.Query(args...)
+	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -3116,6 +3174,9 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	var hits []searchCandidate
 	seen := map[string]struct{}{}
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var candidate searchCandidate
 		row := &candidate.row
 		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
@@ -3126,6 +3187,9 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 		}
 		seen[row.SessionID] = struct{}{}
 		if !admitted(row) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		hits = append(hits, candidate)
@@ -3250,14 +3314,14 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 //
 // Only Mjolnir writes those tags, so a row from another tool keeps nil and is
 // not even asked about.
-func fillSessionTags(conn store.Queryer, rows []client.WikiRow) error {
+func fillSessionTags(ctx context.Context, conn contextQueryer, rows []client.WikiRow) error {
 	var ids []string
 	for i := range rows {
 		if rows[i].Tool == mjolnirTool {
 			ids = append(ids, rows[i].ID)
 		}
 	}
-	found, err := TagsRead(conn, ids)
+	found, err := TagsRead(boundContextQueryer{ctx: ctx, conn: conn}, ids)
 	if err != nil {
 		return fmt.Errorf("read the indexed session metadata: %w", err)
 	}
@@ -3282,11 +3346,11 @@ func fillSessionTags(conn store.Queryer, rows []client.WikiRow) error {
 // shows. The length keeps short hex words such as "face" or "added" from
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
-func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
+func idLike(ctx context.Context, conn contextQueryer, query string) ([]brokksessionwiki.SessionRow, error) {
 	if !idLikeQuery(query) {
 		return []brokksessionwiki.SessionRow{}, nil
 	}
-	rows, err := brokksessionwiki.Resolve(conn, query)
+	rows, err := brokksessionwiki.Resolve(boundContextQueryer{ctx: ctx, conn: conn}, query)
 	if err != nil {
 		return nil, fmt.Errorf("look up a pasted session id: %w", err)
 	}
@@ -3309,22 +3373,20 @@ func admittedSessions(candidates []searchCandidate, admitted func(*brokksessionw
 // the query, ignoring case for all of Unicode, most recently active first.
 // Those columns have no index, so this scans metadata until it fills the
 // remaining page. found sessions already have an ID or message match.
-func namedLike(conn store.Queryer, query string, needed int, found map[string]struct{}, admitted func(*brokksessionwiki.SessionRow) bool) ([]brokksessionwiki.SessionRow, error) {
+func namedLike(ctx context.Context, conn contextQueryer, query string, needed int, found map[string]struct{}, admitted func(*brokksessionwiki.SessionRow) bool) ([]brokksessionwiki.SessionRow, error) {
 	needle := strToLowercase(query)
-	statement, err := conn.Prepare(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
+	result, err := conn.QueryContext(ctx, `SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
                 archived_at IS NOT NULL
          FROM files ORDER BY COALESCE(ended, started) DESC, session_id`)
-	if err != nil {
-		return nil, fmt.Errorf("prepare SessionWiki metadata scan: %w", err)
-	}
-	defer statement.Close()
-	result, err := statement.Query()
 	if err != nil {
 		return nil, fmt.Errorf("list SessionWiki metadata: %w", err)
 	}
 	defer result.Close()
 	var named []brokksessionwiki.SessionRow
 	for result.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var row brokksessionwiki.SessionRow
 		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
 			return nil, fmt.Errorf("read SessionWiki metadata: %w", err)
@@ -3333,6 +3395,9 @@ func namedLike(conn store.Queryer, query string, needed int, found map[string]st
 			continue
 		}
 		if _, seen := found[row.SessionID]; seen || !admitted(&row) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		found[row.SessionID] = struct{}{}

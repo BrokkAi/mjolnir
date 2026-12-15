@@ -106,6 +106,24 @@ func TestDshFallbackRecognizesShipped070Script(t *testing.T) {
 	}
 }
 
+func TestTargetLaunchRefusalAllowsOpenCodeOnWindows(t *testing.T) {
+	windows := TargetTemplateSshBare{SSH: SshConnection{Os: SshHostOsWindows}}
+	if refusal, refused := TargetLaunchRefusal(HarnessKindOpenCode, windows); refused {
+		t.Fatalf("OpenCode refused on Windows: %s", refusal)
+	}
+	for _, kind := range []HarnessKind{HarnessKindAntigravity, HarnessKindDsh} {
+		if _, refused := TargetLaunchRefusal(kind, windows); !refused {
+			t.Fatalf("%s accepted on Windows", kind)
+		}
+	}
+	posix := TargetTemplateSshBare{SSH: SshConnection{Os: SshHostOsPosix}}
+	for _, kind := range []HarnessKind{HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindDsh} {
+		if refusal, refused := TargetLaunchRefusal(kind, posix); refused {
+			t.Fatalf("%s refused on POSIX: %s", kind, refusal)
+		}
+	}
+}
+
 func TestManagedCacheRootPrefersXdgAndFallsBackWhenItIsEmpty(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX cache layout")

@@ -414,10 +414,13 @@
             ]
           }
         ],
-        "removable": true,
-        "notices": [
-          "To sign this profile in, save it, then run `mj login --profile claude` in a terminal."
-        ]
+        "actions": [
+          {
+            "id": "profiles.login",
+            "label": "Sign in"
+          }
+        ],
+        "removable": true
       },
       "subagent_options": {
         "primary": {},

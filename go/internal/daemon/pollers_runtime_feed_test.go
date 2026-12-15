@@ -425,13 +425,13 @@ func TestABlockedSessionLoadDoesNotStopOtherSessionsWithFourWorkers(t *testing.T
 	}
 
 	var starts []string
-drain:
-	for {
+	timeout := time.After(5 * time.Second)
+	for len(starts) < 5 {
 		select {
 		case id := <-loadStarted:
 			starts = append(starts, id)
-		default:
-			break drain
+		case <-timeout:
+			t.Fatalf("loads started = %v, want all five sessions", starts)
 		}
 	}
 	slices.Sort(starts)

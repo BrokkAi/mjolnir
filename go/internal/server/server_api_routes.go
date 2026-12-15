@@ -33,6 +33,10 @@ import (
 //	/settings/page => POST render_settings_page [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
 //	/settings/edit => POST edit_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
 //	/settings/save => POST save_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
+//	/settings/profiles/login-statuses => POST profile_login_statuses [require_session]
+//	/settings/profiles/login-terminal => POST open_profile_login_terminal [require_session]
+//	/settings/profiles/login-terminal/{terminal_id}/input => POST send_login_input [require_session]
+//	/settings/profiles/managed => POST managed_profile_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES), require_session]
 //	/viewer/web-access => GET web_access [require_session]
 //	/viewer/sessions/{session_id}/terminal => POST attach_session_terminal [require_session]
 //	/viewer/sessions/{session_id}/terminal/{terminal_id}/input => POST session_terminal_input [require_session]
@@ -147,6 +151,10 @@ func router(state *serverState) *Router {
 		Route(post, "/settings/page", renderSettingsPage, namedBodyLimit(maxSettingsBodyBytes)).
 		Route(post, "/settings/edit", editSettings, namedBodyLimit(maxSettingsBodyBytes)).
 		Route(post, "/settings/save", saveSettings, namedBodyLimit(maxSettingsBodyBytes)).
+		Route(post, "/settings/profiles/login-statuses", profileLoginStatuses).
+		Route(post, "/settings/profiles/login-terminal", openProfileLoginTerminal).
+		Route(post, "/settings/profiles/login-terminal/{terminal_id}/input", sendLoginInput).
+		Route(post, "/settings/profiles/managed", managedProfileSettings, namedBodyLimit(maxSettingsBodyBytes)).
 		RouteLayer(requireSession)
 	// What only the person at a signed-in viewer may do: read the phone
 	// sign-in details (the viewer code and the QR login URL are credentials),

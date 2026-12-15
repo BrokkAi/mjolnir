@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,13 @@ func TestRestoreKeepS3(t *testing.T) {
 		if err := RestoreKeepS3(context.Background(), &spec, nil); err != nil {
 			t.Fatal(err)
 		}
-		for name, mode := range map[string]os.FileMode{"executable": 0700, "plain": 0600} {
+		modes := map[string]os.FileMode{"executable": 0700, "plain": 0600}
+		if runtime.GOOS == "windows" {
+			// Windows has no permission bits beyond read-only: a writable
+			// file reports 0666 whatever Chmod was asked for.
+			modes = map[string]os.FileMode{"executable": 0666, "plain": 0666}
+		}
+		for name, mode := range modes {
 			info, err := os.Stat(filepath.Join(dest, name))
 			if err != nil {
 				t.Fatal(err)

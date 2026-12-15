@@ -105,9 +105,13 @@ func TestSummaryRejectsRelativeWorkspaceAndMixedSessionStreams(t *testing.T) {
 }
 
 // A profile used only by workers may never have created a local history
-// store. Project catalog seeding reads that store best-effort, so an absent
-// store seeds nothing instead of failing every refresh; a file standing
-// where the store belongs is not absent and still fails.
+// store, or any local home at all. Project catalog seeding reads that
+// store best-effort, so an absent home or store seeds nothing instead of
+// failing every refresh; a file standing where either belongs is not
+// absent and still fails.
+//
+// Hard-won: b1c758e50 fixed the absent store but left the absent home
+// failing every refresh on Windows, behind the web viewer's retry button.
 func TestRecentProjectDirectoriesTreatsAbsentHistoryStoreAsEmpty(t *testing.T) {
 	cases := []struct {
 		kind         core.HarnessKind
@@ -128,7 +132,21 @@ func TestRecentProjectDirectoriesTreatsAbsentHistoryStoreAsEmpty(t *testing.T) {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			home := t.TempDir()
 			executor := core.CancellableProcessExecutorWithTimeout(time.Minute)
-			seed, err := RecentProjectDirectories(tc.kind, home, 10, executor)
+			seed, err := RecentProjectDirectories(tc.kind, filepath.Join(home, "missing-home"), 10, executor)
+			if err != nil {
+				t.Fatalf("%s absent home: %v", tc.kind, err)
+			}
+			if len(seed.Directories) != 0 || len(seed.Errors) != 0 {
+				t.Fatalf("%s absent home: seed %+v, want empty", tc.kind, seed)
+			}
+			fileHome := filepath.Join(home, "file-home")
+			if err := os.WriteFile(fileHome, []byte("not a directory"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecentProjectDirectories(tc.kind, fileHome, 10, executor); err == nil {
+				t.Fatalf("%s file in place of home: want error, got none", tc.kind)
+			}
+			seed, err = RecentProjectDirectories(tc.kind, home, 10, executor)
 			if err != nil {
 				t.Fatalf("%s absent store: %v", tc.kind, err)
 			}
