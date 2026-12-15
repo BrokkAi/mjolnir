@@ -88,8 +88,9 @@ Install each runtime you want to use as a target:
 Linux controller releases require glibc 2.28 or newer. Session workers are
 separate static musl binaries: both Linux architectures are bundled beside
 `mj` as `mj-worker-<arch>-unknown-linux-musl`. The controller selects and uploads
-the worker matching the container or remote host. macOS bundles also include
-a native `mj-worker` for local bare sessions.
+the worker matching the container or remote host. macOS bundles include a
+native `mj-worker`, and the native Windows archive carries `mj-worker.exe`, for
+local bare sessions.
 
 ## Session images
 
