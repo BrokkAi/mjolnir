@@ -1221,6 +1221,7 @@ type indexer struct {
 	updates *async.WatchCell[WikiSyncState]
 	// notify is tokio's Notify: one stored permit wakes run.
 	notify          chan struct{}
+	warmNotify      chan struct{}
 	nativeScanCache *mjimport.NativeScanCache
 	completed       *async.WatchCell[uint64]
 }
@@ -1273,6 +1274,7 @@ func newIndexer() *indexer {
 		state:           syncState{view: view, counts: map[syncCountKey]int{}},
 		updates:         async.NewWatchCell(view),
 		notify:          make(chan struct{}, 1),
+		warmNotify:      make(chan struct{}, 1),
 		nativeScanCache: mjimport.NewNativeScanCache(),
 		completed:       async.NewWatchCell[uint64](0),
 	}
@@ -1284,6 +1286,7 @@ func SpawnWikiIndexer() WikiIndexer {
 	inner := newIndexer()
 	inner.nativeScanCache = mjimport.NativeScanCacheShared()
 	go inner.run()
+	go inner.runWarm(inner.warmChildren)
 	return WikiIndexer{inner: inner}
 }
 
@@ -1485,6 +1488,35 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	)
 	i.publish(state)
 	i.completed.SendReplace(generation)
+	select {
+	case i.warmNotify <- struct{}{}:
+	default:
+	}
+}
+
+// Warm-up is restartable and never holds upgrade admission. Like sync, this
+// goroutine is abandoned on process exit; queued requests coalesce.
+func (i *indexer) runWarm(pass func()) {
+	for range i.warmNotify {
+		pass()
+	}
+}
+
+func (i *indexer) warmChildren() {
+	connection, err := readableIndex()
+	if err == nil && connection != nil {
+		defer connection.Close()
+		var snapshot store.Queryer
+		var release func()
+		snapshot, release, err = readSnapshot(connection)
+		if err == nil {
+			defer release()
+			err = warmTabChildren(snapshot, i.nativeScanCache)
+		}
+	}
+	if err != nil {
+		slog.Debug("SessionWiki child cache warm-up failed; the next sync tries again", "error", err)
+	}
 }
 
 func (i *indexer) progress(phase string, progress *brokksessionwiki.SyncProgress) {
@@ -1682,9 +1714,6 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 		if after == generation {
 			recordFullPass(marker, generation)
 		}
-	}
-	if err := warmTabChildren(connection, cache); err != nil {
-		slog.Debug("SessionWiki child cache warm-up failed; the next sync tries again", "error", err)
 	}
 	return nil
 }

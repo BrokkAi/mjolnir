@@ -8,6 +8,7 @@
 package sessionwiki
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -509,8 +511,39 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := newIndexer()
-	if err := syncBlocking(nil, owner.nativeScanCache, owner); err != nil {
+	started, release, warmed := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
+	go owner.run()
+	go owner.runWarm(func() {
+		select {
+		case <-started:
+		default:
+			close(started)
+			<-release
+		}
+		owner.warmChildren()
+		warmed <- struct{}{}
+	})
+	wiki := WikiIndexer{inner: owner}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := wiki.SyncNow(ctx, true); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := wiki.SyncNow(ctx, false); err != nil {
+		t.Fatalf("sync while warm-up is blocked: %v", err)
+	}
+	close(release)
+	for range 2 {
+		select {
+		case <-warmed:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 	var mtime, size int64
 	if err := connection.QueryRow("SELECT mtime, size FROM files WHERE path = ?", path).Scan(&mtime, &size); err != nil {

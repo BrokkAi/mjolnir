@@ -2075,9 +2075,13 @@ func spawnWikiSearch(
 			return struct{}{}
 		})
 		if strings.TrimSpace(query) == "" || tab != "" {
+			var scope *client.WikiSearchScope
+			if tab != "" {
+				scope = &client.WikiSearchScope{Tab: tab, Recent: mostRecent}
+			}
 			result, err := supervisedWikiTask(ctx, "searching the session archive", func(ctx context.Context) (client.WikiSearchPage, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.WikiSearchPage, error) {
-					return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly, mostRecent, tab)
+					return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly, scope)
 				})
 			})
 			if ctx.Err() == nil {

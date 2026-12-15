@@ -937,6 +937,9 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 			return nil, ApiFailureBadRequestf("unknown wiki search tab %q", *query.Tab)
 		}
 	}
+	if recent && tab == "" {
+		return nil, ApiFailureBadRequestf("recent order requires a search tab")
+	}
 	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent, tab)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)

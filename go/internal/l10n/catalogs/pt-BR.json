@@ -4984,6 +4984,7 @@
     "read the suspend preflight answer: %w": "ler a resposta da verificação prévia da suspensão: %w",
     "read the terminal size: %w": "ler o tamanho do terminal: %w",
     "reading workspace draft": "leitura do rascunho do espaço de trabalho",
+    "recent order requires a search tab": "a ordem recente exige uma aba de pesquisa",
     "record operator activity: %w": "registro da atividade do operador: %w",
     "recover the failed transition first": "recupere primeiro a transição que falhou",
     "recovery required": "recuperação necessária",

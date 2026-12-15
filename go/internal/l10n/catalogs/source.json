@@ -23071,6 +23071,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "recent order requires a search tab": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "record operator activity: %w": {
       "in": [
         "internal/cli/dashboard_auto_afk.go"

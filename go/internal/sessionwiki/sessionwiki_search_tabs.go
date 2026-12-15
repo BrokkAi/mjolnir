@@ -574,7 +574,7 @@ func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *
 	return child, true, nil
 }
 
-// warmTabChildren runs on the indexer's connection after sync. Ownership is
+// warmTabChildren reads the indexer's snapshot after sync. Ownership is
 // checked at search time; these are only the native file decisions.
 func warmTabChildren(conn store.Queryer, cache *mjimport.NativeScanCache) error {
 	started := time.Now()
