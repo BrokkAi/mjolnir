@@ -17593,6 +17593,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
+      "in": [
+        "internal/targets/aws_sdk.go"
+      ]
+    },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
       "in": [
         "internal/controller/controller_resume_session.go"

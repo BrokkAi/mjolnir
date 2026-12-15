@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -135,7 +134,7 @@ type Ec2Cloud struct {
 	Executor           core.CommandExecutor
 	ctx                context.Context
 	loadConfig         func(context.Context, *string, string) (aws.Config, error)
-	clients            func() (*ec2Clients, error)
+	shared             *atomic.Pointer[ec2Clients]
 }
 
 type ec2Clients struct {
@@ -149,21 +148,29 @@ func NewEc2Cloud(region, profile *string, executor core.CommandExecutor) *Ec2Clo
 	if executor == nil {
 		executor = core.ProcessExecutor{}
 	}
-	c := &Ec2Cloud{Region: region, AwsProfile: profile, Executor: executor, ctx: context.Background(), loadConfig: targets.LoadAWSConfig}
-	c.clients = sync.OnceValues(c.connect)
-	return c
+	return &Ec2Cloud{
+		Region: region, AwsProfile: profile, Executor: executor, ctx: context.Background(),
+		loadConfig: targets.LoadAWSConfig, shared: new(atomic.Pointer[ec2Clients]),
+	}
 }
 
-func (c *Ec2Cloud) connect() (*ec2Clients, error) {
-	cfg, err := c.loadConfig(c.ctx, c.AwsProfile, aws.ToString(c.Region))
+// Initialize with the caller's context. A cancelled load must neither
+// block another operation nor poison its credentials.
+func (c *Ec2Cloud) clients(ctx context.Context) (*ec2Clients, error) {
+	if clients := c.shared.Load(); clients != nil {
+		return clients, nil
+	}
+	cfg, err := c.loadConfig(ctx, c.AwsProfile, aws.ToString(c.Region))
 	if err != nil {
 		return nil, err
 	}
-	return &ec2Clients{ec2: ec2.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg), iam: iam.NewFromConfig(cfg), ssm: ssm.NewFromConfig(cfg)}, nil
+	clients := &ec2Clients{ec2: ec2.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg), iam: iam.NewFromConfig(cfg), ssm: ssm.NewFromConfig(cfg)}
+	c.shared.CompareAndSwap(nil, clients)
+	return c.shared.Load(), nil
 }
 
 func (c *Ec2Cloud) Account(ctx context.Context) (string, error) {
-	clients, err := c.clients()
+	clients, err := c.clients(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -178,7 +185,7 @@ func (c *Ec2Cloud) Account(ctx context.Context) (string, error) {
 }
 
 func (c *Ec2Cloud) AvailabilityZones() ([]string, error) {
-	clients, err := c.clients()
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +211,7 @@ func (c *Ec2Cloud) Instances() ([]types.Instance, error) {
 }
 
 func (c *Ec2Cloud) DescribeInstances(input *ec2.DescribeInstancesInput) ([]types.Instance, error) {
-	clients, err := c.clients()
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +230,7 @@ func (c *Ec2Cloud) DescribeInstances(input *ec2.DescribeInstancesInput) ([]types
 }
 
 func (c *Ec2Cloud) SpotRequests(input *ec2.DescribeSpotInstanceRequestsInput) ([]types.SpotInstanceRequest, error) {
-	clients, err := c.clients()
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +247,7 @@ func (c *Ec2Cloud) SpotRequests(input *ec2.DescribeSpotInstanceRequestsInput) ([
 }
 
 func (c *Ec2Cloud) SecurityGroups(input *ec2.DescribeSecurityGroupsInput) ([]types.SecurityGroup, error) {
-	clients, err := c.clients()
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +268,7 @@ const ec2PollInterval = 15 * time.Second
 const ec2WaitDuration = 40 * ec2PollInterval
 
 func (c *Ec2Cloud) WaitRunning(ids []string) error {
-	clients, err := c.clients()
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return err
 	}
@@ -270,7 +277,7 @@ func (c *Ec2Cloud) WaitRunning(ids []string) error {
 }
 
 func (c *Ec2Cloud) WaitTerminated(ids []string) error {
-	clients, err := c.clients()
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return err
 	}

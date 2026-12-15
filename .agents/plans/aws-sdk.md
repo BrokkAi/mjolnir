@@ -12,7 +12,7 @@ A controller with AWS credentials and OpenSSH should be able to run mj ec2, repl
 - [x] (2026-12-15 04:08Z) Replace host identity lookup, STS role assumption and doctor checks.
 - [x] (2026-12-15 04:10Z) Migrate EC2 operations, recovery, grants, both S3 clients and metadata.
 - [x] (2026-12-15 04:10Z) Exercise SDK calls against isolated services and update documentation.
-- [ ] Finish integrated race, build, and lint checks.
+- [x] (2026-12-15 04:16Z) Finish integrated race, build, and lint checks.
 - [ ] Review and publish.
 
 ## Surprises & Discoveries
@@ -27,9 +27,11 @@ On 2026-12-15 Codex chose to use the SDK in a private invocation of mj for the p
 
 On 2026-12-15 Codex pinned service/s3 at v1.114.3. This keeps deletion complete without maintaining an XML parser. The regression test guards future updates. SDK requests in cleanup also share executor cancellation through core.CommandExecutorContext, adapting the existing worker download mechanism.
 
+On 2026-12-15 Codex kept the SDK profile boundary. The AWS CLI can reuse a private cache of assumed roles. The daemon cannot request a fresh MFA token through a terminal, and the credential helper uses stdin and stdout for JSON. Report profiles that require an interactive MFA prompt and explain how to retain the same profile and identity using a provider that supplies credentials unattended. Never silently switch identities.
+
 ## Outcomes & Retrospective
 
-The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker.
+The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker. The initial SDK build measured 97,268,704 and 39,923,975 bytes respectively. An isolated smoke test with an empty PATH, fixture credentials and a local AWS endpoint verified EC2 listing, credential resolution and STS identity with the built executable. The controller race suite, lint, sumcheck and Linux, macOS and Windows vet passed. No live cloud resources were used.
 
 ## Context and Orientation
 

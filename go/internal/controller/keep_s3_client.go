@@ -26,7 +26,7 @@ type s3Client struct {
 }
 
 // The client holds signing credentials and must never be printed in logs.
-func (s3Client) String() string         { return "s3Client{redacted}" }
+func (s3Client) String() string         { return "s3Client{redacted}" } //l10n:ignore debug formatting
 func (c s3Client) GoString() string     { return c.String() }
 func (c s3Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 

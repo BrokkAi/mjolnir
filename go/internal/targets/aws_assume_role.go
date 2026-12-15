@@ -271,6 +271,9 @@ func mintScoped(sessionID string, source *core.AwsCredentialSource, role *core.A
 		}
 		issued, err = issued.IssuedFor(role.RoleARN, name, role.SessionPolicyFingerprint(), sourceIdentity)
 	}
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return core.AwsCredentials{}, safeErr
+	}
 	if err != nil {
 		return core.AwsCredentials{}, fmt.Errorf("Could not assume AWS role %s for this session. The controller's AWS login (profile %s) must be allowed to assume it: give that login sts:AssumeRole on the role, and name it in the role's trust policy: %w",
 			role.RoleARN, hostProfile, err)
@@ -495,6 +498,9 @@ func SessionName(sessionID string) string {
 
 func mint(role *core.AwsRoleConfig, name, hostProfile string, environment map[string]string, executor core.CommandExecutor) (core.AwsCredentials, error) {
 	output, err := runAWSHelper(awsHelperRequest{Profile: &hostProfile, Role: role, SessionName: name}, environment, executor)
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return core.AwsCredentials{}, safeErr
+	}
 	if err != nil {
 		return core.AwsCredentials{}, errors.New("could not run AWS credential helper")
 	}

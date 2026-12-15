@@ -1,7 +1,7 @@
 ---
 title: "Machines AWS EC2"
 description: "Créer, lister et détruire des hôtes Podman EC2 persistants pour les sessions Mjolnir avec mj ec2."
-sourceHash: "e5b1a0633665"
+sourceHash: "9a84b45d849e"
 ---
 
 Mjolnir provisionne des hôtes EC2 persistants avec Podman. Les sessions partagent
@@ -11,8 +11,19 @@ L'hôte reste en place jusqu'à ce que `mj ec2 destroy` le résilie.
 ## Hôtes Podman persistants
 
 Mjolnir utilise AWS SDK for Go v2 pour envoyer directement les requêtes AWS et
-résout les identifiants avec la chaîne d'identifiants AWS standard. AWS CLI
-n'est pas nécessaire ; OpenSSH reste nécessaire pour gérer l'hôte :
+résout les identifiants avec la chaîne d'identifiants AWS standard. OpenSSH est
+nécessaire pour gérer l'hôte. L'installation d'AWS CLI est facultative.
+
+Le SDK n'utilise pas les identifiants `AssumeRole` mis en cache par AWS CLI et
+ne demande pas de MFA via `mfa_serial`. Pour les opérations sans surveillance,
+utilisez un profil IAM Identity Center (SSO) déjà connecté ou configurez
+`credential_process` avec un fournisseur non interactif capable de renouveler
+les identifiants.
+
+Les hôtes EC2 et les instantanés existants réutilisent le nom de profil AWS
+enregistré. En changeant de fournisseur, conservez ce nom de profil, le compte
+AWS, le rôle et la région, et vérifiez que le fournisseur fournit l'identité
+finale sans demander de MFA via `mfa_serial`.
 
 ```console
 mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory-gib 8

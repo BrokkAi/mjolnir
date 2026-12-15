@@ -100,7 +100,7 @@ func Ec2BuildReplacementPlacements(ctx context.Context, cloud *Ec2Cloud, spec *E
 	cloud = cloud.withContext(ctx)
 	zones := slices.Clone(spec.Zones)
 	if spec.Subnet != nil {
-		clients, err := cloud.clients()
+		clients, err := cloud.clients(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +178,7 @@ func ec2GenerateKey(executor core.CommandExecutor, key string) (core.CommandOutp
 
 // ec2PrepareMbxInstanceProfile prepares the shared cache role and profile.
 func ec2PrepareMbxInstanceProfile(cloud *Ec2Cloud, identity *sts.GetCallerIdentityOutput, remote string) (string, error) {
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(cloud.ctx)
 	if err != nil {
 		return "", err
 	}
@@ -279,7 +279,7 @@ func ec2ProfileHasRole(profile *iamtypes.InstanceProfile, name string) bool {
 }
 
 func ec2LaunchInstance(ctx context.Context, cloud *Ec2Cloud, request *ec2.RunInstancesInput, profile *string, progress func(string)) (*ec2.RunInstancesOutput, bool, error) {
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -357,7 +357,7 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 	if lookups == nil {
 		lookups = &Ec2ProvisionLookups{}
 	}
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(ctx)
 	if err != nil {
 		return Ec2Record{}, err
 	}
@@ -917,7 +917,7 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 	if opts.Lookups == nil {
 		opts.Lookups = &Ec2ProvisionLookups{}
 	}
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(ctx)
 	if err != nil {
 		return *record, err
 	}

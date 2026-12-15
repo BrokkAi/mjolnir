@@ -13,12 +13,18 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/aws/smithy-go"
 )
+
+// ErrAWSProfileMFA identifies a profile that requires an interactive MFA token.
+var ErrAWSProfileMFA = l10n.NewError("This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process")
+
+const awsHelperMFAExit = 21
 
 // LoadAWSConfig loads the host credential chain, optionally selecting a profile and region.
 func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Config, error) {
@@ -29,7 +35,12 @@ func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Con
 	if region != "" {
 		options = append(options, config.WithRegion(region))
 	}
-	return config.LoadDefaultConfig(ctx, options...)
+	cfg, err := config.LoadDefaultConfig(ctx, options...)
+	var missingTokenProvider config.AssumeRoleTokenProviderNotSetError
+	if errors.As(err, &missingTokenProvider) {
+		return aws.Config{}, ErrAWSProfileMFA
+	}
+	return cfg, err
 }
 
 const AWSHelperArg = "--internal-aws-credentials"
@@ -51,6 +62,9 @@ func RunAWSHelper(input io.Reader, output, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	cfg, err := LoadAWSConfig(ctx, request.Profile, "")
+	if errors.Is(err, ErrAWSProfileMFA) {
+		return awsHelperMFAExit
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "could not load AWS configuration")
 		return 1
@@ -138,12 +152,29 @@ func runAWSHelper(request awsHelperRequest, environment map[string]string, execu
 	cmd := core.NewCommandSpec(executable, []string{AWSHelperArg}).WithPurpose("resolve AWS credentials")
 	cmd.Env = maps.Clone(environment)
 	cmd.SensitiveOutput = true
-	return executor.ExecuteWithStdin(&cmd, bytes.NewReader(data))
+	output, err := executor.ExecuteWithStdin(&cmd, bytes.NewReader(data))
+	if err == nil && output.Status == awsHelperMFAExit {
+		return core.CommandOutput{}, ErrAWSProfileMFA
+	}
+	return output, err
+}
+
+// safeAWSHelperError preserves safe errors without exposing helper diagnostics.
+func safeAWSHelperError(err error) error {
+	for _, safeErr := range []error{core.ErrOperationCancelled, context.Canceled, context.DeadlineExceeded, ErrAWSProfileMFA} {
+		if errors.Is(err, safeErr) {
+			return safeErr
+		}
+	}
+	return nil
 }
 
 // ProbeAWSIdentity checks a harness environment without exposing helper diagnostics.
 func ProbeAWSIdentity(environment map[string]string, executor core.CommandExecutor) error {
 	out, err := runAWSHelper(awsHelperRequest{Identity: true}, environment, executor)
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return safeErr
+	}
 	if err != nil || out.Status != 0 {
 		return errors.New("could not verify AWS identity")
 	}

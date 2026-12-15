@@ -534,14 +534,25 @@ type keepS3CredSession struct {
 	initialized           bool
 }
 
+func loadKeepS3Config(ctx context.Context, profile *string, region string) (aws.Config, error) {
+	cfg, err := ec2KeepS3Hooks.loadConfig(ctx, profile, region)
+	if err == nil {
+		return cfg, nil
+	}
+	if ctx.Err() != nil {
+		return aws.Config{}, ctx.Err()
+	}
+	if errors.Is(err, targets.ErrAWSProfileMFA) {
+		return aws.Config{}, targets.ErrAWSProfileMFA
+	}
+	return aws.Config{}, errors.New("could not load AWS configuration")
+}
+
 func (c *keepS3CredSession) client(ctx context.Context) (s3Client, error) {
 	if !c.initialized {
-		config, err := ec2KeepS3Hooks.loadConfig(ctx, c.profile, c.region)
+		config, err := loadKeepS3Config(ctx, c.profile, c.region)
 		if err != nil {
-			if ctx.Err() != nil {
-				return s3Client{}, ctx.Err()
-			}
-			return s3Client{}, errors.New("could not load AWS configuration")
+			return s3Client{}, err
 		}
 		c.config = config
 		c.initialized = true
@@ -1044,12 +1055,9 @@ func deleteKeepS3Destination(ctx context.Context, dest store.KeepS3Destination) 
 }
 
 func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, keepHashes map[string]bool) error {
-	credentials, err := ec2KeepS3Hooks.loadConfig(ctx, dest.AwsProfile, dest.Region)
+	credentials, err := loadKeepS3Config(ctx, dest.AwsProfile, dest.Region)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("could not load AWS configuration")
+		return err
 	}
 	owner := ""
 	if dest.IsDefaultBucket {

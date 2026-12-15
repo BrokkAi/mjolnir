@@ -70,3 +70,31 @@ func TestEc2InstancesFollowsPagination(t *testing.T) {
 		t.Fatalf("instances %+v calls %d err %v", instances, calls, err)
 	}
 }
+
+func TestEc2ConfigUsesOperationContext(t *testing.T) {
+	cloud := NewEc2Cloud(nil, nil, nil)
+	loads := 0
+	cloud.loadConfig = func(ctx context.Context, _ *string, _ string) (aws.Config, error) {
+		loads++
+		if loads <= 2 && ctx.Err() == nil {
+			t.Fatal("configuration loaded without caller cancellation")
+		}
+		return aws.Config{Region: "us-east-1"}, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := cloud.withContext(ctx).Instances(); err != context.Canceled {
+		t.Fatalf("list after cancellation: %v", err)
+	}
+	if _, err := cloud.Account(ctx); err != context.Canceled {
+		t.Fatalf("account after cancellation: %v", err)
+	}
+	first, err := cloud.clients(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := cloud.withContext(t.Context()).clients(t.Context())
+	if err != nil || first != second || loads != 3 {
+		t.Fatalf("expected a shared successful initialization after two cancelled attempts, loads=%d err=%v", loads, err)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -61,5 +64,113 @@ func TestAWSHelperUsesSelectedProfileAndAssumesRole(t *testing.T) {
 	encoded, _ := result.Encode()
 	if err != nil || !strings.Contains(string(encoded), "rolekey") {
 		t.Fatalf("bad result: %v", err)
+	}
+}
+
+func TestAWSHelperCancellationAndDiagnosticRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  error
+	}{
+		{"operation cancelled", core.ErrOperationCancelled, core.ErrOperationCancelled},
+		{"context cancelled", context.Canceled, context.Canceled},
+		{"deadline", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"other failure", errors.New("failed"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := awsCredentialsExecutor{executeInput: func(*core.CommandSpec, io.Reader) (core.CommandOutput, error) {
+				return core.CommandOutput{}, fmt.Errorf("private-secret: %w", tc.cause)
+			}}
+			role := assumeRoleTestRole()
+			scoped := assumeRoleTestSource(role)
+			unscoped := scoped
+			unscoped.Role = nil
+			checks := []struct {
+				name string
+				run  func() error
+			}{
+				{"export", func() error { _, err := Export(&unscoped, executor); return err }},
+				{"scoped cache", func() error {
+					_, err := awsCredentialCacheWithClock(time.Now).CredentialsFor(assumeRoleSession, &scoped, executor, 0)
+					return err
+				}},
+				{"role probe", func() error { _, err := Probe(&scoped, executor); return err }},
+				{"identity probe", func() error { return ProbeAWSIdentity(nil, executor) }},
+			}
+			for _, check := range checks {
+				t.Run(check.name, func(t *testing.T) {
+					err := check.run()
+					if err == nil {
+						t.Fatal("expected failure")
+					}
+					if tc.want != nil && !errors.Is(err, tc.want) {
+						t.Fatalf("got %v, want cancellation %v", err, tc.want)
+					}
+					if tc.want == nil && (errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+						t.Fatalf("unexpected cancellation: %v", err)
+					}
+					if strings.Contains(err.Error(), "private-secret") {
+						t.Fatalf("leaked helper error: %v", err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAWSProfileMFAReportsActionableGuidance(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config")
+	credentialsFile := filepath.Join(dir, "credentials")
+	configText := "[profile mfa]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = source\nmfa_serial = arn:aws:iam::123456789012:mfa/private-serial\n"
+	if err := os.WriteFile(configFile, []byte(configText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentialsFile, []byte("[source]\naws_access_key_id = key\naws_secret_access_key = secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"AWS_CONFIG_FILE": configFile, "AWS_SHARED_CREDENTIALS_FILE": credentialsFile, "AWS_PROFILE": "mfa", "AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": ""} {
+		t.Setenv(k, v)
+	}
+	profile := "mfa"
+	_, err := LoadAWSConfig(context.Background(), &profile, "")
+	if !errors.Is(err, ErrAWSProfileMFA) {
+		t.Fatalf("LoadAWSConfig: %v", err)
+	}
+	env := map[string]string{"AWS_CONFIG_FILE": configFile, "AWS_SHARED_CREDENTIALS_FILE": credentialsFile, "AWS_PROFILE": profile, "AWS_EC2_METADATA_DISABLED": "true"}
+	role := assumeRoleTestRole()
+	source := core.AwsCredentialSource{Environment: env, Role: &role}
+	unscoped := source
+	unscoped.Role = nil
+	checks := []struct {
+		name string
+		run  func() error
+	}{
+		{"export", func() error { _, err := Export(&unscoped, isolatedAws); return err }},
+		{"scoped", func() error {
+			_, err := awsCredentialCacheWithClock(time.Now).CredentialsFor(assumeRoleSession, &source, isolatedAws, 0)
+			return err
+		}},
+		{"role probe", func() error { _, err := Probe(&source, isolatedAws); return err }},
+		{"identity probe", func() error { return ProbeAWSIdentity(env, isolatedAws) }},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			err := check.run()
+			if !errors.Is(err, ErrAWSProfileMFA) {
+				t.Fatalf("got %v", err)
+			}
+			for _, want := range []string{"cannot prompt", "AWS CLI role cache", "IAM Identity Center", "credential_process"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q: %v", want, err)
+				}
+			}
+			for _, secret := range []string{"private-serial", "trust policy", "secret"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("unexpected %q: %v", secret, err)
+				}
+			}
+		})
 	}
 }

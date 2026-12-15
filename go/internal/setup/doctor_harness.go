@@ -161,6 +161,9 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		checks = append(checks, doctorCheckReady(checkID, title, detail))
 		return checks
 	}
+	if errors.Is(err, targets.ErrAWSProfileMFA) {
+		return append(checks, awsProfileMFACheck(checkID, title))
+	}
 	awsProfile, ok := source.Environment["AWS_PROFILE"]
 	if !ok {
 		awsProfile = "default"
@@ -304,6 +307,9 @@ func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, exec
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
 	if err := targets.ProbeAWSIdentity(profile.Environment.Resolved(), executor); err != nil {
+		if errors.Is(err, targets.ErrAWSProfileMFA) {
+			return awsProfileMFACheck(checkID, title)
+		}
 		return DoctorCheckFixable(
 			checkID,
 			title,
@@ -315,6 +321,13 @@ func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, exec
 		checkID,
 		title,
 		l10n.T("The AWS credential chain is available; model access is checked by the harness."),
+	)
+}
+
+func awsProfileMFACheck(checkID, title string) DoctorCheck {
+	return DoctorCheckFixable(checkID, title,
+		l10n.T("The AWS credential chain could not be verified."),
+		l10n.Current().Reason(targets.ErrAWSProfileMFA),
 	)
 }
 

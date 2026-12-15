@@ -3878,6 +3878,7 @@
     "This machine's mbx installation owns its budgets. Mjolnir does not modify them.": "L'installation mbx de cette machine gère ses propres budgets. Mjolnir ne les modifie pas.",
     "This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.": "Cette ancienne session a encore une copie de travail gérée locale sur le disque ; reprenez-la d'abord sur sa cible d'origine, puis suspendez-la ou déplacez-la.",
     "This operation is at its commit boundary.": "Cette opération a atteint son point de validation.",
+    "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": "Ce profil nécessite MFA. Mjolnir ne peut pas demander de code ni réutiliser le cache des rôles d'AWS CLI. Utilisez un profil IAM Identity Center avec une session ouverte ou un credential_process non interactif",
     "This raw session has no Git origin remote and can only be resumed on its original target.": "Cette session sans isolation n'a pas de dépôt distant Git origin et ne peut être reprise que sur sa cible d'origine.",
     "This session already has an operation in progress.": "Cette session a déjà une opération en cours.",
     "This session and %d sub-agent have turns running.": {

@@ -265,14 +265,12 @@ func AwsCredentialsFromExport(profile string, bytes []byte) (AwsCredentials, err
 	return credentials, nil
 }
 
-// AwsCredentialsFromAssumeRole reads credentials from `aws sts assume-role
-// --output json`, whose output nests the same four fields under
-// `Credentials`.
+// AwsCredentialsFromAssumeRole reads the credential helper’s nested STS result.
 func AwsCredentialsFromAssumeRole(profile string, bytes []byte) (AwsCredentials, error) {
 	if len(bytes) > MaxCredentialBytes {
 		return AwsCredentials{}, errors.New("AWS assume-role output is too large")
 	}
-	// Serde's detailed errors can include an offending secret value.
+	// Detailed parse errors can include an offending secret value.
 	invalid := errors.New("AWS assume-role output is not the expected JSON")
 	output, err := jsonvalue.Parse(bytes)
 	if err != nil {

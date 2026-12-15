@@ -297,3 +297,28 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	}
 	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", rendered.String())
 }
+
+func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(map[string]string{
+		"CLAUDE_CODE_USE_BEDROCK": "1",
+		"AWS_PROFILE":             "work",
+	})
+	profile.AWS = &core.AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
+	fixture := func() *fakeExecutor {
+		return newFakeExecutor(respondErr(fmt.Errorf("helper: %w", targets.ErrAWSProfileMFA)))
+	}
+	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, fixture())}
+	checks = append(checks, awsScopeCheck("bedrock", &profile, map[string]core.TargetTemplate{
+		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
+	}, fixture())...)
+	if len(checks) != 2 {
+		t.Fatalf("checks: %+v", checks)
+	}
+	for _, check := range checks {
+		if check.Status != CheckStatusFixable || check.Detail != "The AWS credential chain could not be verified." ||
+			check.Remediation == nil || *check.Remediation != targets.ErrAWSProfileMFA.Error() {
+			t.Errorf("MFA check: %+v", check)
+		}
+	}
+}

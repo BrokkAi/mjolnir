@@ -29,7 +29,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	if err != nil {
 		return err
 	}
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(cloud.ctx)
 	if err != nil {
 		return err
 	}
@@ -259,7 +259,7 @@ func ec2TerminateRecord(cloud *Ec2Cloud, record, progress *Ec2Record, instance t
 		return errors.New("EC2 instance missing ID")
 	}
 	if instance.State == nil || instance.State.Name != types.InstanceStateNameTerminated {
-		clients, err := cloud.clients()
+		clients, err := cloud.clients(cloud.ctx)
 		if err != nil {
 			return err
 		}

@@ -3017,3 +3017,17 @@ func TestEc2KeepS3PagedScanRejectsRootReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepS3ConfigReportsMFAWithoutProviderDiagnostics(t *testing.T) {
+	old := ec2KeepS3Hooks.loadConfig
+	defer func() { ec2KeepS3Hooks.loadConfig = old }()
+	ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+		return aws.Config{}, fmt.Errorf("private details: %w", targets.ErrAWSProfileMFA)
+	}
+	if _, err := new(keepS3CredSession).client(t.Context()); err != targets.ErrAWSProfileMFA {
+		t.Fatalf("upload config error = %v", err)
+	}
+	if err := deleteKeepS3Destination(t.Context(), store.KeepS3Destination{}); err != targets.ErrAWSProfileMFA {
+		t.Fatalf("prune config error = %v", err)
+	}
+}

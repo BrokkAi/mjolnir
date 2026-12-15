@@ -30,7 +30,7 @@ func ec2VerifyAddressAssociation(address types.Address, expectedInstanceID strin
 }
 
 func ec2ReconcileAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string, requireIP bool) (string, string, error) {
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(cloud.ctx)
 	if err != nil {
 		return "", "", err
 	}
@@ -114,7 +114,7 @@ func Ec2AllocateAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string) (
 	if err := record.Save(root); err != nil {
 		return "", "", err
 	}
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(cloud.ctx)
 	if err != nil {
 		return "", "", err
 	}
@@ -154,7 +154,7 @@ func ReleaseEc2OperationEIPs(ctx context.Context, cloud *Ec2Cloud, operation, ex
 
 func ReleaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string, knownAllocationID *string) error {
 	cloud = cloud.withContext(ctx)
-	clients, err := cloud.clients()
+	clients, err := cloud.clients(cloud.ctx)
 	if err != nil {
 		return err
 	}

@@ -1,7 +1,7 @@
 ---
 title: "Máquinas AWS EC2"
 description: "Crear, listar y destruir hosts Podman persistentes de EC2 para las sesiones de Mjolnir con mj ec2."
-sourceHash: "e5b1a0633665"
+sourceHash: "9a84b45d849e"
 ---
 
 Mjolnir aprovisiona hosts EC2 persistentes con Podman. Las sesiones comparten el
@@ -12,7 +12,18 @@ permanece hasta que `mj ec2 destroy` lo termina.
 
 Mjolnir usa AWS SDK for Go v2 para hacer solicitudes directamente a AWS y
 resuelve las credenciales mediante la cadena estándar de credenciales de AWS.
-No necesitas la AWS CLI; OpenSSH sigue siendo necesario para administrar el host:
+Necesitas OpenSSH para administrar el host. Instalar AWS CLI es opcional.
+
+El SDK no usa las credenciales `AssumeRole` almacenadas en caché por AWS CLI ni
+solicita MFA mediante `mfa_serial`. Para operaciones desatendidas, usa un perfil
+de IAM Identity Center (SSO) con una sesión iniciada o configura
+`credential_process` con un proveedor no interactivo que pueda renovar las
+credenciales.
+
+Los hosts EC2 y las instantáneas existentes reutilizan el nombre de perfil de
+AWS guardado. Al cambiar de proveedor, conserva ese nombre de perfil, la cuenta
+de AWS, el rol y la región, y asegúrate de que el proveedor proporcione la
+identidad final sin solicitar MFA mediante `mfa_serial`.
 
 ```console
 mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory-gib 8

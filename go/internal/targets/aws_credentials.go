@@ -356,6 +356,9 @@ func Export(source *core.AwsCredentialSource, executor core.CommandExecutor) (co
 	selected := selectedProfile(source)
 	output, err := runAWSHelper(awsHelperRequest{Profile: &selected}, source.Environment, executor)
 	const advice = "Could not resolve AWS credentials for the isolated worker; configure or renew the selected AWS profile on the controller host"
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return core.AwsCredentials{}, safeErr
+	}
 	if err != nil || output.Status != 0 {
 		return core.AwsCredentials{}, fmt.Errorf("%s", advice)
 	}
