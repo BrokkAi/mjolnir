@@ -156,6 +156,9 @@ func TestAFailedRawConversionPreservesBundleContextAndCheckpoint(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("local Podman is unavailable on macOS; Linux provides the target proof")
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("#1957: converting a local Windows session to the Linux podman target is a cross-OS resume")
+	}
 	// MJ_DATA_DIR and MJ_CONFIG_DIR are process-global, so run the half
 	// that writes them in an exact child test.
 	if _, inChild := os.LookupEnv(convRawConversionTestChild); !inChild {
