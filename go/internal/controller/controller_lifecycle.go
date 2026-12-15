@@ -356,7 +356,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				}
 				quotaMove := exclusivity == latchExclusivityQuota
 				stopped := func() error {
-					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, false)
+					if attempt.skipCheckoutHolders && manager == nil {
+						return errors.New("attached checkout suspend requires a session manager to verify worker protocol")
+					}
+					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, attempt.skipCheckoutHolders)
 					capable, err := attempt.workerCapable(executor)
 					if err != nil {
 						return err
@@ -379,8 +382,16 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					if needsUpgrade {
 						upgrade := func() error {
 							// Compatibility upgrades only operate on live harness workers.
+							// An idle Suspend has already reserved this worker. Keep
+							// its barrier through replacement, or close it on failure.
+							var reserved *sessionruntime.ManagedSessionLease
 							if relay := takeHeldRelay(heldRelay); relay != nil {
-								controllerRelayLeaseRelease(relay)
+								if managed, ok := relay.(controllerRelayLeaseManaged); ok && managed.lease.BarrierCommandID != "" {
+									reserved = managed.lease
+									defer reserved.Close()
+								} else {
+									controllerRelayLeaseRelease(relay)
+								}
 							}
 							if manager == nil {
 								return errors.New("older worker cannot be upgraded for origin-delta suspend without a session manager")
@@ -389,7 +400,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if err != nil {
 								return err
 							}
-							if pending != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, pending.Target) {
+							if reserved == nil && pending != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, pending.Target) {
 								// Reattach a live replacement without starting a harness
 								// if it has exited since the liveness observation.
 								relay, err := attempt.startWorker(
@@ -411,7 +422,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove, func() {})(ctx); err != nil {
+								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove, reserved, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)
@@ -446,7 +457,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					if hasRequired && *heldRelay != nil &&
 						controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 						message := "upgraded worker does not support final live sync"
-						if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
+						if requiredProtocol == core.RelaySkipCheckoutHoldersProtocol {
+							message = "upgraded worker does not support attached checkout quiescence"
+						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
 						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend)
@@ -1736,7 +1749,7 @@ func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, execut
 	if err != nil {
 		return err
 	}
-	return attempt.accept(executor, parked)
+	return attempt.accept(executor, parked, true)
 }
 
 func (c *Controller) ClearOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {
@@ -2106,6 +2119,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		} else {
 			loaded, loadErr = originDeltaSuspendLoad(c, sessionID, executor)
 		}
+		if loadErr == nil {
+			loadErr = loaded.reconcileAcceptancePolicy(executor, previous.State, owningSuspend)
+		}
 		preflight := func() (core.CaptureConsent, error) {
 			captureConsent := consent.CaptureConsent()
 			if moveIntent != nil && !moveIntent.V0.InPlace {
@@ -2182,7 +2198,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			return false, failure
 		}
 		if !originDelta.accepted() {
-			if err := originDelta.accept(executor, previous.State == core.SessionStateParked); err != nil {
+			if err := originDelta.accept(executor, previous.State == core.SessionStateParked, owningSuspend); err != nil {
 				return false, err
 			}
 		}
@@ -3335,7 +3351,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 		return errors.New("Move generation intent is missing")
 	}
 	generation := intent.Generation
-	attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
+	attempt, err := loadMoveSuspend(c, sessionID, executor)
 	if err != nil {
 		return err
 	}

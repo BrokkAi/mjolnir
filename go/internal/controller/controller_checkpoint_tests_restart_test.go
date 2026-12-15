@@ -132,7 +132,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 			t.Fatalf("%v", deferred)
 		}
 
-		upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
+		upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true, nil,
 			func() { panic("busy worker must not accept suspend upgrade") })
 		_, suspendError := store.RunAdmitted(ctx, &admission, core.LatchRelaySession, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, upgrade(ctx)

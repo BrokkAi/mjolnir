@@ -19,7 +19,7 @@ To observe the change working: start a session against a raw Git directory on lo
 - [x] (2026-12-15) Completed two-oracle adversarial review and revised the plan to use an acceptance-only wire design, add stale-acceptance fail-closed guards, drop unsafe Darwin `processTableLookup` re-filtering, fix build tags and E2E commands, and align test scope with `AGENTS.md`.
 - [x] (2026-12-15) Milestone 1: Fix Darwin `checkoutHolders` exit-status handling and `-Fpc` parsing (`worker_stop_suspension_darwin_lsof.go`, `worker_stop_suspension_darwin.go`) with classifier tests and a real Darwin multi-file directory test.
 - [x] (2026-12-15) Milestone 2: Add `SkipCheckoutHolders` to `core.SuspendCapture` (`suspend-operation.json` and `launch.json`), return the validated acceptance from `core.ValidateAcceptedScope` / `core.ValidateCaptureAcceptance`, enforce strict quota-Move rejection and worker `checkoutHolders` gating, and bump `RelayProtocolVersion` to `121` (`RelaySkipCheckoutHoldersProtocol`).
-- [ ] Milestone 3: Wire the ownership-based `owningSuspend && attached` policy at the two controller acceptance sites, add stale-acceptance reconciliation/fail-closed guards, gate live worker upgrade on protocol `121`, add targeted tricky-condition and capped-protocol upgrade tests, and extend the `raw` case in `tests/e2e/origin_delta_suspend.py`.
+- [x] (2026-12-15) Milestone 3: Wire the ownership-based `owningSuspend && attached` policy at the two controller acceptance sites, add stale-acceptance reconciliation/fail-closed guards, gate live worker upgrade on protocol `121`, add targeted tricky-condition and capped-protocol upgrade tests, and extend the `raw` case in `tests/e2e/origin_delta_suspend.py`.
 - [ ] Final validation: cross-compile Linux/Darwin/Windows binaries and test binaries, run targeted Go suites, real Darwin `lsof` test, Windows capped-worker suspend check, and E2E suites, request pre-push review, and push.
 
 ## Surprises & Discoveries
@@ -48,6 +48,12 @@ To observe the change working: start a session against a raw Git directory on lo
 - Observation: Unstarted plan `.agents/plans/history-actions-slices-and-usage-rollup.md:25` also expects to allocate the next relay protocol version (it was written against 119 -> 120 before `RelayKeepS3Protocol = 120` landed). Whichever plan merges second must rebase its constant onto the next free protocol number.
   Evidence: `.agents/plans/history-actions-slices-and-usage-rollup.md:25` and `go/internal/core/relay.go:361-363`.
 
+- A real worker capped at 120 exposed an existing collision. Suspend already held a ready checkpoint barrier. Returning its connection to the actor left the barrier active, so the upgrade's second idle reservation always failed. The actor now hands over the original barrier identity and ready cursor. The swap checks private admissions and revalidates that same reservation before stopping the old worker. With an outside writer active the capped Linux protocol sequence was 120 (original harness), 121 (replacement harness with accepted shared scope), then 121 (checkpoint-only with that scope). Suspend and Resume both succeeded.
+
+- On local Windows, managed harness preparation attempted to run a controller pin named hel without an executable suffix. Reusing the private worker staging link gives it an executable name. The Windows test stand-in also needs a Kimi task journal to establish idle state before replacement.
+
+- A Linux raw run with concurrent sibling commits completed Suspend and Resume with a sealed Git mirror. The checked-in regression keeps the sibling writing a separate file throughout to avoid racing Git index locks or leaving an orphaned Git child when the writer is stopped.
+
 ## Decision Log
 
 - Decision: Skip the outside-checkout-holder scan (`checkoutHolders`) for `core.CheckoutAttached` only on owning Suspend/Close (`owningSuspend == true` in `suspendSessionControlledWithManager` and in `RecordOriginDeltaSuspendAcceptance`), while keeping outside-holder checks for managed checkouts (`core.CheckoutManagedWorktree`, `core.CheckoutManagedWorkspace`), temporary Restart stops (`SuspendSettlementTemporaryStop`), and cross-target Move (`moveIntent != nil`, including from `core.CheckoutAttached`).
@@ -75,7 +81,7 @@ To observe the change working: start a session against a raw Git directory on lo
 
 ## Outcomes & Retrospective
 
-The real Darwin holder, empty directory scan and unreadable directory cases passed on Gondolin. Linux classifier and worker quiescence tests passed.
+The raw and both managed dead-worker E2E cases, cut-checked Move and the protocol-120 Linux upgrade passed. The real Darwin holder, empty directory scan and unreadable directory cases passed on Gondolin. Linux classifier and worker quiescence tests passed.
 
 ## Context and Orientation
 

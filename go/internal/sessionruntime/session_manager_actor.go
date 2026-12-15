@@ -2141,7 +2141,15 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	a.connection = nil
 	// The reply owns the return guard too: cancellation after send but
 	// before receive cannot strand the actor.
-	if a.grantLease(command, connection, false, "", core.RelayCursor{}) {
+	var barrierID string
+	var ready core.RelayCursor
+	if idleSuspend {
+		barrierID = suspend.CommandID
+		if cursor := connection.OperationalState().CheckpointReady; cursor != nil {
+			ready = *cursor
+		}
+	}
+	if a.grantLease(command, connection, false, barrierID, ready) {
 		activated = true
 		return
 	}

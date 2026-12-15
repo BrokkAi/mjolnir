@@ -43,6 +43,8 @@ type originDeltaSuspend struct {
 	backend              core.TargetsTargetLocator
 	root                 string
 	checkout             string
+	attached             bool
+	skipCheckoutHolders  bool
 	childSessions        []string
 	operation            string
 	requestRecordedField bool
@@ -459,12 +461,14 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		return originDeltaSuspend{}, err
 	}
 	var checkoutPath string
+	var attached bool
 	switch checkout := checkout.(type) {
 	case core.CheckoutManagedWorktree:
 		checkoutPath = checkout.Worktree.WorktreeRoot
 	case core.CheckoutManagedWorkspace:
 		checkoutPath = targets.WorkspaceRoot(&backend, session.ContainerWorkspace, session.ID)
 	case core.CheckoutAttached:
+		attached = true
 		checkoutPath = checkout.Path
 	default:
 		return originDeltaSuspend{}, errors.New("managed checkout is missing")
@@ -500,6 +504,9 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 	// Fail closed on any same-operation scope disagreement rather than
 	// discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
 	// and failing closed avoids assuming whether an older worker acted on it.
+	if accepted.SkipsCheckoutHolders() && !attached {
+		return originDeltaSuspend{}, errors.New("accepted suspend skips checkout holders for a managed checkout")
+	}
 	if scope != nil {
 		if !core.HostPathEqual(scope.Checkout, checkoutPath) {
 			return originDeltaSuspend{}, errors.New("accepted suspend belongs to a different checkout")
@@ -544,6 +551,8 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 		backend:              backend,
 		root:                 root,
 		checkout:             checkoutPath,
+		attached:             attached,
+		skipCheckoutHolders:  accepted.SkipsCheckoutHolders(),
 		childSessions:        childSessions,
 		requestRecordedField: requestRecorded,
 		acceptedField:        hasAccepted,
@@ -559,7 +568,46 @@ func (o *originDeltaSuspend) alreadyQuiescent() bool {
 	return strings.HasPrefix(o.operation, "parked-origin-delta-suspend-")
 }
 
-func (o *originDeltaSuspend) accept(executor core.CommandExecutor, parked bool) error {
+// A failed Suspend can leave its acceptance behind on a running session.
+// Move and temporary stops must never inherit permission to skip holders.
+// Only replace an unstarted operation, and always give it a new identity.
+func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExecutor, previous core.SessionState, owningSuspend bool) error {
+	if !o.skipCheckoutHolders || owningSuspend {
+		return nil
+	}
+	if o.requestRecorded() || previous == core.SessionStateClosing {
+		return errors.New("cannot replace an in-flight attached checkout suspend")
+	}
+	mode, present, err := o.liveWorkerMode(executor)
+	if err != nil {
+		return err
+	}
+	if present && mode == core.WorkerRunModeCheckpointOnly {
+		return errors.New("cannot replace an attached checkout suspend during checkpoint capture")
+	}
+	children, err := store.EnvironmentQuiescenceSessionIDs(o.sessionID)
+	if err != nil {
+		return err
+	}
+	if err := o.clearAfterRestart(executor); err != nil {
+		return err
+	}
+	o.childSessions = children
+	o.acceptedField = false
+	o.skipCheckoutHolders = false
+	o.operation = ""
+	return nil
+}
+
+func loadMoveSuspend(controller *Controller, sessionID string, executor core.CommandExecutor) (originDeltaSuspend, error) {
+	attempt, err := originDeltaSuspendLoad(controller, sessionID, executor)
+	if err == nil && attempt.skipCheckoutHolders {
+		return originDeltaSuspend{}, errors.New("Move recovery encountered a suspend that skips checkout holders")
+	}
+	return attempt, err
+}
+
+func (o *originDeltaSuspend) accept(executor core.CommandExecutor, parked, owningSuspend bool) error {
 	prefix := "origin-delta-suspend"
 	if parked {
 		prefix = "parked-origin-delta-suspend"
@@ -569,6 +617,7 @@ func (o *originDeltaSuspend) accept(executor core.CommandExecutor, parked bool) 
 		return err
 	}
 	o.operation = operation
+	o.skipCheckoutHolders = o.attached && owningSuspend
 	if err := writeWire(&o.backend, o.sessionID, o.root, core.WorkerSuspendAccepted, o.captureScope(), executor); err != nil {
 		return err
 	}
@@ -583,9 +632,10 @@ func (o *originDeltaSuspend) requestRecorded() bool {
 
 func (o *originDeltaSuspend) captureScope() core.SuspendCapture {
 	return core.SuspendCapture{
-		Operation:     o.operation,
-		Checkout:      o.checkout,
-		ChildSessions: slices.Clone(o.childSessions),
+		Operation:           o.operation,
+		Checkout:            o.checkout,
+		ChildSessions:       slices.Clone(o.childSessions),
+		SkipCheckoutHolders: o.skipCheckoutHolders,
 	}
 }
 
