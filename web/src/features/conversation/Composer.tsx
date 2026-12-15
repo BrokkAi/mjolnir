@@ -40,12 +40,15 @@ import { CommandPalette, paletteMatches, type PaletteItem } from './CommandPalet
 import { PromptHistoryModal } from './PromptHistoryModal';
 import {
   flushDraftSave,
+  beginDraftRead,
+  clearSentDraft,
+  draftRevision,
+  editDraft,
+  finishDraftRead,
   getDraftSaveError,
   getPendingDraft,
-  noteServerDraft,
-  scheduleDraftSave,
+  subscribeDraftClear,
   subscribeDraftSaveError,
-  writeDraftNow,
 } from './draftQueue';
 import { dictationSupported, useDictation, type DictationPhase } from './dictation';
 import { describeError } from './format';
@@ -180,14 +183,11 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
   const [text, setTextState] = useState(() => getPendingDraft(session.id) ?? '');
   const textRef = useRef(text);
   const edits = useRef(0);
-  const textRevision = useRef(Symbol());
-  // True once the reader (not the server draft) has changed the text.
-  const userEdited = useRef(false);
   const setText = useCallback((next: string, fromUser = true) => {
     textRef.current = next;
-    if (fromUser) { userEdited.current = true; edits.current++; textRevision.current = Symbol(); }
+    if (fromUser) { edits.current++; editDraft(session.id, next); }
     setTextState(next);
-  }, []);
+  }, [session.id]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -205,48 +205,34 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     useCallback(listener => subscribeDraftSaveError(session.id, listener), [session.id]),
     () => getDraftSaveError(session.id) !== null,
   );
-
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const draftLoaded = useRef(false);
 
   // Load the server draft once per session open. Text typed while the request
   // is in flight wins: the draft must never overwrite the reader's words.
   // Cleanup flushes unsaved text so leaving the session never loses an edit.
   useEffect(() => {
     const id = session.id;
-    draftLoaded.current = false;
-    userEdited.current = false;
     setText(getPendingDraft(id) ?? '', false);
+    const unsubscribe = subscribeDraftClear(id, () => setText('', false));
     let cancelled = false;
-    getClientState(id)
+    const readToken = beginDraftRead(id);
+    if (readToken) void getClientState(id)
       .then(state => {
         if (cancelled) return;
         const serverDraft = state.draft ?? '';
-        draftLoaded.current = true;
-        noteServerDraft(id, serverDraft);
-        if (userEdited.current) {
-          // The reader typed while the draft was loading; their text is newer.
-          if (textRef.current !== serverDraft) writeDraftNow(id, textRef.current);
-        } else if (getPendingDraft(id) === null && serverDraft && !textRef.current) {
-          setText(serverDraft, false);
-        }
+        if (finishDraftRead(id, readToken, serverDraft)) setText(serverDraft, false);
       })
       .catch(() => {
         // A missing draft is not worth an error; typing will save a new one.
-        if (!cancelled) draftLoaded.current = true;
       });
     return () => {
       cancelled = true;
+      unsubscribe();
       flushDraftSave(id);
     };
   }, [session.id, setText]);
-
-  useEffect(() => {
-    if (!draftLoaded.current && !userEdited.current) return;
-    scheduleDraftSave(session.id, text);
-  }, [text, session.id]);
 
   // Grow the textarea in place. CSSOM assignment is allowed under the strict
   // `style-src 'self'` policy; a style attribute never appears in the HTML.
@@ -397,7 +383,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     const value = textRef.current;
     const items = attachments;
     const revision = edits.current;
-    const sentTextRevision = textRevision.current;
+    const sentTextRevision = draftRevision(session.id);
     const focused = document.activeElement;
     if (!value.trim() && items.length === 0) return;
     if (items.some(item => item.uploading)) {
@@ -469,10 +455,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       // Clear only what was sent: words typed while the request was in
       // flight belong to the next message and must survive its response.
       const mayAdvance = advance && !moved && edits.current === revision && document.activeElement === focused;
-      if (textRevision.current === sentTextRevision && textRef.current === value) {
-        setText('');
-        writeDraftNow(session.id, '');
-      }
+      clearSentDraft(session.id, sentTextRevision);
       setAttachments(current => current.filter(item => !items.includes(item)));
       revokePreviews(items);
       onFollowBottom?.();

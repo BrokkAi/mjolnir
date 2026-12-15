@@ -22,6 +22,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 04:45Z) Verified both ways of opening a Priority conversation in the split, moving focus with F6, and reopening from Activity. Protected unsent files in either pane on return to Priority.
 - [x] (2026-12-15 14:04Z) Reproduced two timing issues in Electron. Kept the decision target through repeated Enter events and retried focus when session details make the composer writable, provided the pane still owns focus.
 - [x] (2026-12-15 14:11Z) Reproduced Escape failing to cancel navigation during a delayed send. Shared the same input listener across the wait for acceptance and the wait for a decision. A fresh key cancels only the jump. The daemon can still accept the message.
+- [x] (2026-12-15 14:17Z) Reproduced an old send overwriting a saved follow-up after a round trip with Ctrl+Tab. Moved the edit identity to the draft queue. The 50 composer and queue tests passed, including repeated text, sign-out and delayed reads.
 
 ## Surprises & Discoveries
 
@@ -44,6 +45,8 @@ Keep accepted notification dismissals in the session store so they outlive the P
 The owner chose the same return behavior for the second pane. Store its conversation route in the desktop store, deriving the session ID for rendering, focus and transcript subscriptions. This lets a visible session gain a Priority button without remounting the composer. When Activity or browser history opens the same session in the main pane, close the redundant split as part of following that route.
 
 Returning to Priority removes both message boxes. Keep the conversations open if either has local attachments. When the daemon accepts Send & Next, only the sending pane's files have been delivered, so check the other pane before replacing the page.
+
+A composer can disappear and reopen while a send is pending. Its old local state cannot tell whether the reader typed a new draft, even one with identical text. Put the edit identity and the decision to clear the sent draft in the existing per-session draft queue. The active composer must reflect an accepted clear when the draft is unchanged. An edit in the reopened composer must survive both the response and another reopen.
 
 ## Outcomes & Retrospective
 

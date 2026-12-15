@@ -429,6 +429,144 @@ describe('Composer', () => {
     }
     const ok = () => new Response(null, { status: 202 });
 
+    it('clears an untouched remount and ignores a stale draft read after acceptance', async () => {
+      let accept!: (response: Response) => void;
+      let oldRead!: (response: Response) => void;
+      let reads = 0;
+      const fetchMock = installRoutes({
+        '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }),
+        '/api/v1/sessions/s1/client-state': () => ++reads === 1
+          ? jsonResponse({ draft: '', through_event_ordinal: 0 })
+          : new Promise(resolve => { oldRead = resolve; }),
+      });
+      const first = render(<Composer session={session()} onSendAndNext={() => {}} />);
+      const original = screen.getByLabelText('Message');
+      fireEvent.change(original, { target: { value: 'Sent' } });
+      fireEvent.keyDown(original, { key: 'Enter', ctrlKey: true, shiftKey: true });
+      await waitFor(() => expect(accept).toBeDefined());
+      first.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toContain('Sent'));
+      render(<Composer session={session()} onSendAndNext={() => {}} />);
+      const reopened = screen.getByLabelText('Message');
+      await waitFor(() => expect(oldRead).toBeDefined());
+      accept(ok());
+      await waitFor(() => expect(reopened).toHaveValue(''));
+      oldRead(jsonResponse({ draft: 'Sent', through_event_ordinal: 0 }));
+      await flushPromises();
+      expect(reopened).toHaveValue('');
+      await waitFor(() => expect(draftBodies(fetchMock.calls).at(-1)).toBe(''));
+    });
+
+    it('clears an untouched remount displaying the saved sent draft', async () => {
+      let accept!: (response: Response) => void;
+      let reads = 0;
+      const fetchMock = installRoutes({
+        '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }),
+        '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: ++reads === 1 ? '' : 'Sent', through_event_ordinal: 0 }),
+      });
+      const first = render(<Composer session={session()} />);
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Sent' } });
+      fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' });
+      await waitFor(() => expect(accept).toBeDefined());
+      first.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toContain('Sent'));
+      await flushPromises();
+      render(<Composer session={session()} />);
+      const reopened = screen.getByLabelText('Message');
+      await waitFor(() => expect(reopened).toHaveValue('Sent'));
+      accept(ok());
+      await waitFor(() => expect(reopened).toHaveValue(''));
+      await waitFor(() => expect(draftBodies(fetchMock.calls).at(-1)).toBe(''));
+    });
+
+    it('clears an untouched remount while the original draft write is in flight', async () => {
+      let accept!: (response: Response) => void;
+      const drafts = gatedDrafts();
+      const fetchMock = installRoutes({
+        '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }),
+        '/api/v1/sessions/s1/draft': drafts.handler,
+      });
+      const first = render(<Composer session={session()} />);
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Sent' } });
+      fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' });
+      await waitFor(() => expect(accept).toBeDefined());
+      first.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toEqual(['Sent']));
+      render(<Composer session={session()} />);
+      const reopened = screen.getByLabelText('Message');
+      expect(reopened).toHaveValue('Sent');
+      accept(ok());
+      await waitFor(() => expect(reopened).toHaveValue(''));
+      drafts.gates[0](ok());
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toEqual(['Sent', '']));
+      drafts.gates[1](ok());
+    });
+
+    it('does not erase a different fresh server draft after remount', async () => {
+      let accept!: (response: Response) => void;
+      let reads = 0;
+      const fetchMock = installRoutes({
+        '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }),
+        '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: ++reads === 1 ? '' : 'Remote edit', through_event_ordinal: 0 }),
+      });
+      const first = render(<Composer session={session()} />);
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Sent' } });
+      fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' });
+      await waitFor(() => expect(accept).toBeDefined());
+      first.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toContain('Sent'));
+      await flushPromises();
+      render(<Composer session={session()} />);
+      const reopened = screen.getByLabelText('Message');
+      await waitFor(() => expect(reopened).toHaveValue('Remote edit'));
+      accept(ok());
+      await flushPromises();
+      expect(reopened).toHaveValue('Remote edit');
+      expect(draftBodies(fetchMock.calls)).not.toContain('');
+    });
+
+    it.each(['New draft', 'Sent'])('keeps a newer saved remount edit %s after the old send is accepted', async newer => {
+      let accept!: (response: Response) => void;
+      const fetchMock = installRoutes({ '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }) });
+      const first = render(<Composer session={session()} />);
+      const original = screen.getByLabelText('Message');
+      fireEvent.change(original, { target: { value: 'Sent' } });
+      fireEvent.keyDown(original, { key: 'Enter' });
+      await waitFor(() => expect(accept).toBeDefined());
+      first.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toContain('Sent'));
+      const second = render(<Composer session={session()} />);
+      const reopened = screen.getByLabelText('Message');
+      // Force a new edit identity even when the intended text matches the send.
+      fireEvent.change(reopened, { target: { value: '' } });
+      fireEvent.change(reopened, { target: { value: newer } });
+      second.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls).at(-1)).toBe(newer));
+      await flushPromises();
+      accept(ok());
+      await flushPromises();
+      expect(draftBodies(fetchMock.calls).at(-1)).toBe(newer);
+    });
+
+    it('keeps a newer pending edit when the old send is accepted', async () => {
+      let accept!: (response: Response) => void;
+      const fetchMock = installRoutes({ '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }) });
+      const first = render(<Composer session={session()} />);
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Sent' } });
+      fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' });
+      await waitFor(() => expect(accept).toBeDefined());
+      first.unmount();
+      const second = render(<Composer session={session()} />);
+      const reopened = screen.getByLabelText('Message');
+      fireEvent.change(reopened, { target: { value: 'Follow-up' } });
+      accept(ok());
+      await flushPromises();
+      expect(reopened).toHaveValue('Follow-up');
+      second.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls).at(-1)).toBe('Follow-up'));
+      expect(draftBodies(fetchMock.calls)).not.toContain('');
+    });
+
     it('flushes text typed within the debounce window when the composer unmounts', async () => {
       const fetchMock = installRoutes();
       const view = render(<Composer session={session()} />);
