@@ -27,6 +27,8 @@ On 2026-12-15 Codex chose to reuse the verified archive reader in go/internal/se
 
 On 2026-12-15 Codex chose to quote ambiguous display values and messages in the shared writer. This protects session attribution in new records. Old error text can exactly reproduce the bytes of an attribute. Disregard conflicting values for a key and document the ambiguity of older logs.
 
+The 2026-12-15 review check-in established that the reader should skip old logs it cannot parse and explain the omission. A timestamp alone can occur in an embedded subprocess error. Share the actual header format with the writer and separate unattributed panic reports. Keep recognized records including their continuation lines. Warn about discarded ambiguous matches on standard error so JSON output stays machine-readable.
+
 ## Outcomes & Retrospective
 
 The CLI now joins the sources in one pass over the selected records. The fixture in go/internal/cli/trace_test.go checks both output formats with two sessions, time ties and an unrelated ID with a common prefix. The store test resolves a large saved body from a captured file location. The build, CLI tests and focused vet checks passed. A live read returned 22 events, 128 transcript items and 36 log records in both formats with no ordering or attribution errors. With an empty data directory the command left it empty and started no daemon.

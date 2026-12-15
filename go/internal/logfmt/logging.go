@@ -305,6 +305,41 @@ func (f logFilter) maxLevel() slog.Level {
 	return most
 }
 
+const (
+	logTimestampLayout = "2006-01-02T15:04:05.000000Z"
+	logError           = "ERROR"
+	logWarn            = " WARN"
+	logInfo            = " INFO"
+	logDebug           = "DEBUG"
+	logTrace           = "TRACE"
+)
+
+// ParseHeader recognizes a tracing record header and returns its time and body.
+func ParseHeader(line string) (time.Time, string, bool) {
+	if len(line) <= len(logTimestampLayout) || line[len(logTimestampLayout)] != ' ' {
+		return time.Time{}, "", false
+	}
+	stamp := line[:len(logTimestampLayout)]
+	at, err := time.Parse(logTimestampLayout, stamp)
+	if err != nil || at.Format(logTimestampLayout) != stamp {
+		return time.Time{}, "", false
+	}
+	body := line[len(logTimestampLayout)+1:]
+	if len(body) < 7 || body[5] != ' ' {
+		return time.Time{}, "", false
+	}
+	switch body[:5] {
+	case logError, logWarn, logInfo, logDebug, logTrace:
+	default:
+		return time.Time{}, "", false
+	}
+	target, _, found := strings.Cut(body[6:], " ")
+	if !found || len(target) < 2 || !strings.HasSuffix(target, ":") || strings.ContainsAny(target, "\t\r\n") {
+		return time.Time{}, "", false
+	}
+	return at, strings.TrimLeft(body, " "), true
+}
+
 // stderrLogHandler is the slog.Handler installStderrLogging installs: each
 // record that passes its filter becomes one line in tracing's fmt layout
 // without ANSI, `<RFC 3339 UTC time with microseconds>  <LEVEL right-aligned
@@ -334,19 +369,19 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 		at = time.Now()
 	}
 	var b strings.Builder
-	b.WriteString(at.UTC().Format("2006-01-02T15:04:05.000000Z"))
+	b.WriteString(at.UTC().Format(logTimestampLayout))
 	b.WriteString(" ")
 	switch tracingLevel(record.Level) {
 	case slog.LevelError:
-		b.WriteString("ERROR")
+		b.WriteString(logError)
 	case slog.LevelWarn:
-		b.WriteString(" WARN")
+		b.WriteString(logWarn)
 	case slog.LevelInfo:
-		b.WriteString(" INFO")
+		b.WriteString(logInfo)
 	case slog.LevelDebug:
-		b.WriteString("DEBUG")
+		b.WriteString(logDebug)
 	default:
-		b.WriteString("TRACE")
+		b.WriteString(logTrace)
 	}
 	b.WriteString(" " + target + ": ")
 	first := true

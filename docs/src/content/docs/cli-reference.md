@@ -399,7 +399,7 @@ mj ui settings <path>=<value>... [--json]
 
 `mj trace --session <id>` takes the full ID from `mj sessions` and prints a snapshot in UTC order. It combines retained database events, transcript entries (including tools), pending notices, matching local diagnostic logs and any local worker logs. It reads the local instance without starting the daemon or fetching remote logs.
 
-Each transcript entry appears at its creation time with its latest content. Text output shows previews. Use `--json` for one JSON object per line with full stored transcript bodies and a `detail_error` field for unavailable details. Worker output before the first timestamp appears first, with `-` in text or no `time` field in JSON. Older logs can contain unquoted error text that looks like a session field, so attribution can be incomplete or incorrect. Review the output for private content before sharing it.
+Each transcript entry appears at its creation time with its latest content. Text output shows previews. Use `--json` for one JSON object per line with full stored transcript bodies and a `detail_error` field for unavailable details. Worker output before the first timestamp appears first, with `-` in text or no `time` field in JSON. Older logs may contain errors that look like session fields or log headers. Attribution is approximate for these logs. The command warns on standard error when it skips ambiguous matches. Review the output for private content before sharing it.
 
 `mj new --at <sha>` starts the workspace checked out at that full commit ID in
 the bundle's primary repository, before the first prompt. It requires

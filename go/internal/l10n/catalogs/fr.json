@@ -3465,6 +3465,7 @@
     "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout": "Omettre un chemin relatif sous `.mj/keep/<session-id>/` lors d'un déplacement entre cibles (répétable). Les chemins omis sont supprimés lorsqu'une source gérée est retirée, ou conservés sur une copie de travail sans isolation",
     "Skip source-host connectivity checks when retiring this host": "Omettre les vérifications de connectivité de l'hôte source lors de la mise hors service de cet hôte",
     "Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):": "Chemins .mj/keep/ omis (supprimés lorsque la source gérée est retirée ; conservés sur une copie de travail sans isolation) :",
+    "Skipped older records in %s because their session could not be determined.": "Des enregistrements anciens dans %s ont été ignorés car leur session n’a pas pu être déterminée.",
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": "Omis : config.toml a été écrit par un Mjolnir plus récent (version de configuration %d ; ce build prend en charge la %d). Mettez Mjolnir à niveau vers ce build ou un plus récent.",
     "Some child sessions could not resume. %s": "Certaines sessions enfants n'ont pas pu reprendre. %s",
     "Some child sessions could not suspend. %s": "Certaines sessions enfants n'ont pas pu être suspendues. %s",

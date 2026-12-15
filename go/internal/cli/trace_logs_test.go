@@ -131,3 +131,43 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 		t.Errorf("session abc records: %+v", logs)
 	}
 }
+
+func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "log")
+	contents := "old preamble abc\n" +
+		"2026-12-14T12:00:00.000000Z  INFO mj_worker: operation error=child failed\n" +
+		"2026-12-14T12:00:01Z subprocess failed\n" +
+		"details session_id=\"abc\"\n" +
+		"2026-12-14T12:00:02+01:00 Mjolnir panicked: private panic\n" +
+		"panic continuation abc\n" +
+		"2026-12-14T12:00:03.000000Z  INFO mj_worker: other session_id=\"abcd\"\n" +
+		"2026-12-14T12:00:04.000000Z  INFO mj_worker: ambiguous session_id=\"abc\"\n" +
+		"session_id=\"abcd\"\n" +
+		"2026-12-14T12:00:05Z \"Mjolnir panicked: second panic\"\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	var logs []traceLog
+	if err := traceReadLog(path, "logs/old.log", "abc", false, &logs, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	want := "INFO mj_worker: operation error=child failed\n2026-12-14T12:00:01Z subprocess failed\ndetails session_id=\"abc\""
+	if len(logs) != 1 || !logs[0].Time.Equal(at) || logs[0].Line != 2 || logs[0].Text != want {
+		t.Fatalf("controller records: %+v", logs)
+	}
+	warning := warnings.String()
+	if strings.Count(warning, "logs/old.log") != 1 || strings.Count(warning, "\n") != 1 || strings.Contains(warning, "private panic") {
+		t.Errorf("unexpected omission warning: %q", warning)
+	}
+
+	logs = nil
+	if err := traceReadLog(path, "worker.log", "abc", true, &logs, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) < 2 || logs[1].Line != 2 || !logs[1].Time.Equal(at) || !strings.Contains(logs[1].Text, "2026-12-14T12:00:01Z subprocess failed") {
+		t.Errorf("worker records: %+v", logs)
+	}
+}
