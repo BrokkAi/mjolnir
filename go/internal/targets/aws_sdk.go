@@ -17,9 +17,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
 )
 
 // ErrAWSProfileMFA identifies a profile that requires an interactive MFA token.
@@ -37,6 +39,7 @@ func loadAWSConfig(ctx context.Context, profile *string, region string, extra ..
 	// reads even during startup recovery, without limiting a whole transfer.
 	options := []func(*config.LoadOptions) error{
 		config.WithHTTPClient(awshttp.NewBuildableClient().WithReadTimeout(time.Minute)),
+		config.WithAPIOptions([]func(*middleware.Stack) error{redactCredentialProcess}),
 	}
 	options = append(options, extra...)
 	if profile != nil {
@@ -51,6 +54,23 @@ func loadAWSConfig(ctx context.Context, profile *string, region string, extra ..
 		return aws.Config{}, ErrAWSProfileMFA
 	}
 	return cfg, err
+}
+
+// A processcreds parse error includes the command's entire stdout. Remove it
+// from the error chain of every SDK operation, including nested AssumeRole.
+func redactCredentialProcess(stack *middleware.Stack) error {
+	redact := func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		out, meta, err := next.HandleInitialize(ctx, in)
+		var failure *processcreds.ProviderError
+		if errors.As(err, &failure) {
+			if safe := safeAWSHelperError(err); safe != nil {
+				return out, meta, safe
+			}
+			err = errors.New("AWS credential_process failed (details withheld)")
+		}
+		return out, meta, err
+	}
+	return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("RedactCredentialProcess", redact), middleware.Before)
 }
 
 const AWSHelperArg = "--internal-aws-credentials"
