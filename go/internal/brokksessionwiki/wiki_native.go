@@ -36,9 +36,7 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 			return "", "", false
 		}
 	}
-	if kind == core.HarnessKindMuseNative {
-		kind = core.HarnessKindMuse
-	}
+	kind = core.NativeIdentityKey(kind, "").Harness
 	if nativeID != nil && *nativeID != "" {
 		return kind, *nativeID, true
 	}

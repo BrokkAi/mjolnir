@@ -34,7 +34,7 @@ type tabSearchFilter struct {
 	// the same native session to that session's key; surplus is how many
 	// copies beyond the first exist, so a page fetched that much larger
 	// still fills after onePerCopy drops them.
-	copyOf  map[string]string
+	copyOf  map[string]core.NativeIdentity
 	surplus int
 }
 
@@ -42,7 +42,7 @@ type tabSearchFilter struct {
 // session and at most limit candidates.
 func (f *tabSearchFilter) onePerCopy(candidates []searchCandidate, limit int) []searchCandidate {
 	kept := candidates[:0]
-	seen := map[string]struct{}{}
+	seen := map[core.NativeIdentity]struct{}{}
 	for _, candidate := range candidates {
 		if len(kept) >= limit {
 			break
@@ -82,14 +82,14 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 	// Two indexed copies of one native transcript join the same Import row.
 	// Every copy stays searchable (their contents can differ); the page
 	// keeps the first matching copy of each session (see onePerCopy).
-	importCopies := map[string][]string{}
-	importable := map[string]struct{}{}
+	importCopies := map[core.NativeIdentity][]string{}
+	importable := map[core.NativeIdentity]struct{}{}
 	for key := range ownership.importableNative {
 		if tabImportableNow(key, ownership) {
-			importable[string(key.Harness)+"\x00"+key.NativeSessionID] = struct{}{}
+			importable[key] = struct{}{}
 		}
 	}
-	archivedCopies := map[string]string{}
+	archivedCopies := map[string]core.NativeIdentity{}
 	archivedTitled := map[string]bool{}
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
@@ -103,7 +103,7 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 			return tabSearchFilter{}, err
 		}
 		if _, nativeID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil); ok {
-			nativeIDs[sessionID] = core.ASCIILowercase(nativeID)
+			nativeIDs[sessionID] = nativeID
 		}
 		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived, NativeID: nativeID}
 		childChecked, child := false, false
@@ -171,7 +171,7 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
-	copyOf := map[string]string{}
+	copyOf := map[string]core.NativeIdentity{}
 	surplus := 0
 	for key, sessions := range importCopies {
 		if len(sessions) < 2 {
@@ -192,9 +192,9 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", columns: tabFileColumns + ", " + identity, args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
 }
 
-func tabNativeKey(tool, path string, nativeID *string) (string, bool) {
+func tabNativeKey(tool, path string, nativeID *string) (core.NativeIdentity, bool) {
 	harness, id, ok := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil)
-	return string(harness) + "\x00" + id, ok
+	return core.NativeIdentityKey(harness, id), ok
 }
 
 func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, kind string, nativeID *string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
@@ -221,7 +221,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		if !known {
 			return false
 		}
-		return tabImportableNow(store.NativeConversationKey{Harness: harness, NativeSessionID: importID}, ownership)
+		return tabImportableNow(core.NativeIdentityKey(harness, importID), ownership)
 	case client.WikiSearchTabArchived:
 		return archived && (tool != mjolnirTool || !held)
 	default:
@@ -230,7 +230,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 }
 
 // tabImportableNow combines the dashboard's listing with current ownership.
-func tabImportableNow(key store.NativeConversationKey, ownership *topLevelSnapshot) bool {
+func tabImportableNow(key core.NativeIdentity, ownership *topLevelSnapshot) bool {
 	_, listed := ownership.importableNative[key]
 	_, adopted := ownership.adoptedNative[key]
 	return listed && !adopted
@@ -280,11 +280,11 @@ func queryRowsTabbedFrom(ctx context.Context, source store.Queryer, query string
 	found := map[string]struct{}{}
 	idMatches := map[string]struct{}{}
 	remaining := func() int { return limit - len(candidates) }
-	if !userOnly && idLikeQuery(query) {
+	if !userOnly {
 		nativeMatches := map[string]struct{}{}
 		prefix := core.ASCIILowercase(query)
 		for sessionID, nativeID := range filter.nativeIDs {
-			if strings.HasPrefix(nativeID, prefix) {
+			if nativeID == query || (nativeIDPrefixQuery(query) && strings.HasPrefix(core.ASCIILowercase(nativeID), prefix)) {
 				nativeMatches[sessionID] = struct{}{}
 			}
 		}
@@ -295,7 +295,11 @@ func queryRowsTabbedFrom(ctx context.Context, source store.Queryer, query string
 		statement := `SELECT NULL, ` + filter.columns + ` FROM files f
 			WHERE (f.session_id LIKE ? ESCAPE '\' OR f.session_id IN (SELECT value FROM json_each(?))) AND ` + filter.where +
 			` ORDER BY f.session_id LIMIT ?`
-		args := []any{escapeIDPrefix(query) + "%", encodedNative}
+		idPrefix := ""
+		if idLikeQuery(query) {
+			idPrefix = escapeIDPrefix(query) + "%"
+		}
+		args := []any{idPrefix, encodedNative}
 		args = append(args, filter.args...)
 		args = append(args, remaining())
 		ids, err := readTabCandidates(ctx, conn, statement, args, remaining())
@@ -581,6 +585,22 @@ func idLikeQuery(query string) bool {
 	}
 	for _, c := range query {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// Native prefix matching is for UUIDs and OpenCode's ses_ identifiers.
+func nativeIDPrefixQuery(query string) bool {
+	if !idLikeQuery(query) {
+		return false
+	}
+	if strings.HasPrefix(core.ASCIILowercase(query), "ses_") {
+		return true
+	}
+	for _, c := range query {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '-') {
 			return false
 		}
 	}

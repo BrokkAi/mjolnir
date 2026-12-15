@@ -189,7 +189,7 @@ func TestCodexHistorySurvivesPreparationAndPrunesNativeAndOwnedChildren(t *testi
 			t.Fatal(err)
 		}
 	}
-	ownership := &topLevelSnapshot{childNativeIDs: map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: ownedChild}: {}}}
+	ownership := &topLevelSnapshot{childNativeIDs: map[core.NativeIdentity]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: ownedChild}: {}}}
 	cache := mjimport.NewNativeScanCache()
 	for pass := range 2 {
 		adapters, excluded := topLevelPrepare(
@@ -526,7 +526,7 @@ func TestTopLevelPruneUsesStoredNativeID(t *testing.T) {
 	if _, err := connection.Exec(`UPDATE files SET path='/tmp/11111111-1111-4111-8111-111111111111.jsonl', native_id='22222222-2222-4222-8222-222222222222' WHERE session_id='header-child'`); err != nil {
 		t.Fatal(err)
 	}
-	ownership := topLevelSnapshot{childNativeIDs: map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: "22222222-2222-4222-8222-222222222222"}: {}}}
+	ownership := topLevelSnapshot{childNativeIDs: map[core.NativeIdentity]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: "22222222-2222-4222-8222-222222222222"}: {}}}
 	count, err := topLevelPrune(connection, nil, &ownership)
 	if err != nil || count != 1 {
 		t.Fatalf("prune stored native identity: count=%d err=%v", count, err)
@@ -535,6 +535,55 @@ func TestTopLevelPruneUsesStoredNativeID(t *testing.T) {
 	if err := connection.QueryRow(`SELECT COUNT(*) FROM files WHERE session_id='header-child'`).Scan(&exists); err != nil || exists != 0 {
 		t.Fatalf("pruned child remains: %d %v", exists, err)
 	}
+	// DSH IDs are case-sensitive, including in the ownership snapshot used by pruning.
+	for _, item := range []struct{ row, native string }{{"dsh-child", "Case:ID"}, {"dsh-parent", "case:ID"}} {
+		TagsTestingIndexRow(t, connection, item.row, "dsh")
+		if _, err := connection.Exec(`UPDATE files SET native_id=?1 WHERE session_id=?2`, item.native, item.row); err != nil {
+			t.Fatal(err)
+		}
+		inserted, err := connection.Exec(`INSERT INTO messages(session_id, role, text) VALUES (?1,'user','kept text')`, item.row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowID, err := inserted.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := connection.Exec(`INSERT INTO msgs(rowid, text) VALUES (?1, 'kept text')`, rowID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := connection.Exec(`INSERT INTO archive(session_id,path,mtime,size,tool,kind,transcript,touched,archived_at) VALUES (?1,?2,0,0,'dsh','main','[]','[]','now')`, item.row, "/retained/"+item.row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := core.NewStateState()
+	childNative, parentNative := "Case:ID", "case:ID"
+	child := store.TestSession("child-owner", "test-project")
+	child.HarnessKind = core.HarnessKindDsh
+	child.NativeSessionID = &childNative
+	parent := store.TestSession("parent-owner", "test-project")
+	parent.HarnessKind = core.HarnessKindDsh
+	parent.NativeSessionID = &parentNative
+	state.Sessions.Insert(child.ID, child)
+	state.Sessions.Insert(parent.ID, parent)
+	state.Subagents.Insert(child.ID, core.SubagentMetadata{ParentSessionID: parent.ID})
+	snapshot := topLevelSnapshotFromState(&state, nil)
+	if count, err := topLevelPrune(connection, nil, &snapshot); err != nil || count != 1 {
+		t.Fatalf("case-sensitive pruning: %d, %v", count, err)
+	}
+	for _, table := range []string{"files", "messages", "archive"} {
+		var parentCount, childCount int
+		if err := connection.QueryRow("SELECT count(*) FROM " + table + " WHERE session_id='dsh-parent'").Scan(&parentCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := connection.QueryRow("SELECT count(*) FROM " + table + " WHERE session_id='dsh-child'").Scan(&childCount); err != nil {
+			t.Fatal(err)
+		}
+		if parentCount != 1 || childCount != 0 {
+			t.Fatalf("%s: parent=%d child=%d", table, parentCount, childCount)
+		}
+	}
+
 }
 
 func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {

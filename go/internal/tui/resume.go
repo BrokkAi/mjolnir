@@ -453,12 +453,6 @@ func (HistoryLoadLoading) isHistoryLoad() {}
 func (HistoryLoadLoaded) isHistoryLoad()  {}
 func (HistoryLoadFailed) isHistoryLoad()  {}
 
-// nativeSessionKey is Rust's `(HarnessKind, String)` adopted-session pair.
-type nativeSessionKey struct {
-	harness         core.HarnessKind
-	nativeSessionID string
-}
-
 // ResumeHistory is the daemon's answer about stopped sessions, as the dialog
 // keeps it.
 type ResumeHistory struct {
@@ -466,7 +460,7 @@ type ResumeHistory struct {
 	candidates map[string]client.ResumeCandidate
 	// adopted are native sessions that a record held when the dialog opened,
 	// live or not.
-	adopted map[nativeSessionKey]struct{}
+	adopted map[core.NativeIdentity]struct{}
 	// localCheckoutRoots are local checkouts Mjolnir created for its
 	// sessions.
 	localCheckoutRoots []string
@@ -479,7 +473,7 @@ type ResumeHistory struct {
 func resumeHistoryFrom(answer client.ResumeCandidates) ResumeHistory {
 	history := ResumeHistory{
 		candidates:         make(map[string]client.ResumeCandidate, len(answer.Candidates)),
-		adopted:            make(map[nativeSessionKey]struct{}, len(answer.AdoptedNativeSessions)),
+		adopted:            make(map[core.NativeIdentity]struct{}, len(answer.AdoptedNativeSessions)),
 		localCheckoutRoots: answer.LocalCheckoutRoots,
 		moves:              make(map[string]core.MoveOperation, len(answer.Moves)),
 	}
@@ -487,7 +481,7 @@ func resumeHistoryFrom(answer client.ResumeCandidates) ResumeHistory {
 		history.candidates[candidate.SessionID] = candidate
 	}
 	for _, pair := range answer.AdoptedNativeSessions {
-		history.adopted[nativeSessionKey{harness: pair.First, nativeSessionID: pair.Second}] = struct{}{}
+		history.adopted[core.NativeIdentityKey(pair.First, pair.Second)] = struct{}{}
 	}
 	for _, operation := range answer.Moves {
 		history.moves[operation.Selection.SessionID] = operation
@@ -1039,7 +1033,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	if answer, ok := history.(HistoryLoadLoaded); ok {
 		loaded = answer.Value
 	}
-	adopted := map[nativeSessionKey]struct{}{}
+	adopted := map[core.NativeIdentity]struct{}{}
 	var ownCheckouts []string
 	if loaded != nil {
 		for key := range loaded.adopted {
@@ -1053,7 +1047,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 		// native file of a session Hel is running now must not be offered as
 		// a second import.
 		if session.NativeSessionID != nil {
-			adopted[nativeSessionKey{harness: session.HarnessKind, nativeSessionID: *session.NativeSessionID}] = struct{}{}
+			adopted[core.NativeIdentityKey(session.HarnessKind, *session.NativeSessionID)] = struct{}{}
 		}
 		// The record names one native thread, but a `/clear` starts another
 		// and the store records it only at the next checkpoint. Every thread
@@ -1098,7 +1092,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	}
 	for _, profile := range profiles {
 		for _, native := range profile.Sessions {
-			key := nativeSessionKey{harness: profile.HarnessKind, nativeSessionID: native.NativeSessionID}
+			key := core.NativeIdentityKey(profile.HarnessKind, native.NativeSessionID)
 			if _, held := adopted[key]; held {
 				continue
 			}
@@ -1127,7 +1121,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	// The first row of each Mjolnir session and of each native session, so a
 	// hit finds its row without scanning the list.
 	helIndices := map[string]int{}
-	nativeIndices := map[core.HarnessKind]map[string]int{}
+	nativeIndices := map[core.NativeIdentity]int{}
 	if len(wiki) > 0 {
 		for index := range rows {
 			switch key := rows[index].key; key.Kind {
@@ -1136,15 +1130,9 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 					helIndices[key.ID] = index
 				}
 			case ResumeRowKeyKindNative:
-				harness := key.Harness
-				if harness == core.HarnessKindMuseNative {
-					harness = core.HarnessKindMuse
-				}
-				if nativeIndices[harness] == nil {
-					nativeIndices[harness] = map[string]int{}
-				}
-				if _, seen := nativeIndices[harness][key.ID]; !seen {
-					nativeIndices[harness][key.ID] = index
+				identity := core.NativeIdentityKey(key.Harness, key.ID)
+				if _, seen := nativeIndices[identity]; !seen {
+					nativeIndices[identity] = index
 				}
 			default:
 			}
@@ -1163,7 +1151,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			native := -1
 			if hit.NativeID != nil {
 				if harness, nativeID, ok := brokksessionwiki.ResolveWikiNative(hit.Tool, "", hit.NativeID, hit.Harness); ok {
-					if index, found := nativeIndices[harness][nativeID]; found {
+					if index, found := nativeIndices[core.NativeIdentityKey(harness, nativeID)]; found {
 						native = index
 					}
 				}
@@ -1654,11 +1642,8 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 			if row.key.Kind != ResumeRowKeyKindNative {
 				continue
 			}
-			harness := row.key.Harness
-			if harness == core.HarnessKindMuseNative {
-				harness = core.HarnessKindMuse
-			}
-			key := client.WikiNativeKey{Harness: harness, NativeID: row.key.ID}
+			identity := core.NativeIdentityKey(row.key.Harness, row.key.ID)
+			key := client.WikiNativeKey{Harness: identity.Harness, NativeID: identity.NativeSessionID}
 			if _, exists := seen[key]; exists {
 				continue
 			}

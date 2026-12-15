@@ -415,7 +415,7 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
 	records := r.sessionRecords()
 	var live, active map[string]struct{}
-	var adopted map[store.NativeConversationKey]struct{}
+	var adopted map[core.NativeIdentity]struct{}
 	if tab != "" {
 		live, active = wikiSessionIDs(records)
 		if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {

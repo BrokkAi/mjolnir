@@ -18,6 +18,8 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 ## Progress
 
+- Review round 6: unify native identity on the canonical harness and literal ID; preserve UUID-prefix search separately.
+
 - [x] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.
 - [x] Milestone 2: the index sync fills `native_id` for new, changed and unchanged NULL rows through each adapter's definitive native-ID function; the separate background pass and `import_listing` are removed.
 - [x] Milestone 3: search, the Import join and the other consumers read the stored ID; harness-qualified child identity.
@@ -40,6 +42,8 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 - The parent reports the shared-index incident has been cleaned up: both test fixture rows were forgotten using `brokksessionwiki.Forget`, and the named test instance was removed. No daemon or instance was started for the revised work.
 
 ## Decision Log
+
+- 2026-12-15: Use a single harness-qualified, case-sensitive native identity key; canonicalize Muse Native to Muse. Exact native-ID search accepts any non-empty ID, while existing native prefix searches retain their search-only case folding.
 
 - Decision: Store the native ID as a nullable `native_id TEXT` column on the index's `files` table, added with the same-version additive repair used for `indexed_at` and `resume`, not a schema-version bump and not a sidecar table.
   Rationale: Adding a column this way needs no reindex and older readers keep working with their own column lists. A sidecar needs a join and must be kept in sync on every write, delete and archive path.

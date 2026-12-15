@@ -241,6 +241,36 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 			t.Fatalf("recent=%v projected adopted search = %+v", recent, result.Rows)
 		}
 	}
+	// The Import list was captured before this projected Muse Native adoption.
+	museID := "Muse:Projected"
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		record := owner.controllerField.State.Sessions.GetMut(id)
+		record.HarnessKind = core.HarnessKindMuseNative
+		record.NativeSessionID = &museID
+		return struct{}{}
+	})
+	index, err = brokksessionwiki.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id       string
+		archived any
+	}{{"muse-projected", nil}, {"muse-retained", "2026-01-01"}} {
+		if _, err := index.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, native_id, archived_at) VALUES (?, 'muse', ?, '/native', 'museprojectionunique', 0, 0, 0, ?, ?)`, "/native/"+row.id, row.id, museID, row.archived); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := index.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for tab, want := range map[client.WikiSearchTab]string{client.WikiSearchTabImport: "", client.WikiSearchTabArchived: "muse-retained"} {
+		page, err := state.WikiSearch(ctx, "museprojectionunique", 1, false, false, tab, []client.WikiNativeKey{{Harness: core.HarnessKindMuse, NativeID: museID}})
+		if err != nil || want == "" && len(page.Rows) != 0 || want != "" && (len(page.Rows) != 1 || page.Rows[0].ID != want) {
+			t.Fatalf("Muse projected adoption %s: %+v %v", tab, page.Rows, err)
+		}
+	}
+
 }
 
 // A wiki restore with no explicit allocation resolves its size in the

@@ -35,9 +35,9 @@ type preparedFiles struct {
 // SessionWiki index. Its sets are not changed after it is built, so copies
 // may share them.
 type topLevelSnapshot struct {
-	importableNative map[store.NativeConversationKey]struct{}
+	importableNative map[core.NativeIdentity]struct{}
 	childSessionIDs  map[string]struct{}
-	childNativeIDs   map[store.NativeConversationKey]struct{}
+	childNativeIDs   map[core.NativeIdentity]struct{}
 	// topLevelSessionIDs is the top-level sessions Mjolnir records, whether
 	// or not they are indexed.
 	topLevelSessionIDs map[string]struct{}
@@ -45,16 +45,14 @@ type topLevelSnapshot struct {
 	// stopped: their durable state has, or is starting or stopping, a
 	// worker (core.SessionState.HasLiveWorker).
 	activeSessionIDs map[string]struct{}
-	// childPointers is every sub-agent keyed by its Mjolnir id and
-	// lowercased native id, so a query for a child can say where its report
-	// lives instead of "absent".
-	childPointers map[string]childPointer
-	// nativeToSession is the lowercased native id of each top-level session
-	// to its Mjolnir id. A Mjolnir row's indexed path is synthetic, so its
-	// native UUID resolves here and nowhere else.
-	nativeToSession map[string]string
+	// Child pointers allow lookups by Mjolnir ID or native identity.
+	childPointers       map[string]childPointer
+	nativeChildPointers map[core.NativeIdentity]childPointer
+	// nativeToSession maps each top-level native identity to its Mjolnir ID.
+	// A Mjolnir row has a synthetic path, so its native ID resolves here.
+	nativeToSession map[core.NativeIdentity]string
 	// adoptedNative is keyed like the resume dialog's native ownership set.
-	adoptedNative map[store.NativeConversationKey]struct{}
+	adoptedNative map[core.NativeIdentity]struct{}
 	// localCheckoutRoots is the daemon's managed local checkouts. A native
 	// session in one belongs to that checkout's Mjolnir session.
 	localCheckoutRoots []string
@@ -103,7 +101,7 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		}
 	}
 
-	// One owner per native id, lowercased. Ownership is the session that
+	// One owner per harness and literal native id. Ownership is the session that
 	// holds the conversation now, and otherwise the session that most
 	// recently stopped holding it: the identity a record names beats every
 	// logged claim, and among logged claims the highest released sequence
@@ -116,59 +114,35 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		releasedSeq int64
 		sessionID   string
 	}
-	loggedOwners := map[string]loggedOwner{}
-	qualifiedLogged := map[store.NativeConversationKey]loggedOwner{}
+	qualifiedLogged := map[core.NativeIdentity]loggedOwner{}
 	for _, sessionID := range slices.Sorted(maps.Keys(logged)) {
 		if !state.Sessions.ContainsKey(sessionID) {
 			continue
 		}
 		conversations := logged[sessionID]
-		for _, key := range slices.SortedFunc(maps.Keys(conversations), func(left, right store.NativeConversationKey) int {
+		for _, raw := range slices.SortedFunc(maps.Keys(conversations), func(left, right store.NativeConversationKey) int {
 			return cmp.Or(strings.Compare(string(left.Harness), string(right.Harness)), strings.Compare(left.NativeSessionID, right.NativeSessionID))
 		}) {
-			nativeSessionID := core.ASCIILowercase(key.NativeSessionID)
-			releasedSeq := conversations[key]
-			key.NativeSessionID = nativeSessionID
-			if key.Harness == core.HarnessKindMuseNative {
-				key.Harness = core.HarnessKindMuse
-			}
+			key := core.NativeIdentityKey(raw.Harness, raw.NativeSessionID)
+			releasedSeq := conversations[raw]
 			if existing, held := qualifiedLogged[key]; !held || releasedSeq > existing.releasedSeq {
 				qualifiedLogged[key] = loggedOwner{releasedSeq, sessionID}
 			}
-			if existing, held := loggedOwners[nativeSessionID]; !held || releasedSeq > existing.releasedSeq {
-				loggedOwners[nativeSessionID] = loggedOwner{releasedSeq, sessionID}
-			}
 		}
 	}
-	current := map[string]string{}
-	qualifiedCurrent := map[store.NativeConversationKey]string{}
+	qualifiedCurrent := map[core.NativeIdentity]string{}
 	for sessionID, record := range state.Sessions.All() {
 		if record.NativeSessionID == nil {
 			continue
 		}
-		nativeSessionID := core.ASCIILowercase(*record.NativeSessionID)
-		harness := record.HarnessKind
-		if harness == core.HarnessKindMuseNative {
-			harness = core.HarnessKindMuse
-		}
-		key := store.NativeConversationKey{Harness: harness, NativeSessionID: nativeSessionID}
+		key := core.NativeIdentityKey(record.HarnessKind, *record.NativeSessionID)
 		if holder, held := qualifiedCurrent[key]; !held || sessionID < holder {
 			qualifiedCurrent[key] = sessionID
 		}
-		if holder, held := current[nativeSessionID]; !held || sessionID < holder {
-			current[nativeSessionID] = sessionID
-		}
-	}
-	owners := map[string]string{}
-	for nativeSessionID, owner := range loggedOwners {
-		owners[nativeSessionID] = owner.sessionID
-	}
-	for nativeSessionID, sessionID := range current {
-		owners[nativeSessionID] = sessionID
 	}
 
-	childNativeIDs := map[store.NativeConversationKey]struct{}{}
-	qualifiedOwners := map[store.NativeConversationKey]string{}
+	childNativeIDs := map[core.NativeIdentity]struct{}{}
+	qualifiedOwners := map[core.NativeIdentity]string{}
 	for key, owner := range qualifiedLogged {
 		qualifiedOwners[key] = owner.sessionID
 	}
@@ -181,14 +155,15 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		}
 	}
 	childPointers := map[string]childPointer{}
-	nativeToSession := map[string]string{}
-	for nativeSessionID, owner := range owners {
+	nativeChildPointers := map[core.NativeIdentity]childPointer{}
+	nativeToSession := map[core.NativeIdentity]string{}
+	for key, owner := range qualifiedOwners {
 		if _, child := childSessionIDs[owner]; child {
 			if metadata, ok := state.Subagents.Get(owner); ok {
-				childPointers[nativeSessionID] = childPointer{childSessionID: owner, parentSessionID: metadata.ParentSessionID}
+				nativeChildPointers[key] = childPointer{childSessionID: owner, parentSessionID: metadata.ParentSessionID}
 			}
 		} else if _, topLevel := topLevelSessionIDs[owner]; topLevel {
-			nativeToSession[nativeSessionID] = owner
+			nativeToSession[key] = owner
 		}
 	}
 	// A sub-agent relation is also found by the child's Mjolnir id.
@@ -196,13 +171,14 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		childPointers[id] = childPointer{childSessionID: id, parentSessionID: metadata.ParentSessionID}
 	}
 	return topLevelSnapshot{
-		childSessionIDs:    childSessionIDs,
-		childNativeIDs:     childNativeIDs,
-		topLevelSessionIDs: topLevelSessionIDs,
-		activeSessionIDs:   activeSessionIDs,
-		childPointers:      childPointers,
-		nativeToSession:    nativeToSession,
-		localCheckoutRoots: core.LocalCheckoutRoots(state, state.Sessions),
+		childSessionIDs:     childSessionIDs,
+		childNativeIDs:      childNativeIDs,
+		topLevelSessionIDs:  topLevelSessionIDs,
+		activeSessionIDs:    activeSessionIDs,
+		childPointers:       childPointers,
+		nativeChildPointers: nativeChildPointers,
+		nativeToSession:     nativeToSession,
+		localCheckoutRoots:  core.LocalCheckoutRoots(state, state.Sessions),
 	}
 }
 
@@ -220,7 +196,7 @@ func (s *topLevelSnapshot) ownsIndexedChild(sessionID, path, tool, kind string, 
 	if !ok {
 		return false
 	}
-	_, ok = s.childNativeIDs[store.NativeConversationKey{Harness: harness, NativeSessionID: core.ASCIILowercase(id)}]
+	_, ok = s.childNativeIDs[core.NativeIdentityKey(harness, id)]
 	return ok
 }
 
@@ -253,14 +229,20 @@ func (s *topLevelSnapshot) childPointer(idOrPrefix string) (*childPointer, bool)
 	}
 	prefix := core.ASCIILowercase(idOrPrefix)
 	var first *childPointer
-	for key, pointer := range s.childPointers {
-		if !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		// A child is keyed by both its Mjolnir and native ids.
+	add := func(pointer childPointer) bool {
 		if first == nil {
 			first = &pointer
-		} else if pointer != *first {
+			return true
+		}
+		return *first == pointer
+	}
+	for key, pointer := range s.childPointers {
+		if strings.HasPrefix(core.ASCIILowercase(key), prefix) && !add(pointer) {
+			return nil, false
+		}
+	}
+	for key, pointer := range s.nativeChildPointers {
+		if nativeIDPrefixQuery(idOrPrefix) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), prefix) && !add(pointer) {
 			return nil, false
 		}
 	}
@@ -268,14 +250,20 @@ func (s *topLevelSnapshot) childPointer(idOrPrefix string) (*childPointer, bool)
 }
 
 func (s *topLevelSnapshot) exactChildPointer(id string) (*childPointer, bool) {
-	pointer, ok := s.childPointers[id]
-	if !ok {
-		pointer, ok = s.childPointers[core.ASCIILowercase(id)]
+	if pointer, ok := s.childPointers[id]; ok {
+		return &pointer, true
 	}
-	if !ok {
-		return nil, false
+	var first *childPointer
+	for key, pointer := range s.nativeChildPointers {
+		if key.NativeSessionID == id {
+			if first != nil && *first != pointer {
+				return nil, false
+			}
+			p := pointer
+			first = &p
+		}
 	}
-	return &pointer, true
+	return first, first != nil
 }
 
 // resolveNativeSessionID is the Mjolnir id of the top-level session whose
@@ -283,43 +271,39 @@ func (s *topLevelSnapshot) exactChildPointer(id string) (*childPointer, bool) {
 // with it). A bare hex prefix is never read as a native id: it may be a
 // prefix of a Mjolnir id.
 func (s *topLevelSnapshot) resolveNativeSessionID(idOrPrefix string) (string, bool) {
-	wanted := core.ASCIILowercase(idOrPrefix)
-	if session, ok := s.nativeToSession[wanted]; ok {
-		return session, true
+	if exact, ok := s.exactNativeSessionID(idOrPrefix); ok {
+		return exact, true
 	}
-	if !strings.Contains(wanted, "-") {
+	sessions := s.nativeSessionIDs(idOrPrefix)
+	if len(sessions) != 1 {
 		return "", false
 	}
-	first, found := "", false
-	for native, session := range s.nativeToSession {
-		if !strings.HasPrefix(native, wanted) {
-			continue
-		}
-		if !found {
-			first, found = session, true
-		} else if session != first {
-			return "", false
-		}
-	}
-	return first, found
+	return sessions[0], true
 }
 
 func (s *topLevelSnapshot) exactNativeSessionID(id string) (string, bool) {
-	session, ok := s.nativeToSession[core.ASCIILowercase(id)]
-	return session, ok
-}
-
-// nativeSessionIDs is the Mjolnir ids of the top-level sessions whose native
-// id is id or, for a dashed UUID prefix, starts with it, in native id order.
-func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
-	wanted := core.ASCIILowercase(id)
-	dashed := strings.Contains(wanted, "-")
-	var sessions []string
-	for _, native := range slices.Sorted(maps.Keys(s.nativeToSession)) {
-		if native == wanted || (dashed && strings.HasPrefix(native, wanted)) {
-			sessions = append(sessions, s.nativeToSession[native])
+	var found string
+	for key, session := range s.nativeToSession {
+		if key.NativeSessionID == id {
+			if found != "" && found != session {
+				return "", false
+			}
+			found = session
 		}
 	}
+	return found, found != ""
+}
+
+func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
+	var sessions []string
+	for key, session := range s.nativeToSession {
+		if key.NativeSessionID == id || (strings.Contains(id, "-") && nativeIDPrefixQuery(id) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), core.ASCIILowercase(id))) {
+			if !slices.Contains(sessions, session) {
+				sessions = append(sessions, session)
+			}
+		}
+	}
+	slices.Sort(sessions)
 	return sessions
 }
 

@@ -2688,7 +2688,7 @@ func migrateTokenizer(conn store.Queryer) error {
 // message matches to the user's own messages. An empty tab keeps the untabbed
 // rank search used by agents and the web viewer; recent applies only to a tab.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[store.NativeConversationKey]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
+func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[core.NativeIdentity]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2710,10 +2710,10 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 	}
 	if tab != "" {
 		ownership.adoptedNative = adopted
-		ownership.importableNative = map[store.NativeConversationKey]struct{}{}
+		ownership.importableNative = map[core.NativeIdentity]struct{}{}
 		if len(importable) != 0 {
 			for _, key := range importable[0] {
-				ownership.importableNative[store.NativeConversationKey{Harness: key.Harness, NativeSessionID: key.NativeID}] = struct{}{}
+				ownership.importableNative[core.NativeIdentityKey(key.Harness, key.NativeID)] = struct{}{}
 			}
 		}
 	}
@@ -3159,13 +3159,23 @@ func fillSessionTags(ctx context.Context, conn contextQueryer, rows []client.Wik
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
 func idLike(ctx context.Context, conn contextQueryer, query string) ([]brokksessionwiki.SessionRow, error) {
+	exact, err := brokksessionwiki.ResolveExactNativeID(boundContextQueryer{ctx: ctx, conn: conn}, query)
+	if err != nil {
+		return nil, fmt.Errorf("look up a native session id: %w", err)
+	}
 	if !idLikeQuery(query) {
-		return []brokksessionwiki.SessionRow{}, nil
+		return exact, nil
 	}
 	rows, err := brokksessionwiki.Resolve(boundContextQueryer{ctx: ctx, conn: conn}, query)
 	if err != nil {
 		return nil, fmt.Errorf("look up a pasted session id: %w", err)
 	}
+	for _, row := range rows {
+		if !slices.ContainsFunc(exact, func(item brokksessionwiki.SessionRow) bool { return item.SessionID == row.SessionID }) {
+			exact = append(exact, row)
+		}
+	}
+	rows = exact
 	return rows, nil
 }
 

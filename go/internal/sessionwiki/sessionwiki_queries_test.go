@@ -1053,11 +1053,11 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		childNative  = "0a000000-0000-4000-8000-000000000002"
 		sharedNative = "0a000000-0000-4000-8000-000000000011"
 	)
-	importable := map[store.NativeConversationKey]struct{}{}
+	importable := map[core.NativeIdentity]struct{}{}
 	index := func(id, tool, path, kind, title, text, ended string, archived bool) {
 		if !archived {
 			if harness, native, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
-				importable[store.NativeConversationKey{Harness: harness, NativeSessionID: native}] = struct{}{}
+				importable[core.NativeIdentity{Harness: harness, NativeSessionID: native}] = struct{}{}
 			}
 		}
 		TagsTestingIndexRow(t, connection, id, tool)
@@ -1112,13 +1112,13 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		"suspended-message": {}, "suspended-title": {}, "active-held": {}, "child-held": {}, "archived-active": {},
 	}
 	active := map[string]struct{}{"active-held": {}, "archived-active": {}}
-	ownership := &topLevelSnapshot{importableNative: importable}
-	ownership.adoptedNative = map[store.NativeConversationKey]struct{}{
+	ownership := &topLevelSnapshot{importableNative: importable, adoptedNative: map[core.NativeIdentity]struct{}{}}
+	ownership.adoptedNative = map[core.NativeIdentity]struct{}{
 		{Harness: core.HarnessKindCodex, NativeSessionID: ownedNative}:   {},
 		{Harness: core.HarnessKindClaude, NativeSessionID: sharedNative}: {},
 	}
 	ownership.childSessionIDs = map[string]struct{}{"child-held": {}}
-	ownership.childNativeIDs = map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: childNative}: {}}
+	ownership.childNativeIDs = map[core.NativeIdentity]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: childNative}: {}}
 	ownership.localCheckoutRoots = []string{"/managed/checkout"}
 	index("unicode-title", mjolnirTool, "/checkpoints/unicode-title", "main", "Équipe", "unrelated", "2026-02-15T00:00:00Z", false)
 	live["unicode-title"] = struct{}{}
@@ -1270,10 +1270,10 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	if _, err := connection.Exec(`UPDATE files SET native_id = CASE session_id WHEN 'dsh-stored' THEN 'Literal-DSH-ID' ELSE 'CROSS-HARNESS-ID' END WHERE session_id IN ('dsh-stored', 'codex-cross-child')`); err != nil {
 		t.Fatal(err)
 	}
-	ownership.childNativeIDs[store.NativeConversationKey{Harness: core.HarnessKindClaude, NativeSessionID: "cross-harness-id"}] = struct{}{}
-	importable[store.NativeConversationKey{Harness: core.HarnessKindDsh, NativeSessionID: "Literal-DSH-ID"}] = struct{}{}
-	importable[store.NativeConversationKey{Harness: core.HarnessKindCodex, NativeSessionID: "CROSS-HARNESS-ID"}] = struct{}{}
-	for _, tc := range []struct{ query, want string }{{"literal-dsh", "dsh-stored"}, {"cross-harness", "codex-cross-child"}} {
+	ownership.childNativeIDs[core.NativeIdentity{Harness: core.HarnessKindClaude, NativeSessionID: "cross-harness-id"}] = struct{}{}
+	importable[core.NativeIdentity{Harness: core.HarnessKindDsh, NativeSessionID: "Literal-DSH-ID"}] = struct{}{}
+	importable[core.NativeIdentity{Harness: core.HarnessKindCodex, NativeSessionID: "CROSS-HARNESS-ID"}] = struct{}{}
+	for _, tc := range []struct{ query, want string }{{"Literal-DSH-ID", "dsh-stored"}, {"CROSS-HARNESS-ID", "codex-cross-child"}} {
 		rows, err := queryRowsTabbedFrom(t.Context(), connection, tc.query, 1, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil || len(rows) != 1 || rows[0].ID != tc.want {
 			t.Fatalf("stored ID %q: %+v, %v", tc.query, rows, err)
@@ -1284,10 +1284,41 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	if _, err := connection.Exec(`UPDATE files SET native_id = 'Muse-Real' WHERE session_id = 'muse-stored'`); err != nil {
 		t.Fatal(err)
 	}
-	importable[store.NativeConversationKey{Harness: core.HarnessKindMuse, NativeSessionID: "Muse-Real"}] = struct{}{}
+	importable[core.NativeIdentity{Harness: core.HarnessKindMuse, NativeSessionID: "Muse-Real"}] = struct{}{}
+	// A dashboard snapshot can predate a Muse Native adoption.
+	index("muse-retained", "muse", "/retained/muse/session.jsonl", "main", "muse retained", "museadoptedword", "2026-01-01T00:00:00Z", true)
+	if _, err := connection.Exec(`UPDATE files SET native_id = 'Muse-Real' WHERE session_id = 'muse-retained'`); err != nil {
+		t.Fatal(err)
+	}
+	ownership.adoptedNative[core.NativeIdentityKey(core.HarnessKindMuseNative, "Muse-Real")] = struct{}{}
+	for tab, want := range map[client.WikiSearchTab]string{client.WikiSearchTabImport: "", client.WikiSearchTabArchived: "muse-retained"} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "museadoptedword", 1, live, active, false, false, tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || want == "" && len(rows) != 0 || want != "" && (len(rows) != 1 || rows[0].ID != want) {
+			t.Fatalf("Muse adoption %s: %+v %v", tab, rows, err)
+		}
+	}
+	delete(ownership.adoptedNative, core.NativeIdentityKey(core.HarnessKindMuse, "Muse-Real"))
+	index("dsh-punct", "dsh", "/native/punct.json", "main", "punct", "", "2026-01-01T00:00:00Z", false)
+	index("muse-short", "muse", "/native/short.jsonl", "main", "short", "", "2026-01-01T00:00:00Z", false)
+	if _, err := connection.Exec(`UPDATE files SET native_id = CASE session_id WHEN 'dsh-punct' THEN 'X:y/z' ELSE 'ab' END WHERE session_id IN ('dsh-punct','muse-short')`); err != nil {
+		t.Fatal(err)
+	}
+	importable[core.NativeIdentityKey(core.HarnessKindDsh, "X:y/z")] = struct{}{}
+	importable[core.NativeIdentityKey(core.HarnessKindMuse, "ab")] = struct{}{}
+	for query, want := range map[string]string{"X:y/z": "dsh-punct", "ab": "muse-short"} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, query, 1, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != want {
+			t.Fatalf("literal %q: %+v %v", query, rows, err)
+		}
+		all, err := queryRowsFrom(t.Context(), connection, query, 1, sessionMembership(live), false, false, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+		if err != nil || len(all) != 1 || all[0].ID != want {
+			t.Fatalf("untabbed literal %q: %+v %v", query, all, err)
+		}
+	}
+
 	index("unlisted-claude", "claude-code", "/native/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", false)
 	index("unlisted-retained", "claude-code", "/retained/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", true)
-	delete(importable, store.NativeConversationKey{Harness: core.HarnessKindClaude, NativeSessionID: "10000000-0000-4000-8000-000000000001"})
+	delete(importable, core.NativeIdentity{Harness: core.HarnessKindClaude, NativeSessionID: "10000000-0000-4000-8000-000000000001"})
 	for _, tc := range []struct {
 		query string
 		tab   client.WikiSearchTab
@@ -1301,7 +1332,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 
 	// The scan can know a conversation before its live source is indexed.
 	index("scan-only-copy", "codex", "/retained/20000000-0000-4000-8000-000000000001.jsonl", "main", "retained", "scanonlycopyword", "2026-01-01T00:00:00Z", true)
-	importable[store.NativeConversationKey{Harness: core.HarnessKindCodex, NativeSessionID: "20000000-0000-4000-8000-000000000001"}] = struct{}{}
+	importable[core.NativeIdentity{Harness: core.HarnessKindCodex, NativeSessionID: "20000000-0000-4000-8000-000000000001"}] = struct{}{}
 	for _, tab := range []client.WikiSearchTab{client.WikiSearchTabImport, client.WikiSearchTabArchived} {
 		rows, err := queryRowsTabbedFrom(t.Context(), connection, "scanonlycopyword", 1, live, active, false, false, tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil || tab == client.WikiSearchTabImport && (len(rows) != 1 || rows[0].ID != "scan-only-copy") || tab == client.WikiSearchTabArchived && len(rows) != 0 {

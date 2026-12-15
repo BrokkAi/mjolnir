@@ -469,7 +469,7 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 		}
 		candidates.Candidates = append(candidates.Candidates, client.ResumeCandidateOf(record, &taken.config))
 	}
-	keys := slices.SortedFunc(maps.Keys(adopted), func(left, right store.NativeConversationKey) int {
+	keys := slices.SortedFunc(maps.Keys(adopted), func(left, right core.NativeIdentity) int {
 		if byHarness := cmp.Compare(core.HarnessKindOrdinal(left.Harness), core.HarnessKindOrdinal(right.Harness)); byHarness != 0 {
 			return byHarness
 		}
@@ -483,20 +483,24 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 
 // adoptedNativeSessions combines durable adoption with identities projected
 // in memory before their rows have been saved.
-func adoptedNativeSessions(ctx context.Context, records core.SnapshotMap[string, core.SessionRecord]) (map[store.NativeConversationKey]struct{}, error) {
+func adoptedNativeSessions(ctx context.Context, records core.SnapshotMap[string, core.SessionRecord]) (map[core.NativeIdentity]struct{}, error) {
 	adopted, err := blocking(ctx, store.AdoptedNativeSessions)
 	if err != nil {
 		return nil, err
 	}
-	if adopted == nil {
-		adopted = map[store.NativeConversationKey]struct{}{}
+	canonical := map[core.NativeIdentity]struct{}{}
+	for key := range adopted {
+		k := core.NativeIdentityKey(key.Harness, key.NativeSessionID)
+		canonical[k] = struct{}{}
 	}
+
 	for _, record := range records.All() {
 		if record.NativeSessionID != nil {
-			adopted[store.NativeConversationKey{Harness: record.HarnessKind, NativeSessionID: *record.NativeSessionID}] = struct{}{}
+			k := core.NativeIdentityKey(record.HarnessKind, *record.NativeSessionID)
+			canonical[k] = struct{}{}
 		}
 	}
-	return adopted, nil
+	return canonical, nil
 }
 
 // The session `mj go` opens in `workspace_id`: `last_session_id` while it

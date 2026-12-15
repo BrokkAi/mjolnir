@@ -766,6 +766,19 @@ func isHexOnly(text string) bool {
 	return true
 }
 
+// ResolveExactNativeID returns rows with the literal stored native ID.
+func ResolveExactNativeID(conn store.Queryer, id string) ([]SessionRow, error) {
+	if id == "" {
+		return nil, nil
+	}
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s FROM files f WHERE %s = ?1 COLLATE BINARY LIMIT 10`, resolveCols, summarySQL, tagsSQL, identity, identity)
+	return queryRows(conn, query, []any{id}, scanResolveRow)
+}
+
 // resolveByShortID is the prefix match on the sessionwiki short id (the
 // historical `resolve`).
 func resolveByShortID(conn store.Queryer, idPrefix string) ([]SessionRow, error) {

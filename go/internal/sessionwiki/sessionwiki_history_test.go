@@ -56,7 +56,7 @@ func testSnapshotChild(child, parent string) topLevelSnapshot {
 func testSnapshotNative(sessionID, nativeID string) topLevelSnapshot {
 	return topLevelSnapshot{
 		topLevelSessionIDs: map[string]struct{}{sessionID: {}},
-		nativeToSession:    map[string]string{core.ASCIILowercase(nativeID): sessionID},
+		nativeToSession:    map[core.NativeIdentity]string{core.NativeIdentityKey(core.HarnessKindCodex, nativeID): sessionID},
 	}
 }
 
