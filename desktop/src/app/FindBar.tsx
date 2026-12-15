@@ -144,7 +144,7 @@ export function FindBar() {
         const active = new Highlight(hit.range);
         active.priority = 1;
         CSS.highlights.set(ACTIVE_MATCH, active);
-        if (reveal && canNavigate() && hit.range.getClientRects().length) {
+        if (reveal && canNavigate()) {
           hit.range.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
           revealMatch(hit.range);
         }
@@ -194,7 +194,7 @@ export function FindBar() {
     });
     observer.observe(document.body, {
       childList: true, characterData: true, subtree: true,
-      attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'role'],
+      attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'role', 'data-find-ignore'],
     });
     // A breakpoint can change visible text without a DOM mutation.
     if (query) {

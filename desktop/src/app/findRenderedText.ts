@@ -32,6 +32,10 @@ export async function findRenderedText(
           range.startContainer !== start || range.endContainer !== end ||
           range.startOffset !== startOffset || range.endOffset !== endOffset ||
           !document.body.contains(start) || !document.body.contains(end)) return false;
+      // A responsive label can disappear between reading it and selecting
+      // it. Check its current layout before consuming the Find action.
+      const block = blockOf(start);
+      if (!block || (end !== start && blockOf(end) !== block) || !range.getClientRects().length) return false;
       // Streaming may keep appending to this node throughout a long scan.
       // Only the portion that contributed to the match must still agree.
       if (start === end) return snapshots.get(start)?.data.slice(startOffset, endOffset) === start.data.slice(startOffset, endOffset);
@@ -61,7 +65,8 @@ export async function findRenderedText(
   const blockOf = (node: Node): Element | null => {
     let block: Element | null = null;
     for (let element = node instanceof Element ? node : node.parentElement; element; element = element.parentElement) {
-      if (element === bar || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element.hasAttribute('hidden') || element.classList.contains('sr-only')) return null;
+      if (element === bar || element.hasAttribute('data-find-ignore') || element.hasAttribute('hidden') || element.classList.contains('sr-only')) return null;
+      if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return null;
       if (element instanceof HTMLDetailsElement && !element.open) {
         const summary = Array.from(element.children).find(child => child.tagName === 'SUMMARY');
         if (!summary?.contains(node)) return null;

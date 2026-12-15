@@ -24,6 +24,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 16:04Z) Adopt one scroll per Find action. Remove automatic recentering, validate the hit before pausing and handle Escape after focus moves into the page.
 - [x] (2026-12-15 16:07Z) Refresh saved offsets when a live match moves. Check the source text before using a result from a scan that yielded while messages were changing.
 - [x] (2026-12-15 16:10Z) Validate and apply each requested selection in the search loop. A stale candidate leaves the action pending for the next scan. Appended text outside a hit no longer invalidates it.
+- [x] (2026-12-15 17:35Z) Exclude sidebar relative timestamps and recheck visibility before consuming a Find action.
 
 
 ## Surprises & Discoveries
@@ -46,6 +47,8 @@ Selecting a transcript hit pauses that transcript's automatic scrolling and read
 The reader chose one scroll per Find action. Observing layout changes pulled readers back to an old hit when a code block grew. Typing a query or stepping to a match now reveals a valid hit once. Rescans update highlights and counts only. A resize can move the hit out of view. A first hit that arrives after an empty search waits for Enter.
 
 Automatic replacement could unexpectedly pause the other conversation in a split. When the selected occurrence disappears, show 0 of N and clear the active highlight. Enter selects the first remaining match and Shift+Enter selects the last. A live update alone cannot transfer the reading pause to another pane.
+
+The session list hides relative timestamps on hover. Exclude only those timestamps so the count stays stable as the pointer moves. Keep session titles, snippets and other pages searchable. A responsive label that disappears during a scan leaves the action pending for the next scan.
 
 
 ## Outcomes & Retrospective

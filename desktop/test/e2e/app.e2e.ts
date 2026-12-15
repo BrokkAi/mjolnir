@@ -108,11 +108,11 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       return { node: range.startContainer, offset: range.startOffset };
     });
     // Search follows visible page changes without including screen-reader-only
-    // text or moving the selected match when an earlier match appears.
+    // text or ignored timestamps, or moving the selected match when an earlier match appears.
     await page.evaluate(() => {
       const fixture = document.createElement('div');
       fixture.id = 'e2e-find-fixture';
-      fixture.innerHTML = '<span>session</span><span class="sr-only">session</span>' +
+      fixture.innerHTML = '<span>session</span><span class="sr-only">session</span><time data-find-ignore>session</time>' +
         '<details><summary>Details</summary><span>session</span></details>';
       document.body.prepend(fixture);
     });
