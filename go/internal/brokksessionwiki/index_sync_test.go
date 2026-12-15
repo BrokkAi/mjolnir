@@ -338,6 +338,9 @@ func indexTwoRollouts(t *testing.T, texts []string) (string, []Adapter, *store.C
 // sync cost the whole session in FTS deletes and inserts.
 func TestASyncAfterAnAppendWritesOnlyTheNewMessage(t *testing.T) {
 	path, adapters, conn := indexTwoRollouts(t, []string{"alpha", "bravo"})
+	if _, err := conn.Exec("UPDATE files SET native_id = 'old', import_listing = 'importable' WHERE path = ?", path); err != nil {
+		t.Fatal(err)
+	}
 	before := storedRows(t, conn, path)
 	// FTS5 writes one `msgs_docsize` row for each document it adds and
 	// deletes one for each document it removes.
@@ -354,6 +357,13 @@ func TestASyncAfterAnAppendWritesOnlyTheNewMessage(t *testing.T) {
 
 	writeRollout(t, path, []string{"alpha", "bravo", "charlie"})
 	mustSync(t, conn, adapters, nil)
+	var nativeID, listing *string
+	if err := conn.QueryRow("SELECT native_id, import_listing FROM files WHERE path = ?", path).Scan(&nativeID, &listing); err != nil {
+		t.Fatal(err)
+	}
+	if nativeID != nil || listing != nil {
+		t.Fatalf("rewritten identity and listing = %v, %v; want NULL", nativeID, listing)
+	}
 
 	after := storedRows(t, conn, path)
 	if len(after) != 3 || !slices.Equal(after[:2], before) {

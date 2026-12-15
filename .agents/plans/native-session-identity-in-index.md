@@ -18,7 +18,7 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 ## Progress
 
-- [ ] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.
+- [x] Milestone 1: `files.native_id` and `files.import_listing` columns; the indexer clears both whenever it rewrites a row.
 - [ ] Milestone 2: one background pass in `sessionwiki` fills both columns from the importer, for new, changed and pre-existing rows.
 - [ ] Milestone 3: search, the Import join and the other consumers read the stored ID; harness-qualified child identity.
 - [ ] Milestone 4: import eligibility owned by the importer (`mjimport`) and used by the Import tab search.
@@ -27,7 +27,8 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 ## Surprises & Discoveries
 
-(None yet.)
+- A same-version index can be read before the indexer opens it for repair. Row readers select NULL for each missing column until the writer adds it; this preserves read-only search during that window. The old-schema fixture exercises this before opening the writer.
+- The host's `/usr/bin/gofmt` is Go 1.26 and cannot parse the repository's Go 1.27 generic methods. Run `"$(go env GOROOT)/bin/gofmt"` from `go/` so formatting uses the module's Go 1.27 toolchain.
 
 
 ## Decision Log
@@ -142,7 +143,7 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 ## Artifacts and Notes
 
-(Add test output, timings and trace summaries here as milestones complete.)
+Milestone 1: `scripts/go-dev build ./...`, the full `brokksessionwiki` and `sessionwiki` suites, Linux/macOS/Windows vet, the Go 1.27 `gofmt -l internal`, and the listed golangci-lint packages passed. The focused schema repair and append/rewrite tests also passed.
 
 
 ## Interfaces and Dependencies

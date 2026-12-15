@@ -2897,7 +2897,11 @@ type searchCandidate struct {
 // most limit of them, in rank order. Sessions that admitted refuses are read
 // past without counting. userOnly keeps only the user's own messages.
 func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
-	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
+	identity, err := brokksessionwiki.FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL, ` + identity + `
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
              WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user') ORDER BY rank`
@@ -2920,7 +2924,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	for rows.Next() {
 		var candidate searchCandidate
 		row := &candidate.row
-		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing); err != nil {
 			return nil, err
 		}
 		if _, duplicate := seen[row.SessionID]; duplicate {
@@ -3113,8 +3117,12 @@ func admittedSessions(candidates []searchCandidate, admitted func(*brokksessionw
 // remaining page. found sessions already have an ID or message match.
 func namedLike(conn store.Queryer, query string, needed int, found map[string]struct{}, admitted func(*brokksessionwiki.SessionRow) bool) ([]brokksessionwiki.SessionRow, error) {
 	needle := strToLowercase(query)
+	identity, err := brokksessionwiki.FilesIdentityColumns(conn, "")
+	if err != nil {
+		return nil, err
+	}
 	statement, err := conn.Prepare(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
-                archived_at IS NOT NULL
+                archived_at IS NOT NULL, ` + identity + `
          FROM files ORDER BY COALESCE(ended, started) DESC, session_id`)
 	if err != nil {
 		return nil, fmt.Errorf("prepare SessionWiki metadata scan: %w", err)
@@ -3128,7 +3136,7 @@ func namedLike(conn store.Queryer, query string, needed int, found map[string]st
 	var named []brokksessionwiki.SessionRow
 	for result.Next() {
 		var row brokksessionwiki.SessionRow
-		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing); err != nil {
 			return nil, fmt.Errorf("read SessionWiki metadata: %w", err)
 		}
 		if !strings.Contains(strToLowercase(row.Title), needle) && !strings.Contains(strToLowercase(row.Project), needle) {

@@ -23,11 +23,13 @@ type SessionRow struct {
 	Tool      string
 	// Path is the native session file path (or store key). It is never
 	// serialized as is; JSON carries only its NativeIDOf as `native_id`.
-	Path    string
-	Project string
-	Title   string
-	Started *string
-	Ended   *string
+	Path          string
+	NativeID      *string
+	ImportListing *string
+	Project       string
+	Title         string
+	Started       *string
+	Ended         *string
 	// LastActive is when the session last had a message; nil where it was
 	// not read (and then left out of JSON).
 	LastActive *string
@@ -56,7 +58,9 @@ func (r SessionRow) MarshalJSON() ([]byte, error) {
 		return *value
 	}
 	var nativeID any
-	if id, ok := NativeIDOf(r.Path); ok {
+	if r.NativeID != nil {
+		nativeID = *r.NativeID
+	} else if id, ok := NativeIDOf(r.Path); ok {
 		nativeID = id
 	}
 	var tags any
@@ -198,7 +202,7 @@ type rowScanner interface {
 func scanListRow(r rowScanner) (SessionRow, error) {
 	var row SessionRow
 	err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
-		&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived)
+		&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.NativeID, &row.ImportListing)
 	return row, err
 }
 
@@ -207,7 +211,7 @@ func scanListRow(r rowScanner) (SessionRow, error) {
 func scanResolveRow(r rowScanner) (SessionRow, error) {
 	var row SessionRow
 	err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended,
-		&row.MsgCount, &row.Kind, &row.Summary, &row.Tags, &row.Archived)
+		&row.MsgCount, &row.Kind, &row.Summary, &row.Tags, &row.Archived, &row.NativeID, &row.ImportListing)
 	return row, err
 }
 
@@ -234,8 +238,12 @@ func queryRows[T any](conn store.Queryer, query string, args []any, scan func(ro
 
 // Recent is the most recently active indexed sessions.
 func Recent(conn store.Queryer, limit int, tool, project, tag *string, includeSubagents bool) ([]SessionRow, error) {
-	query := fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, %s, %s, %s, (archived_at IS NOT NULL), COALESCE(ended, started)
-         FROM files f WHERE 1=1`, previewSQL, summarySQL, tagsSQL)
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, %s, %s, %s, (archived_at IS NOT NULL), COALESCE(ended, started), %s
+         FROM files f WHERE 1=1`, previewSQL, summarySQL, tagsSQL, identity)
 	var args []any
 	// A tag filter is an explicit ask for *those* sessions; don't hide
 	// subagent hits behind the main-only default (the tag cloud counts every
@@ -264,7 +272,7 @@ func Recent(conn store.Queryer, limit int, tool, project, tag *string, includeSu
 	out, err := queryRows(conn, query, args, func(r rowScanner) (SessionRow, error) {
 		var row SessionRow
 		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended,
-			&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.LastActive)
+			&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.LastActive, &row.NativeID, &row.ImportListing)
 		return row, err
 	})
 	if err != nil {
@@ -439,6 +447,10 @@ type searchFilters struct {
 }
 
 func searchFTSTerms(conn store.Queryer, terms, ftsTerms []searchTerm, trigram bool, limit int, filters searchFilters) ([]Hit, error) {
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
 	quoted := make([]string, len(ftsTerms))
 	for i, term := range ftsTerms {
 		quoted[i] = `"` + strings.ReplaceAll(term.text, `"`, `""`) + `"`
@@ -452,7 +464,7 @@ func searchFTSTerms(conn store.Queryer, terms, ftsTerms []searchTerm, trigram bo
 	// A very common query can omit sessions whose matches rank below that
 	// cap; narrowing the terms surfaces the long tail.
 	query := `SELECT f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind,
-                m.role, x.snip, min(x.rank) AS best, (f.archived_at IS NOT NULL)
+				m.role, x.snip, min(x.rank) AS best, (f.archived_at IS NOT NULL), ` + identity + `
          FROM (SELECT rowid AS mid,
                       snippet(msgs, 0, char(2), char(3), char(8230), 18) AS snip,
                       rank
@@ -497,7 +509,7 @@ func searchFTSTerms(conn store.Queryer, terms, ftsTerms []searchTerm, trigram bo
 		var best any
 		row := &hit.Row
 		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
-			&row.MsgCount, &row.Kind, &hit.Role, &hit.Snippet, &best, &row.Archived)
+			&row.MsgCount, &row.Kind, &hit.Role, &hit.Snippet, &best, &row.Archived, &row.NativeID, &row.ImportListing)
 		return hit, err
 	})
 	if err != nil {
@@ -526,9 +538,13 @@ func SearchLike(conn store.Queryer, query string, limit int, tool, project *stri
 
 func searchLikeTerms(conn store.Queryer, terms []searchTerm, limit int, filters searchFilters) ([]Hit, error) {
 	const scanCap = int64(50_000)
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
 
 	query := `SELECT f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind,
-                x.role, x.text, (f.archived_at IS NOT NULL)
+				x.role, x.text, (f.archived_at IS NOT NULL), ` + identity + `
          FROM (SELECT m.session_id AS sid, m.role AS role, m.text AS text, m.id AS mid
                FROM messages m WHERE 1=1`
 	var args []any
@@ -566,7 +582,7 @@ func searchLikeTerms(conn store.Queryer, terms []searchTerm, limit int, filters 
 		var text string
 		row := &hit.Row
 		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
-			&row.MsgCount, &row.Kind, &hit.Role, &text, &row.Archived)
+			&row.MsgCount, &row.Kind, &hit.Role, &text, &row.Archived, &row.NativeID, &row.ImportListing)
 		hit.Snippet = snippetAround(text, terms)
 		return hit, err
 	})
@@ -745,8 +761,12 @@ func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
 // resolveByShortID is the prefix match on the sessionwiki short id (the
 // historical `resolve`).
 func resolveByShortID(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
-	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL)
-         FROM files f WHERE session_id LIKE ?1 ESCAPE '\' LIMIT 10`, resolveCols, summarySQL, tagsSQL)
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s
+         FROM files f WHERE session_id LIKE ?1 ESCAPE '\' LIMIT 10`, resolveCols, summarySQL, tagsSQL, identity)
 	return queryRows(conn, query, []any{escapeLike(idPrefix) + "%"}, scanResolveRow)
 }
 
@@ -756,8 +776,12 @@ func resolveByShortID(conn store.Queryer, idPrefix string) ([]SessionRow, error)
 // confirm per row - a planted path fragment can never satisfy the exact
 // NativeIDOf check.
 func resolveByNativeID(conn store.Queryer, prefix string) ([]SessionRow, error) {
-	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL)
-         FROM files f WHERE path LIKE ?1 ESCAPE '\' LIMIT 500`, resolveCols, summarySQL, tagsSQL)
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`SELECT %s, %s, %s, (archived_at IS NOT NULL), %s
+         FROM files f WHERE path LIKE ?1 ESCAPE '\' LIMIT 500`, resolveCols, summarySQL, tagsSQL, identity)
 	rows, err := conn.Query(query, "%"+escapeLike(prefix)+"%")
 	if err != nil {
 		return nil, err
@@ -965,6 +989,10 @@ func TagCounts(conn store.Queryer) ([]TagCount, error) {
 // store - the earlier full-text-on-title approach was both slow and noisy
 // (generic title words like "session" matched everything).
 func Related(conn store.Queryer, sessionID string, limit int) ([]SessionRow, error) {
+	identity, err := FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return nil, err
+	}
 	resolved, err := Resolve(conn, sessionID)
 	if err != nil {
 		return nil, err
@@ -984,10 +1012,10 @@ func Related(conn store.Queryer, sessionID string, limit int) ([]SessionRow, err
 	// 1. same project (exact), most recent first - the same-context spine.
 	if target.Project != "" {
 		query := fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, msg_count, kind,
-                    %s, %s, %s, (archived_at IS NOT NULL)
+                    %s, %s, %s, (archived_at IS NOT NULL), %s
              FROM files f
              WHERE kind = 'main' AND project = ?1 AND session_id != ?2
-             ORDER BY started DESC LIMIT ?3`, previewSQL, summarySQL, tagsSQL)
+             ORDER BY started DESC LIMIT ?3`, previewSQL, summarySQL, tagsSQL, identity)
 		rows, err := queryRows(conn, query, []any{target.Project, target.SessionID, int64(limit) + 1}, scanListRow)
 		if err != nil {
 			return nil, err
@@ -1004,10 +1032,10 @@ func Related(conn store.Queryer, sessionID string, limit int) ([]SessionRow, err
 	if len(out) < limit && len(targetTags) > 0 {
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(targetTags)), ",")
 		query := fmt.Sprintf(`SELECT DISTINCT f.session_id, f.tool, f.path, f.project, f.title, f.started,
-                    f.msg_count, f.kind, %s, %s, %s, (f.archived_at IS NOT NULL)
+                    f.msg_count, f.kind, %s, %s, %s, (f.archived_at IS NOT NULL), %s
              FROM files f JOIN tags t ON t.session_id = f.session_id
              WHERE f.kind = 'main' AND t.tag IN (%s)
-             ORDER BY f.started DESC LIMIT 50`, previewSQL, summarySQL, tagsSQL, placeholders)
+             ORDER BY f.started DESC LIMIT 50`, previewSQL, summarySQL, tagsSQL, identity, placeholders)
 		args := make([]any, len(targetTags))
 		for i, tag := range targetTags {
 			args[i] = tag

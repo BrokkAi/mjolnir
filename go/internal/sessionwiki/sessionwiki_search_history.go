@@ -762,9 +762,13 @@ func searchHistoryFiles(conn store.Queryer) (map[string]*searchHistoryFileMeta, 
 	if err != nil {
 		return nil, err
 	}
-	query := "SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, archived_at IS NOT NULL FROM files"
+	identity, err := brokksessionwiki.FilesIdentityColumns(conn, "")
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, archived_at IS NOT NULL, " + identity + " FROM files"
 	if supported {
-		query = "SELECT session_id, tool, path, project, title, started, ended, indexed_at, msg_count, kind, archived_at IS NOT NULL FROM files"
+		query = "SELECT session_id, tool, path, project, title, started, ended, indexed_at, msg_count, kind, archived_at IS NOT NULL, " + identity + " FROM files"
 	}
 	rows, err := conn.Query(query)
 	if err != nil {
@@ -777,9 +781,9 @@ func searchHistoryFiles(conn store.Queryer) (map[string]*searchHistoryFileMeta, 
 		var started, ended, indexedAt sql.NullString
 		var scanErr error
 		if supported {
-			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &indexedAt, &row.MsgCount, &row.Kind, &row.Archived)
+			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &indexedAt, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing)
 		} else {
-			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &row.MsgCount, &row.Kind, &row.Archived)
+			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing)
 		}
 		if scanErr != nil {
 			return nil, scanErr

@@ -23,6 +23,7 @@ const tabFileColumns = `f.session_id, f.tool, f.path, f.project, f.title, f.star
 
 type tabSearchFilter struct {
 	where     string
+	columns   string
 	args      []any
 	nativeIDs map[string]string
 	// titled is the admitted sessions whose title or project contains the
@@ -65,7 +66,11 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	ownership := visibility.ownershipSnapshot()
 	needle := strToLowercase(query)
-	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime, size FROM files")
+	identity, err := brokksessionwiki.FilesIdentityColumns(conn, "f.")
+	if err != nil {
+		return tabSearchFilter{}, err
+	}
+	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime, size, " + identity + " FROM files f")
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
@@ -85,13 +90,14 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
 		var mtime, size int64
-		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size); err != nil {
+		var nativeID, listing *string
+		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size, &nativeID, &listing); err != nil {
 			return tabSearchFilter{}, err
 		}
 		if _, nativeID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
 			nativeIDs[sessionID] = core.ASCIILowercase(nativeID)
 		}
-		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
+		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived, NativeID: nativeID, ImportListing: listing}
 		childChecked, child := false, false
 		isChild := func() bool {
 			if !childChecked {
@@ -173,10 +179,10 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	// once per indexed file, never once per matching message.
 	if len(included) <= len(excluded) {
 		ids, err := jsonIDs(included)
-		return tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
+		return tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", columns: tabFileColumns + ", " + identity, args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
 	}
 	ids, err := jsonIDs(excluded)
-	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
+	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", columns: tabFileColumns + ", " + identity, args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
 }
 
 func tabNativeKey(tool, path string) (string, bool) {
@@ -260,7 +266,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 	pageLimit := limit
 	limit += filter.surplus
 	if query == "" {
-		statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f WHERE ` + filter.where +
+		statement := `SELECT NULL, ` + filter.columns + ` FROM files f WHERE ` + filter.where +
 			` ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?`
 		args := append(slices.Clone(filter.args), limit)
 		candidates, err := readTabCandidates(conn, statement, args, limit)
@@ -289,7 +295,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		if err != nil {
 			return nil, err
 		}
-		statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f
+		statement := `SELECT NULL, ` + filter.columns + ` FROM files f
 			WHERE (f.session_id LIKE ? ESCAPE '\' OR f.session_id IN (SELECT value FROM json_each(?))) AND ` + filter.where +
 			` ORDER BY f.session_id LIMIT ?`
 		args := []any{escapeIDPrefix(query) + "%", encodedNative}
@@ -363,7 +369,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 			}
 		}
 	}
-	if err := fillTabCandidateRows(conn, candidates); err != nil {
+	if err := fillTabCandidateRows(conn, candidates, filter.columns); err != nil {
 		return nil, err
 	}
 	return tabWikiRows(conn, candidates, fts, hasSession)
@@ -433,7 +439,7 @@ func namedTabCandidates(conn store.Queryer, filter tabSearchFilter, found map[st
 	if err != nil {
 		return nil, err
 	}
-	statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f
+	statement := `SELECT NULL, ` + filter.columns + ` FROM files f
 		WHERE f.session_id IN (SELECT value FROM json_each(?))
 			AND f.session_id NOT IN (SELECT value FROM json_each(?))
 		ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?`
@@ -477,7 +483,7 @@ func readTabCandidateKeys(conn store.Queryer, statement string, args []any, limi
 	return candidates, nil
 }
 
-func fillTabCandidateRows(conn store.Queryer, candidates []searchCandidate) error {
+func fillTabCandidateRows(conn store.Queryer, candidates []searchCandidate, columns string) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -489,7 +495,7 @@ func fillTabCandidateRows(conn store.Queryer, candidates []searchCandidate) erro
 	if err != nil {
 		return err
 	}
-	statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f
+	statement := `SELECT NULL, ` + columns + ` FROM files f
 		WHERE f.session_id IN (SELECT value FROM json_each(?))`
 	rows, err := readTabCandidates(conn, statement, []any{encoded}, len(ids))
 	if err != nil {
@@ -527,7 +533,7 @@ func readTabCandidates(conn store.Queryer, statement string, args []any, limit i
 		var messageID sql.NullInt64
 		var candidate searchCandidate
 		row := &candidate.row
-		if err := rows.Scan(&messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := rows.Scan(&messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived, &row.NativeID, &row.ImportListing); err != nil {
 			return nil, err
 		}
 		candidate.messageID = messageID.Int64
