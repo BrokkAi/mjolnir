@@ -663,6 +663,40 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 	}
 }
 
+func TestCodexMjolnirMCPTitle(t *testing.T) {
+	for _, entry := range [][2]string{
+		{"mj_agents: spawn_worker", "mj_spawn_worker"},
+		{"mj-agents: spawn_worker", "mj_spawn_worker"},
+		{"mj-review: request_review", "mj_request_review"},
+		{"github: spawn_worker", "github: spawn_worker"},
+		{"mj-agents: spawn a worker", "mj-agents: spawn a worker"},
+	} {
+		if got := ToolDisplayTitle(entry[0]); got != entry[1] {
+			t.Errorf("title %q: got %q, want %q", entry[0], got, entry[1])
+		}
+	}
+
+	call := newTranscriptTestCall("spawn", "mj_agents: spawn_worker").kind(acp.ToolKindExecute).
+		rawInput(`{"server":"mj_agents","tool":"spawn_worker","arguments":{"task_name":"check"}}`).build()
+	presentation := ToolCallPresentation(call)
+	if presentation.Summary != "mj_spawn_worker" || presentation.Source.Text() != "mj_spawn_worker" {
+		t.Fatalf("presentation %q from %q", presentation.Summary, presentation.Source.Text())
+	}
+
+	stale := core.ToolCallPresentation{
+		Summary:        "mj_agents:",
+		SourceKind:     core.ToolSummarySourceKindTitle,
+		ToolKind:       acp.ToolKindExecute,
+		SummaryVersion: 14,
+		DetailTrimmed:  true,
+	}
+	call.RawInput = nil
+	repaired := MaterializedToolCallPresentation(&stale, call)
+	if repaired.Summary != "mj_spawn_worker" || repaired.Source.Len() != 0 || !repaired.DetailTrimmed {
+		t.Fatalf("retained presentation %+v", repaired)
+	}
+}
+
 func TestExplicitEmptyRawInputDropsAStaleRawSummary(t *testing.T) {
 	initial := newTranscriptTestCall("call", "Bash").kind(acp.ToolKindExecute).rawInput(`{"command": "python script.py"}`).build()
 	previous := ToolCallPresentation(initial)
