@@ -17,7 +17,6 @@ import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
-import { FindBar, openFind } from './FindBar';
 import { openNewSession } from './newSession';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
@@ -37,14 +36,12 @@ function runCommand(name: string, heldControl = false): void {
   const ui = useUiStore.getState();
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
   switch (name) {
-    case 'find':
     case 'recent':
     case 'recent-reverse':
     case 'focus-pane':
       // A menu accelerator also reaches here when a modal owns the keyboard.
       if (!canNavigate()) return;
-      if (name === 'find') openFind();
-      else if (name === 'focus-pane') focusOtherPane();
+      if (name === 'focus-pane') focusOtherPane();
       else {
         cycleRecentSession(name === 'recent-reverse');
         if (!heldControl) finishRecentSessionCycle();
@@ -683,7 +680,6 @@ export function App() {
         )}
       </div>
       <StatusBar onConnections={() => setConnectionsOpen(true)} />
-      <FindBar />
       <SessionMenuHost />
       <SessionActionModal />
       <ToastContainer />
