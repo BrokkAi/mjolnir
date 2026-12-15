@@ -377,7 +377,7 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		})
 	}
 
-	markedContinuation := activity && chained && (entry.isFailure() || entry.event.kind == priorityEventCompletion)
+	markedContinuation := activity && chained
 	if activity && !active {
 		text := dashboard.selectedNotificationText(entry)
 		if markedContinuation {

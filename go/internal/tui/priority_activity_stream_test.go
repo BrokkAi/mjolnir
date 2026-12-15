@@ -1071,3 +1071,38 @@ func TestActivityCountsOnlyEventsRenderedInStream(t *testing.T) {
 		t.Fatalf("live arrival blinked as unseen:\n%s", strings.Join(lines, "\n"))
 	}
 }
+
+func TestChainedFormKeepsQuestionMarker(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	request := question("q1")
+	request.Message = "Choose a direction"
+	mutableSessionDetail(d, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	form := wiretypes.CardFormElicitation(&request, 2)
+	cards.Insert("q1", wiretypes.NotificationCard{Badge: core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "done"}}},
+		Form:    &form,
+	})
+	d.SetNotificationCards(&cards)
+	message := "Completed work"
+	d.notifications.messages = map[notificationMessageKey]notificationMessage{messageKey("q1", NotificationReadSourceItem{Value: "done"}): {text: &message}}
+	terminal := newRatatuiTestTerminal(120, 30)
+	lines := terminal.drawPriority(d, nil)
+	if !anyLineContains(lines, "? Choose a direction") {
+		t.Fatalf("collapsed form is missing question marker:\n%s", strings.Join(lines, "\n"))
+	}
+	deck := d.priorityDeck()
+	if len(deck) != 2 || !d.focusPriorityCard(deck[1].key()) {
+		t.Fatalf("cannot select the form: %+v", deck)
+	}
+	lines = terminal.drawPriority(d, nil)
+	if !anyLineContains(lines, "? Loading form") {
+		t.Fatalf("selected form is missing question marker:\n%s", strings.Join(lines, "\n"))
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "? ? ") {
+			t.Fatalf("duplicate question marker: %s", line)
+		}
+	}
+}

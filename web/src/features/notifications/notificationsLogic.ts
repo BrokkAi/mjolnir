@@ -201,18 +201,26 @@ function compareActivity(a: ActivityEntry, b: ActivityEntry): number {
       : a.id.localeCompare(b.id));
 }
 
-export interface ActivityFailureEpisode {
+export interface ActivityFallbackEpisode {
   id: string;
   attention: SessionAttention | undefined;
   generation: number | undefined;
 }
 
-export function failureActivityId(row: SessionRow, occurrence: number): string {
+export function fallbackActivityId(row: SessionRow, occurrence: number): string {
+  if (!isFailedSession(row)) return occurrence ? `notification:${row.id}:observed:${occurrence}` : `notification:${row.id}`;
   const dismissal = row.notification_dismissal;
   const failure = dismissal && 'failure' in dismissal ? dismissal.failure : null;
   return failure
     ? `failure:${row.id}:${failure.generation}:${row.attention}:observed:${occurrence}`
     : `failure:${row.id}:observed:${occurrence}`;
+}
+
+export function hasFallbackActivity(row: SessionRow): boolean {
+  const card = row.notification_card;
+  return isFailedSession(row) || (card
+    ? !card.entries.length && !card.form
+    : row.attention === 'needs_input' || row.attention === 'important');
 }
 
 export function activityDecisionId(decisionId: string): string {
@@ -223,7 +231,7 @@ export function projectActivity(
   rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
   failures: readonly ViewerLaunchFailure[],
-  failureEpisodes: ReadonlyMap<string, ActivityFailureEpisode> = new Map(),
+  fallbackEpisodes: ReadonlyMap<string, ActivityFallbackEpisode> = new Map(),
 ): ActivityEntry[] {
   const allRows = Array.from(rows);
   const items = inboxItems(allRows);
@@ -255,11 +263,8 @@ export function projectActivity(
         timestampMs: elicitationTimestamp(row), sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'form',
       });
     }
-    if (!card || failed || (!card.entries.length && !card.form)) {
-      const episode = failureEpisodes.get(row.id);
-      const id = failed
-        ? episode?.id ?? failureActivityId(row, 0)
-        : `notification:${row.id}`;
+    if (hasFallbackActivity(row)) {
+      const id = fallbackEpisodes.get(row.id)?.id ?? fallbackActivityId(row, 0);
       const timestamp = failed ? sessionTimestamp(row) : item.timestamp;
       result.push({
         kind: 'notification', id, timestampMs: timestamp, sessionId: row.id,

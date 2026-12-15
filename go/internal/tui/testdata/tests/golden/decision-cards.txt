@@ -2,7 +2,7 @@
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Newest question ──────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (0)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ Which approach should we take?                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ? Which approach should we take?                                            │
 │ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       │
 │                                      ││                                                                              │
 │› Priority  0 updates                 │││ Broken build  DECISION  default · 5m ago                                    │

@@ -629,10 +629,12 @@ describe('Priority navigation', () => {
       if (index < 0) return make(0, 0);
       return make(index * 100 - (document.querySelector('main')?.scrollTop ?? 0), 100);
     };
+    let stopTracking: (() => void) | undefined;
     try {
       const failure = (id: string, age: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: NOW - age });
       hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
       mockFetch({});
+      stopTracking = installActivitySinceViewed();
       const { container } = render(<AppShell><RouteOutlet /></AppShell>);
       await screen.findByRole('tablist', { name: 'Priority views' });
       const main = container.querySelector('main') as HTMLElement;
@@ -656,6 +658,7 @@ describe('Priority navigation', () => {
       expect(Array.from(main.querySelectorAll('[data-priority-entry]')).map(entry => entry.getAttribute('data-priority-entry')))
         .toEqual(['failure:s2:observed:0', 'failure:s3:observed:0', 'failure:s4:observed:1']);
     } finally {
+      stopTracking?.();
       Object.defineProperty(Element.prototype, 'scrollTop', original);
       Element.prototype.getBoundingClientRect = originalRect;
     }

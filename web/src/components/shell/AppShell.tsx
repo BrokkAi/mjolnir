@@ -2,7 +2,6 @@ import { useEffect, type ReactNode } from 'react';
 import { reconcilePendingPush } from '../../features/push/useWebPush';
 import { SessionActionModal } from '../../features/lifecycle/SessionActionModal';
 import { useOperatorActivity } from '../../features/notifications/operatorPresence';
-import { installActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore } from '../../stores/useUiStore';
 import { BottomNav } from './BottomNav';
 import { DesktopSidebar } from './DesktopSidebar';
@@ -21,7 +20,6 @@ import { useVisualViewportInset } from './useVisualViewportInset';
  * drawer and a bottom tab bar; 768px and wider get a sidebar instead.
  */
 export function AppShell({ children }: { children: ReactNode }) {
-  useEffect(() => installActivitySinceViewed(), []);
   useVisualViewportInset();
   useConversationRoute();
   // Input on any screen counts as presence for auto-AFK, not only on Priority.

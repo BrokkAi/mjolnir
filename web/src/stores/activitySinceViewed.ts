@@ -1,16 +1,16 @@
 import { create } from 'zustand';
 import {
   activityDecisionId,
-  failureActivityId,
+  fallbackActivityId,
   filterAcceptedActivity,
   isAcceptedActivity,
-  isFailedSession,
+  hasFallbackActivity,
   notificationsIgnored,
   projectActivity,
   retainActivity,
   type ActivityEntry,
   type ActivityQueue,
-  type ActivityFailureEpisode,
+  type ActivityFallbackEpisode,
 } from '../features/notifications/notificationsLogic';
 import { visibleLaunchFailures } from './selectors';
 import { useSessionStore } from './useSessionStore';
@@ -49,7 +49,7 @@ export function setActivityViewing(value: boolean): void {
 export function installActivitySinceViewed(): () => void {
   let seen = new Set<string>();
   let queue: ActivityQueue | undefined;
-  let episodes = new Map<string, ActivityFailureEpisode>();
+  let episodes = new Map<string, ActivityFallbackEpisode>();
   let nextOccurrence = 0;
   let mutedSessions = new Set<string>();
   const update = () => {
@@ -68,9 +68,9 @@ export function installActivitySinceViewed(): () => void {
       return;
     }
     const rows = Object.values(session.sessionsById);
-    const next = new Map<string, ActivityFailureEpisode>();
+    const next = new Map<string, ActivityFallbackEpisode>();
     for (const row of rows) {
-      if (!isFailedSession(row)) continue;
+      if (!hasFallbackActivity(row)) continue;
       const dismissal = row.notification_dismissal;
       const generation = dismissal && 'failure' in dismissal ? dismissal.failure.generation : undefined;
       const previous = episodes.get(row.id);
@@ -79,7 +79,7 @@ export function installActivitySinceViewed(): () => void {
       } else {
         const occurrence = queue ? ++nextOccurrence : 0;
         next.set(row.id, {
-          id: failureActivityId(row, occurrence), attention: row.attention, generation,
+          id: fallbackActivityId(row, occurrence), attention: row.attention, generation,
         });
       }
     }

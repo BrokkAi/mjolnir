@@ -8,7 +8,7 @@
 │› Priority  0 updates                 │││ ! Newest question · hel · age unkno │
 │  <age>       Which approach should w…│││ message not available               │
 │                                      │││                                     │
-│hel ──────────────────────────────────││┃ Loading form…                       │
+│hel ──────────────────────────────────││┃ ? Loading form…                     │
 │  ! Important update                ⋯ ││┃ Which approach should we take?      │
 │  Idle  podman [1]  codex-1           ││┃ The question stays here until you   │
 │  │ No messages yet                   ││┃ answer or clear it.                 │
@@ -53,7 +53,7 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 │› Priority  0 updates                 │││ ! Newest question · hel · age unknown                                       │
 │  <age>       Which approach should w…│││ message not available                                                       │
 │                                      │││                                                                             │
-│hel ──────────────────────────────────││┃ Loading form…                                                               │
+│hel ──────────────────────────────────││┃ ? Loading form…                                                             │
 │  ! Important update                ⋯ ││┃ Which approach should we take?                                              │
 │  Idle  podman [1]  codex-1           ││┃ The question stays here until you answer or clear it.                       │
 │  │ No messages yet                   ││┃  Go to Session                                                              │

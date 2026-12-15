@@ -10,6 +10,30 @@ import { actionablePriorityEntries, activityEntries } from '../notificationsLogi
 
 afterEach(() => useSessionStore.getState().handleSignedOut());
 
+it('counts a cardless request again after it leaves and returns, but not on refresh', () => {
+  const waiting = liveRow('s', { title: 'Waiting ancestor', attention: 'needs_input' });
+  useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'activity' });
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata(), sessionsById: { s: waiting }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
+  const firstId = result.current.entries![0].id;
+  act(() => setActivityViewing(true));
+  act(() => setActivityViewing(false));
+  act(() => useSessionStore.setState({ sessionsById: { s: { ...waiting, last_activity_at_ms: 500 } } }));
+  expect(result.current.entries?.[0].id).toBe(firstId);
+  expect(result.current.count).toBe(0);
+  act(() => useSessionStore.setState({ sessionsById: { s: liveRow('s', { attention: 'idle' }) } }));
+  expect(result.current.entries).toHaveLength(0);
+  act(() => useSessionStore.setState({ sessionsById: { s: waiting } }));
+  expect(result.current.entries).toHaveLength(1);
+  expect(result.current.entries?.[0].id).not.toBe(firstId);
+  expect(result.current.count).toBe(1);
+  const view = render(<NotificationsView />);
+  expect(screen.getByText('Waiting ancestor')).toBeInTheDocument();
+  view.unmount();
+  act(() => { setActivityViewing(false); stop(); });
+});
+
 it('keeps evicted and unmuted sessions reachable by Send & Next', () => {
   const launches = Array.from({ length: 1000 }, (_, index) => ({
     id: String(index), workspace_id: 'w', created_at_ms: 2,
