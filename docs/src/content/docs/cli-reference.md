@@ -249,8 +249,9 @@ the session's override. Every session accepts `--subagents none`, which removes
 delegation tools including `ask_oracle`. A retry of a sealed
 Move retains its recorded policy; an explicit different policy is refused.
 
-`--subagent-oracle M` overrides the oracle model for this session.
-It conflicts with `--subagents none`.
+`--subagent-oracle M` overrides the oracle model for this session. It implies
+Mjolnir delegation when `--subagents` is omitted and conflicts with
+`--subagents none`.
 `--subagent-oracle-effort` requires `--subagent-oracle`, and `adaptive` is
 invalid.
 
@@ -473,7 +474,9 @@ mj new --workspace eval --bundle product --target builder \
   Mjolnir chooses an enabled profile offering its model and effort by quota.
 - `--subagent-oracle M` selects the read-only advisor for `ask_oracle`
   separately from the Straightforward and Subtle worker models. It overrides
-  `[subagents.oracle]` for this session and conflicts with `--subagents none`.
+  `[subagents.oracle]` for this session. With no `--subagents` flag, it requires
+  Mjolnir delegation just like the other role overrides. It conflicts with
+  `--subagents none`.
   `--subagent-oracle-effort` requires `--subagent-oracle`, and `adaptive` is invalid.
 - `mj new --review off|push` sets the session's review mode, overriding
   `[review]`. `mj import <harness>` takes the same option for the session it

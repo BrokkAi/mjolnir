@@ -7425,7 +7425,7 @@
         "internal/client/settings_page.go"
       ]
     },
-    "Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.": {
+    "Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents. The oracle (ask_oracle) is also disabled for this session.": {
       "in": [
         "internal/daemon/daemon_create.go"
       ]
@@ -17146,6 +17146,11 @@
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The oracle (ask_oracle) is also disabled for this session.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
       ]
     },
     "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {

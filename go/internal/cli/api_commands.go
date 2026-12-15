@@ -1597,6 +1597,9 @@ func (args *subagentArgs) parse() (*core.SubagentPolicy, *core.SubagentChoice, e
 	if err != nil {
 		return nil, nil, err
 	}
+	if policy == nil && oracle != nil {
+		policy = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	}
 	if policy != nil && policy.Mode == core.SubagentPolicyNone && oracle != nil {
 		return nil, nil, l10n.Errorf("--subagents none cannot be combined with an oracle override")
 	}

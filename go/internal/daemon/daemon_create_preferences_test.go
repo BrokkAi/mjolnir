@@ -149,7 +149,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	}
 	project := t.TempDir()
 	config := core.DefaultConfig()
-	for name, kind := range map[string]core.HarnessKind{"codex": core.HarnessKindCodex, "codex-second": core.HarnessKindCodex, "codex-proxy": core.HarnessKindCodex, "dsh": core.HarnessKindDsh, "kimi": core.HarnessKindKimi} {
+	for name, kind := range map[string]core.HarnessKind{"codex": core.HarnessKindCodex, "codex-second": core.HarnessKindCodex, "codex-proxy": core.HarnessKindCodex, "dsh": core.HarnessKindDsh, "kimi": core.HarnessKindKimi, "antigravity": core.HarnessKindAntigravity} {
 		config.Profiles[name] = core.NewHarnessProfile(kind, filepath.Join(core.CurrentDataLayout().Root(), name))
 	}
 	proxyHome := config.Profiles["codex-proxy"].Home
@@ -196,7 +196,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		fallback, reason string
 		remembered       *core.SubagentPolicy
 	}{
-		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil},
+		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil}, {"antigravity", "", nil, none, "none", "ask_oracle", nil},
 		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &none, none, "", "", &none}, {"codex-second", "available-model", nil, none, "", "", &none}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir},
 	}
 	for _, c := range cases {
@@ -237,6 +237,9 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		if c.fallback != "" {
 			if notice == nil || !strings.Contains(*notice, "mode "+c.fallback) || !strings.Contains(*notice, c.reason) {
 				t.Fatalf("%s notice: %v", c.profile, notice)
+			}
+			if c.fallback == "native" && strings.Contains(*notice, "ask_oracle") {
+				t.Fatalf("native fallback disabled oracle: %s", *notice)
 			}
 		} else if notice != nil {
 			t.Fatalf("unexpected notice: %s", *notice)
@@ -318,6 +321,7 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(core.CurrentDataLayout().Root(), "antigravity"))
 	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(core.CurrentDataLayout().Root(), "kimi"))
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Subagents.Oracle = []core.SubagentChoice{{Model: "available-model"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -346,8 +350,8 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		notice, extraNotice string
 	}{
 		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", ""},
-		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", ""},
-		{"antigravity", "antigravity", core.SubagentPolicyMjolnir, core.SubagentPolicyNone, "Mjolnir delegation is unavailable", ""},
+		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", "oracle (ask_oracle) is also disabled"},
+		{"antigravity", "antigravity", core.SubagentPolicyMjolnir, core.SubagentPolicyNone, "Mjolnir delegation is unavailable", "oracle (ask_oracle) is also disabled"},
 	} {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -397,6 +401,9 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		}
 		if len(pushed) != 1 || !strings.Contains(pushed[0], tc.notice) || (tc.extraNotice != "" && !strings.Contains(pushed[0], tc.extraNotice)) {
 			t.Fatalf("%s: notices = %q, expected one with %q and %q", tc.source, pushed, tc.notice, tc.extraNotice)
+		}
+		if tc.expected == core.SubagentPolicyNative && strings.Contains(pushed[0], "ask_oracle") {
+			t.Fatalf("native fallback disabled oracle: %q", pushed)
 		}
 		if tc.profile == "kimi" || tc.source == "antigravity" {
 			after, err := store.LoadState()

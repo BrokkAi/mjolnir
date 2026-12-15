@@ -96,7 +96,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				if profile, enabled := config.EnabledProfile(request.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
 					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 					placementNotices = append(placementNotices, l10n.Msg(
-						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
+						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents. The oracle (ask_oracle) is also disabled for this session.",
 						request.ProfileID, profile.Kind.DisplayName()))
 				}
 			}
@@ -894,6 +894,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		notice := l10n.F("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
 		if !kind.SupportsDelegationTools() {
 			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+		}
+		if policy.Mode == core.SubagentPolicyNone {
+			notice += " " + l10n.T("The oracle (ask_oracle) is also disabled for this session.")
 		}
 		delegationNotice = &notice
 	}
