@@ -1084,15 +1084,133 @@ func TestHistoryIndexedActionsUseSelectedFileWitness(t *testing.T) {
 	}
 	other = selected + ".other"
 	row := &brokksessionwiki.SessionRow{SessionID: "duplicate", Path: other}
-	if _, valid, err := historyIndexedActions(db, row, nil); err != nil || valid {
-		t.Fatalf("wrong file witness valid=%v err=%v", valid, err)
+	collection := historyActionCollection{}
+	if err := collection.collectIndexed(context.Background(), db, row, nil); err != nil || collection.consulted || !collection.incomplete {
+		t.Fatalf("wrong file witness: %+v err=%v", collection, err)
 	}
 	index := 0
 	if action, err := historyActionIndexed(db, row, historyActionID{Kind: "w", Index: &index}); err != nil || action != nil {
 		t.Fatalf("wrong file drilldown: %+v %v", action, err)
 	}
 	row.Path = selected
-	if actions, valid, err := historyIndexedActions(db, row, nil); err != nil || !valid || len(actions) != 1 {
-		t.Fatalf("selected file: %+v valid=%v err=%v", actions, valid, err)
+	collection = historyActionCollection{}
+	if err := collection.collectIndexed(context.Background(), db, row, nil); err != nil || !collection.consulted || collection.incomplete || len(collection.actions) != 1 {
+		t.Fatalf("selected file: %+v err=%v", collection, err)
+	}
+}
+
+func TestHistoryActionsDescendantFailuresKeepSiblings(t *testing.T) {
+	TagsTestingLock(t)
+	wiki := TagsTestingIsolatedIndex(t)
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	root := "root"
+	TagsTestingIndexRow(t, wiki, root, mjolnirTool)
+	historyExec(t, wiki, `UPDATE files SET path=?2 WHERE session_id=?1`, root, filepath.Join(core.CurrentDataLayout().Root(), "sessions", root))
+	historyExec(t, wiki, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id=?1`, root)
+	historyExec(t, wiki, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview) VALUES (?1,0,'root-action','shell','root')`, root)
+	path := store.DatabasePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenConnection(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	historyExec(t, db, `CREATE TABLE sessions(session_id TEXT PRIMARY KEY); CREATE TABLE subagent_accounting(child_session_id TEXT, parent_session_id TEXT, task_name TEXT); CREATE TABLE materialized_transcript_items(session_id TEXT, stable_id TEXT, created_at_ms INTEGER, body_json TEXT, item_kind TEXT, position INTEGER); CREATE TABLE native_agent_transcript(owner TEXT,child TEXT,staging INTEGER,stable_id TEXT,position INTEGER,body TEXT);`)
+	historyExec(t, db, `INSERT INTO sessions VALUES ('child-a'),('child-b'); INSERT INTO subagent_accounting VALUES ('child-a','root','a'),('child-b','root','b')`)
+	body := `{"kind":"tool","call":{"toolCallId":"x","title":"run","name":"shell","kind":"execute","status":"completed","rawInput":{"command":"echo ok"}}}`
+	historyExec(t, db, `INSERT INTO materialized_transcript_items VALUES ('child-a','a-good',1000,?1,'tool',1),('child-a','a-bad',1000,'not json','tool',2),('child-a','a-after',1000,?1,'tool',3),('child-b','b-good',1000,?1,'tool',1),('child-b','b-nontool',1000,'{"kind":"user","content":[]}','tool',2)`, body)
+	item := `{"stable_id":"n","position":1,"latest_content_event_ordinal":null,"created_at_ms":1000,"last_changed_at_ms":1000,"body":` + body + `}`
+	historyExec(t, db, `INSERT INTO native_agent_transcript VALUES ('root','n',0,'n-good',1,?1),('root','n',0,'n-bad',2,'not json'),('root','n',0,'n-after',3,?1),('child-b','n',0,'b-native',1,?1),('root','hidden',1,'staged',1,?1)`, item)
+	query := core.HistoryQueryQueryActions{SessionID: &root, IncludeSubagents: true, Limit: 100}
+	run := func(ctx context.Context) (any, error) {
+		return historyQueryInForDepsContext(ctx, wiki, historyTestRequest(query), &topLevelSnapshot{}, mjimport.NewNativeScanCache(), nil, nil)
+	}
+	value, err := run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := testJSONOf(t, value)
+	if testJSONAt(response, "actions_coverage") != "partial" {
+		t.Fatalf("coverage: %#v", response)
+	}
+	seen := map[string]bool{}
+	for _, action := range testJSONArray(t, testJSONAt(response, "actions")) {
+		seen[testJSONString(t, testJSONAt(action, "stable_id"))] = true
+	}
+	for _, id := range []string{"root-action", "a-good", "a-after", "b-good", "n-good", "n-after", "b-native"} {
+		if !seen[id] {
+			t.Fatalf("missing %s: %#v", id, response)
+		}
+	}
+	if len(seen) != 7 {
+		t.Fatalf("unexpected actions: %#v", seen)
+	}
+	// A broken managed lookup must not discard the root's native actions.
+	historyExec(t, db, `DROP TABLE materialized_transcript_items`)
+	value, err = run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = testJSONOf(t, value)
+	if testJSONAt(response, "actions_coverage") != "partial" || testJSONAt(response, "total_matched") != int64(3) {
+		t.Fatalf("managed SQL failure: %#v", response)
+	}
+	// A failed ownership-tree query cannot justify scanning children, but the
+	// already authorized root's published native actions remain available.
+	historyExec(t, db, `DROP TABLE subagent_accounting`)
+	value, err = run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = testJSONOf(t, value)
+	if testJSONAt(response, "actions_coverage") != "partial" || testJSONAt(response, "total_matched") != int64(3) {
+		t.Fatalf("tree SQL failure: %#v", response)
+	}
+	// No indexed capability and no readable action scan means unavailable.
+	historyExec(t, wiki, `DROP TABLE mj_tool_actions; DROP TABLE mj_tool_actions_sessions`)
+	historyExec(t, db, `DROP TABLE native_agent_transcript`)
+	value, err = run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = testJSONOf(t, value)
+	if testJSONAt(response, "actions_coverage") != "unavailable" {
+		t.Fatalf("failed sources: %#v", response)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestHistoryActionNegativeIndexIsNotSelected(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "negative", "message")
+	historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='negative'`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name) VALUES ('negative',-1,'bad','shell'),('negative',0,'good','shell')`)
+	for _, query := range []core.HistoryQuery{
+		core.HistoryQueryQueryActions{SessionID: actionPtr("negative"), Limit: 10},
+		core.HistoryQueryReadSession{SessionID: "negative", Aggregate: true},
+	} {
+		result, err := historyQueryIn(db, historyTestRequest(query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := testJSONOf(t, result)
+		if testJSONAt(value, "actions_coverage") != "partial" {
+			t.Fatalf("%T coverage: %#v", query, value)
+		}
+		if _, list := query.(core.HistoryQueryQueryActions); list {
+			actions := testJSONArray(t, testJSONAt(value, "actions"))
+			if len(actions) != 1 || testJSONAt(actions[0], "stable_id") != "good" {
+				t.Fatalf("list: %#v", value)
+			}
+		} else if testJSONAt(value, "actions", "total") != int64(1) {
+			t.Fatalf("aggregate: %#v", value)
+		}
 	}
 }

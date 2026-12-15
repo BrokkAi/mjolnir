@@ -660,8 +660,10 @@ children and retained, published native child records.
   complete even when no actions match.
 - `partial` means Mjolnir checked at least one source but could not check
   them all. Check `unresolved_sessions` and `omitted_purged_children` for
-  details. If Mjolnir can verify which sessions are visible but cannot
-  open the descendant store, it still returns the indexed parent actions.
+  details. If Mjolnir cannot determine whether a native session is a
+  child, it skips that session and reports a notice. Once Mjolnir verifies
+  which sessions are visible, an unreadable child transcript leaves the
+  parent and other readable actions in the results.
 - `unavailable` means Mjolnir could check none of the requested sources.
   For example, this happens when every session ID is unresolved.
 

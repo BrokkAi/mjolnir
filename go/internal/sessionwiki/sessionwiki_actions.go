@@ -192,22 +192,91 @@ func (c *historyActionCollection) coverage() string {
 	return "unavailable"
 }
 
-func (c *historyActionCollection) collectIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, indices map[int]bool) error {
-	indexed, valid, err := historyIndexedActions(conn, row, indices)
-	if err != nil {
+func (c *historyActionCollection) gap(ctx context.Context, err error) error {
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
+	if historyWasInterrupted(err) {
 		return err
+	}
+	c.incomplete = true
+	return nil
+}
+
+// collectRows keeps usable rows and reports one gap per source, including
+// query and iteration failures. A successful empty scan is consulted.
+func (c *historyActionCollection) collectRows(ctx context.Context, conn store.Queryer, sessionID, query string, decode func(*sql.Rows) (*historyAction, bool, error)) error {
+	rows, err := conn.Query(query, sessionID)
+	if err != nil {
+		if fatal := c.gap(ctx, err); fatal != nil {
+			return fatal
+		}
+		slog.Warn("could not read action source, omitting unavailable actions", "session_id", sessionID)
+		return nil
+	}
+	defer rows.Close()
+	failed := false
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		action, read, err := decode(rows)
+		if err != nil {
+			if fatal := c.gap(ctx, err); fatal != nil {
+				return fatal
+			}
+			failed = true
+			continue
+		}
+		if read {
+			c.consulted = true
+		}
+		if action != nil {
+			c.actions = append(c.actions, *action)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		if fatal := c.gap(ctx, err); fatal != nil {
+			return fatal
+		}
+		failed = true
+	}
+	if failed {
+		slog.Warn("could not read some action records, omitting unavailable actions", "session_id", sessionID)
+	} else {
+		c.consulted = true
+	}
+	return nil
+}
+
+func (c *historyActionCollection) collectIndexed(ctx context.Context, conn store.Queryer, row *brokksessionwiki.SessionRow, indices map[int]bool) error {
+	var valid bool
+	err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND f.path=?2 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+`)`, row.SessionID, row.Path).Scan(&valid)
+	if err != nil {
+		return c.gap(ctx, err)
 	}
 	if !valid {
 		c.incomplete = true
 		return nil
 	}
-	c.consulted = true
-	if len(c.actions) == 0 {
-		c.actions = indexed
-	} else {
-		c.actions = append(c.actions, indexed...)
-	}
-	return nil
+	return c.collectRows(ctx, conn, row.SessionID, `SELECT `+historyIndexedActionColumns+` FROM mj_tool_actions a WHERE a.session_id=?1 ORDER BY a.msg_index`, func(rows *sql.Rows) (*historyAction, bool, error) {
+		a, err := scanHistoryIndexedAction(rows, row)
+		if indices != nil && a.msgIndex >= 0 && !indices[a.msgIndex] {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		id := historyActionID{Kind: "w", Session: row.SessionID, Index: &a.msgIndex, Hash: historyActionHash(a.tool, a.preview)}
+		if row.Tool == mjolnirTool && ownsMjolnirSession(row.Path) && a.stableID != "" {
+			id = historyActionID{Kind: "m", Session: row.SessionID, ID: a.stableID}
+		}
+		a.actionID, err = encodeHistoryActionID(id)
+		return &a, err == nil, err
+	})
 }
 
 // historyQueryActions keeps source selection separate from action-level filtering.
@@ -263,18 +332,27 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 		return nil, err
 	}
 	scope := []string{}
+	classificationGap := false
 	for id, f := range files {
-		if visibility.isChildLenient(&f.row) || (!global && !selected[id]) || (global && caller != nil && id == *caller) {
+		if (!global && !selected[id]) || (global && caller != nil && id == *caller) {
+			continue
+		}
+		class := visibility.classify(&f.row)
+		if class == queryChild {
 			continue
 		}
 		if filter != nil {
-			matched, err := filter(id, f.row.Project, true)
+			matched, err := filter(id, f.row.Project, class == queryVisible)
 			if err != nil {
 				return nil, err
 			}
 			if !matched {
 				continue
 			}
+		}
+		if class == queryUnclassifiable {
+			classificationGap = true
+			continue
 		}
 		scope = append(scope, id)
 	}
@@ -298,10 +376,10 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 	if err != nil {
 		return nil, err
 	}
-	collection := historyActionCollection{incomplete: len(unresolved) > 0 || !available}
+	collection := historyActionCollection{incomplete: len(unresolved) > 0 || (!available && len(scope) > 0) || classificationGap}
 	if available {
 		for _, id := range scope {
-			if err := collection.collectIndexed(conn, &files[id].row, nil); err != nil {
+			if err := collection.collectIndexed(ctx, conn, &files[id].row, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -513,49 +591,48 @@ func historyActionsSubagents(ctx context.Context, collection *historyActionColle
 	}
 	db, release, err := historyActionOpenQuery(ctx)
 	if err != nil || db == nil {
-		if canceled := ctx.Err(); canceled != nil {
-			return canceled
-		}
-		if historyWasInterrupted(err) {
-			return err
+		if fatal := collection.gap(ctx, err); fatal != nil {
+			return fatal
 		}
 		if err != nil {
 			slog.Warn("could not open descendant action store, omitting descendant actions", "error", err)
 		}
-		collection.incomplete = true
 		return nil
 	}
 	defer release()
+	type childInfo struct {
+		id           string
+		parent, task sql.NullString
+	}
 	for _, root := range owned {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		meta := files[root].row
-		rows, e := db.Query(`WITH RECURSIVE tree(member) AS (SELECT ?1 UNION SELECT a.child_session_id FROM tree JOIN subagent_accounting a ON a.parent_session_id=tree.member) SELECT tree.member, a.parent_session_id, a.task_name FROM tree LEFT JOIN subagent_accounting a ON a.child_session_id=tree.member ORDER BY tree.member`, root)
-		if e != nil {
-			return e
-		}
-		type childInfo struct {
-			id           string
-			parent, task sql.NullString
-		}
-		children := []childInfo{}
-		for rows.Next() {
-			if e = ctx.Err(); e != nil {
-				rows.Close()
-				return e
+		children, err := func() ([]childInfo, error) {
+			rows, err := db.Query(`WITH RECURSIVE tree(member) AS (SELECT ?1 UNION SELECT a.child_session_id FROM tree JOIN subagent_accounting a ON a.parent_session_id=tree.member) SELECT tree.member, a.parent_session_id, a.task_name FROM tree LEFT JOIN subagent_accounting a ON a.child_session_id=tree.member ORDER BY tree.member`, root)
+			if err != nil {
+				return nil, err
 			}
-			var c childInfo
-			if e = rows.Scan(&c.id, &c.parent, &c.task); e != nil {
-				rows.Close()
-				return e
+			defer rows.Close()
+			var children []childInfo
+			for rows.Next() {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				var child childInfo
+				if err := rows.Scan(&child.id, &child.parent, &child.task); err != nil {
+					return nil, err
+				}
+				children = append(children, child)
 			}
-			children = append(children, c)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return e
+			return children, rows.Err()
+		}()
+		if err != nil {
+			if fatal := collection.gap(ctx, err); fatal != nil {
+				return fatal
+			}
+			slog.Warn("could not enumerate descendants, omitting descendant actions", "session_id", root)
 		}
 		owners := []string{root}
 		for _, child := range children {
@@ -563,9 +640,13 @@ func historyActionsSubagents(ctx context.Context, collection *historyActionColle
 				continue
 			}
 			var retained bool
-			e = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1) OR EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1)`, child.id).Scan(&retained)
-			if e != nil {
-				return e
+			err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1) OR EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1)`, child.id).Scan(&retained)
+			if err != nil {
+				if fatal := collection.gap(ctx, err); fatal != nil {
+					return fatal
+				}
+				slog.Warn("could not inspect descendant, omitting its actions", "session_id", child.id)
+				continue
 			}
 			if !retained {
 				if !seenOmitted[child.id] {
@@ -583,86 +664,51 @@ func historyActionsSubagents(ctx context.Context, collection *historyActionColle
 				continue
 			}
 			owners = append(owners, child.id)
-			rows, e = db.Query(`SELECT stable_id,created_at_ms,body_json FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' ORDER BY position`, child.id)
-			if e != nil {
-				return e
-			}
-			for rows.Next() {
-				if e = ctx.Err(); e != nil {
-					rows.Close()
-					return e
-				}
+			err = collection.collectRows(ctx, db, child.id, `SELECT stable_id,created_at_ms,body_json FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' ORDER BY position`, func(rows *sql.Rows) (*historyAction, bool, error) {
 				var stable, bodyJSON string
 				var created int64
-				if e = rows.Scan(&stable, &created, &bodyJSON); e != nil {
-					rows.Close()
-					return e
+				if err := rows.Scan(&stable, &created, &bodyJSON); err != nil {
+					return nil, false, err
 				}
 				body, err := core.DecodeTranscriptBody([]byte(bodyJSON))
 				if err != nil {
-					rows.Close()
-					return err
+					return nil, false, err
 				}
 				tool, ok := body.(core.TranscriptBodyTool)
 				if !ok {
-					continue
+					return nil, false, errors.New("non-tool body in tool transcript row")
 				}
 				a, err := historyActionFromTool("managed_subagent", root, child.id, "", stable, created, tool)
-				if err != nil {
-					rows.Close()
-					return err
-				}
-				a.sessionTitle = meta.Title
-				a.project = meta.Project
-				collection.actions = append(collection.actions, a)
-			}
-			e = rows.Err()
-			rows.Close()
-			if e != nil {
-				return e
+				a.sessionTitle, a.project = meta.Title, meta.Project
+				return &a, err == nil, err
+			})
+			if err != nil {
+				return err
 			}
 		}
 		for _, owner := range owners {
-			rows, e = db.Query(`SELECT child,stable_id,body FROM native_agent_transcript WHERE owner=?1 AND staging=0 ORDER BY child,position`, owner)
-			if e != nil {
-				return e
-			}
-			for rows.Next() {
-				if e = ctx.Err(); e != nil {
-					rows.Close()
-					return e
-				}
+			err := collection.collectRows(ctx, db, owner, `SELECT child,stable_id,body FROM native_agent_transcript WHERE owner=?1 AND staging=0 ORDER BY child,position`, func(rows *sql.Rows) (*historyAction, bool, error) {
 				var child, stable, raw string
-				if e = rows.Scan(&child, &stable, &raw); e != nil {
-					rows.Close()
-					return e
+				if err := rows.Scan(&child, &stable, &raw); err != nil {
+					return nil, false, err
 				}
 				var item core.TranscriptItem
-				if e = json.Unmarshal([]byte(raw), &item); e != nil {
-					rows.Close()
-					return e
+				if err := json.Unmarshal([]byte(raw), &item); err != nil {
+					return nil, false, err
 				}
 				tool, ok := item.Body.(core.TranscriptBodyTool)
 				if !ok {
-					continue
+					return nil, true, nil
 				}
 				a, err := historyActionFromTool("native_subagent", owner, child, child, stable, item.CreatedAtMs, tool)
-				if err != nil {
-					rows.Close()
-					return err
-				}
-				a.sessionTitle = meta.Title
-				a.project = meta.Project
-				collection.actions = append(collection.actions, a)
-			}
-			e = rows.Err()
-			rows.Close()
-			if e != nil {
-				return e
+				a.sessionTitle, a.project = meta.Title, meta.Project
+				return &a, err == nil, err
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}
-	collection.consulted = true
 	return nil
 }
 
@@ -847,11 +893,14 @@ const historyIndexedActionColumns = `a.msg_index,a.stable_id,a.tool_name,a.tool_
 
 // scanHistoryIndexedAction leaves tool and preview raw for action ID verification.
 func scanHistoryIndexedAction(scanner interface{ Scan(...any) error }, row *brokksessionwiki.SessionRow) (historyAction, error) {
-	a := historyAction{source: "wiki", sessionID: row.SessionID, ownerSessionID: row.SessionID, hasMsgIndex: true, sessionTitle: row.Title, project: row.Project, detailHint: "unknown"}
+	a := historyAction{source: "wiki", sessionID: row.SessionID, ownerSessionID: row.SessionID, msgIndex: -1, hasMsgIndex: true, sessionTitle: row.Title, project: row.Project, detailHint: "unknown"}
 	var isError, exit, start, duration, lines sql.NullInt64
 	var signal, snippet sql.NullString
 	if err := scanner.Scan(&a.msgIndex, &a.stableID, &a.tool, &a.toolKind, &a.preview, &isError, &exit, &signal, &start, &duration, &lines, &snippet); err != nil {
 		return a, err
+	}
+	if a.msgIndex < 0 {
+		return a, errors.New("negative action message index")
 	}
 	if isError.Valid {
 		v := isError.Int64 != 0
@@ -882,40 +931,6 @@ func scanHistoryIndexedAction(scanner interface{ Scan(...any) error }, row *brok
 		a.detailHint = "likely"
 	}
 	return a, nil
-}
-
-// historyIndexedActions checks the selected file's witness in the pinned snapshot.
-func historyIndexedActions(conn store.Queryer, row *brokksessionwiki.SessionRow, indices map[int]bool) ([]historyAction, bool, error) {
-	var valid bool
-	err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND f.path=?2 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+`)`, row.SessionID, row.Path).Scan(&valid)
-	if err != nil || !valid {
-		return nil, valid, err
-	}
-	rows, err := conn.Query(`SELECT `+historyIndexedActionColumns+` FROM mj_tool_actions a WHERE a.session_id=?1 ORDER BY a.msg_index`, row.SessionID)
-	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	var actions []historyAction
-	for rows.Next() {
-		a, err := scanHistoryIndexedAction(rows, row)
-		if err != nil {
-			return nil, false, err
-		}
-		if indices != nil && !indices[a.msgIndex] {
-			continue
-		}
-		id := historyActionID{Kind: "w", Session: row.SessionID, Index: &a.msgIndex, Hash: historyActionHash(a.tool, a.preview)}
-		if row.Tool == mjolnirTool && ownsMjolnirSession(row.Path) && a.stableID != "" {
-			id = historyActionID{Kind: "m", Session: row.SessionID, ID: a.stableID}
-		}
-		a.actionID, err = encodeHistoryActionID(id)
-		if err != nil {
-			return nil, false, err
-		}
-		actions = append(actions, a)
-	}
-	return actions, true, rows.Err()
 }
 
 func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, id historyActionID) (*historyAction, error) {

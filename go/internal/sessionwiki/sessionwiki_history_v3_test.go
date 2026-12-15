@@ -339,6 +339,37 @@ func TestHistoryV3AggregateIndexIntersection(t *testing.T) {
 	}
 }
 
+func TestHistoryV3AggregateMalformedActionCoverage(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "malformed", "hello")
+	historyExec(t, db, `INSERT INTO messages(session_id,role,text) VALUES ('malformed','tool','good'),('malformed','tool','bad')`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='malformed'`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,exit_code) VALUES ('malformed',1,'good','bash','good',0),('malformed',2,'bad','bash','bad','invalid')`)
+	list, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryQueryActions{SessionID: actionPtr("malformed"), Limit: 10}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := testJSONOf(t, list)
+	if testJSONAt(value, "actions_coverage") != "partial" || testJSONAt(value, "total_matched") != int64(1) {
+		t.Fatalf("list: %#v", value)
+	}
+	for _, tc := range []struct {
+		begin, end int64
+		coverage   string
+		total      int64
+	}{{1, 3, "partial", 1}, {1, 2, "complete", 1}, {2, 3, "unavailable", 0}} {
+		result, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryReadSession{SessionID: "malformed", Aggregate: true, SliceBegin: &tc.begin, SliceEnd: &tc.end}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := testJSONOf(t, result)
+		if testJSONAt(value, "actions_coverage") != tc.coverage || testJSONAt(testJSONAt(value, "actions"), "total") != tc.total {
+			t.Fatalf("slice [%d:%d]: %#v", tc.begin, tc.end, value)
+		}
+	}
+}
+
 func TestHistoryV3AggregateForeignRewrite(t *testing.T) {
 	TagsTestingLock(t)
 	db := TagsTestingIsolatedIndex(t)

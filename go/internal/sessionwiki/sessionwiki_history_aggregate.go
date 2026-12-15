@@ -50,7 +50,7 @@ func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *History
 	}
 	collection := historyActionCollection{incomplete: !available}
 	if available {
-		if err := collection.collectIndexed(conn, row, indices); err != nil {
+		if err := collection.collectIndexed(ctx, conn, row, indices); err != nil {
 			return nil, err
 		}
 	}

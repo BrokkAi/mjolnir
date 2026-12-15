@@ -425,13 +425,21 @@ type queryVisibility struct {
 	historyDeps *HistoryDeps
 	ownership   *topLevelSnapshot
 	cache       *mjimport.NativeScanCache
-	hidden      map[string]bool
+	classified  map[string]queryVisibilityClass
 	notices     []string
 }
 
 func newQueryVisibility(ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) *queryVisibility {
-	return &queryVisibility{ownership: ownership, cache: cache, hidden: map[string]bool{}}
+	return &queryVisibility{ownership: ownership, cache: cache, classified: map[string]queryVisibilityClass{}}
 }
+
+type queryVisibilityClass uint8
+
+const (
+	queryVisible queryVisibilityClass = iota
+	queryChild
+	queryUnclassifiable
+)
 
 func (v *queryVisibility) ownershipSnapshot() *topLevelSnapshot {
 	return v.ownership
@@ -440,19 +448,26 @@ func (v *queryVisibility) ownershipSnapshot() *topLevelSnapshot {
 // isChildLenient is whether the query must leave row out: it is a child, or
 // it could not be classified (reported once as a notice and at WARN).
 func (v *queryVisibility) isChildLenient(row *brokksessionwiki.SessionRow) bool {
-	if hidden, ok := v.hidden[row.SessionID]; ok {
-		return hidden
+	return v.classify(row) != queryVisible
+}
+
+func (v *queryVisibility) classify(row *brokksessionwiki.SessionRow) queryVisibilityClass {
+	if result, ok := v.classified[row.SessionID]; ok {
+		return result
 	}
-	hidden, err := isChild(row, v.ownership, v.cache)
+	child, err := isChild(row, v.ownership, v.cache)
+	result := queryVisible
 	if err != nil {
 		slog.Warn("skipping an indexed session whose source could not be classified",
 			"session_id", row.SessionID, "error", err.Error())
 		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)",
 			row.SessionID, rootCause(err)))
-		hidden = true
+		result = queryUnclassifiable
+	} else if child {
+		result = queryChild
 	}
-	v.hidden[row.SessionID] = hidden
-	return hidden
+	v.classified[row.SessionID] = result
+	return result
 }
 
 // notice reports something the answer could not say on its own. Repeats
