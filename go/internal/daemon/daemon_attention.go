@@ -908,18 +908,16 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			continue
 		}
 		record := runtimeArg.Records.GetShared(id)
-		if record == nil || record.Archived || (record.State != core.SessionStateRunning && record.State != core.SessionStateParked && record.State != core.SessionStateStopped) {
+		if record == nil || record.Archived {
 			continue
+		}
+		switch record.State {
+		case core.SessionStateDestroying, core.SessionStateDestroyedWithDataLoss, core.SessionStateLost, core.SessionStateError, core.SessionStateStartupCleanup:
+			continue
+		default:
 		}
 		state := attention[id]
-		if state == core.SessionAttentionFailed || state == core.SessionAttentionUnreachable || state == core.SessionAttentionUnknown || (state == core.SessionAttentionInactive && record.State != core.SessionStateStopped) {
-			continue
-		}
-		var lifecycle *wiretypes.RuntimeLifecycleKind
-		if kind, ok := lifecycles[id]; ok {
-			lifecycle = &kind
-		}
-		if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
+		if state == core.SessionAttentionFailed || state == core.SessionAttentionUnreachable || state == core.SessionAttentionUnknown {
 			continue
 		}
 		if failedReview(reviewsOf(runtimeArg, id)) {

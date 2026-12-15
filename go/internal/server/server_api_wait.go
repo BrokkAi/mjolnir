@@ -277,8 +277,8 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 			if err != nil {
 				return WaitResponse{}, err
 			}
-			observation = buildObservation(&snapshot, viewerSession, live, durable, startStatus)
 			now := core.EpochMillis()
+			observation = buildObservationAt(&snapshot, viewerSession, live, durable, startStatus, now)
 			if end := turnImminentEnd(&observation, now); end != nil && (reportDeadline == nil || end.Before(*reportDeadline)) {
 				reportDeadline = end
 			}
@@ -436,15 +436,14 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 
 // turnImminentEnd is when a live worker's TurnImminent window expires.
 // Nothing is republished at that wall-clock instant, so an untargeted wait
-// wakes itself once the deadline passes.
+// wakes itself once the deadline passes. When the deadline has already passed
+// by the time this check runs, it returns an immediate wake time rather than
+// nil so the wait re-observes instead of stranding.
 func turnImminentEnd(observation *sessionruntime.WaitObservation, nowMs int64) *time.Time {
 	if observation.TurnImminentUntilMs == nil {
 		return nil
 	}
 	remaining := core.SaturatingSubInt64(*observation.TurnImminentUntilMs, nowMs)
-	if remaining <= 0 {
-		return nil
-	}
 	end := time.Now().Add(time.Duration(remaining) * time.Millisecond)
 	return &end
 }
@@ -530,6 +529,17 @@ func buildObservation(
 	durable *TurnState,
 	startStatus sessionruntime.StartStatus,
 ) sessionruntime.WaitObservation {
+	return buildObservationAt(snapshot, session, live, durable, startStatus, core.EpochMillis())
+}
+
+func buildObservationAt(
+	snapshot *ViewerSnapshot,
+	session *ViewerSession,
+	live *client.ManagedSessionView,
+	durable *TurnState,
+	startStatus sessionruntime.StartStatus,
+	nowMs int64,
+) sessionruntime.WaitObservation {
 	var launchFailure *ViewerLaunchFailure
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryLive {
 		launchFailure = launchFailureFor(snapshot, session.ID)
@@ -586,7 +596,7 @@ func buildObservation(
 		if live.Connected {
 			operational := worker.Operational.Get()
 			observation.Activity = operational.ActivityState()
-			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), core.EpochMillis())
+			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), nowMs)
 			state := dash.State
 			observation.DashboardIdle = &state
 			observation.TurnImminentUntilMs = dash.TurnImminentUntilMs

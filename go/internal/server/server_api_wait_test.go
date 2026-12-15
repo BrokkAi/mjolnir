@@ -1595,3 +1595,56 @@ func TestALaunchFailureForAnotherSessionIsNotThisSessionS(t *testing.T) {
 		t.Fatal("this session's own failed launch is not reported")
 	}
 }
+
+func TestTurnImminentEndWakesImmediatelyWhenWindowExpired(t *testing.T) {
+	settled := int64(10_000)
+	expiry := settled + core.ImminentTurnWindowMs + 1
+	snapshot := sampleSnapshot()
+	session := *firstSession(&snapshot)
+	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+	session.HarnessKind = string(core.HarnessKindClaude)
+	materialized := core.MaterializedSessionEmpty(session.ID)
+	relay := core.NewRelaySnapshot(session.ID)
+	relay.Execution = core.RelayExecutionStateIdle
+	op := relay.OperationalState()
+	op.BackgroundWorkKnown = ptr(true)
+	op.TaskSettledAtMs = &settled
+	live := client.ManagedSessionView{
+		Connected:            true,
+		ConnectionGeneration: 1,
+		Snapshot: &core.ManagedSessionSnapshot{
+			Window:       core.ProjectionWindowOf(&materialized),
+			Materialized: materialized,
+			Operational:  core.NewSharedSnapshot(op),
+		},
+	}
+
+	before := buildObservationAt(&snapshot, &session, &live, nil, nil, expiry-1)
+	if before.DashboardIdle == nil || *before.DashboardIdle != core.DashboardIdleBusy {
+		t.Fatalf("before expiry DashboardIdle = %v, want Busy", before.DashboardIdle)
+	}
+	if before.TurnImminentUntilMs == nil || *before.TurnImminentUntilMs != expiry {
+		t.Fatalf("before expiry TurnImminentUntilMs = %v, want %d", before.TurnImminentUntilMs, expiry)
+	}
+	// Even if a later clock reading reaches or passes TurnImminentUntilMs,
+	// turnImminentEnd returns an immediate wake time instead of nil so the wait
+	// re-observes rather than stranding.
+	wake := turnImminentEnd(&before, expiry)
+	if wake == nil {
+		t.Fatal("turnImminentEnd returned nil when TurnImminent expired between observation and timer scheduling")
+	}
+	if time.Until(*wake) > 50*time.Millisecond {
+		t.Fatalf("expired TurnImminent wake scheduled too far in future: %v", time.Until(*wake))
+	}
+
+	after := buildObservationAt(&snapshot, &session, &live, nil, nil, expiry)
+	if after.DashboardIdle == nil || *after.DashboardIdle != core.DashboardIdleIdle {
+		t.Fatalf("at expiry DashboardIdle = %v, want Idle", after.DashboardIdle)
+	}
+	if after.TurnImminentUntilMs != nil {
+		t.Fatalf("at expiry TurnImminentUntilMs = %v, want nil", after.TurnImminentUntilMs)
+	}
+	if wakeAfter := turnImminentEnd(&after, expiry); wakeAfter != nil {
+		t.Fatalf("at expiry turnImminentEnd = %v, want nil", wakeAfter)
+	}
+}

@@ -1473,9 +1473,25 @@ func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
 		t.Fatalf("decision card left stale legacy dismissal target %+v", *got)
 	}
 
+	// Checkpointing or a live move keeps an open visible Decision Card lit as
+	// NeedsInput so the dashboard does not drop `?` while the card remains in
+	// Decisions.
+	previous = runtime
+	runtime.Records.GetMut("parent").State = core.SessionStateCheckpointing
+	publish()
+	expect(core.SessionAttentionNeedsInput, true)
+
+	previous = runtime
+	runtime.Records.GetMut("parent").State = core.SessionStateRunning
+	liveMove := retainedStartupTestMove(runtime.Records.GetShared("parent"))
+	runtime.Moves.Insert("parent", liveMove)
+	publish()
+	expect(core.SessionAttentionNeedsInput, true)
+
 	// Suspending a session with a visible open Decision Card preserves NeedsInput
 	// attention so Desktop/Web dashboards still highlight the pending decision.
 	previous = runtime
+	runtime.Moves.Remove("parent")
 	runtime.Records.GetMut("parent").State = core.SessionStateStopped
 	publish()
 	expect(core.SessionAttentionNeedsInput, true)
