@@ -159,6 +159,27 @@ func TestRedactClientSecretAndOAuthFlags(t *testing.T) {
 	}
 }
 
+func TestRedactCredentialHeaderForms(t *testing.T) {
+	const secret = "1234567890abcdef1234567890abcdef"
+	for input, want := range map[string]string{
+		`curl -H 'X-API-Key: ` + secret + `'`: `curl -H 'X-API-Key: [redacted:secret]'`,
+		`X-API-Key: ` + secret:                `X-API-Key: [redacted:secret]`,
+		`Authorization: ` + secret:            `Authorization: [redacted:secret]`,
+		`Proxy-Authorization: ` + secret:      `Proxy-Authorization: [redacted:secret]`,
+		`X-Request-ID: ` + secret:             `X-Request-ID: ` + secret,
+	} {
+		if got := RedactSecrets(input); got != want {
+			t.Errorf("%q => %q, want %q", input, got, want)
+		}
+	}
+
+	input := []string{"curl", "-H", "X-API-Key: " + secret, "-H", "X-Request-ID: " + secret}
+	want := []string{"curl", "-H", "X-API-Key: [redacted:secret]", "-H", "X-Request-ID: " + secret}
+	if got := RedactCommandArgs(input); !reflect.DeepEqual(got, want) {
+		t.Errorf("argv %q => %q, want %q", input, got, want)
+	}
+}
+
 func TestRedactCredentialStringsResemblingScalars(t *testing.T) {
 	for _, value := range []string{"true", "FALSE", "0", "1", "null", "nil", "none"} {
 		for input, want := range map[string]string{

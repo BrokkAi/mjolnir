@@ -32,6 +32,7 @@ func RedactSecrets(s string) string {
 
 var structuredAuth = regexp.MustCompile(`(?i)(authorization\s*:\s*)?\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]+)`)
 var structuredURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/"'@:]+:[^\s/"'@]+@`)
+var structuredHeader = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])([a-z][a-z0-9_-]*)([ \t]*:[ \t]*)("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s,;'"|&]+)`)
 var structuredAssignment = regexp.MustCompile(`(?i)(^|[^a-z0-9_!=<>-])((?:--)?[a-z_][a-z0-9_-]*)=("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
 var structuredJSONKey = regexp.MustCompile(`("(?:\\.|[^"\\])*")\s*:`)
 var variableReference = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\})$`)
@@ -122,6 +123,18 @@ func redactStructuredSecrets(s string) string {
 	s = structuredURL.ReplaceAllStringFunc(s, func(match string) string {
 		start := strings.Index(match, "://") + 3
 		return match[:start] + redactCommandValue(match[start:len(match)-1], true) + "@"
+	})
+	s = structuredHeader.ReplaceAllStringFunc(s, func(match string) string {
+		parts := structuredHeader.FindStringSubmatch(match)
+		if !credentialKey(parts[2]) {
+			return match
+		}
+		_, value, _ := splitSecretQuote(parts[4])
+		if (strings.EqualFold(parts[2], "authorization") || strings.EqualFold(parts[2], "proxy-authorization")) &&
+			(strings.EqualFold(value, "bearer") || strings.EqualFold(value, "basic")) {
+			return match
+		}
+		return parts[1] + parts[2] + parts[3] + redactCommandValue(parts[4], false)
 	})
 	s = redactEmbeddedJSON(s)
 	s = structuredAssignment.ReplaceAllStringFunc(s, func(match string) string {
