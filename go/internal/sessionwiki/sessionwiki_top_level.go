@@ -51,6 +51,9 @@ type topLevelSnapshot struct {
 	// to its Mjolnir id. A Mjolnir row's indexed path is synthetic, so its
 	// native UUID resolves here and nowhere else.
 	nativeToSession map[string]string
+	// localCheckoutRoots is the daemon's managed local checkouts. A native
+	// session in one belongs to that checkout's Mjolnir session.
+	localCheckoutRoots []string
 }
 
 // childPointer is where a sub-agent's work can be found when its transcript
@@ -167,6 +170,7 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		activeSessionIDs:   activeSessionIDs,
 		childPointers:      childPointers,
 		nativeToSession:    nativeToSession,
+		localCheckoutRoots: core.LocalCheckoutRoots(state, state.Sessions),
 	}
 }
 

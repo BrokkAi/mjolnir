@@ -956,17 +956,68 @@ func TestRoleFilterKeepsAFullPageAfterMoreThan200ToolOnlyHits(t *testing.T) {
 		}
 	}
 
-	rows, err := queryRowsForTest(query, 200, false)
+	// A full page of message hits must not evaluate title matches. Parsing
+	// this native title-only session would increment the shared cache's count.
+	nativeID := "7f3a1c20-0b11-4a55-9e0d-2c8a5d6f1b44"
+	nativePath := filepath.Join(t.TempDir(), "rollout-2026-09-18T09-15-00-"+nativeID+".jsonl")
+	metadata := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"source\":\"cli\"}}\n", nativeID)
+	if err := os.WriteFile(nativePath, []byte(metadata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	TagsTestingIndexRow(t, connection, "title-only", "codex")
+	if _, err := connection.Exec("UPDATE files SET path = ?2, title = 'quokka kalimba title', ended = '2026-02-01T00:00:00Z' WHERE session_id = 'title-only'", "title-only", nativePath); err != nil {
+		t.Fatal(err)
+	}
+	olderNativeID := "7f3a1c20-0b11-4a55-9e0d-2c8a5d6f1b45"
+	olderNativePath := filepath.Join(t.TempDir(), "rollout-2026-09-18T09-15-00-"+olderNativeID+".jsonl")
+	olderMetadata := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"source\":\"cli\"}}\n", olderNativeID)
+	if err := os.WriteFile(olderNativePath, []byte(olderMetadata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	TagsTestingIndexRow(t, connection, "title-older", "codex")
+	if _, err := connection.Exec("UPDATE files SET path = ?2, title = 'quokka kalimba older', ended = '2026-01-01T00:00:00Z' WHERE session_id = 'title-older'", "title-older", olderNativePath); err != nil {
+		t.Fatal(err)
+	}
+	cache := mjimport.NewNativeScanCache()
+	visibility := newQueryVisibility(&topLevelSnapshot{}, cache)
+	rows, err := queryRowsFrom(connection, query, 200, map[string]struct{}{}, false, false, visibility)
 	if err != nil {
 		t.Fatalf("search a full conversational page: %v", err)
 	}
 	if len(rows) != 200 {
 		t.Fatalf("the page holds %d rows, want 200", len(rows))
 	}
+	if parsed := cache.ParsedFiles(); parsed != 0 {
+		t.Fatalf("a full message page parsed %d native title matches, want 0", parsed)
+	}
 	for _, row := range rows {
 		if !strings.HasPrefix(row.ID, "conversation-") {
 			t.Errorf("row %s is not a conversation", row.ID)
 		}
+	}
+
+	// With one place left, only the newest title match is read and returned.
+	if _, err := connection.Exec("INSERT INTO msgs(msgs, rowid, text) SELECT 'delete', id, text FROM messages WHERE session_id = 'conversation-199'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("DELETE FROM messages WHERE session_id = 'conversation-199'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("DELETE FROM files WHERE session_id = 'conversation-199'"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = queryRowsFrom(connection, query, 200, map[string]struct{}{}, false, false, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 200 {
+		t.Fatalf("one remaining place returned %d rows, want 200", len(rows))
+	}
+	if rows[len(rows)-1].ID != "title-only" {
+		t.Fatalf("one remaining place returned %s last, want title-only", rows[len(rows)-1].ID)
+	}
+	if parsed := cache.ParsedFiles(); parsed != 1 {
+		t.Fatalf("one remaining place parsed %d native title matches, want 1", parsed)
 	}
 }
 
@@ -1009,9 +1060,14 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
 	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
 	index("kind-child", "codex", "/native/kind-child.jsonl", "sub", "kind child", "restic kind child", "2026-07-01T00:00:00Z", false)
+	index("claude-path-child", "claude-code", "/native/parent/subagents/child.jsonl", "main", "restic path child", "restic path child", "2026-12-19T00:00:00Z", false)
+	index("unsupported-tool", "unknown", "/native/unsupported.jsonl", "main", "restic unsupported", "restic unsupported", "2026-12-18T00:00:00Z", false)
+	index("checkout-native", "codex", "/native/checkout.jsonl", "main", "restic checkout", "restic checkout", "2026-12-17T00:00:00Z", false)
+	if _, err := connection.Exec("UPDATE files SET project = '/managed/checkout/project' WHERE session_id = 'checkout-native'"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Title matching is an uncapped SQL metadata scan, not a scan of only the
-	// newest sessions.
+	// Title matching covers every admitted session, not only the newest.
 	if _, err := connection.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2001)
 		INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, started, ended)
 		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2026-01-01T00:00:00Z', '2030-01-01T00:00:00Z' FROM n`); err != nil {
@@ -1022,10 +1078,13 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	}
 	active := map[string]struct{}{"active-held": {}, "archived-active": {}}
 	ownership := &topLevelSnapshot{
-		childSessionIDs: map[string]struct{}{"child-held": {}},
-		childNativeIDs:  map[string]struct{}{childNative: {}},
-		nativeToSession: map[string]string{ownedNative: "suspended-message"},
+		childSessionIDs:    map[string]struct{}{"child-held": {}},
+		childNativeIDs:     map[string]struct{}{childNative: {}},
+		nativeToSession:    map[string]string{ownedNative: "suspended-message"},
+		localCheckoutRoots: []string{"/managed/checkout"},
 	}
+	index("unicode-title", mjolnirTool, "/checkpoints/unicode-title", "main", "Équipe", "unrelated", "2026-02-15T00:00:00Z", false)
+	live["unicode-title"] = struct{}{}
 	for _, tc := range []struct {
 		name       string
 		tab        client.WikiSearchTab
@@ -1041,7 +1100,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 				recent bool
 				want   string
 			}{{false, tc.rankedWant}, {true, tc.recentWant}} {
-				rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, false, order.recent, tc.tab, ownership)
+				rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, false, order.recent, tc.tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1054,7 +1113,17 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 			}
 		})
 	}
-	rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, true, true, client.WikiSearchTabImport, ownership)
+	for _, recent := range []bool{false, true} {
+		rows, err := queryRowsTabbedFrom(connection, "équipe", 1, live, active, false, recent, client.WikiSearchTabSuspended, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != "unicode-title" {
+			t.Fatalf("recent=%v Unicode title rows = %+v, want unicode-title", recent, rows)
+		}
+	}
+
+	rows, err := queryRowsTabbedFrom(connection, "restic", 1, live, active, true, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1066,7 +1135,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "", "2026-01-01T00:00:00Z", true)
 	index("mentions-id", "codex", "/native/mentions.jsonl", "main", "mention", "abcdef1234567890", "2026-12-01T00:00:00Z", true)
 	for _, recent := range []bool{false, true} {
-		rows, err := queryRowsTabbedFrom(connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, ownership)
+		rows, err := queryRowsTabbedFrom(connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
 		if err != nil {
 			t.Fatal(err)
 		}

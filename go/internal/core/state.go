@@ -4684,6 +4684,24 @@ func (s *StateState) SubagentsOccupyContainer(ownerID string) bool {
 	return false
 }
 
+// LocalCheckoutRoots are the local managed checkouts among records. Native
+// sessions that ran in one belong to its Mjolnir session rather than Import.
+func LocalCheckoutRoots(state *StateState, records SnapshotMap[string, SessionRecord]) []string {
+	var roots []string
+	for id := range records.Keys() {
+		checkout, err := state.Checkout(id)
+		if err != nil {
+			continue
+		}
+		if worktree, ok := checkout.(CheckoutManagedWorktree); ok && worktree.Worktree != nil {
+			if _, local := worktree.Worktree.Target.(ManagedWorktreeTargetLocal); local {
+				roots = append(roots, worktree.Worktree.WorktreeRoot)
+			}
+		}
+	}
+	return roots
+}
+
 // Checkout derives checkout location and ownership from the session and its
 // ledger binding.
 func (s *StateState) Checkout(sessionID string) (Checkout, error) {

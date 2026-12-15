@@ -2644,13 +2644,13 @@ func QueryRows(query string, limit int, live, active map[string]struct{}, includ
 	if err != nil {
 		return nil, err
 	}
+	visibility := newQueryVisibility(&ownership, mjimport.NativeScanCacheShared())
 	if tab != "" {
-		return queryRowsTabbedFrom(connection, query, limit, live, active, userOnly, recent, tab, &ownership)
+		return queryRowsTabbedFrom(connection, query, limit, live, active, userOnly, recent, tab, visibility)
 	}
-	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, visibility)
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2784,9 +2784,14 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 		candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
 	}
 	candidates = append(candidates, hits...)
-	// Title and project matches follow every ID and message match.
-	if !userOnly {
-		titled, err := namedLike(conn, query)
+	// Title and project matches follow every ID and message match, so they
+	// are read only when those leave room on the page.
+	if admittedCount := admittedSessions(candidates, admitted); !userOnly && admittedCount < limit {
+		known := make(map[string]struct{}, len(candidates))
+		for _, candidate := range candidates {
+			known[candidate.row.SessionID] = struct{}{}
+		}
+		titled, err := namedLike(conn, query, limit-admittedCount, known, admitted)
 		if err != nil {
 			return nil, err
 		}
@@ -3030,40 +3035,58 @@ func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, er
 	return rows, nil
 }
 
-// namedLike is the indexed sessions whose title or project contains the
-// query, most recently active first. SQLite LIKE is ASCII case-insensitive;
-// unlike the old Go comparison it does not fold Unicode case.
-func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
+// admittedSessions is how many distinct sessions among candidates may take a
+// place on the page.
+func admittedSessions(candidates []searchCandidate, admitted func(*brokksessionwiki.SessionRow) bool) int {
+	sessions := map[string]struct{}{}
+	for index := range candidates {
+		if admitted(&candidates[index].row) {
+			sessions[candidates[index].row.SessionID] = struct{}{}
+		}
+	}
+	return len(sessions)
+}
+
+// namedLike is up to needed admitted sessions whose title or project contains
+// the query, ignoring case for all of Unicode, most recently active first.
+// Those columns have no index, so this scans metadata until it fills the
+// remaining page. found sessions already have an ID or message match.
+func namedLike(conn store.Queryer, query string, needed int, found map[string]struct{}, admitted func(*brokksessionwiki.SessionRow) bool) ([]brokksessionwiki.SessionRow, error) {
+	needle := strToLowercase(query)
 	statement, err := conn.Prepare(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
                 archived_at IS NOT NULL
-         FROM files WHERE title LIKE ?1 ESCAPE '\' OR project LIKE ?1 ESCAPE '\'
-         ORDER BY COALESCE(ended, started) DESC, session_id`)
+         FROM files ORDER BY COALESCE(ended, started) DESC, session_id`)
 	if err != nil {
-		return nil, fmt.Errorf("prepare SessionWiki metadata search: %w", err)
+		return nil, fmt.Errorf("prepare SessionWiki metadata scan: %w", err)
 	}
 	defer statement.Close()
-	result, err := statement.Query(likeContains(query))
+	result, err := statement.Query()
 	if err != nil {
-		return nil, fmt.Errorf("search SessionWiki metadata: %w", err)
+		return nil, fmt.Errorf("list SessionWiki metadata: %w", err)
 	}
 	defer result.Close()
 	var named []brokksessionwiki.SessionRow
 	for result.Next() {
 		var row brokksessionwiki.SessionRow
 		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
-			return nil, fmt.Errorf("read SessionWiki metadata matches: %w", err)
+			return nil, fmt.Errorf("read SessionWiki metadata: %w", err)
 		}
+		if !strings.Contains(strToLowercase(row.Title), needle) && !strings.Contains(strToLowercase(row.Project), needle) {
+			continue
+		}
+		if _, seen := found[row.SessionID]; seen || !admitted(&row) {
+			continue
+		}
+		found[row.SessionID] = struct{}{}
 		named = append(named, row)
+		if len(named) == needed {
+			break
+		}
 	}
 	if err := result.Err(); err != nil {
-		return nil, fmt.Errorf("read SessionWiki metadata matches: %w", err)
+		return nil, fmt.Errorf("read SessionWiki metadata: %w", err)
 	}
 	return named, nil
-}
-
-func likeContains(query string) string {
-	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
-	return "%" + escaped + "%"
 }
 
 // strToLowercase is Rust's str::to_lowercase: each character's full

@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -20,15 +21,21 @@ type tabSearchFilter struct {
 	where     string
 	args      []any
 	nativeIDs map[string]string
+	// titled is the admitted sessions whose title or project contains the
+	// query, as a JSON array for SQL. Matched here, in Go, so case folds for
+	// all of Unicode as it does elsewhere (strToLowercase), not only ASCII.
+	titled string
 }
 
-func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, live, active map[string]struct{}, ownership *topLevelSnapshot) (tabSearchFilter, error) {
+func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query string, live, active map[string]struct{}, visibility *queryVisibility) (tabSearchFilter, error) {
 	switch tab {
 	case client.WikiSearchTabSuspended, client.WikiSearchTabImport, client.WikiSearchTabArchived:
 	default:
 		return tabSearchFilter{}, fmt.Errorf("unknown SessionWiki search tab %q", tab)
 	}
-	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL FROM files")
+	ownership := visibility.ownershipSnapshot()
+	needle := strToLowercase(query)
+	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project FROM files")
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
@@ -36,17 +43,26 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, live, acti
 	included := map[string]struct{}{}
 	excluded := map[string]struct{}{}
 	nativeIDs := map[string]string{}
+	titled := map[string]struct{}{}
 	for rows.Next() {
-		var sessionID, tool, path, kind string
+		var sessionID, tool, path, kind, title, project string
 		var archived bool
-		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived); err != nil {
+		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project); err != nil {
 			return tabSearchFilter{}, err
 		}
 		if nativeID, ok := brokksessionwiki.NativeIDOf(path); ok {
 			nativeIDs[sessionID] = nativeID
 		}
-		if tabAdmitsSession(tab, sessionID, tool, path, kind, archived, live, active, ownership) {
+		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, archived, live, active, ownership) {
+			row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
+			if visibility.isChildLenient(&row) {
+				excluded[sessionID] = struct{}{}
+				continue
+			}
 			included[sessionID] = struct{}{}
+			if strings.Contains(strToLowercase(title), needle) || strings.Contains(strToLowercase(project), needle) {
+				titled[sessionID] = struct{}{}
+			}
 		} else {
 			excluded[sessionID] = struct{}{}
 		}
@@ -54,17 +70,21 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, live, acti
 	if err := rows.Err(); err != nil {
 		return tabSearchFilter{}, err
 	}
+	titledIDs, err := jsonIDs(titled)
+	if err != nil {
+		return tabSearchFilter{}, err
+	}
 	// The smaller set is the cheaper membership probe. Classification happens
 	// once per indexed file, never once per matching message.
 	if len(included) <= len(excluded) {
 		ids, err := jsonIDs(included)
-		return tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs}, err
+		return tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs}, err
 	}
 	ids, err := jsonIDs(excluded)
-	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs}, err
+	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs}, err
 }
 
-func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, kind string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
+func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, kind string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
 	if kind != "main" {
 		return false
 	}
@@ -95,6 +115,15 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, kind stri
 		if tool == mjolnirTool || archived {
 			return false
 		}
+		harness, known := harnessForTool(tool)
+		if !known || !mjimport.SupportsNativeSessionImport(harness) {
+			return false
+		}
+		if slices.ContainsFunc(ownership.localCheckoutRoots, func(root string) bool {
+			return core.PathStartsWith(project, root)
+		}) {
+			return false
+		}
 		if hasNativeID {
 			_, owned := ownership.nativeToSession[nativeID]
 			return !owned
@@ -119,7 +148,7 @@ func jsonIDs[V any](set map[string]V) (string, error) {
 	return string(encoded), nil
 }
 
-func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, userOnly bool, recent bool, tab client.WikiSearchTab, ownership *topLevelSnapshot) ([]client.WikiRow, error) {
+func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, userOnly bool, recent bool, tab client.WikiSearchTab, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -127,7 +156,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 	defer release()
 	limit = min(max(limit, 1), MaxWikiLimit)
 	query = strings.TrimSpace(query)
-	filter, err := newTabSearchFilter(conn, tab, live, active, ownership)
+	filter, err := newTabSearchFilter(conn, tab, query, live, active, visibility)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +210,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		fts = &compiled
 	}
 	if recent && remaining() > 0 {
-		hits, err := recentTabCandidates(conn, fts, userOnly, query, filter, found, remaining())
+		hits, err := recentTabCandidates(conn, fts, userOnly, filter, found, remaining())
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +227,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 			}
 		}
 		if !userOnly && remaining() > 0 {
-			hits, err := namedTabCandidates(conn, query, filter, found, remaining())
+			hits, err := namedTabCandidates(conn, filter, found, remaining())
 			if err != nil {
 				return nil, err
 			}
@@ -235,7 +264,7 @@ func rankedTabCandidates(conn store.Queryer, fts string, userOnly bool, filter t
 	return readTabCandidateKeys(conn, statement, args, limit)
 }
 
-func recentTabCandidates(conn store.Queryer, fts *string, userOnly bool, query string, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
+func recentTabCandidates(conn store.Queryer, fts *string, userOnly bool, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
 	excluded, err := jsonIDs(found)
 	if err != nil {
 		return nil, err
@@ -255,12 +284,9 @@ func recentTabCandidates(conn store.Queryer, fts *string, userOnly bool, query s
 	}
 	if !userOnly {
 		branches = append(branches, `SELECT NULL AS message_id, f.session_id, f.ended, f.started FROM files f
-			WHERE (f.title LIKE ? ESCAPE '\' OR f.project LIKE ? ESCAPE '\')
-				AND `+filter.where+`
+			WHERE f.session_id IN (SELECT value FROM json_each(?))
 				AND f.session_id NOT IN (SELECT value FROM json_each(?))`)
-		args = append(args, likeContains(query), likeContains(query))
-		args = append(args, filter.args...)
-		args = append(args, excluded)
+		args = append(args, filter.titled, excluded)
 	}
 	if len(branches) == 0 {
 		return []searchCandidate{}, nil
@@ -273,18 +299,16 @@ func recentTabCandidates(conn store.Queryer, fts *string, userOnly bool, query s
 	return readTabCandidateKeys(conn, statement, args, limit)
 }
 
-func namedTabCandidates(conn store.Queryer, query string, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
+func namedTabCandidates(conn store.Queryer, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
 	excluded, err := jsonIDs(found)
 	if err != nil {
 		return nil, err
 	}
 	statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f
-		WHERE (f.title LIKE ? ESCAPE '\' OR f.project LIKE ? ESCAPE '\') AND ` + filter.where + `
+		WHERE f.session_id IN (SELECT value FROM json_each(?))
 			AND f.session_id NOT IN (SELECT value FROM json_each(?))
 		ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?`
-	args := []any{likeContains(query), likeContains(query)}
-	args = append(args, filter.args...)
-	args = append(args, excluded, limit)
+	args := []any{filter.titled, excluded, limit}
 	return readTabCandidates(conn, statement, args, limit)
 }
 

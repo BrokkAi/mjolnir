@@ -443,18 +443,7 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 	taken := withOwner(r, func(owner *runtimeStateOwner) snapshot {
 		ctrl := owner.controller()
 		records := owner.projectedRecords()
-		var roots []string
-		for id := range records.Keys() {
-			checkout, err := ctrl.State.Checkout(id)
-			if err != nil {
-				continue
-			}
-			if worktree, ok := checkout.(core.CheckoutManagedWorktree); ok && worktree.Worktree != nil {
-				if _, local := worktree.Worktree.Target.(core.ManagedWorktreeTargetLocal); local {
-					roots = append(roots, worktree.Worktree.WorktreeRoot)
-				}
-			}
-		}
+		roots := core.LocalCheckoutRoots(&ctrl.State, records)
 		var moves core.SnapshotMap[string, core.MoveOperation]
 		if committed := owner.committed(); committed != nil {
 			moves = committed.Moves

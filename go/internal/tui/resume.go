@@ -3908,6 +3908,5 @@ func resumeJoinComponents(parts []string) string {
 // resumePathStartsWith is Rust's `Path::starts_with`: whether base is a
 // component prefix of path.
 func resumePathStartsWith(path, base string) bool {
-	left, right := resumePathComponents(path), resumePathComponents(base)
-	return len(right) <= len(left) && slices.Equal(left[:len(right)], right)
+	return core.PathStartsWith(path, base)
 }
