@@ -225,7 +225,25 @@ type ViewerSnapshot struct {
 // the JSON (serde `from = "Vec<ViewerSession>", into = "Vec<ViewerSession>"`),
 // shared rows in process. The rows are keyed by id.
 type ViewerSessions struct {
-	Rows core.SnapshotMap[string, ViewerSession]
+	Rows        core.SnapshotMap[string, ViewerSession]
+	indexedRows core.SnapshotMap[string, ViewerSession]
+	feedRows    core.SnapshotMap[string, struct{}]
+}
+
+// IndexBrowserFeed updates candidate membership for these exact rows.
+func (s *ViewerSessions) IndexBrowserFeed() {
+	candidate := func(row *ViewerSession) bool {
+		return row != nil && isDirectlyIncludedInBrowserFeed(row, nil, nil)
+	}
+	sameMembership := func(a, b *ViewerSession) bool { return candidate(a) == candidate(b) }
+	for id, row := range s.indexedRows.Changes(s.Rows, sameMembership) {
+		if candidate(row) {
+			s.feedRows.Insert(id, struct{}{})
+		} else {
+			s.feedRows.Remove(id)
+		}
+	}
+	s.indexedRows = s.Rows
 }
 
 // Get is the session with this id.

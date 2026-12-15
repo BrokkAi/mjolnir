@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -13,6 +15,69 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+func TestBrowserFeedIndexedRowsFollowChangesAndExceptions(t *testing.T) {
+	parent := feedRow(t, "a-parent", "suspended")
+	parent.State = "suspended"
+	child := feedRow(t, "b-child", "running")
+	child.SubagentParentID = &parent.ID
+	decision := feedRow(t, "c-decision", "suspended")
+	decision.State = "suspended"
+	failure := feedRow(t, "d-failure", "suspended")
+	failure.State = "suspended"
+	snap := feedSnapshot(1, parent, child, decision, failure)
+	for i := range 1000 {
+		row := feedRow(t, fmt.Sprintf("history-%04d", i), "suspended")
+		row.State = "suspended"
+		snap.Sessions.Push(row)
+	}
+	snap.Sessions.IndexBrowserFeed()
+	snap.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: decision.ID, Status: core.DecisionCardStatusOpen})
+	snap.LaunchFailures = []ViewerLaunchFailure{{ID: "failure", SessionID: &failure.ID}}
+	takeViewerSessionScanVisits()
+	scope := browserFeedScopeOf(&snap)
+	object, err := wireSnapshotWithScope(&snap, scope, nil, 0, l10n.Localizer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, row := range decoded.Sessions {
+		ids = append(ids, row.ID)
+	}
+	if want := []string{"a-parent", "b-child", "c-decision", "d-failure"}; !slices.Equal(ids, want) {
+		t.Fatalf("wire rows = %v, want %v", ids, want)
+	}
+	if visits := takeViewerSessionScanVisits(); visits != 0 {
+		t.Fatalf("building scope and snapshot scanned %d rows", visits)
+	}
+
+	changed := snap
+	changed.Sessions.Rows.GetMut(child.ID).State = "suspended"
+	changed.DecisionCards.Remove("decision")
+	changed.LaunchFailures = nil
+	if got := browserFeedScopeOf(&changed); got.includes(parent.ID) || got.includes(child.ID) || got.includes(decision.ID) || got.includes(failure.ID) {
+		t.Fatal("stale index kept stopped rows or their holder")
+	}
+	if !browserFeedScopeOf(&snap).includes(parent.ID) {
+		t.Fatal("changing a copy changed the original snapshot")
+	}
+	changed.Sessions.Rows.GetMut(child.ID).State = "running"
+	if !browserFeedScopeOf(&changed).includes(parent.ID) {
+		t.Fatal("resumed child did not restore its holder")
+	}
+}
 
 func TestBrowserFeedScopeAndInternedParity(t *testing.T) {
 	parent := feedRow(t, "parent", "suspended")
