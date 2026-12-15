@@ -183,8 +183,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
-		state := testRuntimeStateLoadingTheStore(t)
-		followActiveTestStore(t, state)
+		state := testRuntimeStateFollowingStore(t)
 		// Hard-won: 5e70f76a1: admission fixtures omitted the serving profile catalog.
 		state.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx))
 		targetIDs := []string{"podman", "apple", "strict-podman", "strict-docker"}
@@ -889,8 +888,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	runtime := testRuntimeStateLoadingTheStore(t)
-	followActiveTestStore(t, runtime)
+	runtime := testRuntimeStateFollowingStore(t)
 	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{{
 		ID: "local", Host: "local", TargetIDs: []string{"docker", "podman"}, Kind: core.DeploymentCapacityKindHost, Local: true,
 	}}})

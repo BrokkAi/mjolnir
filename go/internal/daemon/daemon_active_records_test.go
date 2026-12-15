@@ -9,6 +9,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+func testRuntimeStateFollowingStore(t *testing.T) *RuntimeState {
+	t.Helper()
+	state := testRuntimeStateLoadingTheStore(t)
+	followActiveTestStore(t, state)
+	return state
+}
+
 func followActiveTestStore(t *testing.T, state *RuntimeState) {
 	t.Helper()
 	committed, err := store.SubscribeCommittedState()
@@ -69,8 +76,7 @@ func TestActiveStateFollowsCommittedTransitions(t *testing.T) {
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	runtime := testRuntimeStateLoadingTheStore(t)
-	followActiveTestStore(t, runtime)
+	runtime := testRuntimeStateFollowingStore(t)
 	before, err := runtime.indexedState()
 	if err != nil {
 		t.Fatal(err)

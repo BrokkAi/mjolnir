@@ -328,8 +328,7 @@ func TestIdleParkedUntrackedNoticeSurvivesSweeperRestart(t *testing.T) {
 	borrower := runtimeTestSession("33333333333333333333333333333333", workspace.ID, core.SessionStateRunning)
 	borrower.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, borrower.ID)}
 	resumeRegisterSubagent(t, &borrower, runtimeTestSubagent(borrower.ID, childID), false)
-	activeState := testRuntimeStateLoadingTheStore(t)
-	followActiveTestStore(t, activeState)
+	activeState := testRuntimeStateFollowingStore(t)
 	activeSweep := idleParkedSuspender{state: activeState, cfg: idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}}
 	if err := activeSweep.runOnce(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1009,8 +1008,7 @@ func TestIdleParkedHungCandidateDoesNotBlockOthers(t *testing.T) {
 	}
 	addChild(childA, false)
 	addChild(childB, true)
-	state := testRuntimeStateLoadingTheStore(t)
-	followActiveTestStore(t, state)
+	state := testRuntimeStateFollowingStore(t)
 	reached, resume, remove := hookPair(&suspendBeforeEnqueueTestHook)
 	defer remove()
 	sweepCtx, cancelSweep := context.WithCancel(t.Context())

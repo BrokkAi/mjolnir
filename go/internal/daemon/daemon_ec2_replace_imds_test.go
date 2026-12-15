@@ -70,8 +70,7 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
-	followActiveTestStore(t, r)
+	r := testRuntimeStateFollowingStore(t)
 	calls := make(chan string, 10)
 	responses := make(chan int, 10)
 	flush := make(chan string, 20)
@@ -793,8 +792,7 @@ func TestEc2ImdsReenableTargetRearmsWatcherWithoutReconnect(t *testing.T) {
 	if err := store.SaveSession(&f.session); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
-	followActiveTestStore(t, r)
+	r := testRuntimeStateFollowingStore(t)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), f.config())
 	defer s.stop()
 	s.ensureImdsWatcher("spot", f.newOp)
@@ -852,7 +850,7 @@ func TestEc2ImdsWatcherWithoutAutoReplaceFlushesWithoutReplacementWake(t *testin
 	if err := record.Save(f.root); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
+	r := testRuntimeStateFollowingStore(t)
 	flushes := make(chan string, 20)
 	wakes := make(chan bool, 20)
 	cfg := f.config()
@@ -920,7 +918,7 @@ func TestEc2ImdsStartupWithoutAutoReplaceNoticeAndDisconnect(t *testing.T) {
 	notices := make(chan string, 10)
 	cfg := f.config()
 	cfg.notify = func(msg string) { notices <- msg }
-	s := newEc2ReplacementServiceWithConfig(testRuntimeStateLoadingTheStore(t), t.Context(), cfg)
+	s := newEc2ReplacementServiceWithConfig(testRuntimeStateFollowingStore(t), t.Context(), cfg)
 	defer s.stop()
 	if err := s.runStartupRecovery(t.Context()); err != nil {
 		t.Fatal(err)
@@ -986,7 +984,7 @@ func TestEc2ImdsNitroSpotFlushWithoutReplacement(t *testing.T) {
 			if err := store.SaveSession(&f.session); err != nil {
 				t.Fatal(err)
 			}
-			r := testRuntimeStateLoadingTheStore(t)
+			r := testRuntimeStateFollowingStore(t)
 			flush := make(chan string, 100)
 			wakes := make(chan bool, 10)
 			serviceCfg := f.config()
@@ -1072,7 +1070,7 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 			if err := store.SaveSession(&f.session); err != nil {
 				t.Fatal(err)
 			}
-			r := testRuntimeStateLoadingTheStore(t)
+			r := testRuntimeStateFollowingStore(t)
 			flush := make(chan string, 100)
 			wakes := make(chan bool, 10)
 			serviceCfg := f.config()
