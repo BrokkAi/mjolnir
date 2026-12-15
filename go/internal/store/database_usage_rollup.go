@@ -65,24 +65,12 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 	defer tx.Rollback()
 	db := tx.WithContext(ctx)
 	roots := map[string]*rollupRoot{}
-	aliases := map[string][]string{}
-	err = func() error {
-		rows, err := db.Query("SELECT session_id,bundle_id FROM project_session_aliases")
+	var aliases map[string][]string
+	if query.Project != nil {
+		aliases, err = ProjectSessionAliases(db)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var session, bundle string
-			if err := rows.Scan(&session, &bundle); err != nil {
-				return err
-			}
-			aliases[session] = append(aliases[session], bundle)
-		}
-		return rows.Err()
-	}()
-	if err != nil {
-		return nil, err
 	}
 	report := &core.UsageRollupReport{Query: query, Totals: map[string]core.UsageCounterTotal{}, Valuation: *newValuation()}
 	project := ""

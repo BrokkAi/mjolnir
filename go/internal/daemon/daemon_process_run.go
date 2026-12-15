@@ -1679,7 +1679,12 @@ func historyRetainedProjectMatcher(ctx context.Context, conn *store.Connection, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.WithContext(ctx).Query(`SELECT c.session_id,c.bundle_id,a.bundle_id FROM session_contexts c LEFT JOIN project_session_aliases a ON a.session_id=c.session_id`)
+	db := tx.WithContext(ctx)
+	aliases, err := store.ProjectSessionAliases(db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT session_id,bundle_id FROM session_contexts`)
 	if err != nil {
 		return nil, err
 	}
@@ -1691,15 +1696,12 @@ func historyRetainedProjectMatcher(ctx context.Context, conn *store.Connection, 
 	bundles := map[string]projectBundles{}
 	for rows.Next() {
 		var session, canonical string
-		var alias *string
-		if err := rows.Scan(&session, &canonical, &alias); err != nil {
+		if err := rows.Scan(&session, &canonical); err != nil {
 			return nil, err
 		}
 		entry := bundles[session]
 		entry.canonical = canonical
-		if alias != nil {
-			entry.aliases = append(entry.aliases, *alias)
-		}
+		entry.aliases = aliases[session]
 		bundles[session] = entry
 	}
 	if err := rows.Err(); err != nil {

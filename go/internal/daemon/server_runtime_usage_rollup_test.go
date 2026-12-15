@@ -96,6 +96,8 @@ func TestHistoryRetainedProjectMatcherAmbiguity(t *testing.T) {
 	defer conn.Close()
 	_, err = conn.Exec(`CREATE TABLE session_contexts(session_id TEXT, bundle_id TEXT);
 	CREATE TABLE project_session_aliases(session_id TEXT, bundle_id TEXT);
+	CREATE TABLE project_catalog(bundle_id TEXT);
+	CREATE TABLE project_aliases(bundle_id TEXT, canonical_id TEXT);
 	INSERT INTO session_contexts VALUES ('a','one'),('b','two'),('c','one');
 	INSERT INTO project_session_aliases VALUES ('a','alias-a'),('b','alias-b'),('c','alias-c')`)
 	if err != nil {
@@ -130,6 +132,71 @@ func TestHistoryRetainedProjectMatcherAmbiguity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHistoryUsageRetiredProjectIDReused(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	oldPath, newPath := "/host/old-repo", "/host/new-repo"
+	snapshot := func(path string) core.ProjectBundleSnapshot {
+		return core.ProjectBundleSnapshot{
+			Bundle:         core.ProjectBundle{PrimaryRepo: "repo", Repositories: []core.ProjectRepository{{ID: "repo", Local: &path, Destination: "."}}},
+			Identities:     map[string]core.RepositoryIdentity{"repo": core.RepositoryIdentityLocal{Root: path}},
+			NetworkSources: map[string]core.NetworkGitSource{},
+		}
+	}
+	old, current := snapshot(oldPath), snapshot(newPath)
+	if _, err := store.StoreCatalogProject("project", &old, true); err != nil {
+		t.Fatal(err)
+	}
+	oldSession := store.TestSession("old", "project")
+	if err := store.SaveSessionTo(store.DatabasePath(), &oldSession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StoreCatalogProject("project", &current, true); err != nil {
+		t.Fatal(err)
+	}
+	newSession := store.TestSession("new", "project")
+	if err := store.SaveSessionTo(store.DatabasePath(), &newSession); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = conn.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES
+		('old','turn',1,'{"completed_at_ms":100,"raw_outcome":{"command_id":"turn","completed_ordinal":1,"completed_at_ms":100,"outcome":{"kind":"completed","stop_reason":"EndTurn"}}}'),
+		('new','turn',1,'{"completed_at_ms":100,"raw_outcome":{"command_id":"turn","completed_ordinal":1,"completed_at_ms":100,"outcome":{"kind":"completed","stop_reason":"EndTurn"}}}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Bundles["project"] = current.Bundle
+	for _, tc := range []struct{ path, want, excluded string }{{oldPath, "old", "new"}, {newPath, "new", "old"}} {
+		matcher, err := historyProjectMatcher(context.Background(), tc.path, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := historyRetainedProjectMatcher(context.Background(), conn, matcher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := history(tc.want, ""); !ok {
+			t.Fatalf("history %s did not match %s", tc.path, tc.want)
+		}
+		if _, ok := history(tc.excluded, ""); ok {
+			t.Fatalf("history %s matched %s", tc.path, tc.excluded)
+		}
+		report, err := store.LoadUsageRollup(context.Background(), core.UsageRollupQuery{Project: &tc.path, Top: 10}, store.UsagePricingContext{}, nil, matcher, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.SessionCount != 1 || len(report.Sessions) != 1 || report.Sessions[0].SessionID != tc.want {
+			t.Fatalf("usage %s: %+v", tc.path, report.Sessions)
+		}
 	}
 }
 
@@ -174,6 +241,8 @@ func TestUsageProjectMatcherCatalogedManagedCheckoutIsExact(t *testing.T) {
 	defer conn.Close()
 	_, err = conn.Exec(`CREATE TABLE session_contexts(session_id TEXT,bundle_id TEXT);
 	CREATE TABLE project_session_aliases(session_id TEXT,bundle_id TEXT);
+	CREATE TABLE project_catalog(bundle_id TEXT);
+	CREATE TABLE project_aliases(bundle_id TEXT,canonical_id TEXT);
 	INSERT INTO session_contexts VALUES ('s','two');
 	INSERT INTO project_session_aliases VALUES ('s','alias')`)
 	if err != nil {

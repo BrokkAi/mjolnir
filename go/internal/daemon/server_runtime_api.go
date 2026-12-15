@@ -5076,7 +5076,7 @@ func loadUsageWikiMeta(ctx context.Context, connection *store.Connection, dataDi
 }
 
 func historyProjectMatcher(ctx context.Context, project string, config core.Config) (func(string, string, string) bool, error) {
-	catalog, err := store.ReadProjectCatalogContext(ctx)
+	catalog, err := store.ReadHistoryProjectCatalogContext(ctx)
 	if err != nil {
 		return nil, err
 	}

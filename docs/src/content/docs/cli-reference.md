@@ -537,7 +537,8 @@ mj new --workspace eval --bundle product --target builder \
   cannot be combined with rollup filters. When filtering by project, the
   report counts omitted sessions whose project is unknown. If a container
   path matches several bundles, use the checkout path on the host to select
-  the project.
+  the project. If you reuse a bundle ID for a different repository, both
+  `mj usage` and `mj history` use the saved project for older sessions.
 
   `--provider` filters by the company that meters the profile's quota.
   Mjolnir uses the harness recorded at turn start when that determines the
