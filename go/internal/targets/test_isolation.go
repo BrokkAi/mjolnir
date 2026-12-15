@@ -29,6 +29,12 @@ import (
 // is set and skips otherwise (Rust: libtest's `--ignored`).
 const IncludeIgnoredEnv = "MJ_TEST_INCLUDE_IGNORED"
 
+// IsolatedTestChildEnv is set to "1" in every child NewIsolatedTest starts.
+// A package TestMain can use it to tell an isolated child from its top-level
+// test process and leave the explicit fixture paths the child was given in
+// place.
+const IsolatedTestChildEnv = "MJ_ISOLATED_TEST_CHILD"
+
 // globalLogChildEnvironment marks the child GlobalLogInIsolatedChild runs.
 const globalLogChildEnvironment = "MJ_GLOBAL_LOG_TEST_CHILD"
 
@@ -111,6 +117,7 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	// session's shell, it makes the child's crash output append to the
 	// attempt file of a worker that never ran here.
 	test.EnvRemove("MJ_WORKER_ATTEMPT")
+	test.Env(IsolatedTestChildEnv, "1")
 	// The child gets its own empty configuration directory by default: an
 	// inherited MJ_CONFIG_DIR (a session's shell exports one for the
 	// default instance) would make it load the host's real config.toml,

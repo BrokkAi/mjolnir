@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
@@ -59,4 +60,5 @@ func enableFencedWorkerFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_TEST_FENCE_WORKER", executable)
+	t.Setenv(targets.IsolatedTestChildEnv, "1")
 }
