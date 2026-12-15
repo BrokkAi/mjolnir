@@ -26,11 +26,9 @@ ambiguous diagnosis, design choices, and work with a high risk of subtle bugs.
 With only **Straightforward** configured, parents delegate bounded work and
 handle the more involved work themselves.
 
-**Oracle** is also optional, and independent of the other two: a read-only
-advisor the agent can ask. Set a strong
-model for read-only questions that the primary agent isn't sure about; sessions
-then get an `ask_oracle` tool whatever their delegation choice. **Create** and
-**Move…** show an Oracle row when a model is set.
+**Oracle** is an optional read-only advisor. Choose its model separately in
+**Settings → Sub-agents**. Selecting **None** for delegation disables
+`ask_oracle` even when an oracle model is configured.
 
 Every target uses the same Straightforward, Subtle, and Oracle choices. The
 separate choices for targets that run without approvals

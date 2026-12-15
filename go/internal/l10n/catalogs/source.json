@@ -3650,6 +3650,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--subagents none cannot be combined with an oracle override": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "--subnet is outside --zone": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -7143,7 +7148,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used": {
+    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -7229,7 +7234,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": {
+    "Destination delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -7956,8 +7961,7 @@
     },
     "Enable orchestrators (requires Mjolnir delegation)": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Enable the profile before signing in.": {
@@ -8943,8 +8947,7 @@
     },
     "Harness for the oracle sub-agent": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Harness for the selected model": {
@@ -8954,14 +8957,12 @@
     },
     "Harness for the straightforward sub-agent": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Harness for the subtle sub-agent": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Harness home discovery": {
@@ -11902,18 +11903,12 @@
     },
     "Oracle effort; requires --subagent-oracle": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Oracle mode": {
       "in": [
         "internal/client/settings_schema.go"
-      ]
-    },
-    "Oracle model for this session, independent of delegation": {
-      "in": [
-        "internal/cli/api_commands.go"
       ]
     },
     "Oracles": {
@@ -11974,26 +11969,27 @@
     },
     "Override straightforward sub-agent effort (requires --subagent-straightforward)": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Override subtle sub-agent effort (requires --subagent-subtle)": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Override the configured model for straightforward Mjolnir sub-agents": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Override the configured model for subtle Mjolnir sub-agents": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Override the configured oracle model for this session": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Override the destination configuration directory": {
@@ -12004,11 +12000,6 @@
     "Override the destination data directory": {
       "in": [
         "internal/cli/migrate.go"
-      ]
-    },
-    "Override the oracle model for this session": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "PERMISSION": {
@@ -14025,8 +14016,7 @@
     },
     "Retired; use the four per-type sub-agent flags": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Retry": {

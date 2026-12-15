@@ -186,6 +186,15 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 	if !OracleLaunchEnabled(&session, true, &choices) {
 		t.Fatal("the session's own choice did not enable the oracle")
 	}
+	session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	if OracleLaunchEnabled(&session, true, &choices) {
+		t.Fatal("a session with delegation disabled got its own oracle")
+	}
+	session.OracleChoice = nil
+	choices.Oracle = []core.SubagentChoice{choice}
+	if OracleLaunchEnabled(&session, true, &choices) {
+		t.Fatal("a session with delegation disabled got the configured oracle")
+	}
 }
 
 func TestSkipsStaleAndUnstampedCandidatesAndReportsThemWhenNoneMatch(t *testing.T) {

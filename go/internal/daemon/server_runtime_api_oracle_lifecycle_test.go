@@ -160,6 +160,80 @@ func TestAskOracleRefusesAChildAndASessionWithoutAnOracle(t *testing.T) {
 		t.Fatal("oracle was started")
 	}
 }
+
+func TestDisabledSubagentsRefuseNewOracleQuestions(t *testing.T) {
+	for _, mode := range []core.SubagentOracleMode{core.OracleModeBalance, core.OracleModePool} {
+		for _, explicit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/explicit=%t", mode, explicit), func(t *testing.T) {
+				if !isolatedTestStore(t, apiTestsModule) {
+					return
+				}
+				parent := apiParentRecord("parent-1", "parent")
+				if err := store.SaveSession(&parent); err != nil {
+					t.Fatal(err)
+				}
+				exports := newOracleTestExports()
+				config := core.DefaultSubagentConfig()
+				config.OracleMode = mode
+				config.Oracle = []core.SubagentChoice{{Model: "luna"}}
+				exports.config = &config
+				exports.mu.Lock()
+				primary := exports.records[parent.ID]
+				if !explicit {
+					primary.OracleChoice = nil
+				}
+				primary.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+				exports.records[parent.ID] = primary
+				exports.mu.Unlock()
+				backend := oracleTestBackend(t, exports)
+				call := func(id string) core.SubagentToolResult {
+					return backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest(id, "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+				}
+				if result := call("disabled-first"); !result.IsError || !strings.Contains(result.Message, "not configured") {
+					t.Fatalf("new oracle: %+v", result)
+				}
+				if len(exports.captured()) != 0 {
+					t.Fatal("disabled session started an oracle")
+				}
+				exports.mu.Lock()
+				primary.Subagents = nil
+				exports.records[parent.ID] = primary
+				exports.mu.Unlock()
+				if result := call("accepted"); result.IsError {
+					t.Fatal(result.Message)
+				}
+				exports.mu.Lock()
+				primary.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+				exports.records[parent.ID] = primary
+				exports.mu.Unlock()
+				before, err := store.PendingMailboxEvents(10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result := call("disabled-followup"); !result.IsError || !strings.Contains(result.Message, "not configured") {
+					t.Fatalf("existing oracle: %+v", result)
+				}
+				after, err := store.PendingMailboxEvents(10)
+				if err != nil || len(after) != len(before) || len(exports.captured()) != 1 {
+					t.Fatalf("disabled followup contacted oracle: events %d -> %d, starts %d, error %v", len(before), len(after), len(exports.captured()), err)
+				}
+				if mode == core.OracleModePool {
+					if result := call("accepted"); result.IsError {
+						t.Fatalf("accepted pool replay: %+v", result)
+					}
+				} else {
+					request := askOracleRequest("accepted", "Question?")
+					prepared := store.PreparedDelegation{Request: request, Spawn: &store.PreparedSpawn{ProfileID: "codex-high", Model: "luna", Prompt: "Question:\nQuestion?"}}
+					result := backend.executeSubagentToolPrepared(t.Context(), parent.ID, request, &prepared, nil, core.PeerEvidenceFromMailbox(false), nil)
+					if result.IsError || len(exports.captured()) != 1 {
+						t.Fatalf("accepted spawn replay: %+v", result)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestAskOracleStartsAnAdvisorForAnOwningOrchestrator(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return

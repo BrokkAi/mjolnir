@@ -490,7 +490,8 @@ ancestors. Directories you attach with `additional_mounts` are not checked.
 ```
 
 Choose `native` for harness delegation, `mjolnir` for Mjolnir-managed children,
-or `none` to turn off delegation. When omitted, Mjolnir is the default. If it is
+or `none` to turn off delegation, including `ask_oracle`. When omitted,
+Mjolnir is the default. If it is
 unconfigured or unavailable, the session uses `native` where supported and
 `none` on Antigravity. The response includes a `notice` describing the
 fallback. A named Antigravity profile refuses an explicit `native` choice. An explicit Mjolnir policy, including one with `"orchestrators": true`, requires Mjolnir
@@ -513,9 +514,9 @@ Move can explicitly change the policy; omission retains it. Legacy `none`
 policies and child sessions remain readable. Per-profile defaults are ignored.
 
 `oracle_choice` (`{"model": "...", "effort": "..."}`) optionally overrides
-the session's read-only oracle model on Create and Move. When `[subagents].oracle`
-is configured, every workspace-owning session gets the oracle automatically.
-On Move, omission retains the session's model override.
+the session's read-only advisor on Create and Move. Workspace owners use
+`[subagents.oracle]` by default. On Move, omission retains the session's
+model override. Neither choice applies while the policy is `none`.
 
 `POST /api/v1/sessions/{session_id}/subagents` starts a child with `task_name`
 and `instructions`. Optional `task_type` is `straightforward` or `subtle`;

@@ -245,13 +245,12 @@ configured, `[subagents.subtle]`, or provide a session override for either type.
 the matching task choice for this session; each unspecified type uses its global
 choice. Either override implies Mjolnir. The matching
 `--subagent-*-effort` flag requires its model flag. Omitted policy retains
-the session's override. `--subagents none` removes delegation tools entirely;
-every session accepts it. A retry of a sealed
+the session's override. Every session accepts `--subagents none`, which removes
+delegation tools including `ask_oracle`. A retry of a sealed
 Move retains its recorded policy; an explicit different policy is refused.
 
-When `[subagents].oracle` is configured, every workspace-owning session gets
-the read-only oracle automatically, independently of its delegation policy.
 `--subagent-oracle M` overrides the oracle model for this session.
+It conflicts with `--subagents none`.
 `--subagent-oracle-effort` requires `--subagent-oracle`, and `adaptive` is
 invalid.
 
@@ -451,7 +450,8 @@ mj new --workspace eval --bundle product --target builder \
   Antigravity, with a notice on stderr. An explicit `--subagents mjolnir`
   or `--orchestrators` requires Mjolnir delegation to be available.
   A named Antigravity profile refuses an explicit `native` choice.
-  Every profile accepts `none`, which turns off delegation.
+  Every profile accepts `none`, which turns off delegation, including
+  `ask_oracle` even when a global oracle model is configured.
   Mjolnir delegation supports Claude, Codex, DSH, OpenCode, and Antigravity
   parents and requires a choice in `[subagents.straightforward]` or a session
   override. The subtle choice is optional. Configure global choices in
@@ -471,11 +471,10 @@ mj new --workspace eval --bundle product --target builder \
   task type field and every child uses the straightforward choice. See the
   [sub-agent task types](/profiles/) for how parents route work.
   Mjolnir chooses an enabled profile offering its model and effort by quota.
-- When `[subagents].oracle` is configured, every workspace-owning session
-  automatically gets the read-only advisor behind `ask_oracle`, regardless of
-  delegation policy or harness. `--subagent-oracle M` overrides its model for
-  this session; `--subagent-oracle-effort` requires it, and `adaptive` is
-  invalid.
+- `--subagent-oracle M` selects the read-only advisor for `ask_oracle`
+  separately from the Straightforward and Subtle worker models. It overrides
+  `[subagents.oracle]` for this session and conflicts with `--subagents none`.
+  `--subagent-oracle-effort` requires `--subagent-oracle`, and `adaptive` is invalid.
 - `mj new --review off|push` sets the session's review mode, overriding
   `[review]`. `mj import <harness>` takes the same option for the session it
   adopts. Repeat `--reviewer [HARNESS:]MODEL[:EFFORT]` up to three times to choose reviewers. See
