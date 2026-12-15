@@ -9,6 +9,7 @@ import {
   projectActivity,
   retainActivity,
   visibleDecisionCards,
+  workCompleteEntryId,
   type ActivityEntry,
   type ActivityQueue,
   type ActivityFallbackEpisode,
@@ -106,6 +107,13 @@ export function installActivitySinceViewed(): () => void {
           suppress.add(activityDecisionId(card.decision_id));
         }
       }
+    }
+    for (const row of rows) {
+      const work = row.verdict?.work_complete;
+      if (!work) continue;
+      const id = workCompleteEntryId(row.id, work.episode_id);
+      hiddenIds.add(id);
+      if (unmuted.has(row.id)) suppress.add(id);
     }
     const eligible: ActivityEntry[] = [];
     for (const entry of published) {

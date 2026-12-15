@@ -126,7 +126,7 @@ export function TitleBar() {
   const route = useUiStore(state => state.route.name);
   const unseen = useActivitySinceViewed();
   const decisions = useDecisionCount();
-  const attention = Math.max(decisions, unseen);
+  const attention = decisions > 0 ? decisions : unseen;
   const navigate = (next: Route) => useUiStore.getState().navigate(next);
   const ThemeIcon = THEME_ICON[theme];
   return (

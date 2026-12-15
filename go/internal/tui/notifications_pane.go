@@ -2229,10 +2229,3 @@ func (d *DashboardState) notificationTargetPending(id string, target core.Notifi
 	}
 	return d.notificationDismissalPending(id)
 }
-
-func (c *CardIdentity) episodeID() string {
-	if w, ok := c.action.Target.(core.NotificationDismissalWorkComplete); ok {
-		return w.EpisodeID
-	}
-	return ""
-}

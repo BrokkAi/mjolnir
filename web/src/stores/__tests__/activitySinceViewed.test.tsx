@@ -213,3 +213,60 @@ it('tracks a cardless input episode only when an open decision does not explain 
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:d']);
   act(() => stop());
 });
+
+it('keeps evicted work-complete episodes discarded while hidden by a decision card', () => {
+  const launches = Array.from({ length: 1000 }, (_, index) => ({
+    id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: index + 10,
+  }));
+  const row = liveRow('s', { attention: 'idle' });
+  row.verdict = { ...row.verdict, working: false, idle: true, subtree_idle: true,
+    work_complete: { episode_id: 'ep1', idle_since_ms: 1, completed_ordinal: 1, completed_at_ms: 1 } };
+  useSessionStore.setState({
+    auth: 'signed_in', meta: metadata({ launch_failures: launches }),
+    sessionsById: { s: row }, decisionCards: [],
+  });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
+  // ep1 is oldest (timestamp 1) and evicted immediately by the 1,000 newer launch failures.
+  expect(result.current.entries).toHaveLength(1000);
+  expect(result.current.entries?.some(entry => entry.id === 'work_complete:s:ep1')).toBe(false);
+  act(() => setActivityViewing(true));
+  act(() => setActivityViewing(false));
+  // An open Decision Card hides ep1, then clears; ep1 must stay discarded.
+  act(() => useSessionStore.setState({ decisionCards: [{ ...decision('d'), created_at_ms: 2000 }] }));
+  act(() => setActivityViewing(true));
+  act(() => setActivityViewing(false));
+  act(() => useSessionStore.setState({ decisionCards: [] }));
+  expect(result.current.entries?.some(entry => entry.id === 'work_complete:s:ep1')).toBe(false);
+  expect(result.current.count).toBe(0);
+  // A genuinely new episode after resuming still arrives as unread.
+  const nextRow = liveRow('s', { attention: 'idle' });
+  nextRow.verdict = { ...nextRow.verdict, working: false, idle: true, subtree_idle: true,
+    work_complete: { episode_id: 'ep2', idle_since_ms: 3000, completed_ordinal: 2, completed_at_ms: 3000 } };
+  act(() => useSessionStore.setState({ sessionsById: { s: nextRow } }));
+  expect(result.current.entries?.at(-1)?.id).toBe('work_complete:s:ep2');
+  expect(result.current.count).toBe(1);
+  act(() => { setActivityViewing(false); stop(); });
+});
+
+it('suppresses a muted work-complete episode hidden by a decision card across unmute', () => {
+  const row = liveRow('s', { attention: 'idle', notifications_ignored: true });
+  row.verdict = { ...row.verdict, working: false, idle: true, subtree_idle: true,
+    work_complete: { episode_id: 'ep1', idle_since_ms: 10, completed_ordinal: 1, completed_at_ms: 10 } };
+  const checkin = { ...decision('gate'), created_at_ms: 20, kind: 'review_checkin' as const };
+  useSessionStore.setState({
+    auth: 'signed_in', meta: metadata(),
+    sessionsById: { s: row }, decisionCards: [checkin],
+  });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
+  expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate']);
+  act(() => setActivityViewing(true));
+  act(() => setActivityViewing(false));
+  // Unmute while the review check-in still hides ep1, then answer the check-in.
+  act(() => useSessionStore.setState({ sessionsById: { s: { ...row, notifications_ignored: false } } }));
+  act(() => useSessionStore.setState({ decisionCards: [] }));
+  expect(result.current.entries).toEqual([]);
+  expect(result.current.count).toBe(0);
+  act(() => { setActivityViewing(false); stop(); });
+});
