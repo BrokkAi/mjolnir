@@ -35,9 +35,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// ControllerLogHeader identifies controller logs with unambiguous fields.
-const ControllerLogHeader = "# mj-log-v2\n"
-
 // NewTracingHandler is the handler installStderrLogging installs, for the
 // other Mjolnir processes that log through tracing-subscriber's fmt layer
 // (the mj CLI's ControllerLog in mj-client/src/logging.rs): records spec lets

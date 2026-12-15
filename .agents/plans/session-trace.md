@@ -17,7 +17,7 @@ A person investigating one Mjolnir session can run `mj trace --session ID` on th
 
 The event stream in go/internal/store/database_events.go skips old activity changes. A materialized transcript item in go/internal/core/transcript.go represents the current content of one logical entry, even when it took many updates to produce it. Some large items have only a summary in SQLite and a pointer to a separate file.
 
-The original log handler in go/internal/logfmt/logging.go wrote error values verbatim. A session field can come after a line break in an error. A copied diagnostic inside such an error can even look exactly like a complete current record. Only a marker at the beginning of the shared file identifies a writer that protects these boundaries.
+The original log handler in go/internal/logfmt/logging.go wrote error values verbatim. A session field can come after a line break in an error. A copied diagnostic inside such an error can even look exactly like a complete current record. A marker at the beginning of a file identifies a writer that protects these boundaries.
 
 ## Decision Log
 
@@ -27,13 +27,13 @@ On 2026-12-15 Codex chose to reuse the verified archive reader in go/internal/se
 
 On 2026-12-15 Codex chose to quote ambiguous display values and messages in the shared writer. This protects session attribution in new records. Old error text can exactly reproduce the bytes of an attribute. A later review showed that even a single apparent match could be untrusted.
 
-The 2026-12-15 review check-in established that the reader should skip old logs it cannot parse and explain the omission. A timestamp alone can occur in an embedded subprocess error. Share the actual header format with the writer and separate unattributed panic reports. Keep worker continuations because their parent directory establishes the session. Warn about discarded matches on standard error so JSON output stays machine-readable.
+The 2026-12-15 review check-in established that the reader should skip old logs it cannot parse and explain the omission. A timestamp alone can occur in an embedded subprocess error. Share the actual header format with the writer and separate unattributed panic reports. Worker directories establish the session but cannot establish which timestamps came from older writers. Warn about discarded matches on standard error so JSON output stays machine-readable.
 
-The final design uses logfmt.ControllerLogHeader as the first line of every new shared log segment in go/internal/client/logging.go. The reader requires that marker at byte zero. A shared file without it contributes no records. If it mentions the session ID, explain the omission without exposing any contents. Use only complete lines in marked files. The session notice reader orders equal timestamps by insertion, matching the delivery queue.
+The final design uses core.DiagnosticLogHeader as the first line of new controller, worker and launch logs. The panic and queued writers share segment initialization. The reader requires the marker at byte zero. Warn about skipped nonempty worker logs and shared logs that mention the session ID without exposing any contents. Only complete structured lines receive timestamps. Raw worker output remains untimed. A recovery notice after a failed write produces a separate warning, since dropped lines could belong to any session. The session notice reader orders equal timestamps by insertion, matching the delivery queue.
 
 ## Outcomes & Retrospective
 
-The CLI now joins the sources in one pass over the selected records. The fixture in go/internal/cli/trace_test.go checks both output formats with two sessions, time ties and an unrelated ID with a common prefix. The store test resolves a large saved body from a captured file location. The build, CLI tests and focused vet checks passed. A live read returned 22 events, 128 transcript items and 36 log records in both formats with no ordering or attribution errors. With an empty data directory the command left it empty and started no daemon.
+The CLI now joins the sources in one pass over the selected records. The fixture in go/internal/cli/trace_test.go checks both output formats with two sessions, time ties and an unrelated ID with a common prefix. The store test resolves a large saved body from a captured file location. The build, CLI tests and focused vet checks passed. Before the file format change, a live read returned 22 events, 128 transcript items and 36 log records in both formats with no ordering or attribution errors. With an empty data directory the command left it empty and started no daemon.
 
 ## Context and Orientation
 
@@ -74,4 +74,4 @@ A useful check for a populated session is to count the record kinds without disp
 
 Use the existing SQLite store, core transcript types, diagnostic paths and Go standard library. The CLI entry point is trace(sessionID string, asJSON bool) error. store.LoadSessionTrace(path, sessionID string) returns a SessionTrace and an error. No schema, server endpoint or new module is required.
 
-Revision of 2026-12-15 records implementation and validation. Untimed worker startup errors now sort before timestamped records so launch failures remain visible without inventing a time. Subsequent revisions protect field boundaries, omit unmarked controller logs and recover older saved bodies from verified checkpoints.
+Revision of 2026-12-15 records implementation and validation. Untimed worker startup errors now sort before timestamped records so launch failures remain visible without inventing a time. Subsequent revisions protect field boundaries, omit unmarked logs and recover older saved bodies from verified checkpoints.

@@ -217,7 +217,13 @@ var panicLogWriter atomic.Pointer[rotatingLogFile]
 func PanicLog(reason string) {
 	core.DiagnosticStderr("%s", reason)
 	if writer := panicLogWriter.Load(); writer != nil {
-		file, err := os.OpenFile(writer.currentPath(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		writer.mu.Lock()
+		err := writer.file.initialize()
+		var file *os.File
+		if err == nil {
+			file, err = os.OpenFile(writer.file.path, os.O_WRONLY|os.O_APPEND, 0o600)
+		}
+		writer.mu.Unlock()
 		if err != nil {
 			core.DiagnosticStderr("Mjolnir could not open panic log: %s", err)
 			return
@@ -243,20 +249,29 @@ type deferredLogFile struct {
 // Write creates the file owner-only on the first write. The descriptor
 // remains valid after ENOSPC and is not replaced.
 func (f *deferredLogFile) Write(bytes []byte) (int, error) {
+	err := f.initialize()
+	if err != nil {
+		return 0, err
+	}
+	return f.file.Write(bytes)
+}
+
+// initialize completes the header before any payload is written.
+func (f *deferredLogFile) initialize() error {
 	if f.file == nil {
 		if parent := filepath.Dir(f.path); parent != f.path {
 			if err := os.MkdirAll(parent, 0o777); err != nil {
-				return 0, err
+				return err
 			}
 		}
 		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
 		if errors.Is(err, fs.ErrExist) {
 			file, err = os.OpenFile(f.path, os.O_WRONLY|os.O_APPEND, 0o600)
 		} else if err == nil {
-			f.remainingHeader = logfmt.ControllerLogHeader
+			f.remainingHeader = core.DiagnosticLogHeader
 		}
 		if err != nil {
-			return 0, err
+			return err
 		}
 		f.file = file
 	}
@@ -264,13 +279,13 @@ func (f *deferredLogFile) Write(bytes []byte) (int, error) {
 		n, err := f.file.Write([]byte(f.remainingHeader))
 		f.remainingHeader = f.remainingHeader[n:]
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if f.remainingHeader != "" {
-			return 0, io.ErrShortWrite
+			return io.ErrShortWrite
 		}
 	}
-	return f.file.Write(bytes)
+	return nil
 }
 
 // Flush is std::fs::File's flush, which has nothing buffered to write: it
@@ -279,8 +294,8 @@ func (f *deferredLogFile) Flush() error {
 	return nil
 }
 
-// rotatingLogFile is touched only by the log worker. The mutex protects its
-// published path, never the descriptor.
+// rotatingLogFile serializes segment selection and initialization with panic
+// logging, but does not hold the mutex while writing a normal record.
 type rotatingLogFile struct {
 	directory  string
 	kind       ProcessKind
@@ -300,6 +315,7 @@ func (f *rotatingLogFile) currentPath() string {
 }
 
 func (f *rotatingLogFile) Write(b []byte) (int, error) {
+	f.mu.Lock()
 	now := f.now().UTC()
 	if now.Format("2006-01-02") != f.opened.Format("2006-01-02") {
 		if f.file.file != nil {
@@ -315,12 +331,19 @@ func (f *rotatingLogFile) Write(b []byte) (int, error) {
 		f.file = &deferredLogFile{path: path}
 		f.opened = now
 	}
-	n, err := f.file.Write(b)
-	if f.file.file != nil && f.currentPath() != f.file.path {
-		path := f.file.path
-		f.mu.Lock()
-		f.path = path
+	if err := f.file.initialize(); err != nil {
 		f.mu.Unlock()
+		return 0, err
+	}
+	file := f.file.file
+	path := f.file.path
+	rotated := f.path != path
+	if rotated {
+		f.path = path
+	}
+	f.mu.Unlock()
+	n, err := file.Write(b)
+	if rotated {
 		if pruneErr := pruneLogsForRotation(f.directory, RetainedLogs-1, path); pruneErr != nil {
 			core.DiagnosticStderr("Mjolnir could not prune diagnostic logs: %s", pruneErr)
 		}

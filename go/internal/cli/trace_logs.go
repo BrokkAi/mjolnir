@@ -91,31 +91,16 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 	}
 	defer func() { _ = file.Close() }()
 	reader := bufio.NewReader(file)
-	if !worker {
-		marked := false
-		for line := 1; ; line++ {
-			text, err := reader.ReadString('\n')
-			if line == 1 {
-				marked = text == logfmt.ControllerLogHeader
-			}
-			if !marked {
-				if strings.Contains(text, sessionID) {
-					_, _ = fmt.Fprintln(warnings, l10n.F("Skipped older records in %s because their session could not be determined.", core.SanitizeTerminalText(name)))
-					return nil
-				}
-			} else if line > 1 && strings.HasSuffix(text, "\n") {
-				at, rest, found := logfmt.ParseHeader(strings.TrimSuffix(text, "\n"))
-				if found && traceHasSessionField(rest, sessionID) {
-					*logs = append(*logs, traceLog{Time: at, File: name, Line: line, Text: rest})
-				}
-			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					return nil
-				}
-				return err
-			}
+	dropped := false
+	noticeDropped := func(text string) bool {
+		if !core.IsDroppedLogSummary(text) {
+			return false
 		}
+		if !dropped {
+			_, _ = fmt.Fprintln(warnings, l10n.F("%s reports dropped log lines. The trace may be incomplete.", core.SanitizeTerminalText(name)))
+			dropped = true
+		}
+		return true
 	}
 	var current *traceLog
 	var body strings.Builder
@@ -127,29 +112,49 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 			body.Reset()
 		}
 	}
+	marked := false
 	for line := 1; ; line++ {
-		text, readErr := reader.ReadString('\n')
-		if len(text) > 0 {
-			text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
-			at, rest, found := logfmt.ParseHeader(text)
-			if found {
-				flush()
-				current = &traceLog{Time: at, File: name, Line: line}
-				body.WriteString(rest)
-			} else if current != nil {
-				body.WriteByte('\n')
-				body.WriteString(text)
-			} else {
-				current = &traceLog{File: name, Line: line}
-				body.WriteString(text)
-			}
+		text, err := reader.ReadString('\n')
+		if line == 1 {
+			marked = text == core.DiagnosticLogHeader
 		}
-		if readErr != nil {
-			flush()
-			if errors.Is(readErr, io.EOF) {
+		if !marked {
+			if worker && len(text) > 0 {
+				_, _ = fmt.Fprintln(warnings, l10n.F("Skipped %s because the older log format has no reliable record boundaries.", core.SanitizeTerminalText(name)))
 				return nil
 			}
-			return readErr
+			if !worker && strings.Contains(text, sessionID) {
+				_, _ = fmt.Fprintln(warnings, l10n.F("Skipped older records in %s because their session could not be determined.", core.SanitizeTerminalText(name)))
+				return nil
+			}
+		} else if line > 1 && len(text) > 0 {
+			if noticeDropped(text) {
+				flush()
+			} else {
+				complete := strings.HasSuffix(text, "\n")
+				text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
+				at, rest, found := logfmt.ParseHeader(text)
+				if found && complete {
+					flush()
+					if worker || traceHasSessionField(rest, sessionID) {
+						*logs = append(*logs, traceLog{Time: at, File: name, Line: line, Text: rest})
+					}
+				} else if worker {
+					if current == nil {
+						current = &traceLog{File: name, Line: line}
+					} else {
+						body.WriteByte('\n')
+					}
+					body.WriteString(text)
+				}
+			}
+		}
+		if err != nil {
+			flush()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
 	}
 }

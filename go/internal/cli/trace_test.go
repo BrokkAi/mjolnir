@@ -55,7 +55,7 @@ func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
 	check(t, os.MkdirAll(layout.LogsDir(), 0o755))
 	logName := "mj-daemon-19700101T000000.000Z-42.log"
 	var logs bytes.Buffer
-	logs.WriteString(logfmt.ControllerLogHeader)
+	logs.WriteString(core.DiagnosticLogHeader)
 	handler, err := logfmt.NewTracingHandler("info", &logs)
 	check(t, err)
 	for _, entry := range []struct {

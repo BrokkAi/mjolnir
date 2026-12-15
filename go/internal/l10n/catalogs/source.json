@@ -3080,6 +3080,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "%s reports dropped log lines. The trace may be incomplete.": {
+      "in": [
+        "internal/cli/trace_logs.go"
+      ]
+    },
     "%s review": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -15685,6 +15690,11 @@
     "Skip source-host connectivity checks when retiring this host": {
       "in": [
         "internal/cli/migrate.go"
+      ]
+    },
+    "Skipped %s because the older log format has no reliable record boundaries.": {
+      "in": [
+        "internal/cli/trace_logs.go"
       ]
     },
     "Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):": {

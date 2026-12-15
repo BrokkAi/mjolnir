@@ -9,6 +9,7 @@ package worker
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -137,6 +138,14 @@ func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 	if err != nil {
 		core.DiagnosticStderr("Mjolnir: could not open worker.log; retaining inherited stderr: %v", err)
 		return nil
+	}
+	if !keepExisting {
+		header := []byte(core.DiagnosticLogHeader)
+		if n, err := log.Write(header); err != nil {
+			core.DiagnosticStderr("Mjolnir: could not write worker.log header: %v", err)
+		} else if n != len(header) {
+			core.DiagnosticStderr("Mjolnir: could not write worker.log header: %v", io.ErrShortWrite)
+		}
 	}
 	defer log.Close() //nolint:errcheck // dup2 made stderr its own copy; nothing is written through this descriptor
 	// dup2 installs the open log as stderr; log remains valid here.
