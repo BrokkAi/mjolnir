@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -343,16 +345,16 @@ exit 0
 		requireNoError(t, os.MkdirAll(filepath.Dir(keepPath), 0700))
 		requireNoError(t, os.WriteFile(keepPath, []byte("live"), 0600))
 		requireNoError(t, store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: "bucket", Prefix: "prefix/", Region: "us-west-2", Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "live", SHA256: "old"}}}}))
-		old := ec2KeepS3Hooks.exportCredentials
+		old := ec2KeepS3Hooks.loadConfig
 		oldRestore := ec2KeepS3Hooks.restoreViaWorker
-		ec2KeepS3Hooks.exportCredentials = func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error) {
-			return core.S3Credentials{}, errors.New("unexpected S3 access")
+		ec2KeepS3Hooks.loadConfig = func(context.Context, *string) (aws.Config, error) {
+			return aws.Config{}, errors.New("unexpected S3 access")
 		}
 		ec2KeepS3Hooks.restoreViaWorker = func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error {
 			keepRestoreCalls++
 			return errors.New("unexpected S3 restore")
 		}
-		defer func() { ec2KeepS3Hooks.exportCredentials = old; ec2KeepS3Hooks.restoreViaWorker = oldRestore }()
+		defer func() { ec2KeepS3Hooks.loadConfig = old; ec2KeepS3Hooks.restoreViaWorker = oldRestore }()
 	}
 	var restoreErr error
 	store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) struct{} {

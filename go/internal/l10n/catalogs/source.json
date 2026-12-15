@@ -3971,16 +3971,6 @@
         "internal/cli/api_client.go"
       ]
     },
-    "AWS CLI credential profile (independent of an mj harness profile)": {
-      "in": [
-        "internal/cli/ec2.go"
-      ]
-    },
-    "AWS CLI default profile": {
-      "in": [
-        "internal/client/settings_schema.go"
-      ]
-    },
     "AWS account %s differs from expected account %s": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -4001,6 +3991,11 @@
         "internal/controller/ec2_create.go"
       ]
     },
+    "AWS credential profile (independent of an mj harness profile)": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "AWS credentials for profile %s": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -4009,6 +4004,11 @@
     "AWS credentials for profile %s on target %s": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "AWS default profile": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "AWS identity has no ARN partition": {
@@ -7981,6 +7981,11 @@
         "internal/daemon/daemon_ec2_replace_fencing.go"
       ]
     },
+    "EC2 returned an unexpected instance for saved instance %s": {
+      "in": [
+        "internal/controller/ec2_destroy.go"
+      ]
+    },
     "EC2 selector changed targets while waiting for its lock": {
       "in": [
         "internal/cli/ec2_destroy.go"
@@ -9722,11 +9727,6 @@
     "Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.": {
       "in": [
         "internal/setup/doctor.go"
-      ]
-    },
-    "Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
       ]
     },
     "Install the latest Mjolnir release without asking, the way this mj was installed": {
@@ -17299,7 +17299,7 @@
         "internal/tui/resume.go"
       ]
     },
-    "The AWS credential chain failed (exit %d): %s": {
+    "The AWS credential chain could not be verified.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -17721,11 +17721,6 @@
     "The profile advertises %d models, which looks like an OpenRouter catalogue and has no `models` allow-list, so all of them fill model pickers, sub-agent choices, review slots and Autoconfigure.": {
       "in": [
         "internal/setup/doctor_catalog.go"
-      ]
-    },
-    "The profile uses the AWS credential chain, but doctor could not probe it: %s": {
-      "in": [
-        "internal/setup/doctor_harness.go"
       ]
     },
     "The profile's AWS identity could not be selected: %s": {
@@ -18190,6 +18185,11 @@
     "This profile needs no interactive sign-in.": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
+      "in": [
+        "internal/targets/aws_sdk.go"
       ]
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
@@ -21055,11 +21055,6 @@
     "decision not found": {
       "in": [
         "internal/server/server_decisions.go"
-      ]
-    },
-    "decode AWS CLI JSON response: %w": {
-      "in": [
-        "internal/controller/ec2_aws.go"
       ]
     },
     "decode blocker remediation result: %w": {

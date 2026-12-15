@@ -1,7 +1,7 @@
 ---
 title: "Máquinas AWS EC2"
 description: "Crear, listar y destruir hosts Podman persistentes de EC2 para las sesiones de Mjolnir con mj ec2."
-sourceHash: "2bdda3dc3b92"
+sourceHash: "9a84b45d849e"
 ---
 
 Mjolnir aprovisiona hosts EC2 persistentes con Podman. Las sesiones comparten el
@@ -10,7 +10,20 @@ permanece hasta que `mj ec2 destroy` lo termina.
 
 ## Hosts de Podman persistentes
 
-Usa las credenciales de la AWS CLI ya configuradas en tu controlador, además de OpenSSH:
+Mjolnir usa AWS SDK for Go v2 para hacer solicitudes directamente a AWS y
+resuelve las credenciales mediante la cadena estándar de credenciales de AWS.
+Necesitas OpenSSH para administrar el host. Instalar AWS CLI es opcional.
+
+El SDK no usa las credenciales `AssumeRole` almacenadas en caché por AWS CLI ni
+solicita MFA mediante `mfa_serial`. Para operaciones desatendidas, usa un perfil
+de IAM Identity Center (SSO) con una sesión iniciada o configura
+`credential_process` con un proveedor no interactivo que pueda renovar las
+credenciales.
+
+Los hosts EC2 y las instantáneas existentes reutilizan el nombre de perfil de
+AWS guardado. Al cambiar de proveedor, conserva ese nombre de perfil, la cuenta
+de AWS, el rol y la región, y asegúrate de que el proveedor proporcione la
+identidad final sin solicitar MFA mediante `mfa_serial`.
 
 ```console
 mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory-gib 8
@@ -116,10 +129,10 @@ se formatean.
 
 `list` muestra los hosts etiquetados y las creaciones locales sin terminar. Sin
 `--region`, consulta las regiones de tus registros de aprovisionamiento
-guardados para el perfil de AWS seleccionado, o la región predeterminada de la
-AWS CLI cuando no hay registros. Pasa `--region` para descubrir hosts creados
-desde otro controlador. Agrega `--json` para obtener una salida legible por
-máquina en `create` y `list`.
+guardados para el perfil de AWS seleccionado, o usa la región predeterminada
+configurada para el SDK cuando no hay registros. Pasa `--region` para descubrir
+hosts creados desde otro controlador. Agrega `--json` para obtener una salida
+legible por máquina en `create` y `list`.
 
 Cada creación imprime un ID de operación y un comando de limpieza antes de
 asignar recursos en la nube. Si falla el arranque inicial, el registro del

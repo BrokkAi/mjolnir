@@ -52,7 +52,7 @@ type Ec2MoveGrantRow struct {
 	// Region is the AWS region of the security group; nil means the daemon's
 	// default.
 	Region *string
-	// AwsProfile is the AWS CLI profile owning the security group; nil means
+	// AwsProfile is the AWS profile owning the security group; nil means
 	// the default.
 	AwsProfile *string
 }

@@ -180,8 +180,10 @@ func AwsSyncSessionNamed(home string, root string, tokenFile string, awsCli stri
 	role := RoleConfig()
 	target.AwsCredentials = &core.AwsCredentialSource{
 		Environment: map[string]string{
-			"PATH":        awsCli,
-			"AWS_PROFILE": "bedrock",
+			"PATH":               awsCli,
+			"MJ_TEST_AWS_HELPER": "1",
+			"MJ_TEST_PYTHON":     core.TestPython(),
+			"AWS_PROFILE":        "bedrock",
 		},
 		Role:  &role,
 		Mints: true,
@@ -200,8 +202,8 @@ func RoleConfig() core.AwsRoleConfig {
 	}
 }
 
-// GrantingAwsCli is an `aws` that answers every `sts assume-role` with the
-// recorded output, expiring far in the future.
+// GrantingAwsCli supplies a helper fixture that returns role credentials
+// expiring far in the future.
 func GrantingAwsCli(dir string) string {
 	bin := filepath.Join(dir, "granting-bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {

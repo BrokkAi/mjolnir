@@ -75,27 +75,16 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 	if _, isChild := os.LookupEnv(supersededMoveChild); !isChild {
 		directory := t.TempDir()
 		home := filepath.Join(directory, "home")
-		bin := filepath.Join(directory, "bin")
 		movesMust(t, os.MkdirAll(home, 0o777))
-		movesMust(t, os.MkdirAll(bin, 0o777))
-		core.InstallFakeCommand(bin, "aws", `
-printf '%s\n' "$*" >> "$MJ_TEST_MOVE_AWS_LOG"
-case "$*" in
-  *"ec2 terminate-instances"*|*"ec2 wait instance-terminated"*) exit 0 ;;
-  *) exit 92 ;;
-esac
-`)
-		path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			IsolatedStore(directory).
 			Env(supersededMoveChild, "1").
 			Env("HOME", home).
 			Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
-			Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")).
-			Env("PATH", path).
-			Env("MJ_TEST_MOVE_AWS_LOG", filepath.Join(directory, "aws-calls")))
+			Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")))
 		return
 	}
+	aws := newMoveAWSFixture(t, false)
 	skipWhenUnported(t, func() {
 		ctx := t.Context()
 		installIsolatedWriter(t)
@@ -551,18 +540,8 @@ esac
 				if _, released := settled.PreparedDestination.State.(core.PreparedDestinationStateReleased); !released {
 					t.Fatalf("prepared destination state = %+v, want Released", settled.PreparedDestination.State)
 				}
-				calls, err := os.ReadFile(os.Getenv("MJ_TEST_MOVE_AWS_LOG"))
-				movesMust(t, err)
-				lines := strings.Split(string(calls), "\n")
-				if !slices.ContainsFunc(lines, func(call string) bool {
-					return strings.Contains(call, "terminate-instances") && strings.Contains(call, id)
-				}) {
-					t.Fatalf("%s", calls)
-				}
-				if !slices.ContainsFunc(lines, func(call string) bool {
-					return strings.Contains(call, "instance-terminated") && strings.Contains(call, id)
-				}) {
-					t.Fatalf("%s", calls)
+				if !aws.saw("TerminateInstances", "i-"+id) || !aws.saw("DescribeInstances", "i-"+id) {
+					t.Fatalf("destination %s was not terminated and waited for", id)
 				}
 			}
 			if settled.IsResolved() != sealed {

@@ -27,6 +27,10 @@ func (e *executorFunc) Execute(command *core.CommandSpec) (core.CommandOutput, e
 	return e.run(command)
 }
 
+func (e *executorFunc) ExecuteWithStdin(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
 func (e *executorFunc) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
 	return e.Execute(command)
 }
@@ -76,6 +80,7 @@ type fakeExecutor struct {
 	mu        sync.Mutex
 	commands  []core.CommandSpec
 	responses []fakeResponse
+	inputs    [][]byte
 }
 
 func newFakeExecutor(responses ...fakeResponse) *fakeExecutor {
@@ -93,6 +98,17 @@ func newFakeExecutor(responses ...fakeResponse) *fakeExecutor {
 		return response.output, response.err
 	}
 	return executor
+}
+
+func (f *fakeExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	f.mu.Lock()
+	f.inputs = append(f.inputs, data)
+	f.mu.Unlock()
+	return f.Execute(command)
 }
 
 // seen is a copy of the commands the executor has run.

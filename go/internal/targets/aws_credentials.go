@@ -9,14 +9,10 @@
 package targets
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"slices"
-	"sync/atomic"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -309,7 +305,7 @@ func awsParseTOMLValue(text string) (map[string]any, error) {
 	return document, nil
 }
 
-// SelectedSource resolves the host identity used by the AWS CLI for fresh
+// SelectedSource resolves the host identity used by the credential helper for fresh
 // staging. Callers have already decided that the profile receives synced
 // credentials.
 func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, error) {
@@ -357,80 +353,18 @@ func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, err
 }
 
 func Export(source *core.AwsCredentialSource, executor core.CommandExecutor) (core.AwsCredentials, error) {
-	command := core.NewCommandSpec("aws", []string{"configure", "export-credentials", "--format", "process"}).
-		WithPurpose("resolve selected AWS credentials for isolated worker")
-	command.SensitiveOutput = true
-	selected, ok := source.Environment["AWS_PROFILE"]
-	if !ok {
-		selected = "default"
+	selected := selectedProfile(source)
+	output, err := runAWSHelper(awsHelperRequest{Profile: &selected}, source.Environment, executor)
+	const advice = "Could not resolve AWS credentials for the isolated worker; configure or renew the selected AWS profile on the controller host"
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return core.AwsCredentials{}, safeErr
 	}
-	command.Args = append(command.Args, "--profile", selected)
-	command.Env = maps.Clone(source.Environment)
-	if command.Env == nil {
-		command.Env = map[string]string{}
-	}
-	command.Env["AWS_CLI_AUTO_PROMPT"] = "off"
-	const advice = "Could not resolve AWS credentials for the isolated worker; install AWS CLI v2 and configure or renew the selected AWS profile on the controller host"
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return core.AwsCredentials{}, fmt.Errorf("%s: %w", advice, err)
-	}
-	// A custom credential_process can put secrets in either stream. Never
-	// include CLI output in diagnostics, including on failure.
-	if output.Status != 0 {
-		return core.AwsCredentials{}, fmt.Errorf("%s (AWS CLI exit %d)", advice, output.Status)
+	if err != nil || output.Status != 0 {
+		return core.AwsCredentials{}, fmt.Errorf("%s", advice)
 	}
 	credentials, err := core.AwsCredentialsFromExport(selected, output.Stdout)
 	if err != nil {
 		return core.AwsCredentials{}, fmt.Errorf("%s: %w", advice, err)
 	}
 	return credentials, nil
-}
-
-// ExportAwsProcessCredentials resolves the controller's selected AWS chain.
-func ExportAwsProcessCredentials(ctx context.Context, profile *string, executor core.CommandExecutor) (core.S3Credentials, error) {
-	const failure = "could not resolve AWS credentials for S3"
-	switch e := executor.(type) {
-	case core.ProcessExecutor:
-		executor = core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx)
-	case core.CancellableProcessExecutor:
-		executor = e.WithCancellation(ctx)
-	}
-	if err := ctx.Err(); err != nil {
-		return core.S3Credentials{}, err
-	}
-	cmd := core.NewCommandSpec("aws", []string{"configure", "export-credentials", "--format", "process"}).WithPurpose("resolve AWS credentials for S3")
-	cmd.SensitiveOutput = true
-	cmd.Env = map[string]string{"AWS_CLI_AUTO_PROMPT": "off"}
-	if profile != nil {
-		cmd.Args = append(cmd.Args, "--profile", *profile)
-	}
-	out, err := executor.Execute(&cmd)
-	if err != nil {
-		if ctx.Err() != nil {
-			return core.S3Credentials{}, ctx.Err()
-		}
-		return core.S3Credentials{}, fmt.Errorf("%s", failure)
-	}
-	if out.Status != 0 {
-		return core.S3Credentials{}, fmt.Errorf("%s (AWS CLI exit %d)", failure, out.Status)
-	}
-	var raw struct {
-		AccessKeyID     string `json:"AccessKeyId"`
-		SecretAccessKey string `json:"SecretAccessKey"`
-		SessionToken    string `json:"SessionToken"`
-		Expiration      string `json:"Expiration"`
-	}
-	if json.Unmarshal(out.Stdout, &raw) != nil || raw.AccessKeyID == "" || raw.SecretAccessKey == "" {
-		return core.S3Credentials{}, fmt.Errorf("%s: invalid export", failure)
-	}
-	c := core.S3Credentials{AccessKeyID: raw.AccessKeyID, SecretAccessKey: raw.SecretAccessKey, SessionToken: raw.SessionToken}
-	if raw.Expiration != "" {
-		expiry, err := time.Parse(time.RFC3339, raw.Expiration)
-		if err != nil {
-			return core.S3Credentials{}, fmt.Errorf("%s: invalid expiration", failure)
-		}
-		c.Expiration = &expiry
-	}
-	return c, nil
 }

@@ -5,15 +5,21 @@
 package targets
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -1602,12 +1608,95 @@ func awsLocator() *core.TargetsTargetLocator {
 }
 
 func TestLegacyEc2CloseUsesRecordedID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.Form.Get("Action") != "TerminateInstances" || r.Form.Get("InstanceId.1") != "i-0123456789abcdef0" {
+			t.Errorf("unexpected EC2 request: %v", r.Form)
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = fmt.Fprint(w, `<TerminateInstancesResponse/>`)
+	}))
+	defer server.Close()
+	config := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(config, []byte("[profile work]\nregion = us-east-2\naws_access_key_id = test\naws_secret_access_key = test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", config)
+	t.Setenv("AWS_ENDPOINT_URL", server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	close, err := ClosePlan(awsLocator(), testSession)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := lastArg(&close.Scripts()[0]); got != "i-0123456789abcdef0" {
-		t.Fatal(got)
+	if _, err := close.Execute(newFakeExecutor(-1), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEC2CleanupHonorsExecutorCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		close(started)
+		<-release
+	}))
+	defer server.Close()
+	config := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(config, []byte("[profile work]\nregion = us-east-2\naws_access_key_id = test\naws_secret_access_key = test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", config)
+	t.Setenv("AWS_ENDPOINT_URL", server.URL)
+	plan, err := ClosePlan(awsLocator(), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx)
+	result := make(chan error, 1)
+	go func() { _, err := plan.Execute(executor, nil); result <- err }()
+	<-started
+	cancel()
+	err = <-result
+	close(release)
+	if err := err; !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("expected executor cancellation, got %v", err)
+	}
+}
+
+func TestEC2CleanupHonorsPerOperationDeadline(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		close(started)
+		<-release
+	}))
+	defer server.Close()
+	config := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(config, []byte("[profile work]\nregion = us-east-2\naws_access_key_id = test\naws_secret_access_key = test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", config)
+	t.Setenv("AWS_ENDPOINT_URL", server.URL)
+	plan, err := ClosePlan(awsLocator(), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := core.NewCleanupTimeout(core.NewCancellableProcessExecutor(&atomic.Bool{}), 200*time.Millisecond)
+	result := make(chan error, 1)
+	go func() { _, err := plan.Execute(executor, nil); result <- err }()
+	<-started
+	err = <-result
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected cleanup deadline, got %v", err)
 	}
 }
 

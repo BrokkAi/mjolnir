@@ -1,14 +1,19 @@
 // Port of the fixture builder of mj-cli/src/ec2.rs's `tests` module: the fake
-// host (ssh, scp, Podman, cloud-init and the AWS CLI of ec2_fixture_test.go)
+// host (ssh, scp, Podman, cloud-init and the AWS HTTP endpoint)
 // and the child process that runs a test against it.
 
 package cli
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -108,7 +113,7 @@ func ec2FixtureChild(t *testing.T, expectedWarning string) bool {
 }
 
 // ec2FixtureOutput is Rust's fixture_output. In the test process it builds
-// a fake AWS CLI, ssh host and Podman in a temporary directory, runs this
+// an AWS HTTP endpoint, ssh host and Podman in a temporary directory, runs this
 // same test in a child process that sees them, and returns the child's
 // output; in the child it returns nil and the test body runs.
 func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput {
@@ -167,7 +172,74 @@ func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput 
 	// The code under test finds these on PATH, so each is a fake command
 	// (an executable launcher on Windows); the fake host's shell finds
 	// Podman and cloud-init on the same PATH.
-	ec2InstallPythonFake(t, bin, "aws", ec2AWSFixture)
+	for name, source := range map[string]string{"aws-behavior.py": ec2AWSFixture, "aws-server.py": ec2AWSHTTPFixture} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	credentials := filepath.Join(directory, "credentials")
+	config := filepath.Join(directory, "aws-config")
+	if err := os.WriteFile(credentials, []byte("[default]\naws_access_key_id = fixture\naws_secret_access_key = fixture-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("[default]\nregion = us-east-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var fixtureLock sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixtureLock.Lock()
+		defer fixtureLock.Unlock()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read AWS fixture request: %v", err)
+			http.Error(w, "fixture request", 500)
+			return
+		}
+		input, err := json.Marshal(map[string]any{"body": string(body), "headers": map[string]string{
+			"Authorization": r.Header.Get("Authorization"), "X-Amz-Target": r.Header.Get("X-Amz-Target"),
+		}})
+		if err != nil {
+			t.Errorf("encode AWS fixture request: %v", err)
+			http.Error(w, "fixture request", 500)
+			return
+		}
+		command := exec.Command(core.TestPython(), filepath.Join(bin, "aws-server.py"), bin)
+		output, err := core.RunWithInput(command, input)
+		if err != nil || !output.Status.Success() {
+			t.Errorf("AWS fixture failed: %v\n%s", err, output.Stderr)
+			http.Error(w, "fixture failed", 500)
+			return
+		}
+		var response struct {
+			Close       bool   `json:"close"`
+			Status      int    `json:"status"`
+			ContentType string `json:"content_type"`
+			Body        string `json:"body"`
+		}
+		if err := json.Unmarshal(output.Stdout, &response); err != nil {
+			t.Errorf("decode AWS fixture response: %v\n%s", err, output.Stdout)
+			http.Error(w, "fixture response", 500)
+			return
+		}
+		if response.Close {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("close AWS fixture connection: %v", err)
+				return
+			}
+			if err := conn.Close(); err != nil {
+				t.Errorf("close AWS fixture connection: %v", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", response.ContentType)
+		w.WriteHeader(response.Status)
+		if _, err := io.WriteString(w, response.Body); err != nil {
+			t.Errorf("write AWS fixture response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	endpoint := server.URL
 	ec2InstallPythonFake(t, bin, "podman", ec2PodmanFixture)
 	core.InstallScriptOnlyFake(bin, "scp", ec2SCPFixture)
 	core.InstallScriptOnlyFake(bin, "ssh", ec2SSHFixture)
@@ -191,7 +263,26 @@ func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput 
 		t.Fatalf("locate the running test binary: %v", err)
 	}
 	command := exec.Command(executable, "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
-	command.Env = append(os.Environ(),
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		upper := strings.ToUpper(key)
+		if !strings.HasPrefix(upper, "AWS_") && upper != "HTTP_PROXY" && upper != "HTTPS_PROXY" && upper != "ALL_PROXY" && upper != "NO_PROXY" {
+			env = append(env, entry)
+		}
+	}
+	command.Env = append(env,
+		"HTTP_PROXY=http://127.0.0.1:1",
+		"HTTPS_PROXY=http://127.0.0.1:1",
+		"ALL_PROXY=http://127.0.0.1:1",
+		"NO_PROXY=127.0.0.1,localhost",
+		"AWS_ENDPOINT_URL="+endpoint,
+		"AWS_ACCESS_KEY_ID=fixture",
+		"AWS_SECRET_ACCESS_KEY=fixture-secret",
+		"AWS_REGION=us-east-1",
+		"AWS_EC2_METADATA_DISABLED=true",
+		"AWS_SHARED_CREDENTIALS_FILE="+credentials,
+		"AWS_CONFIG_FILE="+config,
 		"MJ_EC2_FIXTURE_CHILD="+directory,
 		"MJ_EC2_FIXTURE_SHELL_DIR="+shellDirectory,
 		"MJ_CONFIG_DIR="+filepath.Join(directory, "config"),
@@ -232,7 +323,7 @@ func ec2FixtureDirectory(t *testing.T) string {
 	return directory
 }
 
-// ec2FixtureCalls is the AWS CLI calls the fake recorded, in order.
+// ec2FixtureCalls returns HTTP operations recorded by the AWS fixture.
 func ec2FixtureCalls(t *testing.T, bin string) []jsonvalue.Object {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(bin, "calls"))
@@ -254,7 +345,7 @@ func ec2FixtureCalls(t *testing.T, bin string) []jsonvalue.Object {
 	return calls
 }
 
-// ec2FixtureWrite makes a marker file the fake AWS CLI looks for.
+// ec2FixtureWrite makes a marker file the AWS fixture looks for.
 func ec2FixtureWrite(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
@@ -276,7 +367,7 @@ func ec2FixtureExists(path string) bool {
 	return err == nil
 }
 
-// ec2FixtureJSON is a JSON file the fake AWS CLI wrote.
+// ec2FixtureJSON is a JSON file the AWS fixture wrote.
 func ec2FixtureJSON(t *testing.T, path string) any {
 	t.Helper()
 	body, err := os.ReadFile(path)
