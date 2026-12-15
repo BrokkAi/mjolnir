@@ -318,6 +318,19 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		spec.ResumeSession = &resume
 		spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
 		spec.Harness = core.HarnessKindCodex
+		if timedOut {
+			spec.goalControlAfterReceipt = func() time.Duration {
+				deadline := time.Now().Add(10 * time.Second)
+				for !goalFileExists(filepath.Join(root, "resumes")) {
+					if time.Now().After(deadline) {
+						t.Error("the adapter never received the goal resume")
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				return 100 * time.Millisecond
+			}
+		}
 		if trackCut {
 			owner := weak.Make(relay)
 			spec.TerminalOwner = &owner
@@ -477,8 +490,9 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 					}
 				}
 
-				// Rust advances a paused clock past the 30-second
-				// acknowledgement timeout; Go waits it out.
+				// The timed-out case starts its short acknowledgement timeout
+				// only after the adapter has received the request, so the
+				// external bridge cannot race the deadline.
 				limit := 10 * time.Second
 				if timedOut {
 					limit = 45 * time.Second
