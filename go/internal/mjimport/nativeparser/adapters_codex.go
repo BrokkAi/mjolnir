@@ -318,18 +318,33 @@ func (a *Codex) NativeID(key string) (string, bool) {
 	return id, ok
 }
 
-func (a *Codex) NativeIDDefinitive(key string) (string, bool, bool) {
-	id, ok, definitive := findInJSONLHeaderDefinitive(key, func(v any) (string, bool) {
-		if !codexEqStr(jsIndex(v, "type"), "session_meta") {
-			return "", false
-		}
-		return jsNonblank(jsPath(v, "payload", "id"))
-	})
-	if ok {
-		return id, true, definitive
+func codexHeaderID(v any) (string, bool) {
+	if !codexEqStr(jsIndex(v, "type"), "session_meta") {
+		return "", false
 	}
-	id, ok = codexRolloutSuffix(key)
-	return id, ok, definitive
+	return jsNonblank(jsPath(v, "payload", "id"))
+}
+func (a *Codex) NativeIDDefinitive(key string) (string, bool, bool) {
+	// A filename is a usable fallback only after reading valid records.
+	// The metadata record itself may include a large prompt.
+	var scan recordScan
+	seen := false
+	for line, err := range sessionRecords(key) {
+		if err != nil {
+			scan.incomplete = true
+			break
+		}
+		record, ok := scan.readRecord(line)
+		if !ok {
+			continue
+		}
+		seen = true
+		if id, ok := codexHeaderID(record); ok {
+			return id, true, !scan.incomplete
+		}
+	}
+	id, ok := codexRolloutSuffix(key)
+	return id, ok, seen && !scan.incomplete
 }
 
 func (a *Codex) Name() string { return "codex" }
@@ -599,8 +614,13 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 	}
 	title := titleFromMessages(messages)
 	operationalEditedPaths := evidence.operationalPaths()
+	if evidence.nativeID == "" {
+		evidence.nativeID, _ = codexRolloutSuffix(path)
+	}
+	nativeID := evidence.nativeID
 
 	return &Session{
+		ObservedID:             &nativeID,
 		Incomplete:             evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
@@ -1008,6 +1028,7 @@ func (row *codexStreamedDialogue) project(tags codexTags) (*codexDialogue, *stri
 // codexEvidence is what the rollout says about its session: the working
 // directory, sub-agent and paginated flags, compaction, and the files edited.
 type codexEvidence struct {
+	nativeID string
 	recordScan
 	cwd             *string
 	subagent        bool
@@ -1025,6 +1046,9 @@ func (e *codexEvidence) observe(record any) {
 	payloadType, hasPayloadType := jsStr(jsIndex(payload, "type"))
 	switch {
 	case hasRecordType && recordType == "session_meta":
+		if e.nativeID == "" {
+			e.nativeID, _ = codexHeaderID(record)
+		}
 		e.subagent = e.subagent || codexIsSubagentMeta(record)
 		e.paginated = e.paginated || codexEqStr(jsIndex(payload, "history_mode"), "paginated")
 		if e.cwd == nil {

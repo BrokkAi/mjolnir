@@ -193,7 +193,18 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 		original := s.ID
 		if s.Tool == "mjolnir" {
 			if !core.PathEqual(filepath.Dir(s.Path), core.CurrentDataLayout().SessionsDir()) {
-				continue
+				// A host move kept the original archive paths. The destination
+				// still owns the archived session's context after destroy.
+				var local bool
+				err := WithHistoryReadTx(ctx, func(q Queryer) error {
+					return q.QueryRow("SELECT EXISTS(SELECT 1 FROM session_contexts WHERE session_id=?)", s.ID).Scan(&local)
+				})
+				if err != nil {
+					return err
+				}
+				if !local {
+					continue
+				}
 			}
 		} else if kind, native, ok := resolve(s.Tool, s.Path, nil, nil); ok {
 			s.Native = native

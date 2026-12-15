@@ -11,7 +11,6 @@ package nativeparser
 import (
 	"context"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -291,12 +290,8 @@ func (b *dshBridgeMessages) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 }
 
 func (input *transcriptInput) dshParseACP(path string) (*Session, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
 	var record struct {
+		ID       string            `json:"id"`
 		Messages dshBridgeMessages `json:"messages"`
 		Outcomes map[string]struct {
 			Status string `json:"status"`
@@ -308,7 +303,7 @@ func (input *transcriptInput) dshParseACP(path string) (*Session, error) {
 		Parent  string  `json:"parent_session_id"`
 	}
 	record.Messages.ctx = input.ctx
-	if err := json.UnmarshalRead(file, &record); err != nil {
+	if err := decodeSessionJSON(path, &record); err != nil {
 		return nil, fmt.Errorf("parse DSH session %s: %w", path, err)
 	}
 	if !record.Messages.seen {
@@ -330,7 +325,12 @@ func (input *transcriptInput) dshParseACP(path string) (*Session, error) {
 	if record.Cwd != nil {
 		cwd = *record.Cwd
 	}
+	if strings.TrimSpace(record.ID) == "" {
+		record.ID, _ = filenameStem(path)
+	}
+	nativeID := record.ID
 	return &Session{
+		ObservedID:             &nativeID,
 		ID:                     ShortID(path),
 		Tool:                   "dsh",
 		Path:                   path,

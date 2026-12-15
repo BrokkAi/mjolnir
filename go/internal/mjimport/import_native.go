@@ -21,7 +21,7 @@ import (
 
 // cachedNativeMetadata is what one scanned native session file parsed into,
 // keyed by the file itself. One of cachedNativeMetadataClaude,
-// cachedNativeMetadataCodex, cachedNativeMetadataIndexEligible or
+// cachedNativeMetadataCodex or
 // cachedNativeMetadataMetadata.
 //
 //sumtype:decl
@@ -41,18 +41,16 @@ type cachedNativeMetadataCodex struct {
 	metadata *codexSessionMetadata
 }
 
-type cachedNativeMetadataIndexEligible bool
-
 // cachedNativeMetadataMetadata is NativeMetadata read from a file, including
 // its "no session" verdict (a nil metadata).
 type cachedNativeMetadataMetadata struct {
 	metadata *NativeMetadata
 }
 
-func (cachedNativeMetadataClaude) isCachedNativeMetadata()        {}
-func (cachedNativeMetadataCodex) isCachedNativeMetadata()         {}
-func (cachedNativeMetadataIndexEligible) isCachedNativeMetadata() {}
-func (cachedNativeMetadataMetadata) isCachedNativeMetadata()      {}
+func (cachedNativeMetadataClaude) isCachedNativeMetadata() {}
+func (cachedNativeMetadataCodex) isCachedNativeMetadata()  {}
+
+func (cachedNativeMetadataMetadata) isCachedNativeMetadata() {}
 
 type cachedNativeEntry struct {
 	modifiedAt time.Time
@@ -97,49 +95,6 @@ func (c *NativeScanCache) ParsedFiles() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.inner.parsedFiles
-}
-
-// IndexEligible reports whether index discovery lists a session file. It
-// excludes identified children, preserving parents even when their
-// entrypoint or missing working directory prevents importing.
-func (c *NativeScanCache) IndexEligible(kind core.HarnessKind, path string) (bool, error) {
-	if kind == core.HarnessKindClaude {
-		for _, component := range importPathComponents(path) {
-			if component.text == "subagents" {
-				return false, nil
-			}
-		}
-	}
-	metadata, err := os.Stat(path)
-	if err != nil {
-		return false, importIOError(err)
-	}
-	modifiedAt := metadata.ModTime()
-	sizeBytes := uint64(metadata.Size())
-	if cached, ok := c.cached(path, modifiedAt, sizeBytes); ok {
-		if eligible, ok := cached.(cachedNativeMetadataIndexEligible); ok {
-			return bool(eligible), nil
-		}
-	}
-	var eligible bool
-	switch kind {
-	case core.HarnessKindCodex:
-		summary, err := codexSessionSummaryFor(path)
-		if err != nil {
-			return false, err
-		}
-		eligible = !summary.Subagent
-	case core.HarnessKindClaude:
-		summary, err := claudeNativeSummaryFor(path)
-		if err != nil {
-			return false, err
-		}
-		eligible = !summary.Subagent
-	default:
-		return false, fmt.Errorf("%s has its own top-level source enumeration", importHarnessDebug(kind))
-	}
-	c.store(path, modifiedAt, sizeBytes, cachedNativeMetadataIndexEligible(eligible))
-	return eligible, nil
 }
 
 func (c *NativeScanCache) cached(path string, modifiedAt time.Time, sizeBytes uint64) (cachedNativeMetadata, bool) {

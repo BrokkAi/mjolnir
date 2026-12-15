@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 )
 
 // LocateClaudeSession locates one native Claude rollout. Latest compares
@@ -333,9 +334,7 @@ func claudeNativeSummaryFor(path string) (claudeNativeSummary, error) {
 		if err != nil {
 			return claudeNativeSummary{}, err
 		}
-		sidechain, _ := importJSONBool(importJSONGet(record, "isSidechain"))
-		_, team := importNonblank(importJSONGet(record, "teamName"))
-		child := sidechain || team
+		child := nativeparser.ClaudeChildRecord(record)
 		subagent = subagent || child
 		if kind, ok := importJSONStr(importJSONGet(record, "sessionKind")); child || (ok && kind == "daemon-worker") {
 			filtered = true

@@ -238,7 +238,7 @@ func ocParseJSON(tool string, path string) (*Session, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, core.SerdeJSONValueError([]byte(raw)))
 	}
 
-	sessionID, ok := jsStr(jsIndex(s, "id"))
+	sessionID, ok := jsNonblank(jsIndex(s, "id"))
 	if !ok {
 		sessionID = ocStem(path)
 	}
@@ -320,6 +320,7 @@ func ocParseJSON(tool string, path string) (*Session, error) {
 		project = *rawCwd
 	}
 	return &Session{
+		ObservedID:             &sessionID,
 		Incomplete:             scan.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   tool,

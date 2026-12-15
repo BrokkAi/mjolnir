@@ -262,7 +262,7 @@ func (a *ClaudeCode) readTranscript(path string, input *transcriptInput) (*Sessi
 		Started:                started,
 		Ended:                  ended,
 		Title:                  title,
-		Subagent:               cdaHasComponent(path, "subagents"),
+		Subagent:               native.subagent || cdaHasComponent(path, "subagents"),
 		Messages:               messages,
 		RawCwd:                 rawCwd,
 		OperationalEditedPaths: dedupRawPaths(rawPaths),
@@ -345,6 +345,7 @@ type claudeCandidate struct {
 // directory, whether it starts from compacted history, and the edits it
 // completed.
 type claudeEvidence struct {
+	subagent bool
 	recordScan
 	cwd             *string
 	compactedPrefix bool
@@ -353,7 +354,13 @@ type claudeEvidence struct {
 	completed       map[string]bool
 }
 
+func ClaudeChildRecord(record any) bool {
+	_, team := jsNonblank(jsIndex(record, "teamName"))
+	return team || jsIndex(record, "isSidechain") == true
+}
+
 func (e *claudeEvidence) observe(record any) {
+	e.subagent = e.subagent || ClaudeChildRecord(record)
 	if e.cwd == nil {
 		if cwd, ok := jsNonblank(jsIndex(record, "cwd")); ok {
 			e.cwd = &cwd

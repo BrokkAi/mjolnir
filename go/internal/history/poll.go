@@ -15,7 +15,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -168,13 +167,15 @@ type nativeEntry struct {
 	db          bool
 }
 type pollSnapshot struct {
-	known                map[string]map[string]indexedSource
-	owned, claimed       map[string]bool
-	inventoried, ignored []string
+	known          map[string]map[string]indexedSource
+	owned, claimed map[string]bool
+	inventoried    map[string]map[string]bool
+	uncertain      map[string]bool
+	ignored        []string
 }
 
 func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
-	p := pollSnapshot{known: make(map[string]map[string]indexedSource), claimed: make(map[string]bool)}
+	p := pollSnapshot{known: make(map[string]map[string]indexedSource), claimed: make(map[string]bool), inventoried: make(map[string]map[string]bool), uncertain: make(map[string]bool)}
 	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
 		var err error
 		p.owned, err = store.NativeHistoryOwners(q)
@@ -213,9 +214,14 @@ func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
 	// Only now can we tell a disappearance from a move to a different
 	// reader. Even an incomplete read at the new path keeps the old row live.
 	var absent []string
-	for _, id := range p.inventoried {
-		if !p.claimed[id] {
-			absent = append(absent, id)
+	for tool, ids := range p.inventoried {
+		if p.uncertain[tool] {
+			continue
+		}
+		for id := range ids {
+			if !p.claimed[id] {
+				absent = append(absent, id)
+			}
 		}
 	}
 	failures = append(failures, store.ReconcileNativeSources(ctx, absent, p.ignored))
@@ -254,6 +260,9 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		}
 	}
 	previous := p.known[root]
+	if p.inventoried[a.Name()] == nil {
+		p.inventoried[a.Name()] = map[string]bool{}
+	}
 	var failures []error
 	if incomplete && (len(previous) > 0 || !errors.Is(rootErr, os.ErrNotExist)) {
 		failures = append(failures, fmt.Errorf("incomplete native inventory at %s", root))
@@ -270,8 +279,12 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 			continue
 		}
 		if err := p.refresh(ctx, a, kind, root, e, old); err != nil {
+			// An unreadable source without a known identity may be a move
+			// from any other root of this harness. Keep those rows until retry.
 			if old.id != "" {
 				p.claimed[old.id] = true
+			} else {
+				p.uncertain[a.Name()] = true
 			}
 			failures = append(failures, fmt.Errorf("%s: %w", e.path, err))
 		}
@@ -280,7 +293,7 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 		if incomplete {
 			p.claimed[old.id] = true
 		} else {
-			p.inventoried = append(p.inventoried, old.id)
+			p.inventoried[a.Name()][old.id] = true
 		}
 	}
 	return errors.Join(failures...)
@@ -300,15 +313,10 @@ func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind
 		return nil
 	}
 	p.claimed[id] = true
-	if !e.db && (kind == core.HarnessKindClaude || kind == core.HarnessKindCodex) {
-		eligible, err := mjimport.NativeScanCacheShared().IndexEligible(kind, e.path)
-		if err != nil {
-			return err
-		}
-		if !eligible {
-			p.ignored = append(p.ignored, id)
-			return nil
-		}
+	// SQLite is a fallback. A damaged, newly moved rollout may
+	// still own this thread even if its header could not be read.
+	if _, fallback := a.(*nativeparser.CodexHistory); fallback && p.uncertain[a.Name()] && p.inventoried[a.Name()][id] {
+		return nil
 	}
 	session, err := nativeparser.ParseHistory(ctx, a, e.path, e.db)
 	if err != nil {
@@ -316,6 +324,11 @@ func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind
 	}
 	if session == nil || session.Incomplete {
 		return errors.New("incomplete native transcript")
+	}
+	// Header discovery can skip owned sources, but it cannot authorize
+	// a write. Bind the actual transcript to the identity read with it.
+	if session.ObservedID != nil && *session.ObservedID != native {
+		return errors.New("native session identity changed during refresh")
 	}
 	if session.Subagent {
 		p.ignored = append(p.ignored, id)

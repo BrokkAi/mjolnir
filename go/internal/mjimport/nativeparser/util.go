@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/text/unicode/norm"
 
@@ -221,31 +220,6 @@ func LineReader(path string) (*LineSource, error) {
 		}, nil
 	}
 	return &LineSource{Reader: bufio.NewReader(file), closers: []func() error{file.Close}}, nil
-}
-
-// findInJSONLHeader inspects complete JSONL records within a bounded decoded
-// header and returns what the first record find accepts yields.
-func findInJSONLHeaderDefinitive[T any](path string, find func(value any) (T, bool)) (T, bool, bool) {
-	var none T
-	source, err := LineReader(path)
-	if err != nil {
-		return none, false, false
-	}
-	defer source.Close() //nolint:errcheck // read-only handle
-	reader := bufio.NewReader(io.LimitReader(source, 256*1024))
-	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			if value, parseErr := jsonvalue.Parse(line); parseErr == nil {
-				if found, ok := find(value); ok {
-					return found, true, true
-				}
-			}
-		}
-		if err != nil {
-			return none, false, err == io.EOF
-		}
-	}
 }
 
 func isZstd(path string) bool {

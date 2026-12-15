@@ -235,10 +235,22 @@ func projectHistoryItems(q Queryer, id string, items []*core.TranscriptItem, arc
 }
 func writeHistoryItems(q Queryer, id string, items []*core.TranscriptItem, archive bool, prepared map[string]HistoryMessage) error {
 	var clear uint64
-	if err := q.QueryRow("SELECT clear_pos FROM history_sessions WHERE session_id=?", id).Scan(&clear); err != nil {
+	var initial bool
+	if err := q.QueryRow("SELECT clear_pos,backfill_state='partial' AND backfill_pos=0 FROM history_sessions WHERE session_id=?", id).Scan(&clear, &initial); err != nil {
 		return err
 	}
 	before := clear
+	// Live mutations can precede the first backfill batch. Neither may
+	// expose an old item while the cursor is still before the last /clear.
+	if initial {
+		boundary, err := lastMaterializedContextBoundary(q, id)
+		if err != nil {
+			return err
+		}
+		if boundary != nil {
+			clear = max(clear, *boundary)
+		}
+	}
 	for _, item := range items {
 		if core.IsContextBoundary(item.StableID) {
 			clear = max(clear, item.Position)
@@ -414,7 +426,19 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 	if err != nil {
 		return b, err
 	}
-	b.items, err = queryStoredTranscriptItems(q, b.id, historySelectItems+"AND (position,stable_id)>(?2,?3) ORDER BY position,stable_id LIMIT ?4", b.id, b.pos, b.key, historyBatchSize)
+	// Skip decoding cleared bodies on the read snapshot. The writer
+	// independently owns the current boundary, including concurrent clears.
+	var floor uint64
+	if b.pos == 0 {
+		boundary, err := lastMaterializedContextBoundary(q, b.id)
+		if err != nil {
+			return b, err
+		}
+		if boundary != nil {
+			floor = *boundary
+		}
+	}
+	b.items, err = queryStoredTranscriptItems(q, b.id, historySelectItems+"AND (position,stable_id)>(?2,?3) AND position>?4 ORDER BY position,stable_id LIMIT ?5", b.id, b.pos, b.key, floor, historyBatchSize)
 	if err != nil {
 		return b, err
 	}

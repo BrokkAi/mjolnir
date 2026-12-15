@@ -126,6 +126,9 @@ type ToolSummary struct {
 
 // Session is one parsed session.
 type Session struct {
+	// ObservedID binds readers with an embedded session identifier to
+	// the transcript they actually read. Path and database keys are fixed.
+	ObservedID *string
 	// Incomplete means the reader omitted records due to size or damage. The
 	// recovered messages can be inspected but cannot replace durable history.
 	Incomplete bool

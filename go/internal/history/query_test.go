@@ -227,12 +227,15 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 	}
 	root := core.CurrentDataLayout().SessionsDir()
 	transcript := `[[ "user","hello" ]` + strings.Repeat(`,["assistant","quokka"]`, 501) + `]`
-	for _, id := range []string{"root", "child", "foreign"} {
+	if _, err := db.Exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('moved','demo','2026-01-01')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"root", "child", "foreign", "moved"} {
 		dir, kind := root, "main"
 		if id == "child" {
 			kind = "subagent"
 		}
-		if id == "foreign" {
+		if id == "foreign" || id == "moved" {
 			dir = t.TempDir()
 		}
 		_, err = old.Exec(`INSERT INTO archive VALUES(?,?,'mjolnir','project','title',NULL,NULL,'2020-01-01T00:00:00Z',?,?)`, id, filepath.Join(dir, id), transcript, kind)
@@ -261,10 +264,14 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 	}
 	var count int
 	var profile string
-	if err := db.QueryRow("SELECT count(*),profile FROM history_sessions JOIN history_messages USING(session_id)").Scan(&count, &profile); err != nil {
+	if err := db.QueryRow("SELECT count(*),max(profile) FROM history_sessions JOIN history_messages USING(session_id)").Scan(&count, &profile); err != nil {
 		t.Fatal(err)
 	}
-	if count != 502 || profile != "fixture" {
+	var moved int
+	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE session_id='moved'").Scan(&moved); err != nil || moved != 502 {
+		t.Fatalf("moved archive %d: %v", moved, err)
+	}
+	if count != 1004 || profile != "fixture" {
 		t.Fatalf("count=%d profile=%s", count, profile)
 	}
 }
@@ -357,6 +364,17 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	incomplete(path2)
 	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost action during interrupted move: %d %v", count, err)
+	}
+	// A torn header loses even the ID. Neither the filename suffix
+	// nor the older SQLite thread can replace the known rollout.
+	for _, damaged := range [][]byte{raw[:12], nil} {
+		if err := os.WriteFile(path2, damaged, 0600); err != nil {
+			t.Fatal(err)
+		}
+		incomplete(path2)
+		if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("lost live action on unreadable move: %d %v", count, err)
+		}
 	}
 	if err := os.WriteFile(path2, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -536,5 +554,46 @@ func TestHistoryBridgeIdentitySurvivesPartialWrite(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE text='repaired'").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("recovered: %d %v", n, err)
+	}
+}
+
+// Replace the file after the cheap ownership check but before the parser
+// opens it, as a harness can do when exporting another thread to that path.
+type replacingBridge struct {
+	*nativeparser.Dsh
+	replace func()
+}
+
+func (a *replacingBridge) NativeIDDefinitive(path string) (string, bool, bool) {
+	id, ok, definitive := a.Dsh.NativeIDDefinitive(path)
+	a.replace()
+	return id, ok, definitive
+}
+
+func TestHistoryDoesNotWriteReplacementUnderDiscoveredIdentity(t *testing.T) {
+	db := isolatedHistory(t)
+	home := t.TempDir()
+	root := filepath.Join(home, "sessions")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "fixed.json")
+	write := func(id string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":%q}],"id":%q}`, id, id)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("main")
+	if _, err := db.Exec("INSERT INTO history_native_ownership VALUES('dsh','owned-child','parent')"); err != nil {
+		t.Fatal(err)
+	}
+	a := &replacingBridge{nativeparser.DshInHome(home), func() { write("owned-child") }}
+	if err := pollAdapters(t.Context(), []nativeparser.Adapter{a}); err == nil {
+		t.Fatal("accepted changed identity")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM history_messages").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("stored %d messages: %v", count, err)
 	}
 }

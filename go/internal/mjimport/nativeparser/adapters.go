@@ -458,19 +458,22 @@ func directoryName(path string) (string, bool) {
 	return name, true
 }
 
+func decodeSessionJSON(path string, dst any) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(json.UnmarshalRead(file, dst), file.Close())
+}
+
 // Only a complete JSON object can establish a new identity. Skip the
 // messages while streaming, including when the id follows the transcript.
 func jsonFileIDDefinitive(path string) (string, bool, bool) {
 	stem, ok := filenameStem(path)
-	file, err := os.Open(path)
-	if err != nil {
-		return stem, ok, false
-	}
-	defer file.Close()
 	var header *struct {
 		ID string `json:"id"`
 	}
-	if json.UnmarshalRead(file, &header) != nil || header == nil {
+	if decodeSessionJSON(path, &header) != nil || header == nil {
 		return stem, ok, false
 	}
 	if strings.TrimSpace(header.ID) != "" {

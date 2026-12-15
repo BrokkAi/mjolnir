@@ -72,6 +72,9 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
+- 2026-12-15. Backfill reads start after the last materialized clear boundary. The writer also observes that boundary before the first batch or a concurrent live mutation. Legacy archives from an earlier host root qualify through a matching session context. Tests cover a late clear and a relocated archive alongside an unrelated instance.
+- 2026-12-15. File readers expose the embedded ID observed during parsing. Polling rejects changed identities, checks child markers in the same pass and delays disappearance reconciliation for a harness when an unidentified new file could be a moved session. The last good rollout remains live even when the new header is unreadable and a stale database copy exists. This removed the separate eligibility scan.
+
 - 2026-12-15. Report each failed native refresh through the sync outcome while continuing with other sessions. Preserve the previous source identity when a damaged bridge file has no readable ID. The JSON decoder skips unknown fields and streams DSH messages individually. A 268,767,636-byte DSH bridge fixture with the embedded ID after the array indexed in 3 seconds. A separate 279,815,384-byte Codex fixture with 2,050 paired commands retained 30,922 bytes of previews and spawn parameters across 2,056 actions, with 3,670,928 bytes for the database and WAL combined.
 - 2026-12-15. Check container project ambiguity among the explicitly selected sessions, so an exact ID can disambiguate two bundles using the same checkout path.
 

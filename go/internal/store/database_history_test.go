@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,4 +87,42 @@ func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
 	}
 	_, err = db.Exec("INSERT INTO history_messages_fts(history_messages_fts,rank) VALUES('integrity-check',1)")
 	usageMust(t, err)
+}
+
+func TestHistoryBackfillHonorsLastClearBeforeFirstCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	rec := TestSession("session", "project")
+	usageMust(t, SaveSessionTo(path, &rec))
+	p := core.MaterializedSessionEmpty(rec.ID)
+	p.AppliedEventOrdinal = 100
+	p.AppliedEventDigest = strings.Repeat("a", 64)
+	lastClear := historyBatchSize + 3
+	for i := 1; i <= lastClear+historyBatchSize+1; i++ {
+		key := fmt.Sprintf("tool-%d", i)
+		if i == 2 || i == lastClear {
+			key = core.ContextBoundaryPrefix + key
+		}
+		body := core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"` + key + `","title":"shell","status":"completed"}`))}
+		p.Transcript = append(p.Transcript, &core.TranscriptItem{StableID: key, Position: uint64(i), Body: body})
+	}
+	usageMust(t, SaveMaterializedSessionTo(path, &p))
+	db, err := open(path)
+	usageMust(t, err)
+	defer db.Close()
+	_, err = db.Exec("DELETE FROM history_sessions")
+	usageMust(t, err)
+	batch, err := prepareHistoryBatch(t.Context(), path)
+	usageMust(t, err)
+	_, err = batch.commit(t.Context(), db)
+	usageMust(t, err)
+	var first, count int
+	usageMust(t, db.QueryRow("SELECT min(sort_pos),count(*) FROM history_messages").Scan(&first, &count))
+	if first != lastClear+1 || count != historyBatchSize {
+		t.Fatalf("first batch started at %d, count %d", first, count)
+	}
+	var clear int
+	usageMust(t, db.QueryRow("SELECT clear_pos FROM history_sessions").Scan(&clear))
+	if clear != lastClear {
+		t.Fatalf("clear position %d", clear)
+	}
 }

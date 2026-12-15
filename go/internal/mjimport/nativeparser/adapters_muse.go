@@ -305,7 +305,15 @@ func (a *Muse) readTranscript(path string, input *transcriptInput) (*Session, er
 	if projection.cwd != nil {
 		project = *projection.cwd
 	}
+	if projection.observed != id {
+		return nil, errors.New("Muse stream changed during read")
+	}
+	if !ok {
+		parent, _ := rustParentPath(path)
+		id, _ = directoryName(parent)
+	}
 	return &Session{
+		ObservedID:             &id,
 		Incomplete:             projection.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   "muse",
@@ -489,6 +497,7 @@ func museFrameChildren(children any, depth int, budget *museFrameBudget, emit fu
 }
 
 type museProjection struct {
+	observed string
 	recordScan
 
 	cwd        *string
@@ -519,6 +528,9 @@ func (p *museProjection) line(line string, stream *string) {
 	value, ok := p.readRecord(line)
 	if !ok {
 		return
+	}
+	if p.observed == "" {
+		p.observed, _ = museStreamID(value)
 	}
 	budget := &museFrameBudget{bytes: 16 * 1024 * 1024, records: 10_000}
 	museFlatten(value, false, 0, budget, func(record any, retained bool) {
