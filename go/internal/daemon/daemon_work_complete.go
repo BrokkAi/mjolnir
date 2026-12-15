@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -80,8 +81,83 @@ func (r *RuntimeState) recordWorkCompleteDiagnostic(id, sessionID, kind, status,
 		}
 		slog.Info("question dismissed", attrs...)
 	} else {
-		slog.Info("false idle observed", "session_id", sessionID, "episode_id", fields["episode_id"], "previous_state", fields["previous_state"], "idle_since_ms", fields["idle_since_ms"], "resumed_at_ms", fields["resumed_at_ms"], "idle_duration_ms", fields["idle_duration_ms"], "blockers", fields["blockers"], "working_descendants", fields["working_descendants"], "review_working", fields["review_working"], "harness", fields["harness"], "assessment_action", fields["assessment_action"], "assessment_status", fields["assessment_status"], "cause", fields["cause"])
+		slog.Info("false idle observed", "session_id", sessionID, "episode_id", fields["episode_id"], "previous_state", fields["previous_state"], "idle_since_ms", fields["idle_since_ms"], "resumed_at_ms", fields["resumed_at_ms"], "idle_duration_ms", fields["idle_duration_ms"], "blockers", fields["blockers"], "working_descendants", fields["working_descendants"], "review_working", fields["review_working"], "harness", fields["harness"], "assessment_action", fields["assessment_action"], "assessment_status", fields["assessment_status"], "resumed_session_ids", fields["resumed_session_ids"], "cause", fields["cause"])
 	}
+}
+
+func sessionCompletedOrdinal(p *wiretypes.RuntimeProjection, sessionID string) uint64 {
+	if tail := p.Transcripts.GetShared(sessionID); tail != nil && tail.Header.LastTurnOutcome != nil {
+		return tail.Header.LastTurnOutcome.CompletedOrdinal
+	}
+	if view := p.Sessions.GetShared(sessionID); view != nil && view.Operational != nil {
+		if live := view.Operational.Get(); live != nil && live.Assessment != nil {
+			return live.Assessment.CompletedOrdinal
+		}
+	}
+	return 0
+}
+
+func resumptionExplainedBySession(p *wiretypes.RuntimeProjection, sessionID string, baselineOrdinal uint64, allowSuperseded bool) bool {
+	view := p.Sessions.GetShared(sessionID)
+	if view == nil || view.Operational == nil {
+		return false
+	}
+	live := view.Operational.Get()
+	if live == nil {
+		return false
+	}
+	if live.PersonInputThrough > baselineOrdinal {
+		return true
+	}
+	if allowSuperseded && live.Assessment != nil && live.Assessment.CompletedOrdinal >= baselineOrdinal && live.Assessment.Reason == "user_or_lifecycle_action" {
+		return true
+	}
+	if live.ActivePrompt != nil {
+		command := live.ActivePrompt.CommandID
+		if strings.HasPrefix(command, "mailbox-wake-") || !(strings.HasPrefix(command, "continue-") || strings.HasPrefix(command, "quota-") || strings.HasPrefix(command, "retry-")) {
+			return true
+		}
+	}
+	return false
+}
+
+func subtreeBusyMembers(p *wiretypes.RuntimeProjection, kids children, rootID string, rootDash *wiretypes.DashboardIdleSnapshot) []string {
+	var busy []string
+	rootVerdict := p.Verdicts.GetShared(rootID)
+	if (rootDash != nil && rootDash.OwnAgentBusy) || (rootVerdict != nil && rootVerdict.ReviewWorking) {
+		busy = append(busy, rootID)
+	}
+	seen := map[string]struct{}{rootID: {}}
+	pending := make([]string, 0, len(kids[rootID]))
+	for _, member := range kids[rootID] {
+		pending = append(pending, member.V0)
+	}
+	for len(pending) > 0 {
+		descendant := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if _, visited := seen[descendant]; visited {
+			continue
+		}
+		seen[descendant] = struct{}{}
+		record := p.Records.GetShared(descendant)
+		if record == nil || record.State.IsActive() {
+			descDash := p.DashboardIdle.GetShared(descendant)
+			descVerdict := p.Verdicts.GetShared(descendant)
+			if (descDash != nil && descDash.OwnAgentBusy) || (descVerdict != nil && descVerdict.ReviewWorking) {
+				busy = append(busy, descendant)
+			} else if native := p.NativeAgents.GetShared(descendant); native != nil && native.Agent.State == core.NativeAgentStateRunning {
+				busy = append(busy, descendant)
+			}
+		}
+		for _, next := range kids[descendant] {
+			pending = append(pending, next.V0)
+		}
+	}
+	if len(busy) == 0 {
+		busy = append(busy, rootID)
+	}
+	slices.Sort(busy)
+	return busy
 }
 
 var workCompleteEpisodeSequence atomic.Uint64
@@ -94,6 +170,7 @@ type falseIdleDiagnostic struct {
 func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
 	var mutations []store.WorkCompleteMutation
 	var diagnostics []falseIdleDiagnostic
+	var kids children
 	for id := range rows {
 		record := p.Records.GetShared(id)
 		if record == nil || p.Subagents.ContainsKey(id) || record.Archived {
@@ -154,22 +231,27 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			if exists && row.State == store.WorkCompleteStateArmed {
 				continue
 			}
-			if exists && (row.State == store.WorkCompleteStateOpen || row.State == store.WorkCompleteStateDismissed) {
-				explained := false
-				if live != nil {
-					explained = live.PersonInputThrough > row.CompletedOrdinal
-					if live.Assessment != nil && live.Assessment.CompletedOrdinal >= row.CompletedOrdinal && live.Assessment.Reason == "user_or_lifecycle_action" {
-						explained = true
+			if exists && (row.State == store.WorkCompleteStateOpen || (row.State == store.WorkCompleteStateDismissed && row.EpisodeID != "")) {
+				explained := resumptionExplainedBySession(p, id, row.CompletedOrdinal, true)
+				var unexplained []string
+				if !explained {
+					if kids == nil {
+						kids = verdictsChildren(p)
 					}
-					if live.ActivePrompt != nil {
-						command := live.ActivePrompt.CommandID
-						if strings.HasPrefix(command, "mailbox-wake-") || !(strings.HasPrefix(command, "continue-") || strings.HasPrefix(command, "quota-") || strings.HasPrefix(command, "retry-")) {
-							explained = true
+					busy := subtreeBusyMembers(p, kids, id, dash)
+					for _, memberID := range busy {
+						baselineOrdinal := row.CompletedOrdinal
+						if memberID != id {
+							baselineOrdinal = sessionCompletedOrdinal(p, memberID)
+						}
+						if !resumptionExplainedBySession(p, memberID, baselineOrdinal, memberID == id) {
+							unexplained = append(unexplained, memberID)
 						}
 					}
+					explained = len(busy) > 0 && len(unexplained) == 0
 				}
-				if !explained && (row.State == store.WorkCompleteStateOpen || row.EpisodeID != "") {
-					fields := map[string]any{"session_id": id, "episode_id": row.EpisodeID, "previous_state": row.State, "idle_since_ms": row.IdleSinceMs, "resumed_at_ms": now, "idle_duration_ms": now - row.IdleSinceMs, "blockers": dash.Blockers, "harness": record.HarnessKind, "assessment_action": nil, "assessment_status": nil, "working_descendants": 0, "review_working": false, "cause": "unnoticed_activity"}
+				if !explained {
+					fields := map[string]any{"session_id": id, "episode_id": row.EpisodeID, "previous_state": row.State, "idle_since_ms": row.IdleSinceMs, "resumed_at_ms": now, "idle_duration_ms": now - row.IdleSinceMs, "blockers": dash.Blockers, "harness": record.HarnessKind, "assessment_action": nil, "assessment_status": nil, "working_descendants": 0, "review_working": false, "resumed_session_ids": unexplained, "cause": "unnoticed_activity"}
 					if verdict := p.Verdicts.GetShared(id); verdict != nil {
 						fields["working_descendants"] = verdict.WorkingDescendants
 						fields["review_working"] = verdict.ReviewWorking
@@ -187,9 +269,13 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: ordinal, CompletedAtMs: completedAt, ArmedAtMs: now, UpdatedAtMs: now}
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		case core.DashboardIdleIdle:
+			if !exists {
+				baseline()
+				continue
+			}
 			attention := p.Metadata.SessionAttention.GetShared(id)
 			disqualified := record.NotificationsIgnored || (attention != nil && (*attention == core.SessionAttentionNeedsInput || *attention == core.SessionAttentionFailed || *attention == core.SessionAttentionUnreachable))
-			newCompletion := !exists || ordinal > row.CompletedOrdinal
+			newCompletion := ordinal > row.CompletedOrdinal
 			if newCompletion && outcome != nil {
 				switch outcome.Outcome.(type) {
 				case core.TurnOutcomeKindCompleted:
@@ -204,7 +290,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				baseline()
 				continue
 			}
-			if (!exists && ordinal > 0) || (exists && (row.State == store.WorkCompleteStateArmed || ordinal > row.CompletedOrdinal)) {
+			if row.State == store.WorkCompleteStateArmed || ordinal > row.CompletedOrdinal {
 				row.SessionID = id
 				episode := fmt.Sprintf("%d:%d:%d:%d", ordinal, completedAt, time.Now().UnixNano(), workCompleteEpisodeSequence.Add(1))
 				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, ordinal, completedAt, now, now

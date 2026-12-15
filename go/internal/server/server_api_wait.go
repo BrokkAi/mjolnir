@@ -566,15 +566,22 @@ func buildObservation(
 		// Use activity and turn facts from the same actor snapshot. The viewer
 		// can lag a Jev verdict; a disconnected actor cannot confirm idle.
 		if live.Connected {
-			observation.Activity = worker.Operational.Get().ActivityState()
+			operational := worker.Operational.Get()
+			observation.Activity = operational.ActivityState()
+			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), core.EpochMillis()).State
+			observation.DashboardIdle = &dash
 		} else {
 			observation.Activity = core.WhileDisconnected(worker.Materialized.Execution, worker.Materialized.GetLastActivityAtMs())
+			dash := core.DashboardIdleUnknown
+			observation.DashboardIdle = &dash
 		}
 		// The daemon's quota check is published as the session's
 		// activity on top of the worker's, and that is the state the
 		// dashboard shows. The actor's own view never carries it.
 		if observation.Activity.IsIdle() && session.ActivityState != nil && session.ActivityState.Kind == core.ActivityStateCheckingQuota {
 			observation.Activity = core.ActivityState{Kind: core.ActivityStateCheckingQuota}
+			dash := core.DashboardIdleBusy
+			observation.DashboardIdle = &dash
 		}
 		observation.PendingElicitations = slices.Clone(worker.Materialized.PendingElicitations)
 		observation.ObserveWorkerTurn(worker)
@@ -624,7 +631,11 @@ func finishWait(
 	session.Assessment = cloneOption(observation.Assessment)
 	activity := observation.Activity
 	session.ActivityState = &activity
-	session.IsIdle = observation.Activity.IsIdle() &&
+	ownIdle := observation.Activity.IsIdle()
+	if observation.DashboardIdle != nil {
+		ownIdle = *observation.DashboardIdle == core.DashboardIdleIdle
+	}
+	session.IsIdle = ownIdle &&
 		session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive &&
 		!observation.Resuming &&
 		!observation.Closing

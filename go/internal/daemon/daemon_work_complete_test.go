@@ -56,13 +56,13 @@ func TestWorkCompleteTransitions(t *testing.T) {
 	}
 	setIdle(core.DashboardIdleIdle, false)
 	apply(1)
-	if len(rows) != 0 {
-		t.Fatal("idle baseline armed")
+	if rows["s"].State != store.WorkCompleteStateDismissed || rows["s"].EpisodeID != "" {
+		t.Fatalf("idle baseline did not record dismissed baseline: %+v", rows["s"])
 	}
 	setIdle(core.DashboardIdleBusy, false)
 	apply(2)
-	if len(rows) != 0 {
-		t.Fatal("shell armed")
+	if rows["s"].State != store.WorkCompleteStateDismissed || rows["s"].EpisodeID != "" {
+		t.Fatalf("shell armed: %+v", rows["s"])
 	}
 	setIdle(core.DashboardIdleBusy, true)
 	apply(3)
@@ -227,7 +227,16 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	}
 	rows := map[string]store.WorkCompleteRow{}
 	setOrdinal(10)
-	m, _ := workCompleteTransitions(&p, rows, 101)
+	// First idle observation of an untracked historical session (e.g. upgrade
+	// or import) always baselines at its current ordinal instead of opening.
+	m, _ := workCompleteTransitions(&p, rows, 100)
+	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 10 {
+		t.Fatalf("untracked historical session should baseline: %+v", m)
+	}
+	// A newly created session starts with a dismissed ordinal-0 baseline row
+	// (seeded at creation), so a coalesced first turn advances past 0 and opens.
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 0}
+	m, _ = workCompleteTransitions(&p, rows, 101)
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
 		t.Fatalf("coalesced first turn: %+v", m)
 	}
@@ -351,5 +360,72 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 				t.Fatalf("new interruption did not disqualify: %+v", m)
 			}
 		})
+	}
+}
+
+func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
+	setup := func() (wiretypes.RuntimeProjection, map[string]store.WorkCompleteRow) {
+		var p wiretypes.RuntimeProjection
+		verdInsertRunningSession(&p, "parent")
+		verdInsertRunningSession(&p, "child")
+		p.Subagents.Insert("child", core.SubagentMetadata{
+			ParentSessionID: "parent",
+			ChildSessionID:  "child",
+			Kind:            core.SubagentKindWorker,
+		})
+		p.DashboardIdle.Insert("parent", wiretypes.DashboardIdleSnapshot{
+			OwnState:         core.DashboardIdleIdle,
+			SubtreeState:     core.DashboardIdleBusy,
+			OwnAgentBusy:     false,
+			SubtreeAgentBusy: true,
+		})
+		p.DashboardIdle.Insert("child", wiretypes.DashboardIdleSnapshot{
+			OwnState:         core.DashboardIdleBusy,
+			SubtreeState:     core.DashboardIdleBusy,
+			OwnAgentBusy:     true,
+			SubtreeAgentBusy: true,
+		})
+		var childTail wiretypes.SessionTail
+		childTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 5, CompletedAtMs: 50, Outcome: core.TurnOutcomeKindCompleted{}}
+		p.Transcripts.Insert("child", childTail)
+		rows := map[string]store.WorkCompleteRow{
+			"parent": {SessionID: "parent", State: store.WorkCompleteStateOpen, EpisodeID: "ep-1", CompletedOrdinal: 10, IdleSinceMs: 100},
+		}
+		return p, rows
+	}
+
+	// Directly prompting an idle child explains the parent subtree resumption.
+	p, rows := setup()
+	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{
+		PersonInputThrough: 6,
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "user-prompt-1"},
+	}))
+	if _, diag := workCompleteTransitions(&p, rows, 200); len(diag) != 0 {
+		t.Fatalf("direct user prompt on child logged false idle: %+v", diag)
+	}
+
+	// Waking mail on an idle child also explains the subtree resumption.
+	p, rows = setup()
+	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{
+		PersonInputThrough: 5,
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "mailbox-wake-42"},
+	}))
+	if _, diag := workCompleteTransitions(&p, rows, 201); len(diag) != 0 {
+		t.Fatalf("waking mail on child logged false idle: %+v", diag)
+	}
+
+	// Automatic continuation or unnoticed background work on the child logs false idle naming the child.
+	p, rows = setup()
+	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{
+		PersonInputThrough: 5,
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "continue-auto-1"},
+	}))
+	_, diag := workCompleteTransitions(&p, rows, 202)
+	if len(diag) != 1 {
+		t.Fatalf("unexplained child resumption diagnostics = %+v, want 1", diag)
+	}
+	resumed, _ := diag[0].fields["resumed_session_ids"].([]string)
+	if len(resumed) != 1 || resumed[0] != "child" {
+		t.Fatalf("resumed_session_ids = %v, want [child]", diag[0].fields["resumed_session_ids"])
 	}
 }

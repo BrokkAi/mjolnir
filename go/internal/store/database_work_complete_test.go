@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestWorkCompleteForwardMigration(t *testing.T) {
@@ -12,19 +14,46 @@ func TestWorkCompleteForwardMigration(t *testing.T) {
 	defer conn.Close()
 	existing := session("legacy-baseline", "project")
 	schemaTestMust(t, SaveSessionTo(path, &existing))
-	schemaTestExec(t, conn, `INSERT INTO materialized_sessions(session_id,last_turn_outcome_json) VALUES ('legacy-baseline', '{"completed_ordinal":12,"completed_at_ms":123}') ON CONFLICT(session_id) DO UPDATE SET last_turn_outcome_json=excluded.last_turn_outcome_json`)
 	schemaTestExec(t, conn, `DROP TABLE session_work_complete; DELETE FROM schema_migrations WHERE version > ?`, descendantInterruptsRevision)
 	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version = %d", descendantInterruptsRevision))
 	schemaTestMust(t, migrateSchema(conn, nil))
 	schemaTestExpectState(t, schemaTestState(t, conn), schemaVersion, minimumCompatibleVersion)
-	var state, episode string
-	var ordinal, completedAt int64
-	schemaTestMust(t, conn.QueryRow(`SELECT state,episode_id,completed_ordinal,completed_at_ms FROM session_work_complete WHERE session_id='legacy-baseline'`).Scan(&state, &episode, &ordinal, &completedAt))
-	if state != "dismissed" || episode != "" || ordinal != 12 || completedAt != 123 {
-		t.Fatalf("migration baseline: %s %q %d %d", state, episode, ordinal, completedAt)
-	}
 	if got := schemaTestInt(t, conn, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_work_complete'`); got != 1 {
 		t.Fatalf("table count: %d", got)
+	}
+	// Existing pre-upgrade sessions stay untracked so the daemon baselines them
+	// from their true live/materialized ordinal on first idle observation.
+	if got := schemaTestInt(t, conn, `SELECT count(*) FROM session_work_complete`); got != 0 {
+		t.Fatalf("pre-upgrade rows = %d, want 0", got)
+	}
+
+	// Brand-new top-level Provisioning sessions seed a dismissed ordinal-0
+	// baseline at creation so a fast coalesced first turn still opens a card.
+	fresh := core.SessionRecord{
+		WorkspaceID:      core.DefaultWorkspaceID,
+		ID:               "brand-new-session",
+		Title:            "brand new",
+		HarnessKind:      core.HarnessKindCodex,
+		LastProfile:      "codex",
+		BundleID:         "project",
+		TargetTemplateID: "local",
+		State:            core.SessionStateProvisioning,
+		CreatedAt:        "2026-12-15T00:00:00Z",
+		UpdatedAt:        "2026-12-15T00:00:00Z",
+	}
+	schemaTestMust(t, SaveSessionTo(path, &fresh))
+	var state, episode string
+	var ordinal int64
+	schemaTestMust(t, conn.QueryRow(`SELECT state,episode_id,completed_ordinal FROM session_work_complete WHERE session_id='brand-new-session'`).Scan(&state, &episode, &ordinal))
+	if state != "dismissed" || episode != "" || ordinal != 0 {
+		t.Fatalf("new session baseline: %s %q %d", state, episode, ordinal)
+	}
+
+	// Imported/stopped sessions with historical state do NOT seed ordinal 0.
+	imported := session("imported-session", "project")
+	schemaTestMust(t, SaveSessionTo(path, &imported))
+	if got := schemaTestInt(t, conn, `SELECT count(*) FROM session_work_complete WHERE session_id='imported-session'`); got != 0 {
+		t.Fatalf("imported session unexpectedly seeded %d row(s)", got)
 	}
 }
 

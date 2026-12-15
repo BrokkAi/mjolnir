@@ -19,7 +19,8 @@ After this change, a single daemon-owned `IdleFor`-based subtree-idle decision d
 - [x] (2026-12-15 19:52Z) Milestone 3: Go TUI Decisions inbox parity (work-complete + GLiDE `?` with Quick Reply, Dismiss, Suspend on work-complete, Skip), removal of local-`?` overlay, and `IdleFor`-driven rendering.
 - [x] (2026-12-15 20:00Z) Milestone 4: Web & Electron Desktop Decisions inbox parity (work-complete + GLiDE `?`, Quick Reply, Dismiss, Suspend on work-complete, ephemeral Skip, `?` summaries, and rebuilt `go/internal/server/data/web/dist`).
 - [x] (2026-12-15 20:29Z) Addressed Review Round 1 & Round 2 findings: coalesced/downtime completion baselines, older parent cancellation isolation, shared `SessionActivity.WithDaemonIdle` for TUI & Web non-idle labels, older-worker question dismissal hiding and distinct keys, mixed stack rendering, and stable Decision session-group React keys.
-- [ ] Milestone 5: Final Round 3 review, unsandboxed validation suites + lint + build, and push to `origin/master`.
+- [x] (2026-12-15 21:15Z) User selected `fix_in_place` on Round-3 check-in (`dec_eb768518ebb993c7797b75df8161fa56`): simplified Work Complete baseline invariant (`!exists` on idle always baselines; migration 205 creates an empty table; brand-new `Provisioning` sessions seed ordinal 0 at first insert), added subtree-member `false-idle` attribution (`resumed_session_ids`), and aligned `server_api_wait.go` onto `operational.DashboardIdle`.
+- [ ] Milestone 5: Round 4 review, final validation, and push to `origin/master`.
 
 ## Surprises & Discoveries
 
