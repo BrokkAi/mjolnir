@@ -62,7 +62,7 @@ export interface ConversationScroll {
   /** Attached to the streaming assistant row, for the viewport-height pause. */
   streamingRef: React.RefObject<HTMLDivElement | null>;
   mode: FollowMode;
-  /** Auto-follow stopped because the streaming reply is taller than the viewport. */
+  /** Auto-follow is paused to keep the current reading position. */
   paused: boolean;
   /** Whether a reply is currently streaming. */
   streaming: boolean;
@@ -70,6 +70,7 @@ export interface ConversationScroll {
   hasNew: boolean;
   showJumpPill: boolean;
   releaseFollow: () => void;
+  pauseFollow: () => void;
   follow: () => void;
   onScroll: () => void;
 }
@@ -109,16 +110,13 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const streamingRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<ScrollState>(INITIAL_STATE);
   const stateRef = useRef(state);
-  stateRef.current = state;
 
   const update = useCallback((change: Partial<ScrollState>) => {
-    setState(current => {
-      const next = { ...current, ...change };
-      if (next.mode === current.mode && next.paused === current.paused && next.hasNew === current.hasNew) {
-        return current;
-      }
-      return next;
-    });
+    const current = stateRef.current;
+    const next = { ...current, ...change };
+    if (next.mode === current.mode && next.paused === current.paused && next.hasNew === current.hasNew) return;
+    stateRef.current = next;
+    setState(next);
   }, []);
 
   const [pageActive, setPageActive] = useState(isPageActive);
@@ -209,7 +207,14 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
    */
   const releaseFollow = useCallback(() => {
     cancelScheduledFollow();
+    if (stateRef.current.paused) return;
     update({ mode: 'detached', paused: false });
+  }, [cancelScheduledFollow, update]);
+
+  /** Keep the selected transcript position until the reader explicitly follows again. */
+  const pauseFollow = useCallback(() => {
+    cancelScheduledFollow();
+    update({ mode: 'following', paused: true });
   }, [cancelScheduledFollow, update]);
 
   const onScroll = useCallback(() => {
@@ -335,6 +340,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     const seq = latestSeq;
     const timer = setTimeout(() => {
       if (!isPageActive()) return;
+      if (stateRef.current.mode !== 'following' || stateRef.current.paused) return;
       if (markingRef.current && markingRef.current.seq >= seq) return; // already on its way
       const attempt = { seq };
       markingRef.current = attempt;
@@ -364,6 +370,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     hasNew: state.hasNew,
     showJumpPill: state.mode === 'detached' || state.paused,
     releaseFollow,
+    pauseFollow,
     follow,
     onScroll,
   };

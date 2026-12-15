@@ -287,6 +287,21 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     assert.equal(await page.locator('#find-hidden-row').evaluate(element => element.scrollLeft), clipOffsets[0]);
     assert.equal(await page.locator('#find-hidden-preview').evaluate(element => element.scrollTop), clipOffsets[1]);
     assert.equal(await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft), summaryOffset);
+    // The browser resets scrollLeft when a label becomes short. A later long
+    // label must regain its ellipsis rather than retaining Find's clip style.
+    const renderedSummary = page.locator('#e2e-find-rendered summary');
+    assert.ok(summaryOffset > 0);
+    const longSummary = await renderedSummary.textContent();
+    await renderedSummary.evaluate(element => { element.textContent = 'Short summary'; });
+    await page.waitForFunction(() => {
+      const element = document.querySelector('#e2e-find-rendered summary')!;
+      return element.scrollLeft === 0 && getComputedStyle(element).textOverflow === 'ellipsis';
+    });
+    await renderedSummary.evaluate((element, text) => { element.textContent = text; }, longSummary);
+    await page.waitForFunction(() => {
+      const element = document.querySelector('#e2e-find-rendered summary')!;
+      return element.scrollLeft === 0 && element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === 'ellipsis';
+    });
     assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
     await page.locator('#e2e-find-rendered').evaluate(element => element.remove());
 

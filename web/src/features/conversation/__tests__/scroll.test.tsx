@@ -173,6 +173,66 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.showJumpPill).toBe(true);
   });
 
+  it('pauses a selected hit even when detached, until follow is explicitly resumed', () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) { resizeCallback = cb; }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    const apiRef: { current: ConversationScroll | null } = { current: null };
+    const geometry = { scrollHeight: 1000, clientHeight: 500 };
+    const { rerender } = render(<Harness apiRef={apiRef} />);
+    const scroller = screen.getByTestId('conversation-scroll');
+    installGeometry(scroller, geometry);
+    runFrames();
+    scrollTo(scroller, 100);
+    expect(apiRef.current?.mode).toBe('detached');
+
+    const pauseFollow = apiRef.current!.pauseFollow;
+    act(() => {
+      pauseFollow();
+      // Selecting a hit can scroll into the bottom band before React renders.
+      scrollTo(scroller, 490);
+    });
+    expect(apiRef.current?.pauseFollow).toBe(pauseFollow);
+    expect(apiRef.current?.mode).toBe('following');
+    expect(apiRef.current?.paused).toBe(true);
+    expect(apiRef.current?.showJumpPill).toBe(true);
+
+    // Expanding a row must not release the selected position either.
+    act(() => apiRef.current?.releaseFollow());
+    expect(apiRef.current?.paused).toBe(true);
+    geometry.scrollHeight = 1400;
+    rerender(<Harness apiRef={apiRef} contentVersion="v2" />);
+    act(() => resizeCallback?.([{ contentRect: { height: 1400 } } as ResizeObserverEntry], {} as ResizeObserver));
+    runFrames();
+    expect(scroller.scrollTop).toBe(490);
+    expect(apiRef.current?.hasNew).toBe(true);
+
+    act(() => apiRef.current?.follow());
+    expect(scroller.scrollTop).toBe(900);
+    expect(apiRef.current?.paused).toBe(false);
+    expect(apiRef.current?.hasNew).toBe(false);
+    geometry.scrollHeight = 1500;
+    rerender(<Harness apiRef={apiRef} contentVersion="v3" />);
+    runFrames();
+    expect(scroller.scrollTop).toBe(1000);
+  });
+
+  it('cancels a queued follow when selecting a hit', () => {
+    const apiRef: { current: ConversationScroll | null } = { current: null };
+    render(<Harness apiRef={apiRef} />);
+    const scroller = screen.getByTestId('conversation-scroll');
+    installGeometry(scroller, { scrollHeight: 1000, clientHeight: 500 });
+    act(() => apiRef.current?.pauseFollow());
+    scroller.scrollTop = 100;
+    runFrames();
+    expect(scroller.scrollTop).toBe(100);
+    expect(apiRef.current?.paused).toBe(true);
+  });
+
   it('pauses follow for a streaming reply taller than the viewport, and the pill re-attaches it', () => {
     const apiRef: { current: ConversationScroll | null } = { current: null };
     const geometry = { scrollHeight: 1000, clientHeight: 500 };
@@ -405,6 +465,18 @@ describe('useConversationScroll', () => {
       render(<Harness apiRef={apiRef} canMarkRead latestSeq={5} />);
       settle();
       expect(markConversationRead).toHaveBeenCalledExactlyOnceWith('s1', 5);
+    });
+
+    it('holds receipts while paused and sends the latest after explicit follow', () => {
+      const apiRef: { current: ConversationScroll | null } = { current: null };
+      const { rerender } = render(<Harness apiRef={apiRef} canMarkRead latestSeq={5} />);
+      act(() => apiRef.current?.pauseFollow());
+      rerender(<Harness apiRef={apiRef} canMarkRead latestSeq={6} contentVersion="v2" />);
+      settle();
+      expect(markConversationRead).not.toHaveBeenCalled();
+      act(() => apiRef.current?.follow());
+      settle();
+      expect(markConversationRead).toHaveBeenCalledExactlyOnceWith('s1', 6);
     });
 
     it('sends nothing while the page is hidden or unfocused, and sends when the person returns', () => {

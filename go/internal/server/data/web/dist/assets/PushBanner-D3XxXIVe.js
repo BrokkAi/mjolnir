@@ -1,4 +1,4 @@
-import{j as s}from"./react-CYB-yf_v.js";import{t}from"./client-CmW9lvAy.js";import{c as d,ab as o,ac as l,ad as c,X as b}from"./main-DqOlLOTI.js";import{B as x}from"./chevron-right-U2Vp6w9m.js";/**
+import{j as s}from"./react-CYB-yf_v.js";import{t}from"./client-CmW9lvAy.js";import{c as d,ab as o,ac as l,ad as c,X as b}from"./main-B9b_xdZR.js";import{B as x}from"./chevron-right-DHjPfkMf.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.

@@ -8,6 +8,7 @@ import { canNavigate } from './sessionNavigation';
 import './findBar.css';
 
 const OPEN_FIND = 'mj-open-find';
+export const FIND_SELECTION = 'mj-find-selection';
 const ALL_MATCHES = 'mj-find-matches';
 const ACTIVE_MATCH = 'mj-find-active';
 
@@ -46,6 +47,14 @@ function refresh(matches: Range[], previous: Results | null): Results {
 
 const SCROLLABLE = /auto|scroll|hidden/;
 
+// A label can scroll back to its start after Find closes, for example
+// when the title gets shorter. Let its native scroll event end the override.
+function restoreEllipsis(this: Element) {
+  if (this.scrollLeft !== 0) return;
+  this.removeAttribute('data-find-clip');
+  this.removeEventListener('scroll', restoreEllipsis);
+}
+
 /** Scroll inside out, including clipped previews. Leave the page at the result. */
 function revealMatch(range: Range): void {
   for (let element = range.startContainer.parentElement; element; element = element.parentElement) {
@@ -61,7 +70,10 @@ function revealMatch(range: Range): void {
     const ellipsis = css.textOverflow === 'ellipsis' || element.hasAttribute('data-find-clip');
     if (horizontal && (ellipsis || hit.left < left || hit.right > left + element.clientWidth)) {
       element.scrollLeft += hit.left - left - Math.max(0, (element.clientWidth - hit.width) / 2);
-      if (ellipsis) element.toggleAttribute('data-find-clip', element.scrollLeft !== 0);
+      if (ellipsis && element.scrollLeft !== 0) {
+        element.setAttribute('data-find-clip', '');
+        element.addEventListener('scroll', restoreEllipsis);
+      }
     }
     if (vertical && (hit.top < top || hit.bottom > top + element.clientHeight)) {
       element.scrollTop += hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
@@ -181,6 +193,9 @@ export function FindBar() {
   });
   useLayoutEffect(() => {
     if (!selected) return;
+    // Pause only the containing transcript, before the initial reveal.
+    // Resizing must not pause it again after an explicit Jump to bottom.
+    selected.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
     const observer = new ResizeObserver(reveal);
     observer.observe(document.documentElement);
     for (let element = selected.startContainer.parentElement; element; element = element.parentElement) {
