@@ -28,6 +28,41 @@ func newVerdictClient(source VerdictSource) (*VerdictClient, error) {
 	return verdictClientNewWithKey(source, nil)
 }
 
+// verdictPipeTransport points client at an in-memory net.Pipe server: each
+// dial delivers the server end on accept. The caller closes release when the
+// test ends so pending and accepted connections cannot keep the bubble alive.
+func verdictPipeTransport(t *testing.T, client *VerdictClient, accept chan<- net.Conn, release <-chan struct{}) *http.Transport {
+	t.Helper()
+	httpClient := *client.client
+	base, ok := httpClient.Transport.(*http.Transport)
+	if httpClient.Transport == nil {
+		base, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if !ok {
+		t.Fatalf("verdict client transport = %T, want *http.Transport", httpClient.Transport)
+	}
+	transport := base.Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		clientEnd, serverEnd := net.Pipe()
+		select {
+		case accept <- serverEnd:
+		case <-release:
+			clientEnd.Close()
+			serverEnd.Close()
+			return nil, context.Canceled
+		case <-ctx.Done():
+			clientEnd.Close()
+			serverEnd.Close()
+			return nil, ctx.Err()
+		}
+		return clientEnd, nil
+	}
+	httpClient.Transport = transport
+	client.client = &httpClient
+	return transport
+}
+
 // verdictRequest is one HTTP request a test server read.
 type verdictRequest struct {
 	path    string
@@ -185,34 +220,8 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					httpClient := *client.client
-					base, ok := httpClient.Transport.(*http.Transport)
-					if httpClient.Transport == nil {
-						base, ok = http.DefaultTransport.(*http.Transport)
-					}
-					if !ok {
-						t.Fatalf("verdict client transport = %T, want *http.Transport", httpClient.Transport)
-					}
-					transport := base.Clone()
-					transport.Proxy = nil
-					transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-						clientEnd, serverEnd := net.Pipe()
-						select {
-						case listener <- serverEnd:
-						case <-release:
-							clientEnd.Close()
-							serverEnd.Close()
-							return nil, context.Canceled
-						case <-ctx.Done():
-							clientEnd.Close()
-							serverEnd.Close()
-							return nil, ctx.Err()
-						}
-						return clientEnd, nil
-					}
-					httpClient.Transport = transport
+					transport := verdictPipeTransport(t, client, listener, release)
 					defer transport.CloseIdleConnections()
-					client.client = &httpClient
 					completed := verdictEvidence()
 					completed.Phase = core.TurnPhaseReplied
 					completed.Authorization = verdictHistory(
