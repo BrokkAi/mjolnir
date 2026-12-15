@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useUiStore, type Route } from '@/stores/useUiStore';
@@ -18,26 +18,40 @@ export function openFind(): void {
 interface Results {
   matches: Range[];
   active: number;
-  reveal: boolean;
+  selected: StaticRange | null;
 }
 
-function refresh(matches: Range[], previous: Results | null, resized: boolean): Results {
-  // Keep reading the same occurrence if new text appears earlier in the page.
-  const selected = previous?.matches[previous.active];
-  const kept = selected ? matches.findIndex(range =>
-    range.startContainer === selected.startContainer && range.startOffset === selected.startOffset &&
-    range.endContainer === selected.endContainer && range.endOffset === selected.endOffset,
-  ) : -1;
-  const active = kept >= 0 ? kept : Math.min(previous?.active ?? 0, Math.max(0, matches.length - 1));
-  return { matches, active, reveal: resized || kept < 0 };
+function select(matches: Range[], active: number): Results {
+  // A live Range loses its offsets when React updates a text node in place.
+  return { matches, active, selected: matches.length ? new StaticRange(matches[active]) : null };
 }
+
+function samePosition(a: AbstractRange, b: AbstractRange): boolean {
+  return a.startContainer === b.startContainer && a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer && a.endOffset === b.endOffset;
+}
+
+function refresh(matches: Range[], previous: Results | null): Results {
+  if (!previous?.selected) return select(matches, 0);
+  // Incremental edits can shift a live range. Replacing nodeValue instead
+  // collapses it, in which case the saved endpoints still identify the hit.
+  const live = previous.matches[previous.active];
+  const selected = live.collapsed ? previous.selected : live;
+  const kept = matches.findIndex(range => samePosition(range, selected));
+  if (kept < 0) return select(matches, Math.min(previous.active, Math.max(0, matches.length - 1)));
+  return samePosition(previous.selected, selected)
+    ? { matches, active: kept, selected: previous.selected }
+    : select(matches, kept);
+}
+
+const SCROLLABLE = /auto|scroll|hidden/;
 
 /** Scroll inside out, including clipped previews. Leave the page at the result. */
 function revealMatch(range: Range): void {
   for (let element = range.startContainer.parentElement; element; element = element.parentElement) {
     const css = getComputedStyle(element);
-    const horizontal = /auto|scroll|hidden/.test(css.overflowX) && element.scrollWidth > element.clientWidth;
-    const vertical = /auto|scroll|hidden/.test(css.overflowY) && element.scrollHeight > element.clientHeight;
+    const horizontal = SCROLLABLE.test(css.overflowX) && element.scrollWidth > element.clientWidth;
+    const vertical = SCROLLABLE.test(css.overflowY) && element.scrollHeight > element.clientHeight;
     if (!horizontal && !vertical) continue;
     const hit = range.getBoundingClientRect();
     const box = element.getBoundingClientRect();
@@ -97,7 +111,6 @@ export function FindBar() {
     let cancelled = false;
     let running = false;
     let dirty = false;
-    let resized = false;
     // Coalesce streaming updates without starving a search already in progress.
     // A different query cancels the whole loop.
     const schedule = async () => {
@@ -121,9 +134,7 @@ export function FindBar() {
           // schedules another pass without discarding the current selection.
           if (!complete) continue;
           CSS.highlights.set(ALL_MATCHES, all);
-          const reflow = resized;
-          resized = false;
-          setResults(previous => refresh(matches, previous, reflow));
+          setResults(previous => refresh(matches, previous));
         } while (dirty);
       } catch (error) {
         if (!cancelled) console.error('Could not search rendered text', error);
@@ -139,15 +150,14 @@ export function FindBar() {
       childList: true, characterData: true, subtree: true,
       attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'role'],
     });
-    // Reflow can move a retained result off screen or change visible text.
-    const onResize = () => { resized = true; void schedule(); };
+    // A breakpoint can change visible text without a DOM mutation.
     if (query) {
-      window.addEventListener('resize', onResize);
+      window.addEventListener('resize', schedule);
       void schedule();
     }
     return () => {
       cancelled = true;
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', schedule);
       observer.disconnect();
       CSS.highlights.delete(ALL_MATCHES);
     };
@@ -159,9 +169,25 @@ export function FindBar() {
     const active = new Highlight(range);
     active.priority = 1;
     CSS.highlights.set(ACTIVE_MATCH, active);
-    if (results.reveal) revealMatch(range);
     return () => { CSS.highlights.delete(ACTIVE_MATCH); };
   }, [results]);
+
+  // Observe the selected pane, even before it overflows. Keep the observer
+  // across streaming updates so reading elsewhere does not snap back.
+  const selected = results?.selected;
+  const reveal = useEffectEvent(() => {
+    const range = results?.matches[results.active];
+    if (range && !range.collapsed) revealMatch(range);
+  });
+  useLayoutEffect(() => {
+    if (!selected) return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(document.documentElement);
+    for (let element = selected.startContainer.parentElement; element; element = element.parentElement) {
+      if (SCROLLABLE.test(getComputedStyle(element).overflow)) observer.observe(element);
+    }
+    return () => observer.disconnect();
+  }, [selected]);
 
   if (!opened || away || route !== opened.route) return null;
   const matches = results?.matches;
@@ -170,7 +196,7 @@ export function FindBar() {
     setResults(current => {
       if (!current?.matches.length) return current;
       const size = current.matches.length;
-      return { ...current, active: (current.active + direction + size) % size, reveal: true };
+      return select(current.matches, (current.active + direction + size) % size);
     });
     input.current?.focus();
   };

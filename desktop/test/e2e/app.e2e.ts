@@ -234,6 +234,32 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     }
     assert.equal(await page.locator('#find-hidden-row').evaluate(element => element.scrollLeft), clipOffsets[0]);
     assert.equal(await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft), summaryOffset);
+    // Updating the selected text node resets live DOM ranges. Adding an
+    // earlier match at the same time must not select that earlier occurrence.
+    const selectedPreview = await page.evaluateHandle(() => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return { node: range.startContainer, offset: range.startOffset };
+    });
+    await page.locator('#find-hidden-preview').evaluate(element => {
+      const pre = element.querySelector('pre')!;
+      const earlier = document.createElement('span');
+      earlier.id = 'find-earlier-preview';
+      earlier.style.position = 'absolute';
+      earlier.textContent = 'quartzpreviewneedle';
+      element.insertBefore(earlier, pre);
+      pre.firstChild!.nodeValue += ' suffix';
+    });
+    await page.waitForFunction(previous => {
+      const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+      return document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '2 of 2' &&
+        range?.startContainer === previous.node && range.startOffset === previous.offset;
+    }, selectedPreview);
+    await page.locator('#find-earlier-preview').evaluate(element => element.remove());
+    await page.locator('#find-hidden-preview pre').evaluate(element => {
+      element.firstChild!.nodeValue = element.firstChild!.nodeValue!.slice(0, -' suffix'.length);
+    });
+    await waitForMatches(1);
+    await selectedPreview.dispose();
     await find.fill('');
     await page.keyboard.type('j');
     await page.waitForFunction(() => Array.from(CSS.highlights.get('mj-find-active') ?? [])[0]?.toString().toLowerCase() === 'j');
@@ -299,6 +325,21 @@ test('the app signs in to the local daemon and follows it across a restart', { s
         const hit = scroller.querySelector('p')!.getBoundingClientRect();
         const box = scroller.getBoundingClientRect();
         return scroller.scrollTop > 0 && hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1 &&
+          document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1';
+      });
+      // Shrinking just the pane, as a sidebar resize does, can clip the same
+      // selected hit without changing the window or the search text.
+      const clippedByPaneResize = await page.locator('#find-resize-scroll').evaluate(element => {
+        element.scrollTop = element.scrollHeight;
+        element.style.height = '28px';
+        return element.querySelector('p')!.getBoundingClientRect().bottom > element.getBoundingClientRect().bottom + 1;
+      });
+      assert.equal(clippedByPaneResize, true);
+      await page.waitForFunction(() => {
+        const scroller = document.querySelector('#find-resize-scroll')!;
+        const hit = scroller.querySelector('p')!.getBoundingClientRect();
+        const box = scroller.getBoundingClientRect();
+        return hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1 &&
           document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1';
       });
       await find.fill('quartzcontainerneedle');

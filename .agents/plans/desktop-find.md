@@ -17,6 +17,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:09Z) Moved highlight preparation into the same cancellable search pass. Publish the completed highlight only if the query is still current.
 - [x] (2026-12-15 15:17Z) Rescan on resize and scroll the active result into view through horizontally clipped rows and vertically clipped previews.
 - [x] (2026-12-15 15:21Z) Keep all scroll positions after closing Find. Recheck the active result after reflow and discard scans interrupted by removal of the current traversal node.
+- [x] (2026-12-15 15:26Z) Preserve the selected text offsets through in-place replacements and observe the active pane for resizing independently of the window.
 
 
 ## Surprises & Discoveries
@@ -31,6 +32,8 @@ The earlier Electron experiment using native page search lost input focus when a
 Use browser ranges, which identify stretches of text without modifying the document, and the browser's highlight styles. Collect rendered text in document order with offsets back to the original nodes. Collapse whitespace where the browser does and preserve spacing where code is preformatted. Keep the current match visible without permanently expanding or changing the underlying transcript. Place the controls below the title bar so they cannot cover a match.
 
 Keep the page where Find scrolled it, including clipped labels and previews. Resetting those offsets on close hid the located text. Restore keyboard focus without moving the page. Reuse the search loop when the window resizes because a layout breakpoint can change visible labels or move the same match off screen.
+
+Use the browser's live range for text edits that shift a match. Save the endpoints of just the selected result because replacing a text node's value can collapse that range. A resize observer tracks the selected result's scrolling containers and the document viewport. Keeping the same selection retains the observer so each streaming update does not scroll the reader back to the match.
 
 
 ## Outcomes & Retrospective
