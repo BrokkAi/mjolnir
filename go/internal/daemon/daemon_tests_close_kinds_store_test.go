@@ -368,6 +368,51 @@ func TestParkedChildCloseRequestArbitratesCancellationBeforeDestroying(t *testin
 	remove()
 }
 
+// A direct child close and an idle-only Suspend of a child both recover
+// as permanent closes. Only the latter wrote explicit Suspend consent.
+func TestChildCloseRecoveryPreservesInterruptChoice(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Child close consent")
+	parkedMust(t, err)
+	root := t.TempDir()
+	const parentID = "11111111111111111111111111111111"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, parentID)}
+	parkedMust(t, store.SaveSession(&parent))
+	for _, tc := range []struct {
+		id            string
+		consent       *core.SuspendConsent
+		wantInterrupt bool
+	}{
+		{"22222222222222222222222222222222", nil, true},
+		{"33333333333333333333333333333333", &core.SuspendConsent{}, false},
+	} {
+		child := parkedChild(t, root, tc.id, parentID, workspace.ID)
+		child.State = core.SessionStateClosing
+		parkedMust(t, store.SaveLifecycleSession(&child))
+		if tc.consent != nil {
+			parkedMust(t, store.SaveSuspensionIntentWithOrigins(&child, nil, tc.consent, nil, false, nil, core.CloseKindClose))
+		}
+		state := testRuntimeStateLoadingTheStore(t)
+		reached, resume, remove := hookPair(&suspendAfterClosingTestHook)
+		recovery, err := state.startSuspendSessionOrigin(t.Context(), tc.id, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationRecovery)
+		parkedMust(t, err)
+		waitHook(t, reached, "the recovered close to record consent")
+		saved, err := store.LoadClosingConsent(tc.id)
+		resume <- struct{}{}
+		_, _ = waitStartedLifecycleResult(t, recovery)
+		remove()
+		parkedMust(t, err)
+		if saved == nil || saved.Interrupt != tc.wantInterrupt {
+			t.Fatalf("recovered consent = %+v, want interrupt %v", saved, tc.wantInterrupt)
+		}
+	}
+}
+
 func TestPermanentCloseReplayJoinsRecovery(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
