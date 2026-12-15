@@ -11,12 +11,9 @@ func Sync(conn *store.Connection, onlyTool *string) error {
 	return SyncBounded(conn, onlyTool, nil)
 }
 
-// SyncBounded is Sync, but when since is set, only files/sessions modified at
-// or after that epoch second are (re)parsed - a bounded FRESHNESS top-up for
-// the MCP path, so `recent_sessions` picks up a just-started sibling without
-// paying the full-corpus re-parse (the 46GB-codex trap). Deletion
-// reconciliation still sees every file, so a bounded run never archives a
-// live session; older changed files are simply left for the next full Sync.
+// SyncBounded limits newly discovered sessions to those modified at or after
+// since, while refreshing changed sessions already in the index. Deletion
+// reconciliation still sees every file, so it never archives a live session.
 func SyncBounded(conn *store.Connection, onlyTool *string, since *int64) error {
 	var adapters []Adapter
 	if onlyTool != nil {

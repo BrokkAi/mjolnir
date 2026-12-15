@@ -653,8 +653,11 @@ as [`mj history`](/cli-reference/).
   succeed even if damage elsewhere prevents a restore.
 
 The `actions_coverage` field describes the requested sessions before action
-filters and pagination. With descendants included, it covers known managed
-children and retained, published native child records.
+filters and pagination. By default, it covers visible top-level sessions
+in the index. A transcript that failed its first import has no indexed
+session yet. If you explicitly request a session ID that Mjolnir cannot
+resolve, it counts as a gap. With descendants included, coverage also
+extends to known managed children and retained, published native child records.
 
 - `complete` means all requested sources were checked. A search can be
   complete even when no actions match.
@@ -671,7 +674,8 @@ If a live or archived source changes and Mjolnir cannot parse it, the
 last verified actions stay searchable and count toward totals. Coverage
 is `partial` because those totals may be out of date. Mjolnir clears the
 warning after a successful refresh or when it verifies that the original
-source has returned.
+source has returned. Each incremental sync retries changed indexed sources
+even when their modification times fall outside the discovery window.
 
 If another SessionWiki writer replaces an archived transcript, Mjolnir
 checks the saved source path, modification time, size and message count

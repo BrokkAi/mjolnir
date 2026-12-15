@@ -74,10 +74,9 @@ func needsParse(conn store.Queryer, adapter Adapter, key string, token int64, pr
 		current, err := liveMjToolActionsWitnessCurrent(conn, previous.key)
 		return !current, err
 	}
-	if previous != nil && (previous.state.archived || previous.state.mtime < 0 || previous.state.size < 0) {
-		return true, nil
-	}
-	if since == nil {
+	// Once indexed, a changed source must refresh even if its activity is
+	// older than the initial-discovery cutoff.
+	if previous != nil || since == nil {
 		return true, nil
 	}
 	activity := token

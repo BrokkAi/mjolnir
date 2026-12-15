@@ -342,12 +342,11 @@ type SyncProgress struct {
 // SyncWith brings the index up to date with an explicit adapter list instead
 // of the built-in registry. Files whose (mtime, size) changed since the last
 // run are re-parsed; archived rows whose source has returned unchanged are
-// made live again without re-reading the transcript. When since is non-nil
-// only files and sessions modified at or after that epoch second are
-// (re)parsed - a bounded FRESHNESS top-up, so a just-started sibling shows up
-// without paying the full-corpus re-parse. Deletion reconciliation still sees
-// every file, so a bounded run never archives a live session; older changed
-// files are simply left for the next full sync.
+// made live again without re-reading the transcript. When since is non-nil,
+// unseen sources are indexed only when modified at or after that epoch second;
+// already-indexed changed sources are refreshed regardless of age. Deletion
+// reconciliation still sees every file, so a bounded run never archives a
+// live session.
 //
 // A program that embeds this crate can index its own sessions by passing its
 // own Adapter alongside All(). Readers without that adapter use the indexed
@@ -544,7 +543,7 @@ func syncAdapter(
 			if !witnessCurrent {
 				pending = append(pending, pendingFile{file, mtime, size, old})
 			}
-		case (found && (old.state.archived || old.state.mtime < 0 || old.state.size < 0)) || since == nil || mtime >= *since:
+		case found || since == nil || mtime >= *since:
 			pending = append(pending, pendingFile{file, mtime, size, old})
 		}
 		seen = append(seen, key)

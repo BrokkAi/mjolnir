@@ -335,7 +335,7 @@ func historyToolDefinitions() []any {
 			},
 			"session_id",
 		),
-		tool("query_actions", "List or summarize tool calls by metadata first. Drill into one action_id with include_input, include_output and output_limit. Protected Mjolnir MCP calls withhold raw payloads; archived sessions retain metadata only.", jsonvalue.Object{
+		tool("query_actions", "List or summarize tool calls across visible indexed sessions. Drill into one action_id with include_input, include_output and output_limit. Protected Mjolnir MCP calls withhold raw payloads. Archived sessions retain metadata only.", jsonvalue.Object{
 			{Key: "action_id", Value: str("Action to inspect.")},
 			{Key: "session_id", Value: id},
 			{Key: "session_ids", Value: jsonvalue.Object{{Key: "type", Value: "array"}, {Key: "items", Value: jsonvalue.Object{{Key: "type", Value: "string"}}}}},

@@ -2,6 +2,7 @@ package brokksessionwiki
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -86,14 +87,25 @@ func TestRefreshFailureFile(t *testing.T) {
 	}
 	a.fail = true
 	writeRollout(t, path, []string{"new successful content"})
-	mustSync(t, c, []Adapter{a}, nil)
+	if err := os.Chtimes(path, stamp.Add(time.Second), stamp.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	unseen := filepath.Join(filepath.Dir(path), "rollout-2026-01-01T11-00-00-def.jsonl")
+	writeRollout(t, unseen, []string{"unseen old"})
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
 		t.Fatalf("second failure=%d", got)
 	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path=?1", unseen); got != 0 {
+		t.Fatalf("unseen file indexed below cutoff: %d", got)
+	}
 	a.fail = false
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
 		t.Fatalf("refreshed=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM messages WHERE session_id=?1 AND text='new successful content'", id); got != 1 {
+		t.Fatalf("updated message count=%d", got)
 	}
 }
 
@@ -104,22 +116,29 @@ func TestRefreshFailureShared(t *testing.T) {
 	a := &refreshFailAdapter{Adapter: base}
 	mustSync(t, c, []Adapter{a}, nil)
 	base.keys[0].Token = 43
+	base.keys = append(base.keys, StoreKey{Key: "/data/one/unseen", Token: 1})
 	a.fail = true
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='sess-a'"); got != 1 {
 		t.Fatalf("failed=%d", got)
 	}
 	base.keys[0].Token = 42
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='sess-a'"); got != 0 {
 		t.Fatalf("returned=%d", got)
 	}
 	base.keys[0].Token = 43
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	a.fail = false
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='sess-a'"); got != 0 {
 		t.Fatalf("refreshed=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT mtime FROM files WHERE session_id='sess-a'"); got != 43 {
+		t.Fatalf("refreshed token=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path='/data/one/unseen'"); got != 0 {
+		t.Fatalf("unseen shared session indexed below cutoff: %d", got)
 	}
 }
 
@@ -157,7 +176,7 @@ func TestRefreshFailureAlias(t *testing.T) {
 	c := nativeAgeMemory(t)
 	base := nativeAgeAliasReader("grok-build", home, true)
 	a := &refreshFailAdapter{Adapter: base}
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(nativeAgeCutoff))
 	var key, id string
 	if err := c.QueryRow("SELECT path,session_id FROM files WHERE path LIKE '%recent%' LIMIT 1").Scan(&key, &id); err != nil {
 		t.Fatal(err)
@@ -174,13 +193,16 @@ func TestRefreshFailureAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.fail = true
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
 		t.Fatalf("alias %s failed=%d", key, got)
 	}
 	a.fail = false
-	mustSync(t, c, []Adapter{a}, nil)
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
 		t.Fatalf("alias refreshed=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path LIKE '%/old%'"); got != 0 {
+		t.Fatalf("unseen alias indexed below cutoff: %d", got)
 	}
 }

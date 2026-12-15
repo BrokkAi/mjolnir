@@ -584,7 +584,7 @@ mj new --workspace eval --bundle product --target builder \
   filters. When a summary includes usage, it shows an unknown cost if no
   turn has a price. If only some turns have prices, the subtotal is a lower
   bound.
-- `mj history actions` lists tool calls across retained sessions, or scopes
+- `mj history actions` lists tool calls across visible indexed sessions, or scopes
   them with repeatable `--session` or `--parent` (the parent includes retained
   descendants). Filter with `--project`, `--tool`, `--command`, `--search`,
   `--failed`, `--exit-code`, `--min-duration-ms`, `--since`, and `--until`.
