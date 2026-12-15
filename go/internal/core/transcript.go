@@ -1155,6 +1155,15 @@ type TranscriptItem struct {
 	Body                      TranscriptBody `json:"body"`
 }
 
+// SameTranscriptRevision compares the retained identity and revision of an item.
+func SameTranscriptRevision(a, b *TranscriptItem) bool {
+	return a.StableID == b.StableID &&
+		a.Position == b.Position &&
+		a.CreatedAtMs == b.CreatedAtMs &&
+		a.LastChangedAtMs == b.LastChangedAtMs &&
+		TranscriptItemRole(a.Body) == TranscriptItemRole(b.Body)
+}
+
 // UnmarshalJSON applies deny_unknown_fields and decodes the tagged body.
 func (t *TranscriptItem) UnmarshalJSON(data []byte) error {
 	type plain struct {

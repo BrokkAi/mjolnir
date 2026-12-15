@@ -50,6 +50,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 
 ## Surprises & Discoveries
 
+- A stable tool ID can span several updates. Checkpoint detail follows the revision check used by `mj trace` for the selected item and any standalone terminal records it contributes. Compare the position, creation and last-change times, and role against one current store snapshot after reading the checkpoint. This avoids holding a database reader during archive I/O. Updates that preserve the same revision fields remain indistinguishable.
 - An action ID for a native transcript hashes the original indexed name and preview. Changing either field before computing or verifying the hash breaks drill-down for existing results. The history reader therefore uses the original values for identity, then removes descriptive protected titles, previews and error snippets before matching, grouping and sampling. Session aggregates and action lists use the same per-tool counters.
 - Canceling an HTTP response alone leaves a rollup's SQLite snapshot pinned while it scans turns. The request context now reaches the transaction's queries, including the project and index metadata lookups. A cancellation remains distinct from an unavailable history index.
 

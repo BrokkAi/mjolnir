@@ -280,7 +280,7 @@ func TestToolCallDetailCancellation(t *testing.T) {
 	if _, err := LoadToolCallDetailWithCheckpointFallbackFrom(ctx, "missing", "missing", "session", "tool"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("local lookup: %v", err)
 	}
-	if _, err := checkpointToolDetail(ctx, "missing", "session", "tool"); !errors.Is(err, context.Canceled) {
+	if _, err := checkpointToolDetail(ctx, "missing", "missing", "session", "tool"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("checkpoint lookup: %v", err)
 	}
 }

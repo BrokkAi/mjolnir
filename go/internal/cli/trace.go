@@ -92,9 +92,7 @@ func writeTrace(out io.Writer, dataDir, sessionID string, asJSON bool) error {
 				}
 			} else if _, legacy := checkpointIDs[item.StableID]; legacy {
 				candidate, found := checkpointItems[item.StableID]
-				if found && candidate.Position == item.Position &&
-					candidate.CreatedAtMs == item.CreatedAtMs && candidate.LastChangedAtMs == item.LastChangedAtMs &&
-					core.TranscriptItemRole(candidate.Body) == core.TranscriptItemRole(item.Body) {
+				if found && core.SameTranscriptRevision(&candidate, &item) {
 					item.Body = candidate.Body
 				} else if checkpointErr != nil {
 					record.DetailError = checkpointErr.Error()

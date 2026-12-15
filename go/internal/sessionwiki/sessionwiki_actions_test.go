@@ -728,6 +728,38 @@ func TestHistoryActionDetailCheckpointFallback(t *testing.T) {
 	if !strings.Contains(string(encoded), "from checkpoint") || !strings.Contains(string(encoded), "authoritative terminal") || !strings.Contains(string(encoded), "referenced terminal") || strings.Contains(string(encoded), "stale embedded output") {
 		t.Fatalf("checkpoint detail: %s", encoded)
 	}
+	assertUnavailable := func(label string) {
+		t.Helper()
+		result, err := f.run(t, id, core.HistoryQueryQueryActions{IncludeOutput: true}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := testJSONAt(testJSONOf(t, result), "detail_unavailable_reason"); got != "detail_unavailable" {
+			t.Fatalf("%s: %#v", label, result)
+		}
+	}
+	// A stable ID alone cannot identify a later revision of the tool or terminal.
+	historyExec(t, f.db, `UPDATE materialized_transcript_items SET last_changed_at_ms=101 WHERE session_id='owned' AND stable_id='tool:one'`)
+	assertUnavailable("newer tool revision")
+	historyExec(t, f.db, `UPDATE materialized_transcript_items SET last_changed_at_ms=100 WHERE session_id='owned' AND stable_id='tool:one'`)
+	historyExec(t, f.db, `UPDATE materialized_transcript_items SET last_changed_at_ms=101 WHERE session_id='owned' AND stable_id='terminal:out'`)
+	assertUnavailable("newer terminal revision")
+	historyExec(t, f.db, `UPDATE materialized_transcript_items SET last_changed_at_ms=100 WHERE session_id='owned' AND stable_id='terminal:out'`)
+	historyExec(t, f.db, `UPDATE materialized_transcript_items SET stable_id='terminal:hidden' WHERE session_id='owned' AND stable_id='terminal:out'`)
+	assertUnavailable("checkpoint terminal missing locally")
+	historyExec(t, f.db, `UPDATE materialized_transcript_items SET stable_id='terminal:out' WHERE session_id='owned' AND stable_id='terminal:hidden'`)
+	// The selected checkpoint cannot omit a referenced terminal that exists now.
+	allItems := input.CanonicalSession.Transcript
+	input.CanonicalSession.Transcript = allItems[:2]
+	missing := filepath.Join(sessionsDir, fmt.Sprintf("%s-4-archive-%s.hel.zip", sessionID, strings.Repeat("2", 32)))
+	if _, err = checkpoint.WriteArchiveAtomic(missing, &input); err != nil {
+		t.Fatal(err)
+	}
+	assertUnavailable("current terminal missing from checkpoint")
+	if err = os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	input.CanonicalSession.Transcript = allItems
 	// A newer transcript with a trimmed referenced terminal is authoritative.
 	terminal := input.CanonicalSession.Transcript[1].Body.(core.CanonicalTranscriptBodyTerminalOutput)
 	terminal.DetailTrimmed = true

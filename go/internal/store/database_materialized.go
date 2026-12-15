@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1091,6 +1092,33 @@ func LoadMaterializedTranscriptItem(sessionID string, stableID string) (*core.Tr
 		return nil, err
 	}
 	return item, nil
+}
+
+// LoadMaterializedTranscriptItemsFrom reads selected current items in one snapshot.
+func LoadMaterializedTranscriptItemsFrom(ctx context.Context, path, sessionID string, ids []string) (map[string]core.TranscriptItem, error) {
+	connection, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	tx, err := connection.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	query := tx.WithContext(ctx)
+	items := make(map[string]core.TranscriptItem, len(ids))
+	for _, id := range ids {
+		item, err := scanStoredTranscriptItem(query.QueryRow(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`, sessionID, id).Scan, sessionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		items[id] = *item
+	}
+	return items, ctx.Err()
 }
 
 func MaterializedTranscriptItemExists(sessionID string, stableID string) (bool, error) {

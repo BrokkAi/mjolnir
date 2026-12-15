@@ -43,7 +43,7 @@ func LoadToolCallDetailWithCheckpointFallbackFrom(ctx context.Context, dbPath st
 		return nil, err
 	}
 	if _, unavailable := local.(core.ToolCallDetailResultUnavailable); unavailable {
-		body, err := checkpointToolDetail(ctx, sessionsDir, sessionID, stableID)
+		body, err := checkpointToolDetail(ctx, dbPath, sessionsDir, sessionID, stableID)
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
@@ -80,7 +80,7 @@ func LoadCheckpointToolDetails(sessionsDir, sessionID string, stableIDs map[stri
 	return result, nil
 }
 
-func checkpointToolDetail(ctx context.Context, sessionsDir, sessionID, stableID string) (core.TranscriptBody, error) {
+func checkpointToolDetail(ctx context.Context, dbPath, sessionsDir, sessionID, stableID string) (core.TranscriptBody, error) {
 	items, err := loadCheckpointTranscript(ctx, sessionsDir, sessionID)
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func checkpointToolDetail(ctx context.Context, sessionsDir, sessionID, stableID 
 			return nil, err
 		}
 		if items[index].StableID == stableID {
-			return checkpointTranscriptDetail(ctx, &items[index], items)
+			return checkpointTranscriptDetail(ctx, dbPath, sessionID, &items[index], items)
 		}
 	}
 	return nil, ctx.Err()
@@ -159,11 +159,30 @@ func loadCheckpointTranscript(ctx context.Context, sessionsDir, sessionID string
 }
 
 // checkpointTranscriptDetail joins only terminal rows belonging to this tool.
-func checkpointTranscriptDetail(ctx context.Context, item *core.CanonicalTranscriptItem, items []core.CanonicalTranscriptItem) (core.TranscriptBody, error) {
-	selected := *item
-	if tool, ok := selected.Body.(core.CanonicalTranscriptBodyTool); ok && (len(tool.TerminalRefs) != 0 || len(tool.TerminalOutputs) != 0) {
-		outputs := core.NewTerminalOutputs[core.CanonicalTerminalOutput]()
+func checkpointTranscriptDetail(ctx context.Context, dbPath, sessionID string, item *core.CanonicalTranscriptItem, items []core.CanonicalTranscriptItem) (core.TranscriptBody, error) {
+	selected := transcript.MaterializedTranscriptItemFromCanonical(item)
+	if core.TranscriptBodyHasTrimmedDetail(selected.Body) {
+		return nil, nil
+	}
+	tool, isTool := selected.Body.(core.TranscriptBodyTool)
+	outputs := core.NewTerminalOutputs[core.TerminalOutputRecord]()
+	if isTool {
 		outputs.Tool(item.StableID, tool.TerminalOutputs, tool.TerminalRefs)
+	}
+	ids := []string{item.StableID}
+	for _, id := range outputs.ReferencedTerminalIDs() {
+		ids = append(ids, "terminal:"+id)
+	}
+	current, err := store.LoadMaterializedTranscriptItemsFrom(ctx, dbPath, sessionID, ids)
+	if err != nil {
+		return nil, err
+	}
+	local, ok := current[item.StableID]
+	if !ok || !core.SameTranscriptRevision(&local, &selected) {
+		return nil, nil
+	}
+	delete(current, item.StableID)
+	if len(ids) > 1 {
 		for i := range items {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -172,17 +191,22 @@ func checkpointTranscriptDetail(ctx context.Context, item *core.CanonicalTranscr
 			if !ok || !outputs.ShownUnderTool(terminal.Record.TerminalID) {
 				continue
 			}
-			if terminal.DetailTrimmed {
+			local, present := current[items[i].StableID]
+			if !present {
 				return nil, nil
 			}
-			outputs.Standalone(terminal.Record)
+			archived := transcript.MaterializedTranscriptItemFromCanonical(&items[i])
+			if terminal.DetailTrimmed || !core.SameTranscriptRevision(&local, &archived) {
+				return nil, nil
+			}
+			delete(current, items[i].StableID)
+			outputs.Standalone(core.TerminalOutputRecordFromCanonical(&terminal.Record))
+		}
+		if len(current) != 0 {
+			return nil, nil
 		}
 		tool.TerminalOutputs = outputs.ForTool(item.StableID)
 		selected.Body = tool
 	}
-	body := transcript.MaterializedTranscriptItemFromCanonical(&selected).Body
-	if core.TranscriptBodyHasTrimmedDetail(body) {
-		return nil, nil
-	}
-	return body, nil
+	return selected.Body, nil
 }
