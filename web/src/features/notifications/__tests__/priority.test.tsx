@@ -175,7 +175,7 @@ describe('Priority feed', () => {
     ];
     // `inboxItems` ranks needs-input first; the Priority feed breaks the tie by id.
     expect(inboxItems(rows).map(item => item.row.id)).toEqual(['b', 'a']);
-    expect(activityEntries(rows, [], []).map(entry => entry.id)).toEqual(['notification:b', 'notification:a']);
+    expect(activityEntries(rows, [], []).map(entry => entry.id)).toEqual(['notification:b', 'failure:a:observed:0']);
   });
 
   it('switches between Activity and Decisions, persists the tab, and offers a way back when no decisions are open', () => {
@@ -441,7 +441,7 @@ describe('Priority navigation', () => {
       main.scrollTop = 150;
       fireEvent.scroll(main);
       fireEvent.click(screen.getByRole('button', { name: 'Fail s3' }));
-      expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'notification:s3', offset: 50 });
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'failure:s3:observed:0', offset: 50 });
       await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Priority views' })).not.toBeInTheDocument());
 
       // An older entry arrives while the person is away: s3 is now index 3.
@@ -478,7 +478,7 @@ describe('Priority navigation', () => {
       hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
       mockFetch({});
       // Left while scrolled 500px into an expanded s3; it is collapsed now.
-      useUiStore.setState({ priorityScrollTop: { activity: 900, decisions: 0 }, priorityAnchor: { activity: { key: 'notification:s3', offset: -500 }, decisions: null } });
+      useUiStore.setState({ priorityScrollTop: { activity: 900, decisions: 0 }, priorityAnchor: { activity: { key: 'failure:s3:observed:0', offset: -500 }, decisions: null } });
       const { container } = render(<AppShell><RouteOutlet /></AppShell>);
       await screen.findByRole('tablist', { name: 'Priority views' });
       const main = container.querySelector('main') as HTMLElement;

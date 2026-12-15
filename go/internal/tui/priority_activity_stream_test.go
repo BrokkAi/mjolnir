@@ -245,3 +245,117 @@ func TestActivityStreamFollowsBottomUntilScrolledUp(t *testing.T) {
 		t.Fatalf("append moved scroll from %d to %d", before, state.scroll)
 	}
 }
+
+func TestActivityFailureIdentitySurvivesRepublicationAndChangesForNewEpisodes(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		name := "unreachable"
+		level := core.SessionAttentionUnreachable
+		if recorded {
+			name, level = "recorded failure", core.SessionAttentionFailed
+		}
+		t.Run(name, func(t *testing.T) {
+			d := notificationsPaneDashboard()
+			id := "failure"
+			session := runningSession()
+			session.ID = id
+			d.state.Mut().Sessions.Insert(id, session)
+			serveAttention(d, []string{id}, level)
+			setGeneration := func(generation uint64) {
+				d.notificationDismissals.Mut().Insert(id, core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: generation}})
+			}
+			if recorded {
+				setGeneration(1)
+			}
+			key := func() priorityCardKey {
+				t.Helper()
+				for _, entry := range d.priorityEntries(PriorityTabActivity) {
+					if entry.sessionID == id {
+						return entry.key()
+					}
+				}
+				t.Fatal("missing failure")
+				return priorityCardKey{}
+			}
+			first := key()
+			var firstTime uint64
+			for _, entry := range d.priorityEntries(PriorityTabActivity) {
+				if entry.sessionID == id {
+					firstTime = entry.recency
+				}
+			}
+			d.state.Mut().Sessions.GetMut(id).UpdatedAt = "2099-01-01T00:00:00Z"
+			for _, entry := range d.priorityEntries(PriorityTabActivity) {
+				if entry.sessionID == id && entry.recency != firstTime {
+					t.Fatalf("failure timestamp changed from %d to %d", firstTime, entry.recency)
+				}
+			}
+			d.notifications.priority = priorityState{}
+			newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+			d.SelectActiveSession("q2")
+			if recorded {
+				setGeneration(1)
+			} else {
+				serveAttention(d, []string{id}, level)
+			}
+			if got := key(); got != first {
+				t.Fatalf("republication changed key: %v -> %v", first, got)
+			}
+			if got := d.PriorityWaiting(); got != 0 {
+				t.Fatalf("republication counted %d unseen", got)
+			}
+			if recorded {
+				setGeneration(2)
+			} else {
+				serveAttention(d, []string{id}, core.SessionAttentionIdle)
+				d.priorityEntries(PriorityTabActivity)
+				serveAttention(d, []string{id}, level)
+			}
+			if got := key(); got == first {
+				t.Fatalf("new episode reused key %v", got)
+			}
+			if got := d.PriorityWaiting(); got != 1 {
+				t.Fatalf("new episode counted %d unseen, want 1", got)
+			}
+		})
+	}
+}
+
+func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
+	for ordinal := uint64(1); ordinal <= 1001; ordinal++ {
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: 10,
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("old_decision", "q2", 1)})
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	deck := d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 1000 || deck[0].key().event.ordinal != 2 || deck[999].key().event.ordinal != 1001 {
+		t.Fatalf("initial capped deck has %d events; first and last should be 2 and 1001", len(deck))
+	}
+	d.SelectActiveSession("q2")
+	card.Entries = card.Entries[:1000]
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	all, decisions := d.priorityCounts()
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 999 || all != 999 || deck[0].key().event.ordinal != 2 {
+		t.Fatalf("discarded events returned: deck=%d activity=%d", len(deck), all)
+	}
+	if unseen := d.PriorityWaiting(); unseen != 0 {
+		t.Fatalf("removed event produced %d unseen", unseen)
+	}
+	if decisions != 1 || len(d.priorityEntries(PriorityTabDecisions)) != 1 {
+		t.Fatalf("old decision was removed: decisions=%d", decisions)
+	}
+	// Repeated publication, including the discarded oldest event, cannot
+	// restore it after the deck has shrunk below the cap.
+	d.SetNotificationCards(&cards)
+	if deck := d.priorityEntries(PriorityTabActivity); len(deck) != 999 || deck[0].key().event.ordinal != 2 {
+		t.Fatalf("republication restored a discarded event: %d events", len(deck))
+	}
+}

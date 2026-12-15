@@ -24,6 +24,12 @@ export const NAV_ITEMS: NavItem[] = [
   { name: 'settings', label: () => t('Settings'), route: { name: 'settings', path: [] }, icon: Settings },
 ];
 
+export function navigateNavItem(item: NavItem, remembered: string | null | undefined, activityCount: number): void {
+  const ui = useUiStore.getState();
+  if (item.name === 'priority' && activityCount > 0) ui.setPriorityTab('activity');
+  ui.navigate(item.name === 'workspace' && remembered ? { name: 'workspace', workspaceId: remembered } : item.route);
+}
+
 export function AttentionBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
@@ -73,7 +79,6 @@ export function NavContent() {
   const remembered = useUiStore(state => state.selectedWorkspaceId);
   const workspaces = useSessionStore(state => state.meta?.workspaces);
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
-  const navigate = useUiStore(state => state.navigate);
   const signOut = useSessionStore(state => state.signOut);
   const version = useSessionStore(state => state.meta?.server_version);
   const attention = useAttentionCount();
@@ -96,7 +101,7 @@ export function NavContent() {
               key={item.name}
               type="button"
               aria-current={current ? 'page' : undefined}
-              onClick={() => navigate(item.name === 'workspace' && validRemembered ? { name: 'workspace', workspaceId: validRemembered } : item.route)}
+              onClick={() => navigateNavItem(item, validRemembered, activityCount)}
               className={`flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium ${
                 current ? 'bg-raised text-fg' : 'text-muted hover:bg-raised/60 hover:text-fg'
               }`}

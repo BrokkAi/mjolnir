@@ -207,11 +207,55 @@ export type ActivityEntry =
     }
   | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure };
 
-export function activityEntries(
+/** The last discarded event in the feed's total order, without retaining its payload. */
+export interface ActivityBoundary {
+  kind: ActivityEntry['kind'];
+  id: string;
+  timestampMs: number;
+  sessionId: string | null;
+  ordinal?: number;
+}
+
+function activityKey(entry: ActivityEntry): ActivityBoundary {
+  return {
+    kind: entry.kind, id: entry.id, timestampMs: entry.timestampMs, sessionId: entry.sessionId,
+    ordinal: entry.kind === 'notification' ? entry.completion?.completed_ordinal : undefined,
+  };
+}
+
+function compareActivity(a: ActivityBoundary, b: ActivityBoundary): number {
+  return a.timestampMs - b.timestampMs ||
+    (a.kind === 'decision' ? 1 : 0) - (b.kind === 'decision' ? 1 : 0) ||
+    (a.kind === 'decision' && b.kind === 'decision'
+      ? b.id.localeCompare(a.id)
+      : (b.sessionId ?? '').localeCompare(a.sessionId ?? '')) ||
+    (a.ordinal !== undefined && b.ordinal !== undefined
+      ? a.ordinal - b.ordinal
+      : a.id.localeCompare(b.id));
+}
+
+export interface ActivityFailureEpisode {
+  id: string;
+  attention: SessionAttention | undefined;
+  generation: number | undefined;
+  timestampMs: number;
+}
+
+export function failureActivityId(row: SessionRow, occurrence: number): string {
+  const dismissal = row.notification_dismissal;
+  const failure = dismissal && 'failure' in dismissal ? dismissal.failure : null;
+  return failure
+    ? `failure:${row.id}:${failure.generation}:${row.attention}:observed:${occurrence}`
+    : `failure:${row.id}:observed:${occurrence}`;
+}
+
+export function projectActivity(
   rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
   failures: readonly ViewerLaunchFailure[],
-): ActivityEntry[] {
+  boundary: ActivityBoundary | null = null,
+  failureEpisodes: ReadonlyMap<string, ActivityFailureEpisode> = new Map(),
+): { entries: ActivityEntry[]; boundary: ActivityBoundary | null } {
   const allRows = Array.from(rows);
   const items = inboxItems(allRows);
   const visible = visibleDecisionCards(cards, new Map(allRows.map(row => [row.id, row])));
@@ -238,9 +282,13 @@ export function activityEntries(
       });
     }
     if (!card || isFailedSession(row) || (!card.entries.length && !card.form)) {
+      const episode = failureEpisodes.get(row.id);
+      const id = isFailedSession(row)
+        ? episode?.id ?? failureActivityId(row, 0)
+        : `notification:${row.id}`;
       result.push({
-        kind: 'notification', id: `notification:${row.id}`,
-        timestampMs: isFailedSession(row) ? sessionTimestamp(row) : item.timestamp,
+        kind: 'notification', id,
+        timestampMs: isFailedSession(row) ? episode?.timestampMs ?? sessionTimestamp(row) : item.timestamp,
         sessionId: row.id, item, part: 'fallback',
       });
     }
@@ -251,16 +299,21 @@ export function activityEntries(
       timestampMs: failure.created_at_ms ?? 0, sessionId: failure.session_id ?? null, failure,
     });
   }
-  return result.sort((a, b) =>
-    a.timestampMs - b.timestampMs ||
-    (a.kind === 'decision' ? 1 : 0) - (b.kind === 'decision' ? 1 : 0) ||
-    (a.kind === 'decision' && b.kind === 'decision'
-      ? b.id.localeCompare(a.id)
-      : (b.sessionId ?? '').localeCompare(a.sessionId ?? '')) ||
-    (a.kind === 'notification' && b.kind === 'notification' && a.completion && b.completion
-      ? a.completion.completed_ordinal - b.completion.completed_ordinal
-      : a.id.localeCompare(b.id)),
-  ).slice(-1000);
+  const retained = result.filter(entry => !boundary || compareActivity(activityKey(entry), boundary) > 0);
+  retained.sort((a, b) => compareActivity(activityKey(a), activityKey(b)));
+  const discarded = retained.length - 1000;
+  return {
+    entries: retained.slice(Math.max(0, discarded)),
+    boundary: discarded > 0 ? activityKey(retained[discarded - 1]) : boundary,
+  };
+}
+
+export function activityEntries(
+  rows: Iterable<SessionRow>,
+  cards: readonly DecisionCard[],
+  failures: readonly ViewerLaunchFailure[],
+): ActivityEntry[] {
+  return projectActivity(rows, cards, failures).entries;
 }
 
 /** One thing the Decisions tab asks the person to answer, newest first. */

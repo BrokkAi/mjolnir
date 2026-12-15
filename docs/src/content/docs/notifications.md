@@ -3,9 +3,9 @@ title: Priority and Decision Cards
 description: Triage Decision Cards and notifications in Priority, with Web Push and AFK support.
 ---
 
-In the terminal dashboard, desktop app and [Web UI](/web-viewer/), **Priority → Activity** shows the latest 1,000 events across sessions, with the newest at the bottom. Each update has its own summary. Consecutive events from the same session share a heading. If another session posts in between, the next update gets a fresh heading.
+In the terminal dashboard, desktop app and [Web UI](/web-viewer/), **Priority → Activity** shows up to 1,000 current events across sessions, with the newest at the bottom. Each update has its own summary. Consecutive events from the same session share a heading. If another session posts in between, the next update gets a fresh heading.
 
-The Activity count shows new events since you last viewed Activity in that dashboard. It stays at zero while you're watching. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed.
+The Activity count shows events still in the feed that you haven't seen since you last viewed Activity in that dashboard. It stays at zero while you're watching. Each new dashboard starts with its own count. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed. Once the feed drops its oldest event to make room, that dashboard won't bring it back when a newer event disappears.
 
 **Decisions** groups open Decision Cards and questions by session. Its count still shows everything awaiting a decision, even if you already saw it in Activity. Use Previous and Next to step between them.
 

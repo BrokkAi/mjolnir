@@ -32,12 +32,14 @@ import (
 type NotificationsPane struct {
 	scrollbar chat.ScrollbarDrag
 	// priority is the tabs, and each tab's active card and scroll.
-	priority          priorityState
-	previewTextCards  []priorityPreviewTextCard
-	priorityCardAreas []priorityCardArea
-	skipped           []SkippedCard
-	errors            map[string]string
-	gesture           *NotificationGesture
+	priority           priorityState
+	failureEpisodes    map[string]priorityFailureEpisode
+	nextFailureEpisode uint64
+	previewTextCards   []priorityPreviewTextCard
+	priorityCardAreas  []priorityCardArea
+	skipped            []SkippedCard
+	errors             map[string]string
+	gesture            *NotificationGesture
 	// controls are the gestures of the buttons the last frame drew, on every
 	// card in view.
 	controls    []NotificationGesture
@@ -701,6 +703,7 @@ type priorityCandidate struct {
 	level     AttentionLevel
 	target    core.NotificationDismissal
 	published *wiretypes.NotificationCard
+	event     priorityEventKey
 }
 
 // notificationSession is the session an ordinary card of id belongs to, nil
@@ -726,11 +729,19 @@ func (d *DashboardState) priorityCandidates() []priorityCandidate {
 	return d.buildPriorityCandidates()
 }
 
+type priorityFailureEpisode struct {
+	level   AttentionLevel
+	event   priorityEventKey
+	recency uint64
+}
+
 // buildPriorityCandidates is every card the deck can show: visible Decision
 // Cards first, then published cards (or, with no published cards, the served
 // questions and updates), and finally failed or unreachable sessions that have
 // no card of their own.
 func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
+	pane := &d.notifications
+	nextEpisodes := make(map[string]priorityFailureEpisode)
 	var candidates []priorityCandidate
 	cards := *d.decisionCards.Get()
 	for index := range cards {
@@ -776,19 +787,31 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 	// broke. A muted session, and one whose dismissal is already on its way,
 	// shows nothing.
 	for id := range d.servedAttention.Get().Keys() {
-		if _, has := shown[id]; has {
-			continue
-		}
 		level := servedPresentationAttention(d, id)
 		if level != AttentionLevelFailed && level != AttentionLevelUnreachable {
 			continue
 		}
-		if d.notificationDismissalPending(id) {
+		// Observe even hidden and pending failures so their identities survive
+		// publication and dismissal state changes.
+		target, _ := d.notificationDismissalTarget(id)
+		episode, exists := pane.failureEpisodes[id]
+		event := episode.event
+		if failure, recorded := target.(core.NotificationDismissalFailure); recorded {
+			event = priorityEventKey{kind: priorityEventRecordedFailure, ordinal: failure.Value.Generation}
+		} else if !exists || episode.level != level || event.kind != priorityEventFallbackFailure {
+			pane.nextFailureEpisode++
+			event = priorityEventKey{kind: priorityEventFallbackFailure, ordinal: pane.nextFailureEpisode}
+		}
+		if !exists || episode.level != level || episode.event != event {
+			episode = priorityFailureEpisode{level: level, event: event, recency: d.notificationRecency(id, nil, nil)}
+		}
+		nextEpisodes[id] = episode
+		if _, has := shown[id]; has || d.notificationDismissalPending(id) {
 			continue
 		}
-		target, _ := d.notificationDismissalTarget(id)
-		add(priorityCandidate{id: id, level: level, target: target})
+		add(priorityCandidate{id: id, level: level, target: target, event: episode.event})
 	}
+	pane.failureEpisodes = nextEpisodes
 	return candidates
 }
 
@@ -845,7 +868,7 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 			count(key, decision && key.event.kind != priorityEventCompletion)
 		})
 	}
-	if counts.activity > priorityActivityLimit {
+	if counts.activity > priorityActivityLimit || d.activityEvictedThrough != nil {
 		counts = priorityTotals{decisions: counts.decisions}
 		deck := d.priorityEntries(PriorityTabActivity)
 		for i := range deck {
@@ -878,6 +901,10 @@ func (d *DashboardState) buildDisplayableNotificationEntries() []NotificationEnt
 		if candidate.decision != nil {
 			entries = append(entries, d.decisionEntry(candidate.decision))
 		} else if entry := d.notificationEntry(candidate.id, candidate.level, candidate.target, candidate.published); entry != nil {
+			entry.event = candidate.event
+			if candidate.event.kind == priorityEventRecordedFailure || candidate.event.kind == priorityEventFallbackFailure {
+				entry.recency = d.notifications.failureEpisodes[candidate.id].recency
+			}
 			entries = append(entries, *entry)
 		}
 	}

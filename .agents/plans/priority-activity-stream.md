@@ -12,6 +12,7 @@ A person watching several agents should see each update arrive at the bottom of 
 - [x] (2026-12-15 04:27Z) Project the stream, keep actions attached to each event and follow the newest summary.
 - [x] (2026-12-15 04:27Z) Track viewed events independently of session reads in each client.
 - [x] (2026-12-15 04:33Z) Exercise terminal fixtures, browser interactions and desktop builds.
+- [x] (2026-12-15 04:42Z) Keep discarded events out of Activity when newer items disappear and open Activity from an unread badge.
 
 ## Surprises & Discoveries
 
@@ -20,6 +21,8 @@ The desktop app loads the browser's NotificationsView directly. The terminal alr
 ## Decision Log
 
 On 2026-12-15 Codex chose the existing live Priority sources and client-local view state. The request concerns presentation and a dashboard count. The daemon's conversation receipts would actually remove messages when someone looked at Activity. Preserve existing notification lifetimes, including dismissal, muting and answering. Limit the displayed Activity stream to its latest 1000 events across all sessions. Keep Decisions independent so an old open request remains answerable. A new dashboard starts with no Activity visits. Use event identities to recognize republication and late arrivals even at equal timestamps.
+
+Review on 2026-12-15 confirmed that dismissing Important updates advances the read receipt in go/internal/daemon/daemon_actions.go. Retaining withdrawn notifications would undo dismissals, and go/internal/server/server_handlers.go only serves text for a current card. Keep the existing removal rules. Use the recorded failure generation, or track the observed start of a failure when no generation is published. Route clicks on a badge showing unseen Activity to that tab.
 
 ## Outcomes & Retrospective
 
@@ -52,14 +55,16 @@ Compare full terminal render fixtures and shared browser view tests. Check the A
 
 ## Idempotence and Recovery
 
-The projection is rebuilt from the published state. Repeating a frame or receiving the same data twice must keep event count and identity stable. Tests use fixtures and can be rerun independently. No database migration or live installation is involved.
+The projection is rebuilt from the published state. Repeating a frame or receiving the same data twice must keep event count and identity stable. Keep the position of the last discarded event in the dashboard so a dismissal cannot return a discarded event to the list or increase its count. Tests use fixtures and can be rerun independently. No database migration or live installation is involved.
 
 ## Artifacts and Notes
 
-The terminal golden checks, 104 notification tests, 35 desktop tests and both production builds passed. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
+The terminal golden checks, 108 notification tests, five navigation tests, 35 desktop tests and both production builds passed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
 
 ## Interfaces and Dependencies
 
 Reuse existing daemon messages. Add optional created_at_ms to ViewerLaunchFailure in go/internal/server/server_viewer_types.go and web/src/api/types.ts, supplied by go/internal/daemon/server_runtime_run.go when a failure is recorded, so it sorts alongside other events. Use the existing terminal priorityCardKey and React PriorityEntry identifiers to preserve item identity across updates. Read message text using the existing notification message selectors. No new dependencies are needed.
 
 Plan updated on 2026-12-15 after the first terminal and browser tests. Launch failure alerts needed a timestamp to join the shared display order.
+
+Revised 2026-12-15 after checking the limit against dismissals. Simply slicing a shrinking list can bring back old entries.

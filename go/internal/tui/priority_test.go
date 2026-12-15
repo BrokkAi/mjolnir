@@ -799,7 +799,12 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 	if waiting != 0 {
 		t.Fatalf("waiting %d, want zero while viewing Activity", waiting)
 	}
-	dashboard.focusPriorityCard(priorityCardKey{sessionID: "broken"})
+	deck := dashboard.priorityDeck()
+	broken := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.sessionID == "broken" })
+	if broken < 0 {
+		t.Fatal("missing failed session")
+	}
+	dashboard.focusPriorityCard(deck[broken].key())
 	dashboard.focus = FocusNotifications
 	text := strings.Join(drawn(dashboard, 140, 70), "\n")
 	for _, want := range []string{"× Session broken", "target exploded during launch", "× Session gone", "cannot be reached", "Go to Session"} {

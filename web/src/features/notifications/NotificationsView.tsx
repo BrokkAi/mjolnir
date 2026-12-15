@@ -12,7 +12,7 @@ import type { DecisionCard, SessionRow } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { setActivityViewing, useActivitySinceViewed } from '../../stores/activitySinceViewed';
+import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
@@ -116,6 +116,7 @@ function useRememberedScroll(
         ? barHeight
         : Math.min(target.offset, main.getBoundingClientRect().height - sliver);
       main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - offset);
+      ui.setPriorityAnchor(tab, anchorOf(entry, main));
     }
 
     const onScroll = () => {
@@ -216,7 +217,11 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
-  const entries = useMemo(() => activityEntries(rows, decisionCards, launchFailures).filter(entry => entry.kind !== 'notification' || !acceptedMatches(entry.item.row, accepted)), [rows, decisionCards, launchFailures, accepted]);
+  const trackedActivity = useTrackedActivity();
+  const entries = useMemo(() =>
+    (trackedActivity ?? activityEntries(rows, decisionCards, launchFailures))
+      .filter(entry => entry.kind !== 'notification' || !acceptedMatches(entry.item.row, accepted)),
+  [trackedActivity, rows, decisionCards, launchFailures, accepted]);
   useRememberedScroll(rootRef, tab, navRef, entries);
   const lastNotification = useMemo(() => {
     const last = new Map<string, string>();

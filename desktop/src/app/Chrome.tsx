@@ -121,7 +121,7 @@ export function TitleBar() {
       <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
-        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority()}><Bell size={15} /></IconButton>
+        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority(attention > 0 ? { tab: 'activity' } : undefined)}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title={t('Targets')} active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>

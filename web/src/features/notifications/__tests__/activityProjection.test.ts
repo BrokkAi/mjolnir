@@ -23,7 +23,15 @@ describe('Activity projection', () => {
       updated_at_ms: 10, headline: id, options: [],
     }) as DecisionCard);
     expect(activityEntries(rows, cards, []).map(entry => entry.id))
-      .toEqual(['notification:a', 'decision:b', 'decision:a']);
+      .toEqual(['failure:a:observed:0', 'decision:b', 'decision:a']);
+  });
+
+  it('keys recorded failures by their database occurrence generation', () => {
+    const row = (generation: number) => liveRow('s', {
+      attention: 'failed', notification_dismissal: { failure: { generation, state: 'error' } },
+    });
+    expect(activityEntries([row(7)], [], [])[0].id).toBe('failure:s:7:failed:observed:0');
+    expect(activityEntries([row(8)], [], [])[0].id).toBe('failure:s:8:failed:observed:0');
   });
 
   it('retains the newest thousand events with stable completion identities', () => {
