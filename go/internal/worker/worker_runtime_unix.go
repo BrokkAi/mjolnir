@@ -5249,7 +5249,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			} else if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
 				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
-				response, err = handleRequestWithGate(ctx, relay, envelope, attachPreparation, emptyDrain, retainRequestMutation(mutationGuard))
+				response, err = handleRequestWithGate(ctx, relay, envelope, attachPreparation, emptyDrain)
 			}
 			if err != nil && ctx.Err() != nil {
 				// An aborted task is silent, as Rust's dropped future is.

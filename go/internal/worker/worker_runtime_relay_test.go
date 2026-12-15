@@ -11935,6 +11935,7 @@ func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
 
 // Hard-won: 538c97179: reading quiescence through the relay writer stalled an
 // empty hook drain behind a sync write.
+// Hard-won: d97f11edae: an empty hook drain held Suspend open after the hook exited.
 func TestInjectedSyncStallDoesNotBlockEmptyClaudeOrCodexHook(t *testing.T) {
 	for _, tc := range []struct {
 		policy HarnessTurnPolicy
@@ -11979,6 +11980,12 @@ func TestInjectedSyncStallDoesNotBlockEmptyClaudeOrCodexHook(t *testing.T) {
 		runtimeRelayJoinOk(t, task, "serve the hook connection")
 		close(release)
 		<-holderDone
+		relay.mutationGate.mu.Lock()
+		inFlight := relay.mutationGate.inFlight
+		relay.mutationGate.mu.Unlock()
+		if inFlight != 0 {
+			t.Errorf("%s: empty hook would block Suspend with %d operations still in flight", tc.hook, inFlight)
+		}
 	}
 }
 
