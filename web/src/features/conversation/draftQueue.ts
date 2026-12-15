@@ -26,17 +26,20 @@ interface SessionDraft {
   lastSaved: string | null;
   /** Why the newest write failed; cleared by the next successful write. */
   error: string | null;
+  /** Changes on every edit, even when the text returns to its old value. */
+  revision: Readonly<{ text: string }>;
 }
 
 const drafts = new Map<string, SessionDraft>();
 const errorListeners = new Map<string, Set<() => void>>();
+const clearListeners = new Map<string, Set<() => void>>();
 /** Bumped by `clearAllDraftState`; a write that started under an older epoch is discarded when it lands. */
 let epoch = 0;
 
 function draftOf(sessionId: string): SessionDraft {
   let draft = drafts.get(sessionId);
   if (!draft) {
-    draft = { timer: null, pendingText: null, inFlight: false, lastSaved: null, error: null };
+    draft = { timer: null, pendingText: null, inFlight: false, lastSaved: null, error: null, revision: { text: '' } };
     drafts.set(sessionId, draft);
   }
   return draft;
@@ -78,15 +81,57 @@ export function subscribeDraftSaveError(sessionId: string, listener: () => void)
   };
 }
 
-/** Record the draft the server holds, unless a newer local write is outstanding. */
-export function noteServerDraft(sessionId: string, serverDraft: string): void {
-  const draft = draftOf(sessionId);
-  if (draft.pendingText === null && !draft.inFlight) draft.lastSaved = serverDraft;
-}
-
 /** The newest local text the server may not have yet, or `null`. */
 export function getPendingDraft(sessionId: string): string | null {
   return drafts.get(sessionId)?.pendingText ?? null;
+}
+
+/** The identity of the latest edit, shared across composer mounts. */
+export function draftRevision(sessionId: string): Readonly<{ text: string }> {
+  return draftOf(sessionId).revision;
+}
+
+/** Do not read over a pending write. A clean read must not trust an old save. */
+export function beginDraftRead(sessionId: string): Readonly<{ text: string }> | null {
+  const draft = draftOf(sessionId);
+  if (draft.pendingText !== null || draft.inFlight) return null;
+  const token = draft.revision;
+  draft.lastSaved = null;
+  return token;
+}
+
+/** Publish a fresh read only if no edit or accepted send overtook it. */
+export function finishDraftRead(sessionId: string, token: Readonly<{ text: string }>, text: string): boolean {
+  const draft = drafts.get(sessionId);
+  if (!draft || draft.revision !== token || draft.pendingText !== null || draft.inFlight) return false;
+  if (token.text !== text) draft.revision = { text };
+  draft.lastSaved = text;
+  return true;
+}
+
+export function subscribeDraftClear(sessionId: string, listener: () => void): () => void {
+  let listeners = clearListeners.get(sessionId);
+  if (!listeners) { listeners = new Set(); clearListeners.set(sessionId, listeners); }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && clearListeners.get(sessionId) === listeners) clearListeners.delete(sessionId);
+  };
+}
+
+/** Record an edit synchronously; persistence still uses the usual debounce. */
+export function editDraft(sessionId: string, text: string): void {
+  draftOf(sessionId).revision = { text };
+  scheduleDraftSave(sessionId, text);
+}
+
+/** Clear only the edit that was sent, including across unmount and sign-out. */
+export function clearSentDraft(sessionId: string, revision: Readonly<{ text: string }>, text: string): void {
+  const draft = drafts.get(sessionId);
+  if (!text.length || text !== revision.text || !draft || draft.revision !== revision) return;
+  draft.revision = { text: '' };
+  writeDraftNow(sessionId, '');
+  for (const listener of clearListeners.get(sessionId) ?? []) listener();
 }
 
 async function drain(sessionId: string): Promise<void> {
