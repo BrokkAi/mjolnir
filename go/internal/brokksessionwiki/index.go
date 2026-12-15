@@ -912,7 +912,7 @@ func prepareIndex(conn *store.Connection, path string) error {
 					return struct{}{}, err
 				}
 				if hasActions && hasFiles {
-					if _, err := conn.Exec(promoteArchivedWitnesses); err != nil {
+					if err := prepareArchivedWitnesses(conn); err != nil {
 						return struct{}{}, err
 					}
 				}
@@ -1463,6 +1463,9 @@ type archiveRow struct {
 // what makes archive survive a rebuild; without it a version bump would
 // silently lose exactly the data that cannot be re-derived from disk.
 func rehydrateArchive(conn store.Queryer) error {
+	if err := prepareArchivedWitnesses(conn); err != nil {
+		return err
+	}
 	rows, err := conn.Query(`SELECT session_id, path, tool, project, title, started, ended,
                 kind, transcript, archived_at FROM archive`)
 	if err != nil {
@@ -1490,12 +1493,23 @@ func rehydrateArchive(conn store.Queryer) error {
 			fmt.Fprintf(os.Stderr, "archive: skipping %s - unreadable transcript (%s)\n", a.SessionID, err)
 			continue
 		}
+		// Retain only a promoted witness matching the durable transcript's
+		// metadata and its decoded message count.
+		validActions, err := queryBool(conn, `SELECT EXISTS (
+			SELECT 1 FROM archive mj_archive JOIN mj_tool_actions_sessions w ON w.session_id = mj_archive.session_id
+			WHERE mj_archive.session_id = ?1 AND mj_archive.msg_count = ?2 AND w.archived = 1 AND `+mjActionArchiveMetadataSQL("mj_archive", "w")+`
+		)`, a.SessionID, int64(len(messages)))
+		if err != nil {
+			return err
+		}
+		if !validActions {
+			if err := deleteMjToolActions(conn, a.SessionID); err != nil {
+				return err
+			}
+		}
 		// Idempotent: clear any existing cache rows for this session first,
 		// so re-running rehydrate never duplicates messages/FTS rows.
 		if err := deleteSessionMsgs(conn, a.SessionID); err != nil {
-			return err
-		}
-		if _, err := conn.Exec(promoteArchivedWitnesses+" AND session_id = ?1 AND msg_count = ?2", a.SessionID, int64(len(messages))); err != nil {
 			return err
 		}
 		if _, err := conn.Exec("DELETE FROM files WHERE session_id = ?1", a.SessionID); err != nil {
@@ -1557,24 +1571,17 @@ func rehydrateArchive(conn store.Queryer) error {
 		if err != nil {
 			return err
 		}
-		validActions, err := queryBool(conn, `SELECT EXISTS(
-			SELECT 1 FROM mj_tool_actions_sessions
-			WHERE session_id = ?1 AND archived = 1 AND msg_count = ?2
-		)`, a.SessionID, int64(len(messages)))
-		if err != nil {
-			return err
-		}
-		if !validActions {
-			if err := deleteMjToolActions(conn, a.SessionID); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }
 
-const promoteArchivedWitnesses = `UPDATE mj_tool_actions_sessions SET archived = 1
- WHERE archived = 0 AND EXISTS (SELECT 1 FROM files f
- WHERE f.session_id = mj_tool_actions_sessions.session_id AND f.archived_at IS NOT NULL
- AND f.path = mj_tool_actions_sessions.path AND f.mtime = mj_tool_actions_sessions.mtime
- AND f.size = mj_tool_actions_sessions.size AND f.msg_count = mj_tool_actions_sessions.msg_count)`
+// prepareArchivedWitnesses runs before cache rows are discarded. Existing
+// cache metadata can disprove a witness even when it was promoted earlier.
+func prepareArchivedWitnesses(conn store.Queryer) error {
+	_, err := conn.Exec(`UPDATE mj_tool_actions_sessions SET archived = EXISTS (
+		SELECT 1 FROM files f WHERE f.session_id = mj_tool_actions_sessions.session_id
+		AND f.archived_at IS NOT NULL AND ` + MjToolActionsValidConditionSQL("f", "mj_tool_actions_sessions") + `)
+		WHERE EXISTS (SELECT 1 FROM archive a WHERE a.session_id = mj_tool_actions_sessions.session_id)
+		AND EXISTS (SELECT 1 FROM files f WHERE f.session_id = mj_tool_actions_sessions.session_id)`)
+	return err
+}

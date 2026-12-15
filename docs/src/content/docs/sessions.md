@@ -648,6 +648,12 @@ as [`mj history`](/cli-reference/).
   against the checkpoint manifest. This read skips repository and native
   payloads, so it can succeed even if damage elsewhere prevents a restore.
 
+If another SessionWiki writer replaces an archived transcript, Mjolnir
+checks the saved source path, modification time, size and message count
+before using its action records. A mismatch excludes those actions and
+sets `actions_coverage` to `partial`. A replacement that preserves all four
+values can go undetected.
+
 ### What history can reveal
 
 Action queries always withhold raw inputs and outputs for `mj-agents`,

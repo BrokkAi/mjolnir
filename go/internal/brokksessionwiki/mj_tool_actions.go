@@ -123,26 +123,36 @@ func nullableBool(value *bool) any {
 // files row and its action witness. Aliases must be SQL identifiers supplied
 // by the caller, not user values.
 func MjToolActionsValidConditionSQL(filesAlias, witnessAlias string) string {
-	live := fmt.Sprintf(`%[1]s.archived = 0 AND %[1]s.path = %[2]s.path
+	return fmt.Sprintf(`(%[1]s AND ((%[2]s.archived_at IS NULL AND %[3]s.archived = 0)
+		OR (%[2]s.archived_at IS NOT NULL AND EXISTS
+			(SELECT 1 FROM archive mj_archive WHERE %[4]s))))`,
+		mjActionFileMetadataSQL(filesAlias, witnessAlias), filesAlias, witnessAlias,
+		mjActionArchiveMetadataSQL("mj_archive", witnessAlias))
+}
+
+func mjActionFileMetadataSQL(filesAlias, witnessAlias string) string {
+	return fmt.Sprintf(`%[1]s.session_id = %[2]s.session_id AND %[1]s.path = %[2]s.path
+		AND %[1]s.msg_count = %[2]s.msg_count AND
+		((%[1]s.mtime = %[2]s.mtime AND %[1]s.size = %[2]s.size)
+		OR (%[1]s.archived_at IS NOT NULL AND %[2]s.archived = 1 AND %[1]s.mtime = 0 AND %[1]s.size = 0))`, filesAlias, witnessAlias)
+}
+
+func mjActionArchiveMetadataSQL(archiveAlias, witnessAlias string) string {
+	return fmt.Sprintf(`%[1]s.session_id = %[2]s.session_id AND %[1]s.path = %[2]s.path
 		AND %[1]s.mtime = %[2]s.mtime AND %[1]s.size = %[2]s.size
-		AND %[1]s.msg_count = %[2]s.msg_count`, witnessAlias, filesAlias)
-	return fmt.Sprintf(`((%[1]s.archived_at IS NULL AND %[2]s)
-		OR (%[1]s.archived_at IS NOT NULL AND
-			((%[3]s.archived = 1 AND %[3]s.msg_count = %[1]s.msg_count) OR %[2]s)))`,
-		filesAlias, live, witnessAlias)
+		AND %[1]s.msg_count = %[2]s.msg_count`, archiveAlias, witnessAlias)
 }
 
 func liveMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
 	return queryBool(conn, `SELECT EXISTS(
 		SELECT 1 FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-		WHERE f.path = ?1 AND f.archived_at IS NULL AND (f.kind = 'sub' OR (w.path = f.path
-		  AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count AND w.archived = 0))
+		WHERE f.path = ?1 AND f.archived_at IS NULL AND (f.kind = 'sub' OR (`+MjToolActionsValidConditionSQL("f", "w")+`))
 	)`, key)
 }
 
 func archivedMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
 	return queryBool(conn, `SELECT EXISTS(
 		SELECT 1 FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND (f.kind = 'sub' OR (w.path = f.path
-          AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count)))`, key)
+		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND (f.kind = 'sub' OR (`+MjToolActionsValidConditionSQL("f", "w")+`
+		  AND w.mtime = f.mtime AND w.size = f.size)))`, key)
 }

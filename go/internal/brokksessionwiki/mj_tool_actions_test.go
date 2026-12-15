@@ -3,6 +3,7 @@ package brokksessionwiki
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -392,6 +393,107 @@ func TestStandaloneArchiveWitnessPromotion(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestArchivedWitnessRejectsStandaloneReplacement(t *testing.T) {
+	for _, changed := range []string{"path", "mtime", "size"} {
+		for _, rebuild := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/rebuild=%t", changed, rebuild), func(t *testing.T) {
+				t.Setenv(core.SessionIndexEnv, t.TempDir())
+				conn, err := Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				session := actionTestSession("replacement", "/original")
+				indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+				if err := archiveSession(conn, session.Path, session.ID); err != nil {
+					t.Fatal(err)
+				}
+				// A standalone writer restores, rewrites the same number of
+				// messages, and archives without updating Mjolnir's witness.
+				mustExec(t, conn, `DELETE FROM archive WHERE session_id=?1`, session.ID)
+				mustExec(t, conn, `UPDATE files SET archived_at=NULL WHERE session_id=?1`, session.ID)
+				key := session.Path
+				switch changed {
+				case "path":
+					key = "/replacement"
+					mustExec(t, conn, `UPDATE files SET path=?2 WHERE session_id=?1`, session.ID, key)
+				case "mtime":
+					mustExec(t, conn, `UPDATE files SET mtime=mtime+1 WHERE session_id=?1`, session.ID)
+				case "size":
+					mustExec(t, conn, `UPDATE files SET size=size+1 WHERE session_id=?1`, session.ID)
+				}
+				standaloneArchiveForActionTest(t, conn, key, session.ID)
+				valid, err := queryBool(conn, `SELECT EXISTS (SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND `+MjToolActionsValidConditionSQL("f", "w")+`)`, session.ID)
+				if err != nil || valid {
+					t.Fatalf("replacement witness valid=%v err=%v", valid, err)
+				}
+				if rebuild {
+					mustExec(t, conn, `PRAGMA user_version = 8`)
+					if err := prepareIndex(conn, filepath.Join(t.TempDir(), "index.db")); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := rehydrateArchive(conn); err != nil {
+					t.Fatal(err)
+				}
+				if got := actionCount(t, conn, session.ID); got != 0 {
+					t.Fatalf("stale actions retained: %d", got)
+				}
+			})
+		}
+	}
+}
+
+func TestArchivedWitnessRehydratedCacheMetadata(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		for _, rebuild := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stale=%t/rebuild=%t", stale, rebuild), func(t *testing.T) {
+				t.Setenv(core.SessionIndexEnv, t.TempDir())
+				conn, err := Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				session := actionTestSession("cache", "/cache")
+				indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+				if err := archiveSession(conn, session.Path, session.ID); err != nil {
+					t.Fatal(err)
+				}
+				if stale {
+					mustExec(t, conn, `UPDATE files SET mtime=mtime+1 WHERE session_id=?1`, session.ID)
+				}
+				if rebuild {
+					mustExec(t, conn, `PRAGMA user_version = 8`)
+					if err := prepareIndex(conn, filepath.Join(t.TempDir(), "index.db")); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := rehydrateArchive(conn); err != nil {
+					t.Fatal(err)
+				}
+				if err := rehydrateArchive(conn); err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				if stale {
+					want = 0
+				}
+				if got := actionCount(t, conn, session.ID); got != want {
+					t.Fatalf("actions=%d want %d", got, want)
+				}
+				if !stale {
+					valid, err := queryBool(conn, `SELECT EXISTS (SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND `+MjToolActionsValidConditionSQL("f", "w")+`)`, session.ID)
+					if err != nil || !valid {
+						t.Fatalf("zeroed cache witness valid=%v err=%v", valid, err)
+					}
+					fast, err := archivedMjToolActionsWitnessCurrent(conn, session.Path)
+					if err != nil || fast {
+						t.Fatalf("zeroed cache fast restore=%v err=%v", fast, err)
+					}
+				}
+			})
+		}
 	}
 }
 
