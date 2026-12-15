@@ -77,7 +77,6 @@ func (c *historyClient) call(params any) (any, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	query = core.DefaultHistoryReadSlice(query)
 	if err := query.Validate(); err != nil {
 		return nil, false, err
 	}

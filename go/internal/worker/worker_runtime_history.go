@@ -114,7 +114,11 @@ func (e *historyEndpoint) RequestsForProtocol(protocolVersion uint32) []core.His
 	}
 	requests := make([]core.HistoryRequest, 0, len(e.pending))
 	for _, id := range slices.Sorted(maps.Keys(e.pending)) {
-		requests = append(requests, e.pending[id].request)
+		request := e.pending[id].request
+		if protocolVersion >= core.RelayHistoryV3Protocol {
+			request.Query = core.DefaultHistoryReadSlice(request.Query)
+		}
+		requests = append(requests, request)
 	}
 	return requests
 }

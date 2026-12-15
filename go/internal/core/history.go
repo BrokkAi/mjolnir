@@ -111,7 +111,7 @@ type HistoryQueryReadSession struct {
 	SliceEnd        *int64  `json:"slice_end,omitempty" serde:"default"`
 	Aggregate       bool    `json:"aggregate,omitempty" serde:"default"`
 	limitExplicit   bool
-	legacyPaging    bool
+	modernRead      bool
 }
 
 type HistoryQueryQueryActions struct {
@@ -190,7 +190,14 @@ func (q HistoryQuerySearchSession) MarshalJSON() ([]byte, error) {
 
 func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
 	type plain HistoryQueryReadSession
-	return transcriptMarshalAdjacent("tool", "read_session", "arguments", plain(q))
+	if !q.modernRead {
+		return transcriptMarshalAdjacent("tool", "read_session", "arguments", plain(q))
+	}
+	return transcriptMarshalAdjacent("tool", "read_session", "arguments", struct {
+		plain
+		Start *uint64 `json:"start,omitempty"`
+		Limit *uint64 `json:"limit,omitempty"`
+	}{plain: plain(q)})
 }
 
 // DecodeHistoryQuery reads a HistoryQuery, filling serde's defaults for
@@ -244,9 +251,10 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 			var members map[string]json.RawMessage
 			err = json.Unmarshal(outer.Arguments, &members)
 			_, v.limitExplicit = members["limit"]
+			v.modernRead = true
 			for _, key := range []string{"start", "tail", "before", "limit"} {
 				if _, present := members[key]; present {
-					v.legacyPaging = true
+					v.modernRead = false
 				}
 			}
 		}
@@ -512,7 +520,7 @@ func (q HistoryQueryQueryActions) Validate() error {
 // omit bounds, while preserving explicit legacy paging arguments.
 func DefaultHistoryReadSlice(query HistoryQuery) HistoryQuery {
 	read, ok := query.(HistoryQueryReadSession)
-	if !ok || read.SliceBegin != nil || read.SliceEnd != nil || read.legacyPaging {
+	if !ok || read.SliceBegin != nil || read.SliceEnd != nil || !read.modernRead {
 		return query
 	}
 	begin := int64(0)

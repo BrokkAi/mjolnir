@@ -412,3 +412,53 @@ func TestHistoryV3ProtocolGate(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
+	for _, tc := range []struct {
+		name, arguments        string
+		version                uint32
+		wantSlice, wantFailure bool
+	}{
+		{"modern old", `{"session_id":"s"}`, 119, false, false},
+		{"modern current", `{"session_id":"s","role":"assistant"}`, 120, true, false},
+		{"legacy current", `{"session_id":"s","start":0}`, 120, false, false},
+		{"legacy limit current", `{"session_id":"s","limit":20}`, 120, false, false},
+		{"explicit slice old", `{"session_id":"s","slice_begin":0}`, 119, false, true},
+		{"explicit slice current", `{"session_id":"s","slice_begin":4}`, 120, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":` + tc.arguments + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query, err = core.DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := defaultHistoryEndpoint()
+			reply := make(chan core.HistoryResult, 1)
+			e.pending["id"] = &historyPending{request: core.HistoryRequest{RequestID: "id", Query: query}, expires: time.Now().Add(time.Minute), reply: reply}
+			listed := e.RequestsForProtocol(tc.version)
+			if tc.wantFailure {
+				if len(listed) != 0 || !(<-reply).IsError {
+					t.Fatal("explicit slice was not refused")
+				}
+				return
+			}
+			if len(listed) != 1 {
+				t.Fatalf("listed %d", len(listed))
+			}
+			read := listed[0].Query.(core.HistoryQueryReadSession)
+			if (read.SliceBegin != nil) != tc.wantSlice {
+				t.Fatalf("query %#v", read)
+			}
+			if tc.name == "modern current" && (read.Role == nil || *read.Role != "assistant" || *read.SliceBegin != 0) {
+				t.Fatalf("query %#v", read)
+			}
+		})
+	}
+}
