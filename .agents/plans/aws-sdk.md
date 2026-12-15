@@ -49,6 +49,10 @@ On 2026-12-15 Codex separated the credential profile's region from the S3 bucket
 
 On 2026-12-15 Codex added a per-operation SDK interceptor for the six keep operations that require a result document. The SDK treats EOF before the first XML element as success. An empty listing or deletion response could therefore clear a cleanup record while its objects still existed. Check the expected root with Smithy and let the SDK decode the full response. A valid empty result still succeeds.
 
+On 2026-12-15 the owner chose the SDK termination waiter for rollback of previously saved Move destinations. The old daemon cleanup deadline of 15 seconds coincided with the SDK's minimum interval between polls. In an isolated test, the first poll saw an instance shutting down, then the deadline expired before confirmation. Let the same SDK waiter as ordinary EC2 destruction handle polling and its ten-minute budget. Preserve daemon shutdown cancellation throughout the wait. The initial lookup and termination request retain their separate cleanup deadlines. A slow status request can use more than 15 seconds of the wait.
+
+Following the same preference for SDK facilities, use its read timeout and standard retry policy for idempotent Nitro S3 cache reads. Keep the existing 30-second inactivity limit and direct connections with no redirects. A transient failure may take longer to report. A lost response to an address allocation or multipart creation still requires reconciliation because another attempt could create a duplicate resource.
+
 ## Outcomes & Retrospective
 
 The daemon Move cleanup and stopped-session purge tests now use local SDK endpoints. Cancellation during prepared destination rollback passed under the race detector, as did the replacement and superseded Move scenarios. A separate isolated Nitro test let credentials expire, failed the metadata refresh and observed an S3 ExpiredToken error. A later read succeeded with new credentials after SDK backoff. The run took 77 seconds.

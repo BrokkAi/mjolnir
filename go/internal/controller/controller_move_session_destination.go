@@ -88,9 +88,9 @@ func destroyPreparedEnvironment(ctx context.Context, authority *reclamation, ses
 	}); err != nil {
 		return err
 	}
-	return core.RunWithCommandExecutorContext(ctx, executor, "EC2 destination termination wait", func(ctx context.Context) error {
-		return NewEc2Cloud(&region, &profile, executor).withContext(ctx).WaitTerminated([]string{instanceID})
-	})
+	ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "EC2 destination termination wait")
+	defer finish(&err)
+	return NewEc2Cloud(&region, &profile, executor).withContext(ctx).WaitTerminated([]string{instanceID})
 }
 
 func argument(args []string, key string) (string, error) {
