@@ -4772,7 +4772,7 @@ func TestPriorityClickDeselect(t *testing.T) {
 	}
 	// A context shortcut armed on the card does not survive deselecting it.
 	d.HandleKey(altKey('q'))
-	if !d.notifications.decisions.qaArmed {
+	if d.notifications.decisions.qaArmed == "" {
 		t.Fatal("Alt+q did not arm the context shortcut")
 	}
 	clickCard(gone)
@@ -4780,7 +4780,7 @@ func TestPriorityClickDeselect(t *testing.T) {
 		t.Fatal("click did not deselect the decision card")
 	}
 	clickCard(gone)
-	if d.notifications.decisions.qaArmed {
+	if d.notifications.decisions.qaArmed != "" {
 		t.Fatal("reselecting the card kept its context shortcut armed")
 	}
 	clickCard(gone)

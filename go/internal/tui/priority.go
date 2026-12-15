@@ -300,7 +300,7 @@ func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
 		d.notifications.visiblePriorityEvents = nil
 	}
 	d.notifications.priority.tab = tab
-	d.notifications.decisions.qaArmed = false
+	d.notifications.decisions.qaArmed = ""
 }
 
 func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
@@ -726,7 +726,7 @@ func (d *DashboardState) focusPriorityCardInDeck(deck []NotificationEntry, key p
 	}
 	state := d.notifications.priority.current()
 	if state.active == nil || *state.active != key {
-		d.notifications.decisions.qaArmed = false
+		d.notifications.decisions.qaArmed = ""
 	}
 	state.active = &key
 	state.collapsed = false
@@ -824,7 +824,7 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			state.reveal, state.revealInput = false, false
 			// Deselecting ends whatever the card's keys had started, like
 			// moving to another card does.
-			d.notifications.decisions.qaArmed = false
+			d.notifications.decisions.qaArmed = ""
 			d.syncNotificationSelection(nil)
 			d.focus = FocusNotifications
 			return DashboardActionNone{}

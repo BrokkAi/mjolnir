@@ -80,7 +80,7 @@ func (d *DashboardState) HandleKey(key tea.KeyMsg) DashboardAction {
 func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAction {
 	defer func() {
 		if d.focus != FocusNotifications {
-			d.notifications.decisions.qaArmed = false
+			d.notifications.decisions.qaArmed = ""
 		}
 	}()
 	press, pressed := key.(tea.KeyPressMsg)
@@ -208,7 +208,7 @@ func (d *DashboardState) FrameSurfaces() *chat.FrameSurfaces {
 func (d *DashboardState) HandleMouse(mouse tea.MouseMsg) DashboardAction {
 	defer func() {
 		if d.focus != FocusNotifications {
-			d.notifications.decisions.qaArmed = false
+			d.notifications.decisions.qaArmed = ""
 		}
 	}()
 	d.pasteRevision++

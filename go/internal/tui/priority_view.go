@@ -453,7 +453,7 @@ func (d *DashboardState) settlePriorityView(
 		key := deck[next].key()
 		state.active = &key
 		active = next
-		d.notifications.decisions.qaArmed = false
+		d.notifications.decisions.qaArmed = ""
 		d.syncNotificationSelection(&deck[active])
 		// Nothing asked for this card to be revealed: it is already in view.
 		state.reveal, state.revealInput = false, false

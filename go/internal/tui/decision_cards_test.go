@@ -403,7 +403,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 		if got := d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != input {
 			t.Fatalf("draft %q", got)
 		}
-		if d.notifications.decisions.qaArmed || len(d.notifications.decisions.expanded) != 0 {
+		if d.notifications.decisions.qaArmed != "" || len(d.notifications.decisions.expanded) != 0 {
 			t.Fatal("context changed")
 		}
 		if _, _, chosen := d.selectedDecisionOption(d.decisionCard("dec_1")); chosen {
@@ -431,7 +431,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	}
 	d.HandleKey(altKey('q'))
 	d.HandleKey(key(tea.KeyEscape))
-	if d.notifications.decisions.qaArmed || d.focus != FocusNotifications {
+	if d.notifications.decisions.qaArmed != "" || d.focus != FocusNotifications {
 		t.Fatal("escape did not cancel")
 	}
 	d.HandleKey(altKey('2'))
@@ -637,5 +637,46 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	enter, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
 	if !ok || enter.Kind != core.DecisionResponseKindOption || enter.OptionID != "redis" {
 		t.Fatalf("Enter: %#v", enter)
+	}
+}
+
+func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
+	d := decisionFixtureDashboard()
+	first := decisionFixtureCard("first", "d1")
+	second := decisionFixtureCard("second", "d2")
+	d.SetDecisionCards([]core.DecisionCard{first})
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	if !d.focusPriorityCard(priorityCardKey{sessionID: first.SessionID, decisionID: first.DecisionID}) {
+		t.Fatal("missing first decision")
+	}
+	drawn(d, 120, 50)
+	d.HandleKey(altKey('q'))
+	if got := d.notifications.decisions.qaArmed; got != first.DecisionID {
+		t.Fatalf("armed %q", got)
+	}
+	// Keep the shortcut when the same decision is republished.
+	first.Summary += " updated"
+	d.SetDecisionCards([]core.DecisionCard{first})
+	if got := d.notifications.decisions.qaArmed; got != first.DecisionID {
+		t.Fatalf("republish disarmed %q", got)
+	}
+	// A batched publication still exposes its old deck while setters run.
+	d.BeginPriorityPublication()
+	d.SetDecisionCards([]core.DecisionCard{second})
+	if got := d.notifications.decisions.qaArmed; got != "" {
+		t.Fatalf("removed decision left %q armed", got)
+	}
+	d.EndPriorityPublication()
+	if !d.focusPriorityCard(priorityCardKey{sessionID: second.SessionID, decisionID: second.DecisionID}) {
+		t.Fatal("missing replacement")
+	}
+	drawn(d, 120, 50)
+	d.HandleKey(altKey('1'))
+	if _, _, chosen := d.selectedDecisionOption(d.decisionCard(second.DecisionID)); !chosen {
+		t.Fatal("digit was consumed as the removed card's context shortcut")
+	}
+	if len(d.notifications.decisions.expanded[second.DecisionID]) != 0 {
+		t.Fatal("replacement context expanded")
 	}
 }

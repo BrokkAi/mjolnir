@@ -1958,7 +1958,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		// things happened in.
 		return DashboardActionNone{}
 	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
-		d.notifications.decisions.qaArmed = false
+		d.notifications.decisions.qaArmed = ""
 		if command == CommandIdNotificationSkip {
 			// Skipping again sends the card to the back again.
 			skipped := d.skipIdentity(&identity)

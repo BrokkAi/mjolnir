@@ -812,3 +812,47 @@ func TestActivityFIFOReconcilesPublicationsWhileAway(t *testing.T) {
 		t.Fatalf("unseen after visit %d", d.PriorityWaiting())
 	}
 }
+
+func TestChainedCompletionsKeepTheirSeverityWhenSelected(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindNeedsInput, Entries: []core.NotificationStackEntry{
+		{CompletedOrdinal: 1, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "first"}},
+		{CompletedOrdinal: 2, CompletedAtMs: 2, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageFound{Value: "question"}},
+		{CompletedOrdinal: 3, CompletedAtMs: 3, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "update"}},
+	}}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	d.notifications.messages = make(map[notificationMessageKey]notificationMessage)
+	for _, message := range []string{"first", "question", "update"} {
+		text := message
+		d.notifications.messages[messageKey("q1", NotificationReadSourceItem{Value: message})] = notificationMessage{text: &text}
+	}
+	terminal := newRatatuiTestTerminal(120, 35)
+	check := func(lines []string) {
+		t.Helper()
+		for _, text := range []string{"? question", "! update"} {
+			if !anyLineContains(lines, text) {
+				t.Fatalf("missing %q:\n%s", text, strings.Join(lines, "\n"))
+			}
+		}
+		count := 0
+		for _, line := range lines {
+			if strings.Contains(line, "Newest question") {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("session title appears %d times:\n%s", count, strings.Join(lines, "\n"))
+		}
+	}
+	check(terminal.drawPriority(d, nil))
+	deck := d.priorityDeck()
+	for _, index := range []int{1, 2} {
+		if !d.focusPriorityCard(deck[index].key()) {
+			t.Fatal("completion unavailable")
+		}
+		check(terminal.drawPriority(d, nil))
+	}
+}

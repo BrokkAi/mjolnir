@@ -377,9 +377,10 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		})
 	}
 
+	markedContinuation := activity && chained && (entry.isFailure() || entry.event.kind == priorityEventCompletion)
 	if activity && !active {
 		text := dashboard.selectedNotificationText(entry)
-		if chained && entry.isFailure() {
+		if markedContinuation {
 			text = entry.marker() + " " + text
 		}
 		c.addNotificationPreview(stream, index, entry.key(), text)
@@ -409,7 +410,7 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		c.addFormBlock(stream, index, entry, dashboard.notificationFormDestination(entry), formHeight)
 	} else {
 		text := c.notificationCardText(entry, active, false, formOpen, true)
-		if activity && chained && entry.isFailure() {
+		if markedContinuation {
 			text = entry.marker() + " " + text
 		}
 		c.addWrappedText(stream, index, entry.key(), text)
