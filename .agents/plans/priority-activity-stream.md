@@ -16,6 +16,7 @@ A person watching several agents should see each update arrive at the bottom of 
 - [x] (2026-12-15 14:13Z) Project terminal events into visible rows once and use the same event identities for pointer and keyboard actions.
 - [x] (2026-12-15 14:32Z) Start keyboard movement in the visible feed, route the update count to Activity and verify browser scrolling with a delayed message.
 - [x] (2026-12-15 15:28Z) Append new events in the order the dashboard receives them. Check that old timestamps do not move an arrival above existing events and that opening a session from the bottom preserves live following on return.
+- [x] (2026-12-15 15:48Z) Keep tabs reachable, preserve severity on continuations and session actions on failures, and check the decision shortcut across a batched replacement.
 
 ## Surprises & Discoveries
 
@@ -32,6 +33,8 @@ During the design check-in the user asked for a model of events with a display p
 ## Outcomes & Retrospective
 
 The terminal render fixtures and shared React tests cover compact summaries, event limits, grouping and badge behavior. A Chromium fixture verified the header sequence and live Activity count. Expanding a long item at the bottom initially scrolled past its start. Ordinary clicks at the bottom now keep following new arrivals. When a person expands an item, check the scroll position once the content is ready. Chromium kept the clicked summary in place even when a long message arrived after a delay. Collapsing back to the bottom resumed following.
+
+Chromium at 1200 and 390 pixels wide verified that the tabs stayed visible at the bottom and that direct mouse clicks on Read and Hide kept the feed there. Browser automation that first scrolled a control into view changed the result. A trace showed the scroll position changing before the pointer went down. Use mouse coordinates on visible controls to test following, and a wheel gesture to test a deliberate scroll away.
 
 ## Context and Orientation
 
@@ -85,3 +88,5 @@ Revised 2026-12-15 after the review check-in. Moving the selected event to the f
 Revised 2026-12-15 after checking long runs and older messages. Use existing card or session recency to order a completion or form without a timestamp. Its age remains unknown because the session may have changed since the question was asked. A failure has its own label and identity even when the session has an outstanding message. The shared React view keeps each event under one stable key when runs join or split. It uses the first visible event to show the session name after the heading scrolls away.
 
 On 2026-12-15 the user clarified that Activity is a FIFO queue from the dashboard's perspective. Historical timestamps help order the initial snapshot and events received together. No later arrival can overtake a retained event. A failure notice joins the tail when the client sees it. In the shared web and desktop view, following the bottom survives opening a session and going Back. A person reading older summaries keeps their position.
+
+Revised 2026-12-15 after testing input across publication boundaries and reviewing long runs. The session heading identifies a run. Each summary keeps its own severity, and a failure offers session actions even when another event owns Dismiss. Keep the Priority tabs in view while following the feed. Bind the terminal Alt+Q shortcut to the decision that armed it so a replacement decision cannot inherit the next digit.

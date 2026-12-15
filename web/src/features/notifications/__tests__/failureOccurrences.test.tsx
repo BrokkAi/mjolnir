@@ -129,6 +129,55 @@ it.each(['failed', 'unreachable'] as const)('shows %s on its own fallback even a
   view.unmount();
 });
 
+it('labels adjacent completions and forms without repeating the session heading', () => {
+  const row = liveRow('s', {
+    title: 'Session title', attention: 'needs_input',
+    notification_card: { badge: 'needs_input', since_ms: 1, holder: null, dismissal: null,
+      form: { request_id: 'request', message: 'Answer this' },
+      entries: [
+        { completed_ordinal: 1, completed_at_ms: 1, kind: 'important', message: 'none' },
+        { completed_ordinal: 2, completed_at_ms: 2, kind: 'needs_input', message: 'none' },
+      ] },
+  });
+  const events = activityEntries([row], [], []);
+  const important = events.find(entry => entry.id === 'completion:s:1');
+  const question = events.find(entry => entry.id === 'completion:s:2');
+  const form = events.find(entry => entry.kind === 'notification' && entry.part === 'form');
+  if (important?.kind !== 'notification' || question?.kind !== 'notification' || form?.kind !== 'notification') throw new Error('missing events');
+  const props = { now: 10, onDismiss: vi.fn(), onMute: vi.fn(), showHeader: false, showDismiss: false };
+  const view = render(<NotificationItem {...props} item={important.item} part="entry" completion={important.completion} />);
+  expect(screen.getByText('Important')).toBeInTheDocument();
+  expect(screen.queryByText('Session title')).not.toBeInTheDocument();
+  expect(screen.queryByText('Actions')).not.toBeInTheDocument();
+  view.rerender(<NotificationItem {...props} item={question.item} part="entry" completion={question.completion} />);
+  expect(screen.getByText('Needs input')).toBeInTheDocument();
+  view.rerender(<NotificationItem {...props} item={form.item} part="form" />);
+  expect(screen.getByText('Needs input')).toBeInTheDocument();
+  expect(screen.getByText('Answer this')).toBeInTheDocument();
+  expect(screen.queryByText('Session title')).not.toBeInTheDocument();
+  view.unmount();
+});
+
+it.each([null, { read_through: 1 }])('offers open and mute on a separate failure with card dismissal %s', async dismissal => {
+  const row = liveRow('s', {
+    attention: 'failed', activity: 'Worker failed',
+    notification_card: { badge: 'important', since_ms: 1, holder: null, form: null,
+      dismissal,
+      entries: [{ completed_ordinal: 1, completed_at_ms: 1, kind: 'important', message: 'none' }] },
+  });
+  const failure = activityEntries([row], [], []).find(entry => entry.kind === 'notification' && entry.part === 'fallback');
+  if (failure?.kind !== 'notification') throw new Error('missing failure');
+  const mute = vi.fn().mockResolvedValue(undefined);
+  const view = render(<NotificationItem item={failure.item} part="fallback" now={10} showHeader={false} showDismiss={false} onDismiss={vi.fn()} onMute={mute} />);
+  expect(screen.getByText('Failed')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Actions'));
+  expect(screen.getByRole('button', { name: 'Open conversation' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+  await waitFor(() => expect(mute).toHaveBeenCalledWith(row));
+  view.unmount();
+});
+
 it.each([0, undefined, -1])('sorts by recency without showing an invented age for missing event time (%s)', raisedAt => {
   const row = liveRow('s', {
     attention: 'needs_input', last_activity_at_ms: 150_000,
@@ -186,12 +235,17 @@ it('dismisses a card on its completion while leaving a concurrent failure visibl
   try {
     const completion = view.container.querySelector('[data-priority-entry="completion:s:1"]')!;
     const failure = view.container.querySelector('[data-priority-entry^="failure:s:"]')!;
+    fireEvent.click(within(failure as HTMLElement).getByText('Actions'));
+    expect(within(failure as HTMLElement).getByRole('button', { name: 'Mute' })).toBeInTheDocument();
     expect(within(failure as HTMLElement).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
     fireEvent.click(within(completion as HTMLElement).getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 's', target: { read_through: 1 } }));
     await waitFor(() => expect(view.container.querySelector('[data-priority-entry="completion:s:1"]')).toBeNull());
     expect(screen.getByText('Worker failed')).toBeInTheDocument();
     expect(screen.getByText('Failed')).toBeInTheDocument();
+    const remaining = view.container.querySelector('[data-priority-entry^="failure:s:"]')!;
+    expect(within(remaining as HTMLElement).getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+    expect(within(remaining as HTMLElement).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
     expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['failure:s:1:failed:observed:0']);
   } finally {
     view.unmount();

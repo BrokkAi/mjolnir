@@ -84,7 +84,7 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
       const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
       const scrolled = document.querySelector('main')?.scrollTop ?? 0;
       if (this.tagName === 'MAIN') return make(0, 400);
-      if (this.getAttribute('aria-label') === 'Decision navigation') return make(0, options.bar ?? 0);
+      if (this.hasAttribute('data-priority-controls')) return make(0, options.bar ?? 0);
       if (this.matches('[data-priority-session-name]')) {
         const entry = this.closest('[data-priority-entry]');
         const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(entry!);
@@ -111,8 +111,8 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
 }
 
 /** Simulate the scrollport, a frame, and ResizeObserver without jsdom layout. */
-function fakeActivityLayout() {
-  const restoreLayout = fakeLayout({ stack: true });
+function fakeActivityLayout(bar = 0) {
+  const restoreLayout = fakeLayout({ stack: true, bar });
   const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
   const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
   let contentHeight = 800;
@@ -380,6 +380,51 @@ describe('Priority navigation', () => {
     }
   });
 
+  it('keeps following after its own late scroll event but stops on a real scroll away', () => {
+    const layout = fakeActivityLayout();
+    try {
+      hydrate([liveRow('s1', { attention: 'failed' })], []);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      // A resize moves to the bottom; more content arrives before its scroll event.
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      layout.setHeight(900);
+      act(() => layout.resize());
+      expect(main.scrollTop).toBe(900);
+      layout.setHeight(1200);
+      fireEvent.scroll(main); // unchanged position after content growth
+      main.scrollTop = 910; // a late browser scroll can also move down from our recorded bottom
+      fireEvent.scroll(main);
+      act(() => layout.resize());
+      expect(main.scrollTop).toBe(1200);
+      // A different scroll position is the person moving away from the bottom.
+      main.scrollTop = 100;
+      fireEvent.scroll(main);
+      layout.setHeight(1400);
+      act(() => layout.resize());
+      expect(main.scrollTop).toBe(100);
+    } finally { layout.restore(); }
+  });
+
+  it('restores the scrolled-away anchor as lazy content changes height', () => {
+    const layout = fakeActivityLayout();
+    try {
+      const failure = (id: string, time: number) => liveRow(id, { title: id, attention: 'failed', last_message_at_ms: time });
+      hydrate([failure('a', 1), failure('b', 2), failure('c', 3)], []);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+      const anchor = useUiStore.getState().priorityAnchor.activity!;
+      const entry = container.querySelector(`[data-priority-entry="${anchor.key}"]`)!;
+      const rect = entry.getBoundingClientRect();
+      vi.spyOn(entry, 'getBoundingClientRect').mockReturnValue({ ...rect, top: rect.top + 20, bottom: rect.bottom + 20 });
+      act(() => layout.resize());
+      expect(main.scrollTop).toBe(170);
+    } finally { layout.restore(); }
+  });
+
   it('stops following when a decision is opened at the bottom, including after it grows', () => {
     const layout = fakeActivityLayout();
     try {
@@ -491,6 +536,33 @@ describe('Priority navigation', () => {
     }
   });
 
+  it('keeps tabs in one sticky area and preserves Activity position across tab switches', () => {
+    const layout = fakeActivityLayout(80); // a wrapped control area
+    try {
+      const failure = (id: string, time: number) => liveRow(id, { title: id, attention: 'failed', last_message_at_ms: time });
+      hydrate([failure('s1', 1), failure('s2', 2), failure('s3', 3), failure('s4', 4)], [decision('d', 's1', NOW)]);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      const controls = container.querySelector('[data-priority-controls]')!;
+      expect(controls).toHaveClass('sticky', 'top-0');
+      expect(controls).toContainElement(screen.getByRole('tablist', { name: 'Priority views' }));
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      fireEvent.click(screen.getByRole('tab', { name: /Decisions/ }));
+      expect(controls).toContainElement(screen.getByRole('navigation', { name: 'Decision navigation' }));
+      fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
+      expect(main.scrollTop).toBe(800);
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+      const saved = useUiStore.getState().priorityAnchor.activity;
+      expect(saved).not.toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: /Decisions/ }));
+      fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual(saved);
+      expect(main.scrollTop).toBe(150);
+    } finally { layout.restore(); }
+  });
+
   it('returns to the new bottom after opening a session while following', async () => {
     const layout = fakeActivityLayout();
     try {
@@ -581,6 +653,7 @@ describe('Priority navigation', () => {
     Element.prototype.getBoundingClientRect = function (this: Element) {
       const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
       if (this.tagName === 'MAIN') return make(0, 400);
+      if (this.hasAttribute('data-priority-controls')) return make(0, 24);
       const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(this);
       if (index < 0) return make(0, 0);
       return make(index * 120 - (document.querySelector('main')?.scrollTop ?? 0), 120);
@@ -1806,7 +1879,7 @@ describe('Decisions tab', () => {
       ], []);
       const { container } = render(<main><NotificationsView /></main>);
       const main = container.querySelector('main')!;
-      const continuation = () => container.querySelector('div[aria-hidden="true"]')?.textContent ?? '';
+      const continuation = () => container.querySelector('[data-priority-continuation]')?.textContent ?? '';
 
       main.scrollTop = 0;
       fireEvent.scroll(main);
@@ -1817,15 +1890,15 @@ describe('Decisions tab', () => {
       main.scrollTop = 250;
       fireEvent.scroll(main);
       expect(continuation()).toBe('Long session');
-      const strip = container.querySelector<HTMLDivElement>('div[aria-hidden="true"] > div')!;
-      expect(strip).toHaveStyle({ height: '24px' });
-      expect(strip.closest('[aria-hidden="true"]')).not.toHaveClass('pointer-events-none');
+      const controls = container.querySelector<HTMLElement>('[data-priority-controls]')!;
+      expect(controls).toHaveClass('sticky');
+      expect(controls).toContainElement(container.querySelector('[data-priority-continuation]'));
       main.scrollTop = 280;
       fireEvent.scroll(main);
-      expect(continuation()).toBe('');
+      expect(continuation()).toBe('Long session');
       main.scrollTop = 299.34;
       fireEvent.scroll(main);
-      expect(continuation()).toBe('');
+      expect(continuation()).toBe('Long session');
       main.scrollTop = 300;
       fireEvent.scroll(main);
       expect(continuation()).toBe('');

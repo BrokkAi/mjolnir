@@ -198,7 +198,8 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
   const form = card?.form ?? null;
   const formSelectorValue = formSelector(row);
   const fallbackPreview = row.launch_error || row.question_message || row.activity || '';
-  const showFailureBody = part === 'fallback' && !showHeader && (badge === 'failed' || badge === 'unreachable');
+  const failure = part === 'fallback' && (badge === 'failed' || badge === 'unreachable');
+  const showActions = showDismiss || failure;
 
   return (
     <article
@@ -213,84 +214,86 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
         <span>{relativeTime(timestamp, now)}</span>
       </div>}
 
-      <div className="mt-1 min-w-0 space-y-1">
-        {part === 'entry' && completion && (
-          <StackEntryRow row={row} entry={completion} expanded={expanded} onToggle={toggle} />
-        )}
-        {form && part === 'form' && (
-          <div className="min-w-0">
-            <div className="flex min-w-0 items-start gap-2">
-              {!expanded && <p className="min-w-0 flex-1 line-clamp-2 break-words text-[13px] text-fg">{form.message}</p>}
-              <button
-                type="button"
-                onClick={toggle}
-                aria-expanded={expanded}
-                aria-label={expanded ? t('Hide form message') : t('Show form message')}
-                className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded px-1 text-xs font-semibold text-accent"
-              >
-                {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-                {expanded ? t('Hide') : tc('show message', 'Read')}
-              </button>
+      <div className="mt-1 flex min-w-0 items-start gap-2">
+        {!showHeader && <span className={`shrink-0 rounded px-1 text-[11px] font-semibold ${badgeTone(badge)}`}>{badgeLabel(badge)}</span>}
+        <div className="min-w-0 flex-1 space-y-1">
+          {part === 'entry' && completion && (
+            <StackEntryRow row={row} entry={completion} expanded={expanded} onToggle={toggle} />
+          )}
+          {form && part === 'form' && (
+            <div className="min-w-0">
+              <div className="flex min-w-0 items-start gap-2">
+                {!expanded && <p className="min-w-0 flex-1 line-clamp-2 break-words text-[13px] text-fg">{form.message}</p>}
+                <button
+                  type="button"
+                  onClick={toggle}
+                  aria-expanded={expanded}
+                  aria-label={expanded ? t('Hide form message') : t('Show form message')}
+                  className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded px-1 text-xs font-semibold text-accent"
+                >
+                  {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
+                  {expanded ? t('Hide') : tc('show message', 'Read')}
+                </button>
+              </div>
+              {expanded &&
+                (formSelectorValue ? (
+                  <LazyMessage sessionId={row.id} selector={formSelectorValue} />
+                ) : (
+                  <div className="mt-2 rounded-lg border border-line bg-bg p-3">
+                    <MarkdownContent text={form.message || t('Message not available.')} compact />
+                  </div>
+                ))}
             </div>
-            {expanded &&
-              (formSelectorValue ? (
-                <LazyMessage sessionId={row.id} selector={formSelectorValue} />
-              ) : (
-                <div className="mt-2 rounded-lg border border-line bg-bg p-3">
-                  <MarkdownContent text={form.message || t('Message not available.')} compact />
-                </div>
-              ))}
-          </div>
-        )}
-        {showFailureBody && <p className="text-[13px] font-semibold text-danger">{badgeLabel(badge)}</p>}
-        {part === 'fallback' && fallbackPreview && (
-          <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
-            {fallbackPreview}
-          </p>
-        )}
-        {part === 'fallback' && !fallbackPreview && !showFailureBody && (
-          <p className="text-[13px] text-muted">
-            {row.has_error || row.launch_error
-              ? t('This session failed and may need a retry.')
-              : t('This session needs a person.')}
-          </p>
-        )}
+          )}
+          {part === 'fallback' && fallbackPreview && (
+            <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
+              {fallbackPreview}
+            </p>
+          )}
+          {part === 'fallback' && !fallbackPreview && (showHeader || !failure) && (
+            <p className="text-[13px] text-muted">
+              {row.has_error || row.launch_error
+                ? t('This session failed and may need a retry.')
+                : t('This session needs a person.')}
+            </p>
+          )}
+        </div>
       </div>
 
       {error && <p role="alert" className="mt-2 break-words text-[13px] font-medium text-danger">{error}</p>}
 
-      {showDismiss && <details className="mt-1">
+      {showActions && <details className="mt-1">
         <summary className="cursor-pointer text-xs font-semibold text-muted">{t('Actions')}</summary>
         <div className="mt-1 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={open}
-          className="min-h-8 rounded border border-line px-2 text-xs font-semibold text-fg"
-        >
-          {destination.name === 'resume' ? t('Resume session') : t('Open conversation')}
-        </button>
-        {showDismiss && <button
-          type="button"
-          onClick={() => void dismiss()}
-          disabled={!target || busy !== null}
-          className="min-h-8 rounded border border-line bg-raised px-2 text-xs font-semibold text-fg disabled:opacity-40"
-        >
-          {busy === 'dismiss' ? t('Dismissing…') : t('Dismiss')}
-        </button>}
-        <button
-          type="button"
-          onClick={() => void mute()}
-          disabled={busy !== null}
-          aria-pressed={notificationsIgnored(row)}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded border border-line bg-raised px-2 text-xs font-semibold text-fg disabled:opacity-40"
-        >
-          <BellOff className="size-4" aria-hidden />
-          {busy === 'mute'
-            ? t('Saving…')
-            : notificationsIgnored(row)
-              ? t('Unmute')
-              : t('Mute')}
-        </button>
+          <button
+            type="button"
+            onClick={open}
+            className="min-h-8 rounded border border-line px-2 text-xs font-semibold text-fg"
+          >
+            {destination.name === 'resume' ? t('Resume session') : t('Open conversation')}
+          </button>
+          {showDismiss && <button
+            type="button"
+            onClick={() => void dismiss()}
+            disabled={!target || busy !== null}
+            className="min-h-8 rounded border border-line bg-raised px-2 text-xs font-semibold text-fg disabled:opacity-40"
+          >
+            {busy === 'dismiss' ? t('Dismissing…') : t('Dismiss')}
+          </button>}
+          <button
+            type="button"
+            onClick={() => void mute()}
+            disabled={busy !== null}
+            aria-pressed={notificationsIgnored(row)}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded border border-line bg-raised px-2 text-xs font-semibold text-fg disabled:opacity-40"
+          >
+            <BellOff className="size-4" aria-hidden />
+            {busy === 'mute'
+              ? t('Saving…')
+              : notificationsIgnored(row)
+                ? t('Unmute')
+                : t('Mute')}
+          </button>
         </div>
       </details>}
     </article>

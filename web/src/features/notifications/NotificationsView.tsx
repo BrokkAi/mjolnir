@@ -60,7 +60,6 @@ export interface NotificationsViewProps {
 
 const ENTRY = '[data-priority-entry]';
 const ACTIVITY_ENTRY_LIST = 'ul[data-priority-entry-list]';
-const CONTINUATION_BAR_HEIGHT = 24;
 /** The least of a restored entry that must stay inside the scrollport. */
 const VISIBLE_SLIVER_PX = 64;
 
@@ -91,15 +90,15 @@ function firstVisibleActivityEntry(main: HTMLElement, inset = 0): HTMLElement | 
   return entry && entry.getBoundingClientRect().top < viewport.bottom ? entry : null;
 }
 
-function continuationName(main: HTMLElement): string | null {
-  const entry = firstVisibleActivityEntry(main, CONTINUATION_BAR_HEIGHT);
+function continuationName(main: HTMLElement, inset: number): string | null {
+  const entry = firstVisibleActivityEntry(main, inset);
   const name = entry?.dataset.prioritySessionTitle;
   if (!entry || !name) return null;
   const viewport = main.getBoundingClientRect();
   const heading = entry.querySelector<HTMLElement>('[data-priority-session-name]');
   if (heading) {
     const box = heading.getBoundingClientRect();
-    if (box.top >= viewport.top && box.top < viewport.bottom) return null;
+    if (box.top >= viewport.top + inset && box.top < viewport.bottom) return null;
   }
   return name;
 }
@@ -126,7 +125,13 @@ function useRememberedScroll(
     if (!main) return;
     const ui = useUiStore.getState();
     let following = tab === 'activity' && !ui.priorityAnchor.activity && !ui.priorityScrollTop.activity;
-    main.scrollTop = following ? main.scrollHeight : ui.priorityScrollTop[tab];
+    let bottomScrollTop: number | null = null;
+    const scrollToBottom = () => {
+      main.scrollTop = main.scrollHeight;
+      bottomScrollTop = main.scrollTop;
+    };
+    if (following) scrollToBottom();
+    else main.scrollTop = ui.priorityScrollTop[tab];
     const target = ui.priorityAnchor[tab];
     const entry = target
       ? Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === target.key)
@@ -138,15 +143,15 @@ function useRememberedScroll(
       const height = entry.getBoundingClientRect().height;
       const sliver = Math.min(height, VISIBLE_SLIVER_PX);
       // A sticky bar covers the top of the scrollport; land below it.
-      const barHeight = tab === 'activity' ? CONTINUATION_BAR_HEIGHT : barRef.current?.getBoundingClientRect().height ?? 0;
-      const offset = target.offset < sliver - height
+      const barHeight = barRef.current?.getBoundingClientRect().height ?? 0;
+      const offset = target.offset + height < barHeight + sliver
         ? barHeight
         : Math.min(target.offset, main.getBoundingClientRect().height - sliver);
       main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - offset);
       ui.setPriorityAnchor(tab, anchorOf(entry, main));
     }
     const refreshContinuation = () => {
-      setContinuedSession(tab === 'activity' ? continuationName(main) : null);
+      setContinuedSession(tab === 'activity' ? continuationName(main, barRef.current?.getBoundingClientRect().height ?? 0) : null);
     };
     refreshContinuation();
 
@@ -161,8 +166,13 @@ function useRememberedScroll(
     };
     const onScroll = () => {
       const state = useUiStore.getState();
-      following = !pendingRead && atBottom();
-      const firstActivityEntry = tab === 'activity' ? firstVisibleActivityEntry(main) : null;
+      // A late browser scroll can arrive after the content grows. Only a move
+      // upward from the last bottom position means the person scrolled away.
+      const stillFollowing = following && main.scrollHeight > 0 && bottomScrollTop !== null && main.scrollTop >= bottomScrollTop;
+      following = !pendingRead && (stillFollowing || atBottom());
+      if (following && atBottom()) bottomScrollTop = main.scrollTop;
+      else if (!following) bottomScrollTop = null;
+      const firstActivityEntry = tab === 'activity' ? firstVisibleActivityEntry(main, barRef.current?.getBoundingClientRect().height ?? 0) : null;
       refreshContinuation();
       if (following) {
         rememberBottom();
@@ -215,7 +225,7 @@ function useRememberedScroll(
         following = atBottom();
       }
       if (following) {
-        main.scrollTop = main.scrollHeight;
+        scrollToBottom();
       } else {
         const anchor = useUiStore.getState().priorityAnchor.activity;
         const element = anchor && Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === anchor.key);
@@ -224,13 +234,11 @@ function useRememberedScroll(
       refreshContinuation();
     };
     const observer = tab === 'activity' && typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => {
-        if (following) main.scrollTop = main.scrollHeight;
-        refreshContinuation();
-      })
+      ? new ResizeObserver(() => updateEntries.current?.())
       : null;
     if (ref.current) observer?.observe(ref.current);
     observer?.observe(main);
+    if (barRef.current) observer?.observe(barRef.current);
     main.addEventListener('scroll', onScroll, { passive: true });
     main.addEventListener('click', onClick, true);
     main.addEventListener('activity-message-settled', onMessageSettled);
@@ -491,7 +499,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           </p>
         )}
         <PushBanner />
-        <div role="tablist" aria-label={t('Priority views')} className="flex flex-wrap gap-2">
+      </header>
+
+      <div ref={navRef} data-priority-controls className="sticky top-0 z-20 flex min-w-0 flex-col gap-2 border-b border-line bg-surface py-2">
+        <div role="tablist" aria-label={t('Priority views')} className="flex min-w-0 flex-wrap items-center gap-2">
           {(
             [
               ['activity', tf('Activity (%d)', activitySinceViewed)],
@@ -511,8 +522,38 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               {label}
             </button>
           ))}
+          {tab === 'activity' && (
+            <span data-priority-continuation aria-hidden="true" className="min-w-24 flex-1 truncate text-right text-xs font-semibold text-muted">{continuedSession}</span>
+          )}
         </div>
-      </header>
+        {tab === 'decisions' && decisionCount > 0 && (
+          <div
+            role="navigation"
+            aria-label={t('Decision navigation')}
+            className="flex flex-wrap items-center justify-between gap-2"
+          >
+            <button
+              type="button"
+              onClick={() => stepDecision(-1)}
+              disabled={orderedDecisions.length <= 1 || activeIndex <= 0}
+              className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
+            >
+              {t('‹ Previous')}
+            </button>
+            <span className="text-sm text-muted" aria-live="polite">
+              {activeIndex + 1} / {orderedDecisions.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => stepDecision(1)}
+              disabled={orderedDecisions.length <= 1 || activeIndex >= orderedDecisions.length - 1}
+              className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
+            >
+              {t('Next ›')}
+            </button>
+          </div>
+        )}
+      </div>
 
       {activityCount === 0 && decisionCount === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
@@ -546,99 +587,71 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               </button>
             </section>
           ) : (
-            <>
-              <div
-                ref={navRef}
-                role="navigation"
-                aria-label={t('Decision navigation')}
-                className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2"
-              >
-                <button
-                  type="button"
-                  onClick={() => stepDecision(-1)}
-                  disabled={orderedDecisions.length <= 1 || activeIndex <= 0}
-                  className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
-                >
-                  {t('‹ Previous')}
-                </button>
-                <span className="text-sm text-muted" aria-live="polite">
-                  {activeIndex + 1} / {orderedDecisions.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => stepDecision(1)}
-                  disabled={orderedDecisions.length <= 1 || activeIndex >= orderedDecisions.length - 1}
-                  className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
-                >
-                  {t('Next ›')}
-                </button>
-              </div>
-              {groups.map(group => {
-                const { row } = group;
-                const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
-                const suspended =
-                  group.cards.some(card => card.suspended) ||
-                  (group.elicitation !== null && openRouteFor(row) === 'resume');
-                return (
-                  <section key={group.sessionId} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
-                    <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-                      <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
-                      {workspaceName && <span className="text-muted">{workspaceName}</span>}
-                      <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
-                        {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
-                      </span>
-                      <span className="text-xs text-muted">
-                        {suspended ? t('Suspended') : row.attention === 'working' ? t('● working') : t('Idle')}
-                      </span>
-                      {suspended && row.workspace_id ? (
-                        <button
-                          type="button"
-                          onClick={() => navigate({ name: 'resume', workspaceId: row.workspace_id!, sessionId: row.id, from: 'priority' })}
-                          className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
+            groups.map(group => {
+              const { row } = group;
+              const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
+              const suspended =
+                group.cards.some(card => card.suspended) ||
+                (group.elicitation !== null && openRouteFor(row) === 'resume');
+              return (
+                <section key={group.sessionId} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
+                  <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                    <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
+                    {workspaceName && <span className="text-muted">{workspaceName}</span>}
+                    <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
+                      {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
+                    </span>
+                    <span className="text-xs text-muted">
+                      {suspended ? t('Suspended') : row.attention === 'working' ? t('● working') : t('Idle')}
+                    </span>
+                    {suspended && row.workspace_id ? (
+                      <button
+                        type="button"
+                        onClick={() => navigate({ name: 'resume', workspaceId: row.workspace_id!, sessionId: row.id, from: 'priority' })}
+                        className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
+                      >
+                        {t('Resume')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
+                        className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
+                      >
+                        {t('Open Session ↗')}
+                      </button>
+                    )}
+                  </header>
+                  <ul role="list" className="flex min-w-0 flex-col gap-3">
+                    {group.entries.map(entry =>
+                      entry.kind === 'card' ? (
+                        <li
+                          key={entry.id}
+                          role="listitem"
+                          data-priority-entry={`decision:${entry.id}`}
+                          data-decision-id={entry.id}
+                          onClickCapture={() => claimActive(entry.id)}
+                          onFocusCapture={() => claimActive(entry.id)}
                         >
-                          {t('Resume')}
-                        </button>
+                          <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
+                        </li>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
-                          className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
+                        <li
+                          key={entry.id}
+                          role="listitem"
+                          data-priority-entry={`decision:${entry.id}`}
+                          data-decision-id={entry.id}
+                          onClickCapture={() => claimActive(entry.id)}
+                          onFocusCapture={() => claimActive(entry.id)}
                         >
-                          {t('Open Session ↗')}
-                        </button>
-                      )}
-                    </header>
-                    <ul role="list" className="flex min-w-0 flex-col gap-3">
-                      {group.entries.map(entry =>
-                        entry.kind === 'card' ? (
-                          <li
-                            key={entry.id}
-                            role="listitem"
-                            data-priority-entry={`decision:${entry.id}`}
-                            data-decision-id={entry.id}
-                            onClickCapture={() => claimActive(entry.id)}
-                            onFocusCapture={() => claimActive(entry.id)}
-                          >
-                            <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
-                          </li>
-                        ) : (
-                          <li
-                            key={entry.id}
-                            role="listitem"
-                            data-priority-entry={`decision:${entry.id}`}
-                            data-decision-id={entry.id}
-                            onClickCapture={() => claimActive(entry.id)}
-                            onFocusCapture={() => claimActive(entry.id)}
-                          >
-                            <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
-                          </li>
-                        ),
-                      )}
-                    </ul>
-                  </section>
-                );
-              })}
-            </>
+                          <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                </section>
+              );
+            })
           )}
         </div>
       ) : (
@@ -656,14 +669,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               </button>
             </section>
           ) : (
-            <>
-              <div aria-hidden="true" className="sticky top-0 z-20 h-0">
-                {continuedSession && (
-                  <div style={{ height: CONTINUATION_BAR_HEIGHT }} className="absolute inset-x-0 top-0 flex items-center truncate border-b border-line bg-surface px-3 text-xs font-semibold text-muted">
-                    {continuedSession}
-                  </div>
-                )}
-              </div>
               <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">
                 {entries.map((entry, index) => {
                   const previous = entries[index - 1];
@@ -708,7 +713,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   );
                 })}
               </ul>
-            </>
           )}
         </div>
       )}
