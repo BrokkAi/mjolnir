@@ -1,0 +1,22 @@
+Search or list retained session history
+
+Usage: mj history search [OPTIONS] [QUERY]
+
+Arguments:
+  [QUERY]  Full-text query; omit to list sessions
+
+Options:
+  -i, --instance <NAME>        Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --project <PROJECT>      Filter by project path or name
+      --no-splash              Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --session <SESSION>      Restrict to this session; repeat for several sessions
+      --role <ROLE>            Restrict full-text hits to this role [possible values: user, assistant, tool, dialogue]
+      --since <SINCE>          Include sessions overlapping this lower time bound
+      --until <UNTIL>          Include sessions overlapping this upper time bound
+      --order <ORDER>          Session ordering [default: newest] [possible values: newest, oldest]
+      --limit <LIMIT>          Most sessions to return (1–50)
+      --context <CONTEXT>      Messages of context around each full-text hit (0–5)
+      --max-chars <MAX_CHARS>  Total text budget for returned hits
+      --cursor <CURSOR>        Resume from a previous next_cursor
+      --json                   Print the response as JSON instead of text
+  -h, --help                   Print help

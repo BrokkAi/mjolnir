@@ -4092,6 +4092,7 @@ func deleteSessionInTx(tx *Transaction, sessionID string) error {
 }
 
 func deleteSessionRowsInTx(tx *Transaction, sessionID string) error {
+	archiveHistory(tx, sessionID)
 	if _, err := oraclePoolLossWith(tx, sessionID); err != nil {
 		return err
 	}

@@ -94,7 +94,9 @@ func (e *historyEndpoint) RequestsForProtocol(protocolVersion uint32) []core.His
 		delete(e.pending, id)
 		message := fmt.Sprintf("%s requires controller relay protocol %d (connected controller uses %d); upgrade or restart the daemon",
 			feature, required, protocolVersion)
-		if required == core.RelayReadSessionV2Protocol {
+		if required == core.RelayHistoryV3Protocol {
+			message += `; query_actions, read_session slices or aggregate, and search_history listing or project/since/until filters require a newer daemon`
+		} else if required == core.RelayReadSessionV2Protocol {
 			message += `, or retry without tail, before, max_message_chars, role="dialogue", or "self"`
 		}
 		result := core.HistoryResultFailed(id, errors.New(message))
@@ -112,7 +114,11 @@ func (e *historyEndpoint) RequestsForProtocol(protocolVersion uint32) []core.His
 	}
 	requests := make([]core.HistoryRequest, 0, len(e.pending))
 	for _, id := range slices.Sorted(maps.Keys(e.pending)) {
-		requests = append(requests, e.pending[id].request)
+		request := e.pending[id].request
+		if protocolVersion >= core.RelayHistoryV3Protocol {
+			request.Query = core.DefaultHistoryReadSlice(request.Query)
+		}
+		requests = append(requests, request)
 	}
 	return requests
 }

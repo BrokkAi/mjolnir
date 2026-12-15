@@ -68,9 +68,9 @@ func (r *RuntimeState) admitSessionLifecycle(ctx context.Context, request client
 	case client.SessionLifecycleRequestMove:
 		return r.startMoveSession(ctx, request.Request, NewLifecycleControl())
 	case client.SessionLifecycleRequestDestroyStopped:
-		return r.startDestroySession(ctx, request.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
+		return r.startDestroySession(ctx, request.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestAwaitingReceipt)
 	case client.SessionLifecycleRequestForceDestroy:
-		return r.startDestroySession(ctx, request.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
+		return r.startDestroySession(ctx, request.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestAwaitingReceipt)
 	}
 	return startedLifecycle{}, fmt.Errorf("unknown session lifecycle request %T", request)
 }

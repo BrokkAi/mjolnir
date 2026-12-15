@@ -11,6 +11,7 @@ import (
 
 // UsagePricingContext is a point-in-time snapshot of pricing inputs.
 type UsagePricingContext struct {
+	Targets        map[string]core.TargetTemplate
 	Catalogs       *core.ModelCatalogs
 	ProfileBilling map[string]wiretypes.QuotaBilling
 	ProfileHarness map[string]core.HarnessKind

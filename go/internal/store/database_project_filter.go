@@ -1,12 +1,13 @@
 package store
 
 import (
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"reflect"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Resolve catalog and alias identities within the caller's read snapshot.
-func HistoryProjectFilter(db Queryer, query string) (func(string, string, string) bool, error) {
+func HistoryProjectFilter(db Queryer, query string, targets map[string]core.TargetTemplate) (func(string, string, string) bool, error) {
 	view, err := readProjectCatalog(db, true)
 	if err != nil {
 		return nil, err
@@ -53,5 +54,16 @@ func HistoryProjectFilter(db Queryer, query string) (func(string, string, string
 			}
 		}
 	}
-	return func(_, dir, bundle string) bool { return ids[bundle] || matches(dir) }, nil
+	return func(target, dir, bundle string) bool {
+		if host != "" && target != "" {
+			if template, ok := targets[target]; ok {
+				if rootHost, bare := core.ProjectHistoryHost(template); bare && rootHost != host {
+					return false
+				}
+			} else if dir != "" {
+				return false
+			}
+		}
+		return ids[bundle] || matches(dir)
+	}, nil
 }

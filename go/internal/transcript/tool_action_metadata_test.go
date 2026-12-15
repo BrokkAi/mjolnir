@@ -251,3 +251,12 @@ func TestSpawnParametersSurviveCompaction(t *testing.T) {
 		}
 	}
 }
+func TestHistoryRedactionPreservesErrorShapeAndInstructions(t *testing.T) {
+	got, ok := ToolErrorSnippet("{\n \"message\":\"rejected Authorization: Bearer unsafe\"\n}")
+	if !ok || got != "rejected [redacted:credential]" {
+		t.Fatalf("message %q", got)
+	}
+	if got := core.RedactHistorySecrets("basic setup and bearer token usage --token abc then continue"); got != "basic setup and bearer token usage [redacted:credential] then continue" {
+		t.Fatal(got)
+	}
+}

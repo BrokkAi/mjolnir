@@ -25,14 +25,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -961,7 +960,7 @@ func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T)
 	if stored.Sessions.ContainsKey(parentID) || stored.Sessions.ContainsKey(childID) {
 		t.Fatalf("an archived session kept its record: %v", slices.Collect(stored.Sessions.Keys()))
 	}
-	rows, err := sessionwiki.QueryRows(ctx, "quokka", 10, func(string) bool { return false }, nil, nil, true, false, false, "", nil)
+	rows, err := history.QueryRows(ctx, "quokka", 10, func(string) bool { return false }, nil, nil, true, false, false, "", nil)
 	resumeMust(t, err)
 	var ids []string
 	for _, row := range rows {
@@ -1033,11 +1032,6 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 		})
 	}
 	resumeMust(t, store.SaveMaterializedSession(&conversation))
-	// The index exists but has not seen this session: the state between two
-	// sync passes.
-	index, err := brokksessionwiki.Open()
-	resumeMust(t, err)
-	resumeMust(t, index.Close())
 
 	state := testRuntimeStateLoadingTheStore(t)
 	resumeMust(t, state.ForceDestroySession(ctx, sessionID, controller.BranchDispositionKeep))

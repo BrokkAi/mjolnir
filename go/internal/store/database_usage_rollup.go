@@ -66,7 +66,7 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 	var aliases map[string][]string
 	if query.Project != nil {
 		if projectMatches == nil {
-			projectMatches, err = HistoryProjectFilter(db, *query.Project)
+			projectMatches, err = HistoryProjectFilter(db, *query.Project, pricing.Targets)
 			if err != nil {
 				return nil, err
 			}
@@ -83,22 +83,26 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 	}
 	ambiguity := ProjectAmbiguity(project)
 	err = func() error {
-		rows, err := db.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,CAST(s.project_directory AS TEXT)
+		rows, err := db.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,coalesce(CAST(s.project_directory AS TEXT),h.project),coalesce(s.target_template_id,h.target,''),h.title
    FROM session_contexts c LEFT JOIN subagent_accounting a ON a.child_session_id=c.session_id
-   LEFT JOIN sessions s ON s.session_id=c.session_id LEFT JOIN workspaces w ON w.workspace_id=c.workspace_id
+   LEFT JOIN sessions s ON s.session_id=c.session_id LEFT JOIN history_sessions h ON h.session_id=c.session_id LEFT JOIN workspaces w ON w.workspace_id=c.workspace_id
    WHERE a.child_session_id IS NULL`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, bundle, workspace string
+			var id, bundle, workspace, target string
+			var retained *string
 			var name, present, title, override, acp, state, project *string
-			if err := rows.Scan(&id, &bundle, &workspace, &name, &present, &title, &override, &acp, &state, &project); err != nil {
+			if err := rows.Scan(&id, &bundle, &workspace, &name, &present, &title, &override, &acp, &state, &project, &target, &retained); err != nil {
 				return err
 			}
 			root := &rollupRoot{bundle: bundle, summary: core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}, Valuation: newValuation()}}
 			root.session = core.UsageRollupSession{SessionID: id, WorkspaceID: &workspace, WorkspaceName: name, OperationalSessionPresent: present != nil, Project: project}
+			if retained != nil {
+				root.session.Title = *retained
+			}
 			if title != nil {
 				root.session.Title = core.ListedSessionTitle(id, *title, override, acp)
 			}
@@ -123,10 +127,10 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 				dir = *root.session.Project
 			}
 			if query.Project != nil {
-				matched := projectMatches != nil && projectMatches(id, dir, bundle)
+				matched := projectMatches != nil && projectMatches(target, dir, bundle)
 				if !matched && projectMatches != nil {
 					for _, alias := range aliases[id] {
-						if projectMatches(id, dir, alias) {
+						if projectMatches(target, dir, alias) {
 							matched = true
 							break
 						}

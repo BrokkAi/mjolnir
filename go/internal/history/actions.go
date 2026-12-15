@@ -1,0 +1,164 @@
+package history
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+
+	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+)
+
+func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
+	var f filter
+	if err := r.scope(&f, q.Project, q.SessionID, q.SessionIDs); err != nil {
+		return nil, err
+	}
+	if err := f.bounds(q.Since, q.Until, "a.started_at_ms", "a.started_at_ms"); err != nil {
+		return nil, err
+	}
+	if q.ActionID != nil {
+		f.add("a.action_key=?", *q.ActionID)
+	}
+	if q.Tool != nil {
+		f.add("a.tool_name=? COLLATE NOCASE", *q.Tool)
+	}
+	if q.FailedOnly {
+		f.add("a.is_error=1")
+	}
+	if q.ExitCode != nil {
+		f.add("a.exit_code=?", *q.ExitCode)
+	}
+	if q.MinDurationMs != nil {
+		f.add("a.duration_ms>=?", *q.MinDurationMs)
+	}
+	if q.Command != nil {
+		f.add("instr(lower(a.command_preview||' '||coalesce(a.params_json,'')),lower(?))>0", *q.Command)
+	}
+	if q.Search != nil {
+		f.add("instr(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet),lower(?))>0", *q.Search)
+	}
+	from := " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE 1" + f.sql
+	if q.SummaryOnly {
+		rows, err := r.db.Query("SELECT tool_name,count(*),sum(is_error),sum(duration_ms),max(duration_ms)"+from+" GROUP BY tool_name ORDER BY count(*) DESC,tool_name", f.args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		byTool := []object{}
+		total, failed := 0, 0
+		for rows.Next() {
+			var name string
+			var count, bad int
+			var sum, slow *int64
+			if err := rows.Scan(&name, &count, &bad, &sum, &slow); err != nil {
+				return nil, err
+			}
+			total += count
+			failed += bad
+			byTool = append(byTool, object{"tool_name": name, "count": count, "failed": bad, "total_duration_ms": sum, "max_duration_ms": slow})
+		}
+		return object{"by_tool": byTool, "total": total, "failed": failed}, rows.Err()
+	}
+	cursor := q.Cursor
+	q.Cursor = nil
+	start, encode, err := pageStart(cursor, q)
+	if err != nil {
+		return nil, err
+	}
+	result := object{}
+	actions := []object{}
+	rows, err := r.db.Query(`SELECT action_key,session_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,a.started_at_ms,
+ command_preview,error_snippet,CASE WHEN ? THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
+		" ORDER BY a.started_at_ms DESC,action_key DESC LIMIT ? OFFSET ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1, start)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if q.ActionID == nil && len(actions) >= int(q.Limit) {
+			result["next_cursor"] = encode(start + len(actions))
+			break
+		}
+		var key, id, stable, name, status, signal, preview, snippet string
+		var exit, duration *int64
+		var bad, warm bool
+		var at int64
+		var params *string
+		if err := rows.Scan(&key, &id, &stable, &name, &status, &bad, &exit, &signal, &duration, &at, &preview, &snippet, &params, &warm); err != nil {
+			return nil, err
+		}
+		action := object{"action_id": key, "session_id": id, "tool_name": name, "status": status, "is_error": bad, "exit_code": exit, "signal": signal, "duration_ms": duration, "started_at_ms": at, "command_preview": preview, "error_snippet": snippet}
+		if q.ActionID != nil {
+			action["detail_available"] = false
+			if params != nil {
+				action["input"] = json.RawMessage(*params)
+			}
+			if warm && (q.IncludeOutput || q.IncludeInput && params == nil) {
+				if err := loadDetail(action, id, stable, q); err != nil {
+					return nil, err
+				}
+			}
+			return action, nil
+		}
+		actions = append(actions, action)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if q.ActionID != nil {
+		return nil, errors.New("action not found")
+	}
+	result["actions"] = actions
+	return result, nil
+}
+func loadDetail(action object, id, stable string, q core.HistoryQueryQueryActions) error {
+	detail, err := store.LoadToolCallDetail(id, stable)
+	if err != nil {
+		return err
+	}
+	full, ok := detail.(core.ToolCallDetailResultFull)
+	if !ok {
+		return nil
+	}
+	body, ok := full.Body.(core.TranscriptBodyTool)
+	if !ok {
+		return nil
+	}
+	call, err := body.Call.Decode()
+	if err != nil {
+		return err
+	}
+	if _, protected := transcript.HistoryToolName(&call); protected {
+		return nil
+	}
+	action["detail_available"] = true
+	if q.IncludeInput && action["input"] == nil && call.RawInput != nil {
+		var input any
+		d := json.NewDecoder(bytes.NewReader(call.RawInput))
+		d.UseNumber()
+		if err := d.Decode(&input); err != nil {
+			return err
+		}
+		action["input"] = core.RedactHistoryJSONValue(input)
+	}
+	if q.IncludeOutput {
+		output := core.RedactHistorySecrets(transcript.ToolOutput(&call, body.TerminalOutputs))
+		limit := uint64(core.TextDefault())
+		if q.OutputLimit != nil {
+			limit = *q.OutputLimit
+		}
+		if uint64(len(output)) > limit {
+			for limit > 0 && !utf8.RuneStart(output[limit]) {
+				limit--
+			}
+			output = output[:limit]
+			action["output_truncated"] = true
+		}
+		action["output"] = output
+	}
+	return nil
+}

@@ -22,7 +22,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -222,10 +221,13 @@ func TestParkingStopsAnIdleChildKeepsItsRecordAndTurnsAwayARacingPrompt(t *testi
 		// what logs it, so the ownership view the wiki builds from the store
 		// still owns both.
 		for _, nativeSessionID := range []string{"pre-clear-thread", "post-clear-thread"} {
-			owner, ok, err := sessionwiki.ChildSessionOwningNativeConversation(nativeSessionID)
+			var owner string
+			err := store.WithHistoryReadTx(t.Context(), func(db store.Queryer) error {
+				return db.QueryRow("SELECT session_id FROM session_native_conversations WHERE native_session_id=?1 UNION SELECT session_id FROM sessions WHERE native_session_id=?1", nativeSessionID).Scan(&owner)
+			})
 			requireNoError(t, err)
-			if !ok || owner != core.LatchRelaySession {
-				t.Fatalf("the parked child still owns %s: %q, %v", nativeSessionID, owner, ok)
+			if owner != core.LatchRelaySession {
+				t.Fatalf("the parked child still owns %s: %q", nativeSessionID, owner)
 			}
 		}
 		report, err := store.LoadSubagentReport(core.LatchRelaySession)

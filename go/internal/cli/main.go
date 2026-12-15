@@ -1175,6 +1175,8 @@ func commandName(parsed command) string {
 		return "transcript"
 	case commandTrace:
 		return "trace"
+	case commandHistory:
+		return "history"
 	case commandUsage:
 		return "usage"
 	case commandEvents:
@@ -1422,6 +1424,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return respond(ctx, parsed.args)
 	case commandEvents:
 		return events(ctx, parsed.args, parsed.args.workspace.or(requestedWorkspace))
+	case commandHistory:
+		return history(ctx, parsed.args)
 	case commandUsage:
 		return usage(ctx, parsed.args, requestedWorkspace)
 	case commandTranscript:

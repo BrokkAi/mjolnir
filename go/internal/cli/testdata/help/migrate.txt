@@ -31,11 +31,11 @@ Options:
       --include-logs
           Copy logs, diagnostics, backups, and other optional data
       --include-history
-          Copy the session history index
+          Accepted for compatibility. History always travels in mj.sqlite3
       --skip-history
-          Leave the destination session history index untouched
+          Accepted for compatibility. History always travels in mj.sqlite3
       --overwrite-history
-          Replace an existing destination session history index
+          Accepted for compatibility. History always travels in mj.sqlite3
       --disconnect-local
           Skip source-host connectivity checks when retiring this host
       --no-aws-modify

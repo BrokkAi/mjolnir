@@ -97,7 +97,6 @@ const (
 // its whole collapsed text; unstructured output keeps its first
 // non-blank line. false when the output has no non-blank text.
 func ToolErrorSnippet(output string) (string, bool) {
-	output = core.RedactHistorySecrets(output)
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return "", false
@@ -117,14 +116,14 @@ func ToolErrorSnippet(output string) (string, bool) {
 					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
 			}
-			return OneLine(trimmed, toolErrorJSONMaxRunes), true
+			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
 		case []any:
-			return OneLine(trimmed, toolErrorJSONMaxRunes), true
+			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
 		}
 	}
 	for _, line := range rustLines(output) {
 		if strings.TrimSpace(line) != "" {
-			return OneLine(line, ToolErrorLineMaxRunes), true
+			return OneLine(core.RedactHistorySecrets(line), ToolErrorLineMaxRunes), true
 		}
 	}
 	return "", false
@@ -755,6 +754,12 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 				preview = source.script
 			case toolSummarySourceArgv:
 				argv := append([]string{source.executable}, source.arguments...)
+				for i := 1; i < len(argv); i++ {
+					switch argv[i-1] {
+					case "--password", "--api-key", "--token", "-u":
+						argv[i] = "[redacted:credential]"
+					}
+				}
 				preview = strings.Join(argv, " ")
 			}
 			break

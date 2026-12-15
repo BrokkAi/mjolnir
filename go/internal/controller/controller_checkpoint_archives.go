@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -159,6 +161,7 @@ func isManagedCheckpointArchiveName(name string) bool {
 // recorded in the database, not archive files, so they are not affected.
 func removeSessionCheckpointArchives(directory string, sessionID string, current *core.CheckpointMetadata) error {
 	if current != nil {
+		RetainCheckpointHistory(sessionID, current)
 		if err := os.Remove(current.ArchivePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove session recovery archive %s: %w", current.ArchivePath, err)
 		}
@@ -184,4 +187,18 @@ func removeSessionCheckpointArchives(directory string, sessionID string, current
 		}
 	}
 	return nil
+}
+
+// RetainCheckpointHistory recovers a top-level session whose only surviving
+// transcript is in a checkpoint. The writer verifies it is still current.
+func RetainCheckpointHistory(id string, current *core.CheckpointMetadata) {
+	if err := store.SeedHistoryFromCheckpoint(id, current.Sha256, func() (*core.CanonicalSessionSnapshot, error) {
+		verified, err := checkpoint.VerifyArchiveStreaming(current.ArchivePath)
+		if err != nil {
+			return nil, err
+		}
+		return &verified.CanonicalSession, nil
+	}); err != nil {
+		slog.Error("could not retain checkpoint history", "session_id", id, "error", err)
+	}
 }

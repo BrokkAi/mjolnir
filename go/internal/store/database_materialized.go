@@ -3497,6 +3497,7 @@ func (p *ProjectionPage) Flush() error {
 			}
 		}
 	}
+	projectHistoryPage(p)
 	if p.pending.QueuedPrompts != nil {
 		p.reportChanged = true
 		if err := replaceMaterializedQueue(tx, sessionID, *p.pending.QueuedPrompts); err != nil {

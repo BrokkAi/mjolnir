@@ -60,7 +60,7 @@ func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
 		t.Fatalf("rollup %+v vs tree %+v", report, tree.Summary)
 	}
 	project := "project"
-	filtered, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &project}, UsagePricingContext{}, nil, func(id, dir, bundle string) bool { return id == "root" && dir == "" && bundle == "project" })
+	filtered, err := loadUsageRollupFrom(context.Background(), path, core.UsageRollupQuery{Project: &project}, UsagePricingContext{}, nil, func(id, dir, bundle string) bool { return dir == "" && bundle == "project" })
 	usageMust(t, err)
 	if filtered.SessionCount != 1 || filtered.UnresolvedProjectRoots != 0 {
 		t.Fatalf("bundle-resolved destroyed root: %+v", filtered)

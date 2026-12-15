@@ -1717,3 +1717,8 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 	}
 	return results, nil
 }
+
+// HistoryUsage prices the same snapshot as the selected transcript.
+func HistoryUsage(q Queryer, id string, pricing UsagePricingContext) (core.UsageSummary, error) {
+	return sessionSummary(q, id, pricing)
+}

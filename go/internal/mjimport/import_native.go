@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 )
 
 // cachedNativeMetadata is what one scanned native session file parsed into,
@@ -351,13 +351,7 @@ func NativeSessionIDFromPathDefinitive(harness core.HarnessKind, path string) (s
 	if adapter == nil {
 		return "", false, true
 	}
-	if a, ok := adapter.(interface {
-		NativeIDDefinitive(string) (string, bool, bool)
-	}); ok {
-		return a.NativeIDDefinitive(path)
-	}
-	id, ok := adapter.NativeID(path)
-	return id, ok, true
+	return nativeparser.NativeIDDefinitive(adapter, path)
 }
 
 // ReadNativeTranscript projects one native session into the canonical
@@ -577,7 +571,7 @@ type nativeCandidate struct {
 // nativeCandidateFromMetadata is the candidate a session record describes;
 // nil for a sub-agent's session or a key without a native ID. file is the
 // physical file whose metadata dates and sizes the session.
-func nativeCandidateFromMetadata(adapter sessionwikiAdapter, sourcePath string, file string, metadata NativeMetadata, issue *string) (*nativeCandidate, error) {
+func nativeCandidateFromMetadata(adapter nativeparser.Adapter, sourcePath string, file string, metadata NativeMetadata, issue *string) (*nativeCandidate, error) {
 	if metadata.ParentSessionID != nil && *metadata.ParentSessionID != "" {
 		return nil, nil
 	}
@@ -604,7 +598,7 @@ func nativeCandidateFromMetadata(adapter sessionwikiAdapter, sourcePath string, 
 	}
 	title := nativeSessionID
 	if metadata.Title != nil && strings.TrimSpace(*metadata.Title) != "" {
-		title = brokksessionwiki.Truncate(brokksessionwiki.Redact(*metadata.Title), 80)
+		title = nativeparser.Truncate(nativeparser.Redact(*metadata.Title), 80)
 	}
 	modifiedAt := info.ModTime()
 	if metadata.UpdatedAt != nil {

@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
@@ -6597,7 +6598,7 @@ func (a *ApiBackend) usagePricingSnapshot() (store.UsagePricingContext, core.Con
 		return store.UsagePricingContext{}, core.Config{}, err
 	}
 	catalogs := core.ModelCatalogs(profilecatalog.AdvertisedModels())
-	pricing := store.UsagePricingContext{Catalogs: &catalogs, ProfileBilling: make(map[string]wiretypes.QuotaBilling, len(config.Profiles)), ProfileHarness: make(map[string]core.HarnessKind, len(config.Profiles))}
+	pricing := store.UsagePricingContext{Targets: config.Targets, Catalogs: &catalogs, ProfileBilling: make(map[string]wiretypes.QuotaBilling, len(config.Profiles)), ProfileHarness: make(map[string]core.HarnessKind, len(config.Profiles))}
 	reports := a.quotaReports.Lock()
 	for id, profile := range config.Profiles {
 		var report *wiretypes.ProfileQuota
@@ -6649,5 +6650,15 @@ func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuer
 			}
 		}
 		return store.LoadUsageRollup(ctx, query, pricing, providers)
+	})
+}
+
+func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) (any, error) {
+	return joinBlocking(ctx, func() (any, error) {
+		pricing, _, err := a.usagePricingSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		return history.Query(ctx, query, nil, pricing)
 	})
 }

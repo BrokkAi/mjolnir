@@ -8,6 +8,7 @@ package core
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -20,7 +21,15 @@ import (
 // itself then.
 func RedactHistorySecrets(s string) string {
 	if historyCredential.MatchString(s) {
-		s = historyCredential.ReplaceAllString(s, "[redacted:credential]")
+		s = historyCredential.ReplaceAllStringFunc(s, func(match string) string {
+			if strings.HasPrefix(strings.ToLower(match), "basic") {
+				decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(match[5:]))
+				if err != nil || !bytes.ContainsRune(decoded, ':') {
+					return match
+				}
+			}
+			return "[redacted:credential]"
+		})
 	}
 	suspicious := false
 	for _, marker := range []string{"eyJ", "PRIVATE KEY", "sk-", "AKIA", "gh", "xox", "AIza", "_live_"} {
@@ -163,7 +172,8 @@ func redactTokens(s string) string {
 
 // Free text masking is best effort. Structured parameters are scrubbed
 // before encoding so escapes and nested objects cannot bypass field checks.
-var historyCredential = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:[^\r\n]*|\b(?:basic|bearer)\s+[^\s"']+|https?://[^/\s@]+@|(?:--(?:token|password|api-key)|-u|AWS_SECRET_ACCESS_KEY)[ =][^\r\n]*`)
+var historyCredential = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:[^\r\n]*|\bbasic\s+[a-z0-9+/]{4,}={0,2}|https?://[^/\s@]+@|(?:--(?:token|password|api-key)|-u|AWS_SECRET_ACCESS_KEY)[ =](?:"[^"]*"|'[^']*'|\S+)`)
+var historyFieldName = strings.NewReplacer("-", "", "_", "")
 
 func RedactHistoryJSONValue(v any) any {
 	switch t := v.(type) {
@@ -175,7 +185,7 @@ func RedactHistoryJSONValue(v any) any {
 		}
 	case map[string]any:
 		for k, x := range t {
-			switch strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(k)) {
+			switch strings.ToLower(historyFieldName.Replace(k)) {
 			case "authorization", "proxyauthorization", "password", "passwd", "secret", "clientsecret", "apikey", "accesskey", "awssecretaccesskey", "token", "accesstoken", "refreshtoken", "idtoken", "privatekey", "cookie", "setcookie":
 				t[k] = "[redacted:credential]"
 			default:

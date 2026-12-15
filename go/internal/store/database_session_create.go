@@ -353,6 +353,7 @@ func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 		if _, err := tx.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", session.ID); err != nil {
 			return struct{}{}, err
 		}
+		replaceHistory(tx, session.ID, nil)
 		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, ?2)", session.ID, generation+1); err != nil {
 			return struct{}{}, err
 		}

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"io"
 	"os"
 	"slices"
@@ -30,7 +31,7 @@ func antigravityIsCLILog(path string) bool {
 }
 
 // antigravityCandidates lists the Antigravity CLI conversations in home.
-func antigravityCandidates(home string, adapter sessionwikiAdapter, cache *NativeScanCache) ([]nativeCandidate, error) {
+func antigravityCandidates(home string, adapter nativeparser.Adapter, cache *NativeScanCache) ([]nativeCandidate, error) {
 	store := adapter.Store()
 	if store == nil {
 		return nil, nil
@@ -44,7 +45,8 @@ func antigravityCandidates(home string, adapter sessionwikiAdapter, cache *Nativ
 		return nil, err
 	}
 	var candidates []nativeCandidate
-	for _, key := range store.Keys {
+	for _, entry := range store.Keys {
+		key := entry.Key
 		id, ok := adapter.NativeID(key)
 		if !ok {
 			continue
@@ -115,7 +117,7 @@ func antigravityHasAbsoluteCwd(cwd string) bool {
 // names one names (SessionWiki's `util::for_each_line` over the log, plain
 // or zstd, each line read lossily as UTF-8).
 func antigravityLogWorkspace(path string) (*NativeMetadata, error) {
-	source, err := sessionwikiLineReader(path)
+	source, err := nativeparser.LineReader(path)
 	if err != nil {
 		return nil, err
 	}

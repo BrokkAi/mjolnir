@@ -189,7 +189,7 @@ func TestToolErrorSnippetUnwrapsEnvelopesAndCaps(t *testing.T) {
 }
 
 func TestCompactionRefreshesToolErrorSnippet(t *testing.T) {
-	callJSON := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
+	callJSON := json.RawMessage(`{"toolCallId":"c1","title":"Run fetch","kind":"other","status":"failed","content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
 	oldLine := "{"
 	lines := uint64(4)
 	isError := true

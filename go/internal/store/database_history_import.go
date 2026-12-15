@@ -1,0 +1,252 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+type HistorySource struct {
+	ID, Tool, Harness, Root, Path, Token, Native, Title, Project, Target, Profile string
+	Start, End, Archived                                                          *int64
+	Messages                                                                      []HistoryMessage
+}
+
+func historyWrite(ctx context.Context, fn func(Queryer) error) error {
+	_, err := submitDatabaseWrite("import history", func(c *Connection) (unitResult, error) {
+		if err := ctx.Err(); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		if err := fn(tx.WithContext(ctx)); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+func importParent(q Queryer, s *HistorySource, source string) error {
+	_, err := q.Exec(`INSERT INTO history_sessions(session_id,source,tool,harness,root_key,source_key,change_token,native_id,title,project,target,profile,started_at_ms,ended_at_ms,archived_at_ms)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(session_id) DO UPDATE SET source=excluded.source,root_key=excluded.root_key,source_key=excluded.source_key,change_token=excluded.change_token,
+ title=excluded.title,project=excluded.project,started_at_ms=excluded.started_at_ms,ended_at_ms=excluded.ended_at_ms,archived_at_ms=excluded.archived_at_ms
+ WHERE history_sessions.source=excluded.source OR (history_sessions.source='legacy_wiki' AND excluded.source='native')`, s.ID, source, s.Tool, s.Harness, s.Root, s.Path, s.Token, s.Native, core.RedactHistorySecrets(s.Title), s.Project, s.Target, s.Profile, s.Start, s.End, s.Archived)
+	return err
+}
+
+func NativeHistoryID(harness, nativeID string) string {
+	return "native-" + harness + "-" + base64.RawURLEncoding.EncodeToString([]byte(nativeID))
+}
+
+func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
+	var owned bool
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM history_native_ownership WHERE harness=?1 AND native_id=?2)
+ OR EXISTS(SELECT 1 FROM sessions WHERE (harness_kind=?1 OR (?1='muse' AND harness_kind='muse-native')) AND native_session_id=?2)
+ OR EXISTS(SELECT 1 FROM session_native_conversations WHERE (harness_kind=?1 OR (?1='muse' AND harness_kind='muse-native')) AND native_session_id=?2)`, s.Harness, s.Native).Scan(&owned)
+	return owned, err
+}
+
+func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
+	return historyWrite(ctx, func(q Queryer) error {
+		owned, err := nativeOwned(q, s)
+		if err != nil {
+			return err
+		}
+		if owned {
+			_, err := q.Exec("DELETE FROM history_sessions WHERE session_id=? AND source='native'", s.ID)
+			return err
+		}
+		if err := importParent(q, s, "native"); err != nil {
+			return err
+		}
+		for _, m := range s.Messages {
+			if err := writeHistoryMessage(q, s.ID, m); err != nil {
+				return err
+			}
+		}
+		_, err = q.Exec("DELETE FROM history_messages WHERE session_id=? AND sort_pos>?", s.ID, len(s.Messages))
+		return err
+	})
+}
+
+func MarkMissingNativeArchived(ctx context.Context, root string, seen []string) error {
+	b, err := json.Marshal(seen)
+	if err != nil {
+		return err
+	}
+	return historyWrite(ctx, func(q Queryer) error {
+		_, err := q.Exec(`UPDATE history_sessions SET archived_at_ms=? WHERE source='native' AND root_key=? AND archived_at_ms IS NULL AND source_key NOT IN (SELECT value FROM json_each(?))`, time.Now().UnixMilli(), root, string(b))
+		return err
+	})
+}
+
+func legacyTime(s *string) *int64 {
+	if s == nil {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, *s)
+	if err != nil {
+		return nil
+	}
+	ms := t.UnixMilli()
+	return &ms
+}
+
+// ImportLegacyHistory never opens the legacy store for writing. The archive
+// is the durable part, the old files and FTS tables were disposable caches.
+func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *string, *string) (core.HarnessKind, string, bool)) error {
+	var done bool
+	var after string
+	if err := WithHistoryReadTx(ctx, func(q Queryer) error {
+		return q.QueryRow(`SELECT EXISTS(SELECT 1 FROM history_meta WHERE key='legacy_complete'),coalesce((SELECT value FROM history_meta WHERE key='legacy_after'),'')`).Scan(&done, &after)
+	}); err != nil || done {
+		return err
+	}
+	path, err := core.SessionIndexDBPath()
+	if err != nil {
+		return err
+	}
+	finish := func() error {
+		return historyWrite(ctx, func(q Queryer) error {
+			_, err := q.Exec("INSERT OR IGNORE INTO history_meta VALUES('legacy_complete','1')")
+			return err
+		})
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return finish()
+	} else if err != nil {
+		return err
+	}
+	old, err := OpenConnectionReadOnly(path)
+	if err != nil {
+		return err
+	}
+	defer old.Close()
+	rows, err := old.conn.QueryContext(ctx, `SELECT session_id,path,tool,project,title,started,ended,archived_at,transcript,
+ (SELECT group_concat(tag,char(10)) FROM tags t WHERE t.session_id=a.session_id)
+ FROM archive a WHERE kind='main' AND session_id>? ORDER BY session_id`, after)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s HistorySource
+		var start, end, tags *string
+		var archive, raw string
+		if err := rows.Scan(&s.ID, &s.Path, &s.Tool, &s.Project, &s.Title, &start, &end, &archive, &raw, &tags); err != nil {
+			return err
+		}
+		original := s.ID
+		if s.Tool == "mjolnir" {
+			if !core.PathEqual(filepath.Dir(s.Path), core.CurrentDataLayout().SessionsDir()) {
+				continue
+			}
+		} else if kind, native, ok := resolve(s.Tool, s.Path, nil, nil); ok {
+			s.Native = native
+			s.Harness = kind.ID()
+			s.ID = NativeHistoryID(s.Harness, native)
+		} else {
+			s.ID = NativeHistoryID("legacy", s.ID)
+		}
+		s.Start, s.End, s.Archived = legacyTime(start), legacyTime(end), legacyTime(&archive)
+		if s.Archived == nil {
+			return errors.New("invalid legacy archive timestamp")
+		}
+		if tags != nil {
+			for _, tag := range strings.Split(*tags, "\n") {
+				key, v, _ := strings.Cut(tag, ":")
+				switch key {
+				case "mj-harness":
+					s.Harness = v
+				case "mj-target":
+					s.Target = v
+				case "mj-profile":
+					s.Profile = v
+				}
+			}
+		}
+		if err := importLegacyRecord(ctx, &s, raw, original); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return finish()
+}
+
+func importLegacyRecord(ctx context.Context, s *HistorySource, raw, original string) error {
+	var tuples [][]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &tuples); err != nil {
+		return err
+	}
+	const batch = 500
+	for first := 0; first < len(tuples); first += batch {
+		end := min(first+batch, len(tuples))
+		messages := make([]HistoryMessage, 0, end-first)
+		for i := first; i < end; i++ {
+			t := tuples[i]
+			if len(t) < 2 {
+				return errors.New("incomplete legacy message")
+			}
+			m := HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1)}
+			if err := json.Unmarshal(t[0], &m.Role); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(t[1], &m.Text); err != nil {
+				return err
+			}
+			if m.Role != "user" && m.Role != "assistant" {
+				m.Role = "tool"
+			}
+			messages = append(messages, m)
+		}
+		if err := historyWrite(ctx, func(q Queryer) error {
+			if s.Native != "" {
+				owned, err := nativeOwned(q, s)
+				if err != nil || owned {
+					return err
+				}
+			}
+			var source string
+			err := q.QueryRow(`SELECT source FROM history_sessions WHERE session_id=?1 UNION ALL SELECT 'owned' FROM sessions WHERE session_id=?1 UNION ALL SELECT 'owned' FROM subagent_accounting WHERE child_session_id=?1`, s.ID).Scan(&source)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if source != "" && source != "legacy_wiki" {
+				return nil
+			}
+			if first == 0 {
+				if err := importParent(q, s, "legacy_wiki"); err != nil {
+					return err
+				}
+			}
+			for _, m := range messages {
+				if err := writeHistoryMessage(q, s.ID, m); err != nil {
+					return err
+				}
+			}
+			if end == len(tuples) {
+				_, err := q.Exec("INSERT INTO history_meta VALUES('legacy_after',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", original)
+				return err
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

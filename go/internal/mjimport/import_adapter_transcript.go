@@ -1,235 +1,60 @@
-// Port of mj-import/src/import/adapter_transcript.rs.
-//
-// The Rust module parses native sessions with the SessionWiki adapters of
-// the external crate brokk-sessionwiki (`sessionwiki::adapters::{Antigravity,
-// ClaudeCode, Codex, Dsh, GrokBuild, KimiCode, Muse}`, its OpenCode adapter,
-// and `sessionwiki::model::{Session, Role}`), which the Go build has as the
-// package brokksessionwiki. sessionwikiAdapter, sessionwikiSession and
-// sessionwikiMessage declare the part of its API this module uses, and
-// importAdapter returns brokksessionwiki's adapters through them.
-
 package mjimport
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/klauspost/compress/zstd"
 
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 )
 
-// sessionwikiAdapter is the part of `sessionwiki::adapters::Adapter` the
-// importer uses.
-type sessionwikiAdapter interface {
-	// NativeID is the literal harness identity, when it can be resolved from
-	// the key or source.
-	NativeID(key string) (string, bool)
-	// Parse parses one session file.
-	Parse(path string) (sessionwikiSession, error)
-	// ParseKey parses one session out of a shared store by its key.
-	ParseKey(key string) (sessionwikiSession, error)
-	// Store is the shared store of an adapter that keeps many sessions in
-	// one place; nil for an ordinary file-per-session adapter.
-	Store() *sessionwikiStore
-}
-
-// sessionwikiStore is the part of `sessionwiki::adapters::Store` the
-// importer reads: every session's key (its change token is not read), the
-// backing files, and whether a backing store could not be read.
-type sessionwikiStore struct {
-	Keys     []string
-	Files    []string
-	HadError bool
-}
-
-// sessionwikiRole is `sessionwiki::model::Role`.
-type sessionwikiRole int
-
-const (
-	sessionwikiRoleUser sessionwikiRole = iota
-	sessionwikiRoleAssistant
-	sessionwikiRoleTool
-)
-
-// sessionwikiMessage is the part of `sessionwiki::model::Message` the
-// projection reads.
-type sessionwikiMessage struct {
-	Role sessionwikiRole
-	Text string
-	// Ts is nil when the message has no timestamp.
-	Ts *time.Time
-	// IsThought is true for assistant reasoning summaries.
-	IsThought bool
-}
-
-// sessionwikiSession is the part of `sessionwiki::model::Session` the
-// projection reads.
-type sessionwikiSession struct {
-	// RawCwd is the literal native working directory; nil when absent.
-	RawCwd *string
-	// OperationalEditedPaths are literal paths backed by the adapter's native
-	// write evidence.
-	OperationalEditedPaths []string
-	// CompactedPrefix: the source begins with compacted history before its
-	// first real prompt.
-	CompactedPrefix bool
-	// Ended is nil when unknown.
-	Ended    *time.Time
-	Messages []sessionwikiMessage
-	// Subagent: the session belongs to a sub-agent.
-	Subagent bool
-}
-
-// importAdapter is the SessionWiki adapter that reads a harness's native
+// importAdapter is the shared parser that reads a harness's native
 // sessions. home, when given, is the profile home the Antigravity CLI and
 // DSH adapters read; without it they read their default stores. nil for a
 // harness whose native sessions are not imported (MiniMax Code).
-func importAdapter(harness core.HarnessKind, home *string) sessionwikiAdapter {
+func importAdapter(harness core.HarnessKind, home *string) nativeparser.Adapter {
 	switch harness {
 	case core.HarnessKindClaude:
-		return sessionwikiBrokk{inner: brokksessionwiki.ClaudeCodeDefault()}
+		return nativeparser.ClaudeCodeDefault()
 	case core.HarnessKindCodex:
-		return sessionwikiBrokk{inner: brokksessionwiki.CodexDefault()}
+		return nativeparser.CodexDefault()
 	case core.HarnessKindKimi:
-		return sessionwikiBrokk{inner: brokksessionwiki.KimiCodeDefault()}
+		return nativeparser.KimiCodeDefault()
 	case core.HarnessKindGrok:
-		return sessionwikiBrokk{inner: brokksessionwiki.GrokBuildDefault()}
+		return nativeparser.GrokBuildDefault()
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
-		return sessionwikiBrokk{inner: brokksessionwiki.MuseDefault()}
+		return nativeparser.MuseDefault()
 	case core.HarnessKindAntigravity:
 		if home == nil {
-			return sessionwikiBrokk{inner: brokksessionwiki.AntigravityCLI()}
+			return nativeparser.AntigravityCLI()
 		}
-		return sessionwikiBrokk{inner: brokksessionwiki.AntigravityCLIInHome(*home)}
+		return nativeparser.AntigravityCLIInHome(*home)
 	case core.HarnessKindDsh:
 		if home == nil {
-			return sessionwikiBrokk{inner: brokksessionwiki.DshACPDefault()}
+			return nativeparser.DshACPDefault()
 		}
-		return sessionwikiBrokk{inner: brokksessionwiki.DshInHome(*home)}
+		return nativeparser.DshInHome(*home)
 	case core.HarnessKindOpenCode:
-		adapter := brokksessionwiki.ByName("opencode")
+		adapter := nativeparser.ByName("opencode")
 		if adapter == nil {
-			panic("SessionWiki includes OpenCode")
+			panic("OpenCode parser missing")
 		}
-		return sessionwikiBrokk{inner: adapter}
+		return adapter
 	case core.HarnessKindMcode:
 		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
-}
-
-// sessionwikiBrokk is one of brokk-sessionwiki's adapters, seen through the
-// part of its API the importer uses.
-type sessionwikiBrokk struct {
-	inner brokksessionwiki.Adapter
-}
-
-// NativeID is the adapter's `native_id`.
-func (a sessionwikiBrokk) NativeID(key string) (string, bool) {
-	return a.inner.NativeID(key)
-}
-
-func (a sessionwikiBrokk) NativeIDDefinitive(key string) (string, bool, bool) {
-	return brokksessionwiki.NativeIDDefinitive(a.inner, key)
-}
-
-// Parse is the adapter's `parse`.
-func (a sessionwikiBrokk) Parse(path string) (sessionwikiSession, error) {
-	return sessionwikiSessionOf(a.inner.Parse(path))
-}
-
-// ParseKey is the adapter's `parse_key`.
-func (a sessionwikiBrokk) ParseKey(key string) (sessionwikiSession, error) {
-	return sessionwikiSessionOf(a.inner.ParseKey(key))
-}
-
-// Store is the adapter's `store`.
-func (a sessionwikiBrokk) Store() *sessionwikiStore {
-	store := a.inner.Store()
-	if store == nil {
-		return nil
-	}
-	keys := make([]string, len(store.Keys))
-	for index, key := range store.Keys {
-		keys[index] = key.Key
-	}
-	return &sessionwikiStore{Keys: keys, Files: store.Files, HadError: store.HadError}
-}
-
-// sessionwikiSessionOf is the part of a parsed `sessionwiki::model::Session`
-// the importer reads.
-func sessionwikiSessionOf(session *brokksessionwiki.Session, err error) (sessionwikiSession, error) {
-	if err != nil {
-		return sessionwikiSession{}, err
-	}
-	messages := make([]sessionwikiMessage, len(session.Messages))
-	for index, message := range session.Messages {
-		var role sessionwikiRole
-		switch message.Role {
-		case brokksessionwiki.RoleUser:
-			role = sessionwikiRoleUser
-		case brokksessionwiki.RoleAssistant:
-			role = sessionwikiRoleAssistant
-		case brokksessionwiki.RoleTool:
-			role = sessionwikiRoleTool
-		default:
-			panic(fmt.Sprintf("unknown message role %q", string(message.Role)))
-		}
-		messages[index] = sessionwikiMessage{Role: role, Text: message.Text, Ts: message.Ts, IsThought: message.IsThought}
-	}
-	return sessionwikiSession{
-		RawCwd:                 session.RawCwd,
-		OperationalEditedPaths: session.OperationalEditedPaths,
-		CompactedPrefix:        session.CompactedPrefix,
-		Ended:                  session.Ended,
-		Messages:               messages,
-		Subagent:               session.Subagent,
-	}, nil
-}
-
-// sessionwikiLineReader is `util::line_reader`: the file, decompressed when
-// its extension is `zst` or `zstd`, every concatenated frame in turn.
-func sessionwikiLineReader(path string) (io.ReadCloser, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, importIOError(err))
-	}
-	if extension, ok := importPathExtension(path); ok && (extension == "zst" || extension == "zstd") {
-		decoder, err := zstd.NewReader(bufio.NewReader(file))
-		if err != nil {
-			file.Close() //nolint:errcheck // read-only handle
-			return nil, err
-		}
-		return sessionwikiDecoder{decoder: decoder, file: file}, nil
-	}
-	return file, nil
-}
-
-type sessionwikiDecoder struct {
-	decoder *zstd.Decoder
-	file    *os.File
-}
-
-func (d sessionwikiDecoder) Read(buffer []byte) (int, error) { return d.decoder.Read(buffer) }
-
-func (d sessionwikiDecoder) Close() error {
-	d.decoder.Close()
-	return d.file.Close()
 }
 
 func ReadClaudeTranscript(path string) (ClaudeTranscript, error) {
@@ -283,7 +108,7 @@ func readProjection(harness core.HarnessKind, key string, source string) (Claude
 	if adapter == nil {
 		return ClaudeTranscript{}, errors.New("native import unsupported")
 	}
-	var session sessionwikiSession
+	var session *nativeparser.Session
 	var err error
 	if _, _, isKey := checkpoint.OpencodeDatabaseKey(key); harness == core.HarnessKindOpenCode && isKey {
 		session, err = opencodeParseDatabase(adapter, key)
@@ -302,7 +127,7 @@ func readProjection(harness core.HarnessKind, key string, source string) (Claude
 // projectSession projects a parsed native session into the canonical
 // transcript. source supplies a clock for older streams with no timed
 // dialogue.
-func projectSession(session sessionwikiSession, source string) (ClaudeTranscript, error) {
+func projectSession(session *nativeparser.Session, source string) (ClaudeTranscript, error) {
 	var cwd string
 	if session.RawCwd != nil {
 		cwd, _ = absoluteNativeCwd(*session.RawCwd)
@@ -327,9 +152,9 @@ func projectSession(session sessionwikiSession, source string) (ClaudeTranscript
 	for _, message := range session.Messages {
 		var body core.TranscriptBody
 		switch message.Role {
-		case sessionwikiRoleTool:
+		case nativeparser.RoleTool:
 			continue
-		case sessionwikiRoleUser:
+		case nativeparser.RoleUser:
 			text := core.StripHiddenPromptContext(message.Text)
 			if strings.TrimSpace(text) == "" {
 				continue
@@ -343,7 +168,7 @@ func projectSession(session sessionwikiSession, source string) (ClaudeTranscript
 				return ClaudeTranscript{}, err
 			}
 			body = core.TranscriptBodyUser{Content: []json.RawMessage{content}}
-		case sessionwikiRoleAssistant:
+		case nativeparser.RoleAssistant:
 			if strings.TrimSpace(message.Text) == "" {
 				continue
 			}
@@ -363,7 +188,7 @@ func projectSession(session sessionwikiSession, source string) (ClaudeTranscript
 				body = core.TranscriptBodyAgent{Chunks: chunks, Streaming: false}
 			}
 		default:
-			panic(fmt.Sprintf("unknown SessionWiki role %d", message.Role))
+			panic(fmt.Sprintf("unknown native role %q", message.Role))
 		}
 		var at *int64
 		if message.Ts != nil {

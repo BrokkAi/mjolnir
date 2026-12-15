@@ -1,0 +1,671 @@
+// Package history serves retained transcripts from the daemon store.
+package history
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+type object = map[string]any
+
+func Execute(ctx context.Context, req core.HistoryRequest, caller *string) core.HistoryResult {
+	return ExecuteWithPricing(ctx, req, caller, store.UsagePricingContext{})
+}
+func ExecuteWithPricing(ctx context.Context, req core.HistoryRequest, caller *string, pricing store.UsagePricingContext) core.HistoryResult {
+	result, err := Query(ctx, req.Query, caller, pricing)
+	if err != nil {
+		return core.HistoryResultFailed(req.RequestID, err)
+	}
+	wrapped, err := json.Marshal(object{"data": result})
+	if err != nil {
+		return core.HistoryResultFailed(req.RequestID, err)
+	}
+	return core.HistoryResult{RequestID: req.RequestID, Value: wrapped}
+}
+
+type reader struct {
+	db      store.Queryer
+	caller  *string
+	pricing store.UsagePricingContext
+}
+
+func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext) (json.RawMessage, error) {
+	if err := query.Validate(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, core.QueryTimeout)
+	defer cancel()
+	var result object
+	err := store.WithHistoryReadTx(ctx, func(db store.Queryer) error {
+		r := reader{db, caller, pricing}
+		var err error
+		switch q := query.(type) {
+		case core.HistoryQuerySearchHistory:
+			result, err = r.search(q)
+		case core.HistoryQueryQueryActions:
+			result, err = r.actions(q)
+		case core.HistoryQueryReadSession:
+			result, err = r.read(q)
+		case core.HistoryQueryGetSessionBrief:
+			result, err = r.read(core.HistoryQueryReadSession{SessionID: q.SessionID, MaxChars: q.MaxChars, Tail: true, Limit: core.PageDefault()})
+		case core.HistoryQuerySearchSessions:
+			result, err = r.search(core.HistoryQuerySearchHistory{Query: q.Query, Limit: q.Limit, MaxChars: core.TextDefault()})
+		case core.HistoryQuerySearchSession:
+			result, err = r.search(core.HistoryQuerySearchHistory{Query: q.Query, SessionID: &q.SessionID, ContextMessages: q.Context, Limit: q.Limit, MaxChars: q.MaxChars})
+		}
+		if err != nil {
+			return err
+		}
+		var ready bool
+		if err = db.QueryRow("SELECT count(*)=2 FROM history_meta WHERE key IN ('live_complete','legacy_complete')").Scan(&ready); err != nil {
+			return err
+		}
+		result["index_state"] = "backfilling"
+		if ready {
+			result["index_state"] = "ready"
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(result)
+	if len(b) > core.MaxResponseBytes {
+		return nil, errors.New("history response exceeds its byte budget; narrow the query")
+	}
+	return b, err
+}
+
+func (r reader) resolve(id string) (string, error) {
+	if core.IsSelfAlias(id) && r.caller != nil {
+		id = *r.caller
+	}
+	if id == "" {
+		return "", errors.New("empty session ID")
+	}
+	rows, err := r.db.Query(`SELECT session_id FROM history_sessions WHERE session_id=?1 OR (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id=?1 DESC LIMIT 2`, id)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var found string
+	for rows.Next() {
+		if found != "" {
+			return "", fmt.Errorf("ambiguous session ID %q", id)
+		}
+		if err := rows.Scan(&found); err != nil {
+			return "", err
+		}
+		if found == id {
+			return id, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if found == "" {
+		var parent string
+		var report *string
+		err := r.db.QueryRow("SELECT parent_session_id,report_dir FROM subagent_accounting LEFT JOIN subagent_handbacks USING(child_session_id) WHERE child_session_id=?", id).Scan(&parent, &report)
+		if err == nil {
+			return "", &childSession{ID: id, Parent: parent, Report: report}
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		return "", fmt.Errorf("session %q not found", id)
+	}
+	return found, nil
+}
+
+type childSession struct {
+	ID     string  `json:"session_id"`
+	Parent string  `json:"parent_session_id"`
+	Report *string `json:"report_dir,omitempty"`
+}
+
+func (e *childSession) Error() string {
+	return fmt.Sprintf("session %s is a child of %s, only the parent is indexed", e.ID, e.Parent)
+}
+
+type filter struct {
+	unresolved []*childSession
+	sql        string
+	args       []any
+}
+
+func (f *filter) add(clause string, args ...any) {
+	f.sql += " AND " + clause
+	f.args = append(f.args, args...)
+}
+func (f *filter) bounds(since, until *string, start, end string) error {
+	for i, b := range []*string{since, until} {
+		if b == nil {
+			continue
+		}
+		t, err := core.ParseHistoryTimeBound(*b, i == 1)
+		if err != nil {
+			return err
+		}
+		if i == 0 {
+			f.add(end+">=?", t.UnixMilli())
+		} else {
+			f.add(start+"<=?", t.UnixMilli())
+		}
+	}
+	return nil
+}
+func (f *filter) role(role *string) {
+	if role == nil {
+		return
+	}
+	if *role == "dialogue" {
+		f.add("m.role IN ('user','assistant')")
+	} else {
+		f.add("m.role=?", *role)
+	}
+}
+func (r reader) scope(f *filter, project, single *string, multi *[]string) error {
+	var ids []string
+	if multi != nil {
+		ids = *multi
+	}
+	ids = core.MergedSearchHistorySessionIDs(ids, single)
+	if len(ids) > 0 {
+		selected := []string{}
+		for _, id := range ids {
+			resolved, err := r.resolve(id)
+			var child *childSession
+			if errors.As(err, &child) {
+				f.unresolved = append(f.unresolved, child)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			selected = append(selected, resolved)
+		}
+		b, _ := json.Marshal(selected)
+		f.add("s.session_id IN (SELECT value FROM json_each(?))", string(b))
+	}
+	if project == nil {
+		return nil
+	}
+	matches, err := store.HistoryProjectFilter(r.db, *project, r.pricing.Targets)
+	if err != nil {
+		return err
+	}
+	aliases, err := store.ProjectSessionAliases(r.db)
+	if err != nil {
+		return err
+	}
+	rows, err := r.db.Query("SELECT s.session_id,s.target,s.project,coalesce(c.bundle_id,'') FROM " + sessions + " LEFT JOIN session_contexts c USING(session_id)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	check := store.ProjectAmbiguity(*project)
+	var selected []string
+	for rows.Next() {
+		var id, target, dir, bundle string
+		if err := rows.Scan(&id, &target, &dir, &bundle); err != nil {
+			return err
+		}
+		for _, b := range append(aliases[id], bundle) {
+			if matches(target, dir, b) {
+				if err := check(bundle); err != nil {
+					return err
+				}
+				selected = append(selected, id)
+				break
+			}
+		}
+	}
+	b, _ := json.Marshal(selected)
+	f.add("s.session_id IN (SELECT value FROM json_each(?))", string(b))
+	return rows.Err()
+}
+
+// Continuations belong to the query (including its ordering and scope).
+func pageStart(cursor *string, query any) (int, func(int) string, error) {
+	data, err := json.Marshal(query)
+	if err != nil {
+		return 0, nil, err
+	}
+	prefix := fmt.Sprintf("%x.", sha256.Sum256(data))
+	encode := func(index int) string { return prefix + strconv.Itoa(index) }
+	if cursor == nil {
+		return 0, encode, nil
+	}
+	raw, ok := strings.CutPrefix(*cursor, prefix)
+	n, err := strconv.Atoi(raw)
+	if !ok || err != nil || n < 0 {
+		return 0, nil, errors.New("invalid history cursor for this query")
+	}
+	return n, encode, nil
+}
+
+// Read live labels from their owner. The retained copy is authoritative
+// only for native and archived sessions.
+const sessions = `(SELECT h.session_id,h.tool,h.source,h.source_key,h.started_at_ms,h.ended_at_ms,h.archived_at_ms,
+ coalesce(l.session_title_override,l.acp_session_title,nullif(trim(l.title),''),h.title) title,
+ coalesce(CAST(l.project_directory AS TEXT),nullif(h.project,''),c.bundle_id,'') project,
+ coalesce(l.harness_kind,h.harness) harness,coalesce(l.last_profile,h.profile) profile,
+ coalesce(l.target_template_id,h.target) target,coalesce(l.native_session_id,h.native_id) native_id
+ FROM history_sessions h LEFT JOIN sessions l USING(session_id) LEFT JOIN session_contexts c USING(session_id)) s`
+
+func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
+	var f filter
+	if err := r.scope(&f, q.Project, q.SessionID, q.SessionIDs); err != nil {
+		return nil, err
+	}
+	if err := f.bounds(q.Since, q.Until, "coalesce(s.started_at_ms,s.ended_at_ms)", "coalesce(s.ended_at_ms,s.started_at_ms)"); err != nil {
+		return nil, err
+	}
+	cursor := q.Cursor
+	q.Cursor = nil
+	start, encode, err := pageStart(cursor, q)
+	if err != nil {
+		return nil, err
+	}
+	order := " DESC"
+	if q.Order != nil && *q.Order == "oldest" {
+		order = " ASC"
+	}
+	global := q.SessionID == nil && (q.SessionIDs == nil || len(*q.SessionIDs) == 0)
+	listing := strings.TrimSpace(q.Query) == ""
+	from := sessions
+	fields := "s.session_id,s.title,s.project,s.started_at_ms,s.ended_at_ms,s.archived_at_ms"
+	sort := "coalesce(s.started_at_ms,s.ended_at_ms,0)" + order + ",s.session_id" + order
+	match := ""
+	parsed := parseQuery(q.Query)
+	if !listing {
+		var ok bool
+		match, ok = compileFTSMatch(parsed.groups)
+		if !ok || strings.Count(q.Query, `"`)%2 != 0 {
+			return nil, errors.New("invalid full-text query")
+		}
+		from += " JOIN history_messages m USING(session_id) JOIN history_messages_fts ON history_messages_fts.rowid=m.id"
+		f.role(q.Role)
+		sort = "coalesce(s.ended_at_ms,s.started_at_ms,0)" + order + ",s.session_id" + order
+	} else {
+		f.add("EXISTS(SELECT 1 FROM history_messages WHERE session_id=s.session_id)")
+	}
+	var omitted int
+	if global && r.caller != nil {
+		if !listing {
+			if err := r.db.QueryRow("SELECT count(*) FROM "+from+" WHERE history_messages_fts MATCH ? AND s.session_id=?"+f.sql, append([]any{match, *r.caller}, f.args...)...).Scan(&omitted); err != nil {
+				return nil, err
+			}
+		}
+		f.add("s.session_id<>?", *r.caller)
+	}
+	limit := int(min(q.Limit, 50))
+	if limit == 0 {
+		limit = 20
+	}
+	budget := int(min(q.MaxChars, 64000))
+	if budget == 0 {
+		budget = 16000
+	}
+	args := append(slices.Clone(f.args), limit+1, start)
+	sqlText := "SELECT " + fields + " FROM " + from + " WHERE 1" + f.sql + " ORDER BY " + sort + " LIMIT ? OFFSET ?"
+	if !listing {
+		// Global pages have one row per session, scoped pages one per hit.
+		// Select only row IDs here so FTS never sorts entire transcript bodies.
+		if global {
+			sqlText = "SELECT " + fields + ",count(*),0 FROM " + from + " WHERE history_messages_fts MATCH ?" + f.sql + " GROUP BY s.session_id ORDER BY " + sort + " LIMIT ? OFFSET ?"
+		} else {
+			sqlText = "SELECT " + fields + ",count(*) OVER(PARTITION BY s.session_id),m.id FROM " + from + " WHERE history_messages_fts MATCH ?" + f.sql + " ORDER BY " + sort + ",m.sort_pos" + order + ",m.item_key" + order + " LIMIT ? OFFSET ?"
+		}
+		args = append([]any{match}, args...)
+	}
+	rows, err := r.db.Query(sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []object{}
+	result := object{"self_hits_omitted": omitted, "unresolved_sessions": f.unresolved, "ignored_terms": parsed.ignoredTerms}
+	count := 0
+	for rows.Next() {
+		if count == limit || budget <= 0 {
+			result["next_cursor"] = encode(start + count)
+			break
+		}
+		var id, title, project string
+		var began, ended, archived *int64
+		var hits, messageID int64
+		dest := []any{&id, &title, &project, &began, &ended, &archived}
+		if !listing {
+			dest = append(dest, &hits, &messageID)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		row := object{"session_id": id, "title": title, "project": project, "started_at_ms": began, "ended_at_ms": ended, "archived": archived != nil}
+		if !listing {
+			var scope filter
+			scope.add("m.session_id=?", id)
+			scope.role(q.Role)
+			if !global {
+				scope.add("m.id=?", messageID)
+			}
+			matches, err := r.db.Query("SELECT m.role,m.text,"+originalIndex+",highlight(history_messages_fts,0,char(2),char(3)) FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid WHERE history_messages_fts MATCH ?"+scope.sql+" ORDER BY m.sort_pos"+order+",m.item_key"+order+" LIMIT 3", append([]any{match}, scope.args...)...)
+			if err != nil {
+				return nil, err
+			}
+			var group []object
+			if !global && len(out) > 0 && out[len(out)-1]["session_id"] == id {
+				row = out[len(out)-1]
+				out = out[:len(out)-1]
+				group = row["hits"].([]object)
+			}
+			for budget > 0 && matches.Next() {
+				var role, text, marked string
+				var i int
+				if err := matches.Scan(&role, &text, &i, &marked); err != nil {
+					matches.Close()
+					return nil, err
+				}
+				total := utf8.RuneCountInString(text)
+				shown := min(total, budget)
+				if global {
+					shown = min(shown, max(1, int(q.MaxChars)/limit/3))
+				}
+				prefix, _, _ := strings.Cut(marked, "\x02")
+				offset := min(max(0, utf8.RuneCountInString(prefix)-shown/4), total-shown)
+				hit := object{"i": i, "role": role, "text": string([]rune(text)[offset : offset+shown]), "excerpt_offset": offset, "text_chars": total, "hits_in_session": hits}
+				if offset+shown < total {
+					hit["next_offset"] = offset + shown
+				}
+				budget -= shown
+				if q.ContextMessages > 0 && budget > 0 {
+					around, err := r.context(id, i, int(min(q.ContextMessages, 5)), &budget)
+					if err != nil {
+						matches.Close()
+						return nil, err
+					}
+					hit["context"] = around
+				}
+				group = append(group, hit)
+			}
+			matches.Close()
+			if err := matches.Err(); err != nil {
+				return nil, err
+			}
+			row["hits"] = group
+		}
+		out = append(out, row)
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	result["sessions"] = out
+	if len(out) == 0 && start == 0 && !listing {
+		terms, prefixes := map[string]int{}, map[string]int{}
+		for _, group := range parsed.groups {
+			for _, atom := range group {
+				for _, prefix := range []bool{false, true} {
+					a := atom
+					a.prefix = prefix && !a.phrase
+					expr, _ := compileGroupFTSMatch([]queryAtom{a})
+					var n int
+					if err := r.db.QueryRow("SELECT count(*) FROM "+from+" WHERE history_messages_fts MATCH ?"+f.sql, append([]any{expr}, f.args...)...).Scan(&n); err != nil {
+						return nil, err
+					}
+					if prefix {
+						prefixes[a.raw] = n - terms[a.raw]
+					} else {
+						terms[a.raw] = n
+					}
+				}
+			}
+		}
+		result["term_counts"], result["prefix_hits"] = terms, prefixes
+	}
+	return result, nil
+}
+
+func (r reader) context(id string, i, radius int, budget *int) ([]object, error) {
+	first := max(0, i-radius)
+	rows, err := r.db.Query("SELECT role,text FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key LIMIT ? OFFSET ?", id, i+radius-first+1, first)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var around []object
+	for j := first; *budget > 0 && rows.Next(); j++ {
+		if j == i {
+			continue
+		}
+		var role, text string
+		if err := rows.Scan(&role, &text); err != nil {
+			return nil, err
+		}
+		runes := []rune(text)
+		runes = runes[:min(len(runes), *budget)]
+		around = append(around, object{"i": j, "role": role, "text": string(runes)})
+		*budget -= len(runes)
+	}
+	return around, rows.Err()
+}
+
+func sliceIndex(p *int64, n, def int64) int64 {
+	if p == nil {
+		return def
+	}
+	v := *p
+	if v < 0 {
+		v += n
+	}
+	return min(n, max(int64(0), v))
+}
+
+func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
+	id, err := r.resolve(q.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	f := filter{sql: " WHERE m.session_id=?", args: []any{id}}
+	f.role(q.Role)
+	var n int64
+	if err := r.db.QueryRow("SELECT count(*) FROM history_messages m"+f.sql, f.args...).Scan(&n); err != nil {
+		return nil, err
+	}
+	lo := sliceIndex(q.SliceBegin, n, min(n, int64(min(q.Start, uint64(n)))))
+	hi := max(lo, sliceIndex(q.SliceEnd, n, n))
+	if q.Before != nil {
+		hi = int64(min(*q.Before, uint64(n)))
+		lo = min(lo, hi)
+	}
+	result := object{"session_id": id, "total_messages": n, "slice_begin": lo, "slice_end": hi}
+	if !q.Aggregate {
+		limit := int64(min(q.Limit, uint64(n)))
+		if q.SliceBegin != nil || q.SliceEnd != nil || q.Limit == 0 {
+			limit = n
+		}
+		if q.Tail || q.Before != nil {
+			lo = max(lo, hi-limit)
+		} else {
+			hi = min(hi, lo+limit)
+		}
+	}
+	if q.Offset > 0 && (q.SliceBegin != nil || q.SliceEnd != nil) && hi-lo != 1 {
+		return nil, errors.New("offset requires a single message slice")
+	}
+	if q.Aggregate {
+		return r.aggregate(result, f, id, lo, hi, n)
+	}
+	tail := q.Tail || q.Before != nil
+	order, skip := " ORDER BY m.sort_pos,m.item_key", lo
+	if tail {
+		order, skip = " ORDER BY m.sort_pos DESC,m.item_key DESC", n-hi
+	}
+	index := "NULL"
+	if q.Role != nil {
+		index = originalIndex
+	}
+	rows, err := r.db.Query("SELECT m.role,m.text,m.created_at_ms,"+index+" FROM history_messages m"+f.sql+order+" LIMIT ? OFFSET ?", append(f.args, hi-lo, skip)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	messages := []object{}
+	budget := int(min(q.MaxChars, 64000))
+	if budget == 0 {
+		budget = int(core.TextDefault())
+	}
+	offset := q.Offset
+	remaining := core.MaxResponseBytes
+	for k := int64(0); rows.Next(); k++ {
+		i := lo + k
+		if tail {
+			i = hi - k - 1
+		}
+		var role, text string
+		var at, original *int64
+		if err := rows.Scan(&role, &text, &at, &original); err != nil {
+			return nil, err
+		}
+		runes := []rune(text)
+		if offset > uint64(len(runes)) {
+			return nil, errors.New("message offset out of range")
+		}
+		end := min(len(runes), int(offset)+budget)
+		if q.MaxMessageChars != nil && *q.MaxMessageChars > 0 {
+			end = min(end, int(offset)+int(min(*q.MaxMessageChars, uint64(len(runes)))))
+		}
+		citation := i
+		if original != nil {
+			citation = *original
+		}
+		message := object{"i": citation, "role": role, "text": string(runes[offset:end]), "created_at_ms": at, "text_chars": len(runes), "offset": offset}
+		size, err := json.Marshal(message)
+		if err != nil {
+			return nil, err
+		}
+		// Keep enough room for the enclosing object and continuations.
+		if budget <= 0 || remaining < len(size)+1024 || (end < len(runes) && len(messages) > 0 && int(offset)+budget < len(runes)) {
+			if tail {
+				result["earlier"] = object{"slice_begin": lo, "slice_end": i + 1, "tail": true}
+			} else {
+				result["next"] = object{"slice_begin": i, "slice_end": hi, "tail": false}
+			}
+			break
+		}
+		messages = append(messages, message)
+		remaining -= len(size) + 1
+		budget -= end - int(offset)
+		offset = 0
+		if end < len(runes) {
+			result["next"] = object{"slice_begin": i, "slice_end": i + 1, "offset": end}
+			if tail && i > lo {
+				result["earlier"] = object{"slice_begin": lo, "slice_end": i, "tail": true}
+			}
+			if !tail && i+1 < hi {
+				result["following"] = object{"slice_begin": i + 1, "slice_end": hi, "tail": false}
+			}
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if tail {
+		slices.Reverse(messages)
+	}
+	result["messages"] = messages
+	if !tail && result["next"] == nil && hi < n && q.SliceEnd == nil {
+		result["next"] = object{"start": hi}
+	}
+	if tail && result["earlier"] == nil && lo > 0 && q.SliceBegin == nil {
+		result["earlier"] = object{"before": lo}
+	}
+	return result, nil
+}
+
+const originalIndex = `(SELECT count(*) FROM history_messages n WHERE n.session_id=m.session_id AND (n.sort_pos,n.item_key)<(m.sort_pos,m.item_key))`
+
+func (r reader) aggregate(result object, f filter, id string, lo, hi, n int64) (object, error) {
+	rows, err := r.db.Query(`SELECT m.role,a.tool_name,a.action_key,a.is_error,a.duration_ms FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id`+f.sql+" ORDER BY m.sort_pos,m.item_key LIMIT ? OFFSET ?", append(f.args, hi-lo, lo)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type stats struct {
+		Calls    int    `json:"calls"`
+		Failed   int    `json:"failed"`
+		Measured int    `json:"measured"`
+		Duration uint64 `json:"duration_ms"`
+	}
+	counts := map[string]int{}
+	tools := map[string]*stats{}
+	failures, slow := []object{}, []object{}
+	failed := 0
+	for i := lo; rows.Next(); i++ {
+		var role string
+		var name, key *string
+		var bad *bool
+		var duration *int64
+		if err := rows.Scan(&role, &name, &key, &bad, &duration); err != nil {
+			return nil, err
+		}
+		counts[role]++
+		if name == nil {
+			continue
+		}
+		if tools[*name] == nil {
+			tools[*name] = &stats{}
+		}
+		t := tools[*name]
+		t.Calls++
+		sample := object{"action_id": *key, "i": i, "tool_name": *name}
+		if *bad {
+			t.Failed++
+			failed++
+			if len(failures) < 5 {
+				failures = append(failures, sample)
+			}
+		}
+		if duration != nil && *duration >= 0 {
+			t.Measured++
+			t.Duration += uint64(*duration)
+			sample["duration_ms"] = *duration
+			pos := 0
+			for pos < len(slow) && slow[pos]["duration_ms"].(int64) >= *duration {
+				pos++
+			}
+			if pos < 5 {
+				slow = slices.Insert(slow, pos, sample)
+				slow = slow[:min(len(slow), 5)]
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	result["message_counts"], result["tools"], result["failed_actions"], result["failures"], result["slowest"] = counts, tools, failed, failures, slow
+	if lo == 0 && hi == n {
+		usage, err := store.HistoryUsage(r.db, id, r.pricing)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			result["usage"] = usage
+		}
+	}
+	return result, nil
+}

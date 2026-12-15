@@ -31,10 +31,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	hist "github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -757,6 +757,10 @@ func usageRollupLines(report *core.UsageRollupReport) []string {
 		l10n.F("Coverage: %d/%d turns priced; %d missing usage, %d missing cost, %d unfinished", source.ProviderTurns+source.EstimatedTurns, report.Coverage.RecordedTurns, report.Coverage.MissingReports, report.Coverage.MissingCostTurns, report.Coverage.UnfinishedTurns),
 		usageValuationLine(&report.Valuation),
 		l10n.F("Sessions with unknown cost: %d", report.UnknownCostSessions),
+	}
+	for _, counter := range sortedKeys(report.Totals) {
+		total := report.Totals[counter]
+		lines = append(lines, l10n.F("  %s  %d  (%d turns)", core.SanitizeTerminalText(counter), total.Tokens, total.ReportedTurns))
 	}
 	if report.UnresolvedProjectRoots > 0 {
 		lines = append(lines, l10n.Count(report.UnresolvedProjectRoots,
@@ -3586,12 +3590,12 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 	if info == nil {
 		return l10n.Errorf("no indexed session %s", wikiID)
 	}
-	continuation, err := sessionwiki.WikiContinuationOf(info.WikiID, info.Tool, info.Path, info.Status == client.WikiSessionStatusMine)
+	continuation, err := hist.WikiContinuationOf(info.WikiID, info.Tool, info.Path, info.Status == client.WikiSessionStatusMine)
 	if err != nil {
 		return err
 	}
 	switch continuation := continuation.(type) {
-	case sessionwiki.WikiContinuationResume:
+	case hist.WikiContinuationResume:
 		response, err := resumeWithWarnings(ctx, api, continuation.SessionID, resumeRequest(&args))
 		if err != nil {
 			return err
@@ -3599,7 +3603,7 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 		return reportWikiContinuation(&args, "resume", wikiID, response.SessionID, func() string {
 			return l10n.F("resumed %s", response.SessionID)
 		})
-	case sessionwiki.WikiContinuationRestore:
+	case hist.WikiContinuationRestore:
 		restoring := continuation.WikiID
 		profileID := args.profile
 		if profileID == nil {
@@ -3629,7 +3633,7 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 		return reportWikiContinuation(&args, "restore", wikiID, response.SessionID, func() string {
 			return l10n.F("restored %s into %s", restoring, response.SessionID)
 		})
-	case sessionwiki.WikiContinuationImport:
+	case hist.WikiContinuationImport:
 		var workspaceID string
 		if args.workspaceID != nil {
 			workspaceID = *args.workspaceID
