@@ -312,10 +312,18 @@ func TestStartupSelectsEveryRecordThatIsOnlyATombstone(t *testing.T) {
 	} {
 		state.Sessions.Insert(session.ID, session)
 	}
+	remote := runtimeTestSession("legacy", "workspace", core.SessionStateLost)
+	remote.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace"}
+	state.Sessions.Insert(remote.ID, remote)
+	remote.ID = "confirmed"
+	remote.SetLastFailure(core.SessionFailureTargetMissing, "gone")
+	state.Sessions.Insert(remote.ID, remote)
+	state.Subagents.Insert("running", core.SubagentMetadata{ChildSessionID: "running", ParentSessionID: "lost"})
 	loaded := controller.Controller{Config: core.DefaultConfig(), State: state}
 
 	got := tombstoneSessionIDs(&loaded)
-	want := []string{"data-loss", "lost"}
+	slices.Sort(got)
+	want := []string{"confirmed", "data-loss"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("tombstones = %v, want %v", got, want)
 	}

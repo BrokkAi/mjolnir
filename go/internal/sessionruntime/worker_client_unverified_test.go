@@ -623,7 +623,7 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	idleState.Execution = core.RelayExecutionStateIdle
 	idleContext := core.NewIdleContext(core.HarnessKindGrok, core.WorkerReplacementAutomaticUpgrade)
 	if verdict := idleState.IdleFor(&idleContext, core.EpochMillis()); !verdict.IsIdle() {
-		t.Fatalf("fixture premise: the empty-journal state must be idle, blockers %v", verdict.Reasons)
+		t.Fatalf("fixture premise: the empty-journal state must be idle, blockers %v", verdict.Reasons())
 	}
 	encoded, err := core.SerdeJSON(idleState)
 	if err != nil {
@@ -634,7 +634,7 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 		t.Fatalf("fixture premise: state does not round-trip: %v", err)
 	}
 	if verdict := decoded.IdleFor(&idleContext, core.EpochMillis()); !verdict.IsIdle() {
-		t.Fatalf("fixture premise: the round-tripped state must be idle, blockers %v (acp_ready=%v execution=%q)", verdict.Reasons, decoded.ACPReady, decoded.Execution)
+		t.Fatalf("fixture premise: the round-tripped state must be idle, blockers %v (acp_ready=%v execution=%q)", verdict.Reasons(), decoded.ACPReady, decoded.Execution)
 	}
 	if _, err := durable.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}); err != nil {
 		t.Fatal(err)

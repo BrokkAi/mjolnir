@@ -211,7 +211,7 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
             <span className={`truncate ${urgent || row.attention === 'unread' ? 'font-semibold text-fg' : 'text-fg/90'}`}>
               {row.title || row.id}
             </span>
-            <span className={`ml-auto shrink-0 text-[11px] text-muted ${menuOpen ? 'invisible' : 'group-hover:invisible'}`}>
+            <span data-find-ignore className={`ml-auto shrink-0 text-[11px] text-muted ${menuOpen ? 'invisible' : 'group-hover:invisible'}`}>
               {relativeAge(lastActivityMs(row), now)}
             </span>
           </div>

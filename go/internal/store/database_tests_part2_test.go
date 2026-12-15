@@ -293,26 +293,26 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 	live.UpdatedAt = "2026-09-08T00:01:00Z"
 	dtOK(t, SaveSessionTo(database, &live))
 
-	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "old working directory is missing", "2026-09-08T00:02:00Z", &observed)),
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "old working directory is missing", "2026-09-08T00:02:00Z", &observed, "")),
 		(*core.SessionState)(nil))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), live.ID).State, core.SessionStateRunning)
 	// A resume may enter Provisioning within the same timestamp second as
 	// the old Running observation. State must guard that transition too.
 	live.State = core.SessionStateProvisioning
 	dtOK(t, SaveSessionTo(database, &live))
-	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "old working directory is missing", "2026-09-08T00:02:00Z", dtPtr(live.UpdatedAt))),
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "old working directory is missing", "2026-09-08T00:02:00Z", dtPtr(live.UpdatedAt), "")),
 		(*core.SessionState)(nil))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), live.ID).State, core.SessionStateProvisioning)
 	live.State = core.SessionStateRunning
 	dtOK(t, SaveSessionTo(database, &live))
-	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "current working directory is missing", "2026-09-08T00:02:00Z", dtPtr(live.UpdatedAt))),
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "current working directory is missing", "2026-09-08T00:02:00Z", dtPtr(live.UpdatedAt), "")),
 		dtPtr(core.SessionStateError))
 	loaded := dtMust(LoadStateFrom(database))
 	dtEqual(t, dtSessionOf(loaded, live.ID).Checkpoint, live.Checkpoint)
 	dtEqual(t, dtSessionOf(loaded, live.ID).LastError, dtPtr("current working directory is missing"))
-	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentWithErrorTo(database, live.ID, "confirmed missing", "2026-09-08T00:03:00Z", dtPtr(live.UpdatedAt), true)),
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "confirmed missing", "2026-09-08T00:03:00Z", dtPtr(live.UpdatedAt), core.SessionStateError)),
 		(*core.SessionState)(nil)) // a stale retry cannot overwrite the Error revision
-	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentWithErrorTo(database, live.ID, "confirmed missing", "2026-09-08T00:03:00Z", dtPtr("2026-09-08T00:02:00Z"), true)),
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentTo(database, live.ID, "confirmed missing", "2026-09-08T00:03:00Z", dtPtr("2026-09-08T00:02:00Z"), core.SessionStateError)),
 		dtPtr(core.SessionStateError))
 }
 

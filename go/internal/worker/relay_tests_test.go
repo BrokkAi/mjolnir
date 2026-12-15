@@ -889,17 +889,38 @@ func rtPromptOutcome(stopReason string) core.RelayCommandOutcomePrompt {
 	return core.RelayCommandOutcomePrompt{StopReason: stopReason, Diagnostic: nil, Usage: nil, WorkFacts: nil}
 }
 
+// Hard-won: eea01fbdb: worker stop reservations must agree on mailbox work.
 func TestIdleReservationWaitsForAcceptedWakingMail(t *testing.T) {
-	for _, wake := range []bool{false, true} {
-		t.Run(fmt.Sprintf("wake=%t", wake), func(t *testing.T) {
-			relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
-			setVerdictHarness(t, relay, core.HarnessKindClaude)
-			rtMust(relay.RecordObservation(rtSessionConfigured()))
-			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", wake)})
+	for _, row := range []struct {
+		name  string
+		wake  bool
+		lease bool
+		idle  bool
+	}{
+		{"quiet", false, false, true},
+		{"wake", true, false, false},
+		{"quiet hook delivery", false, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relay := readySuspendRelay(t, t.TempDir())
+			defer relay.Shutdown()
+			if row.wake {
+				// Keep the wake pending instead of dispatching it immediately.
+				relay.activeHookLease = &core.MailboxHookLease{LeaseID: "hold", ExpiresAtMs: math.MaxInt64}
+			}
+			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", row.wake)})
+			if row.wake {
+				relay.activeHookLease = nil
+			}
+			if row.lease {
+				if _, count, lease := requestMailboxDrainForTest(t, relay, "drain"); count != 1 || lease == nil {
+					t.Fatal("quiet event was not leased for hook delivery")
+				}
+			}
 			response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveIdle{CommandID: "reservation"}))
 			reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
-			if !ok || (reservation.Ordinal == nil) != wake {
-				t.Fatalf("reservation for wake=%t: %#v", wake, response.Body)
+			if !ok || (reservation.Ordinal != nil) != row.idle {
+				t.Fatalf("idle reservation: %#v", response.Body)
 			}
 		})
 	}

@@ -93,7 +93,7 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 		var out []idleParkedCandidate
 		for record := range snapshot.records(snapshot.indexes.active) {
 			id := record.ID
-			if record.State != core.SessionStateParked || record.Target == nil {
+			if !idleParkedPlacementEligible(record, &loaded.Config) {
 				continue
 			}
 			meta := loaded.State.Subagents.GetShared(id)
@@ -163,6 +163,13 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 		}(c)
 	}
 	return nil
+}
+
+// The removed-host watcher owns retirement, even on the first sweep
+// before it has had a chance to run.
+func idleParkedPlacementEligible(record *core.SessionRecord, config *core.Config) bool {
+	return record != nil && record.State == core.SessionStateParked && record.Target != nil &&
+		!controller.PlacementNoLongerConfigured(record.Target, record.TargetTemplateID, record.MachineID, config)
 }
 
 // idleParkedSupportRefusal checks the target the mailbox wake will use.

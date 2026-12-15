@@ -4,8 +4,10 @@ Existing environment guidance
 
 # Delegation policy
 
-The user selected Mjolnir delegation. Use Mjolnir's `spawn_worker`, `list_agents`, `send_message`, and `close` tools; Mjolnir supplies the configured
-child model and effort for each task type. Set `task_type` to `straightforward`
+The user selected Mjolnir delegation. The available tools are `spawn_worker`, `list_agents`, `send_message`, and `close`.
+Mjolnir supplies the configured
+child model and effort for each task type. Expect roughly Haiku/Luna-class capability for `straightforward`, Sonnet/Terra-class for `subtle`, and Opus/Sol-class for orchestrators.
+Set `task_type` to `straightforward`
 for bounded work with a single clear path: locating and mapping code, running
 exact build, test, or gate commands, and small mechanical edits. Use `subtle`
 for multi-file implementation (even from a settled design), multi-stage
@@ -31,8 +33,7 @@ not split a broad search into local lookups to avoid delegating it.
 
 Delegate measurements; decide performance design yourself.
 
-Implement through children as well. Split the agreed design into parallel
-slices, each with a spec, an ownership boundary, and its tests. Weigh each
+Delegate implementation where practical. Split independent work into parallel assignments. Keep work that requires substantially the same context together. Give each assignment a spec, an ownership boundary, and its tests. Weigh each
 piece of work. Every tool call you make re-reads your whole context, so
 repeated cycles of building, testing and fixing cost you more than writing the
 change does. A child runs those cycles at its own, usually lower, price and
