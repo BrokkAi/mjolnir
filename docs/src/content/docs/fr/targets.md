@@ -1,7 +1,7 @@
 ---
 title: Cibles
 description: Comparer les cibles d'exécution locales, conteneur, SSH et AWS, et choisir le bon modèle d'isolation, de projet, de ressources et de cycle de vie.
-sourceHash: "33ab8f4a008f"
+sourceHash: "b507a54ba503"
 ---
 
 Un environnement d'exécution est un modèle d'exécution nommé sous
@@ -129,9 +129,9 @@ conteneurs.
 | --- | --- | --- | --- | --- | --- | --- |
 | `bare` | `local` (machine contrôleur Linux ou macOS) | aucun | Répertoire local existant, éventuellement un clone Git isolé | non | géré par l'hôte | La machine et le répertoire choisi par l'utilisateur persistent ; un clone géré est archivé et retiré lors de la suspension. |
 | `bare` | une machine `ssh` (hôte Linux distant nommé) | aucun au-delà de l'hôte et du compte | Répertoire Git distant existant, éventuellement un clone isolé | non | géré par l'hôte | L'hôte et le répertoire choisi par l'utilisateur persistent ; le clone géré et les zones de préparation sont retirés lors de la suspension. |
-| `podman` | `local` (Linux ou WSL2) | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
+| `podman` | `local` (Linux, WSL2 ou Windows natif avec une machine Podman) | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
 | `podman` | une machine `ssh` Linux | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule sur l'hôte distant | CPU et mémoire | Le conteneur distant et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
-| `docker` | `local` avec un démon Docker Linux (y compris une VM sous macOS), ou une machine `ssh` | conteneur Docker | Bundle | vues OverlayFS en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le volume d'espace de travail géré sont supprimés après un arrêt vérifié. |
+| `docker` | `local` avec un démon Docker Linux (y compris une VM sous macOS, ou Docker Desktop sous Windows natif), ou une machine `ssh` | conteneur Docker | Bundle | vues OverlayFS en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le volume d'espace de travail géré sont supprimés après un arrêt vérifié. |
 | `apple-container` | `local` (macOS 26+ avec Apple silicon) | VM Apple container | Bundle | montages en lecture seule | CPU et mémoire | Le conteneur est supprimé après un arrêt vérifié. |
 | `apple-container` | une machine `ssh` (macOS 26+ avec Apple silicon) | VM Apple container sur le Mac distant | Bundle | montages en lecture seule sur l'hôte distant | CPU et mémoire | Le conteneur distant est supprimé après un arrêt vérifié. |
 
@@ -295,7 +295,7 @@ et réutilisent, dans le cache de l'utilisateur distant, la version exacte du
 harness épinglée par Mjolnir ; un `dsh-acp` compatible déjà présent dans `PATH`
 peut aussi être réutilisé. Les harness basés sur Node réutilisent une
 installation Node.js compatible de l'hôte ; DSH exige Node.js 24.9 ou une
-version plus récente, et Mjolnir fournit un Node.js 24.22.1 géré si nécessaire.
+version plus récente, et Mjolnir fournit un Node.js 24.24.0 géré si nécessaire.
 Kimi, Grok, Muse et OpenCode s'installent à partir d'artefacts téléchargés par
 Mjolnir et vérifiés par somme de contrôle ; ils ne nécessitent ni `curl`, ni
 `tar`, ni programme d'installation d'éditeur basé sur un shell. Mjolnir n'utilise jamais
@@ -332,12 +332,14 @@ sa plateforme. Consultez [Cibles conteneur](/fr/containers/) et
 kind = "podman"
 ```
 
-Podman sans root 4.0 ou plus récent s'exécute sous Linux ou WSL2. C'est le seul
+Podman sans root 4.0 ou plus récent s'exécute sous Linux ou WSL2, et sous Windows
+natif au moyen d'une machine Podman. C'est le seul
 environnement d'exécution dont le support de l'espace de travail est
 configurable : un volume nommé par défaut, la couche du conteneur, ou un chemin
-de l'hôte géré via un utilitaire fourni par l'opérateur. Une machine en mode
-rootful et une connexion distante configurée manuellement ne sont pas prises en
-charge. Consultez [Podman](/fr/podman/).
+de l'hôte géré via un utilitaire fourni par l'opérateur. Podman en mode rootful
+et une connexion distante configurée manuellement ne sont pas pris en
+charge ; sous Windows, Mjolnir utilise lui-même la connexion sans root de la
+machine. Consultez [Podman](/fr/podman/).
 
 ### Docker
 

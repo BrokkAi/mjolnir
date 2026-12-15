@@ -462,6 +462,8 @@ func managedCheckoutSession(repository string, sessionID string, kind core.Manag
 	session.State = core.SessionStateStopped
 	session.BundleID = "remote-project-abcdef"
 	session.TargetTemplateID = "local-bare"
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	session.TargetRuntime = &runtimeSettings
 	root := worktree.WorktreeRoot
 	session.ProjectDirectory = &root
 	session.ManagedWorktree = &worktree

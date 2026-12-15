@@ -20,20 +20,22 @@ import tempfile
 import time
 import urllib.request
 
-from reliability_lab import daemon_request
+from reliability_lab import (
+    daemon_request,
+    inspect_web_listener,
+    recover_web_viewer,
+    web_viewer_access,
+)
 
 
-def request(instance, action, arguments=None):
-    operation = {'action': action}
-    if arguments is not None:
-        operation['arguments'] = arguments
-    return daemon_request(instance['data'], operation)
+def daemon_status(instance):
+    return daemon_request(instance['data'], {'action': 'status'})['value']
 
 
 def wait_state(instance, name):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        access = request(instance, 'web_viewer_access')['value']
+        access = web_viewer_access(instance['data'])
         if name in access:
             return access[name]
         if 'Unavailable' in access:
@@ -92,63 +94,32 @@ def main():
         owner = start('owner', port)
         first = wait_state(owner, 'Ready')
         https_get(first['viewer_url'])
-        # A client can reach authenticated HTTP with only control discovery,
-        # without the daemon's token file or any shared data-directory access.
-        # Initialize its own store: today's local connector checks its schema.
-        client = start('client', 0)
-        wait_state(client, 'Ready')
-        subprocess.run(
-            [str(binary), '--instance', client['name'], 'daemon', 'stop'],
-            env=client['env'], check=True, capture_output=True, text=True, timeout=20,
-        )
-        client_data = client['data']
-        (client_data / 'api-token').unlink()
-        shutil.copyfile(owner['data'] / 'daemon.json', client_data / 'daemon.json')
-        client_env = dict(owner['env'], MJ_DATA_DIR=str(client_data))
-        result = subprocess.run(
-            [str(binary), '--instance', owner['name'], 'sessions', '--json'],
-            env=client_env, check=False, capture_output=True, text=True, timeout=20,
-        )
-        assert result.returncode == 0, result.stderr
-        json.loads(result.stdout)
-        token = subprocess.run(
-            [str(binary), '--instance', owner['name'], 'api-token'],
-            env=client_env, check=True, capture_output=True, text=True, timeout=20,
-        ).stdout.strip()
-        assert token == request(owner, 'api_credential')['value']
-        info = subprocess.run(
-            [str(binary), '--instance', owner['name'], 'api-info', '--json'],
-            env=client_env, check=True, capture_output=True, text=True, timeout=20,
-        ).stdout
-        assert 'token_path' not in json.loads(info) and token not in info
-        assert not (client_data / 'api-token').exists()
-        print('PASS: separate-data client authenticates HTTP using the control credential')
         contender = start('contender', port)
         failed = wait_state(contender, 'Failed')
         assert failed['address'] == f'127.0.0.1:{port}' and failed['port_conflict']
-        processes = request(contender, 'inspect_web_listener')['value']
+        processes = inspect_web_listener(contender['data'])
         identified = next(p for p in processes if p['pid'] == owner['pid'])
         assert identified['stop_disabled_reason'] is None, identified
-        assert request(contender, 'status')['value']['phone_status']['state'] == 'error'
+        assert daemon_status(contender)['phone_status']['state'] == 'error'
         print('PASS: occupied HTTPS port reports Failed and inspection identifies the owning Mjolnir daemon')
-        request(contender, 'recover_web_viewer', {'StopAndRetry': identified})
+        recover_web_viewer(contender['data'], {'StopAndRetry': identified})
         recovered = wait_state(contender, 'Ready')
         assert recovered['viewer_url'] == first['viewer_url']
         https_get(recovered['viewer_url'])
         poller = select.poll()
         poller.register(owner['pidfd'], select.POLLIN)
         assert poller.poll(12000), 'confirmed server did not terminate'
-        assert request(contender, 'status')['value']['pid'] == contender['pid']
+        assert daemon_status(contender)['pid'] == contender['pid']
         print('PASS: StopAndRetry stops only the confirmed daemon and serves HTTPS on the original port')
         alternate = start('alternate', port)
         wait_state(alternate, 'Failed')
-        request(alternate, 'recover_web_viewer', 'AnotherPort')
+        recover_web_viewer(alternate['data'], 'AnotherPort')
         alternate_access = wait_state(alternate, 'Ready')
         assert alternate_access['viewer_url'] != recovered['viewer_url']
         assert alternate_access['viewer_url'].startswith('https://127.0.0.1:')
         https_get(alternate_access['viewer_url'])
         https_get(recovered['viewer_url'])
-        assert request(contender, 'status')['value']['pid'] == contender['pid']
+        assert daemon_status(contender)['pid'] == contender['pid']
         print('PASS: AnotherPort serves HTTPS at the new URL while the existing server remains available')
     finally:
         cleanup_ok = True

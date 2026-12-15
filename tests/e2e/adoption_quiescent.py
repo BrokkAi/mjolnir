@@ -124,7 +124,8 @@ with socket.socket(socket.AF_UNIX) as peer:
         self.wait(lambda: (self.hooks / f"{hook}.reached").exists(), "worker before first attachment")
         row = next(row for row in self.snapshot()["sessions"] if row.get("title") == title)
         session = row["id"]
-        record = self.daemon_request({"action": "session_record", "arguments": {"session_id": session}})["value"]
+        record = self.session_record(session)
+        assert record is not None, session
         self.container_ids.append(record["target"]["container_id"])
         self.sessions.append(session)
         root = Path("/var/lib/hel/workers") / session
@@ -171,7 +172,8 @@ with socket.socket(socket.AF_UNIX) as peer:
         row = self.wait(lambda: next((row for row in self.snapshot()["sessions"]
             if row.get("title") == "adoption-fixture" and row.get("state") == "running"), None), "worker ready")
         session = row["id"]
-        record = self.daemon_request({"action": "session_record", "arguments": {"session_id": session}})["value"]
+        record = self.session_record(session)
+        assert record is not None, session
         self.container_ids.append(record["target"]["container_id"])
         self.sessions.append(session)
         root = Path("/var/lib/hel/workers") / session
@@ -259,7 +261,7 @@ with socket.socket(socket.AF_UNIX) as peer:
             assert database.execute("SELECT count(*) FROM sessions WHERE session_id=?", [session]).fetchone()[0] == 0
         (self.hooks / "adoption_install_write_accepted.continue").touch()
         assert destroy.wait(timeout=WAIT) != 0, (self.root / "destroy-after-write.stderr").read_text()
-        self.wait(lambda: self.daemon_request({"action":"session_record", "arguments":{"session_id":session}})["value"]["state"] == "running", "accepted install published after disconnect")
+        self.wait(lambda: (record := self.session_record(session)) is not None and record["state"] == "running", "accepted install published after disconnect")
         self.record_action("accepted-install-survived-disconnect", session=session)
         self.hook_name = None
         # Pause a second real worker before it can receive its first ACK.

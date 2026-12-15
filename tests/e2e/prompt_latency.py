@@ -85,18 +85,13 @@ def measure(lab, session_id, surface, count):
         text = command_id
         started = time.monotonic()
         if surface == "daemon":
-            lab.daemon_request(
+            lab.submit_session_command(
+                session_id,
+                command_id,
                 {
-                    "action": "submit_session_command",
-                    "arguments": {
-                        "session_id": session_id,
-                        "command_id": command_id,
-                        "command": {
-                            "type": "prompt",
-                            "data": {"prompt": [{"type": "text", "text": text}]},
-                        },
-                    },
-                }
+                    "type": "prompt",
+                    "data": {"prompt": [{"type": "text", "text": text}]},
+                },
             )
         else:
             status, result = lab.request(

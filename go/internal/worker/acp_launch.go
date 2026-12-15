@@ -234,7 +234,11 @@ func NewReviewerMcpServer(server core.ReviewMcpServer) ReviewerMcpServer {
 // bridge.
 type LaunchSpec struct {
 	guardianReviewTimeout time.Duration
-	LoginIdentity         *ClaudeLoginIdentity
+	// goalControlAfterReceipt is a test hook that holds a goal control's
+	// acknowledgement timeout until the adapter has received the request, then
+	// returns the timeout to use.
+	goalControlAfterReceipt func() time.Duration
+	LoginIdentity           *ClaudeLoginIdentity
 	// OperatorAway is live availability shared with the worker control
 	// connection.
 	OperatorAway        *OperatorAway

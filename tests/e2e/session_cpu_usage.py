@@ -41,10 +41,8 @@ class CpuLab(Lab):
         raise ScenarioFailure(f"timed out waiting for {description}: {json.dumps(snapshot)[:2000]}")
 
     def cpu(self, session_id):
-        reply = self.daemon_request({"action": "runtime_changes", "arguments": {
-            "cursor": None, "wait": False, "subagent_parents": [],
-        }})
-        projection = reply["value"]["Snapshot"]["projection"]
+        frame = self.runtime_changes(cursor=None, wait=False, subagent_parents=[])
+        projection = frame["Snapshot"]["projection"]
         return projection["session_cpu"].get(session_id)
 
     def wait_cpu(self, session_id, predicate, timeout=20):
@@ -57,8 +55,9 @@ class CpuLab(Lab):
         raise ScenarioFailure(f"CPU sample did not settle: {value}")
 
     def container_id(self, session_id):
-        reply = self.daemon_request({"action": "session_record", "arguments": {"session_id": session_id}})
-        return reply["value"]["target"]["container_id"]
+        record = self.session_record(session_id)
+        assert record is not None, session_id
+        return record["target"]["container_id"]
 
     @staticmethod
     def container_cpu_usec(container_id):

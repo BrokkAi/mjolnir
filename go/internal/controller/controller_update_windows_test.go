@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // openWithoutSharing opens path the way `OpenOptionsExt::share_mode(0)`
@@ -85,7 +86,7 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	// renaming it before the process settles can fail the aside move.
 	ready := filepath.Join(t.TempDir(), "started")
 	child := exec.Command(executable, "-test.run=^TestZipReleaseReplacesARunningWindowsExecutable$")
-	child.Env = append(os.Environ(), fixtureEnv+"="+ready)
+	child.Env = append(os.Environ(), targets.IsolatedTestChildEnv+"=1", fixtureEnv+"="+ready)
 	var childOutput bytes.Buffer
 	child.Stdout, child.Stderr = &childOutput, &childOutput
 	childInput, err := child.StdinPipe()

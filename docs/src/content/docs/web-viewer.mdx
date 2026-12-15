@@ -206,12 +206,23 @@ changed a setting since you opened it, the conflicting save is refused and the
 page reports the change. The terminal and Web UI see each other's saved
 settings.
 
+**Agent Profiles** connects coding agents without leaving the browser or the
+desktop app. Each saved profile shows its sign-in status (`signed in`,
+`signed out`, `credential expired`, or the API-key and no-login cases).
+**Detect profiles** asks the daemon which agents are installed and adds their
+profiles to the draft for you to save. **Set up managed** creates a profile in
+Mjolnir's own configuration directory, installs the pinned harness, and opens
+its sign-in flow; a key-only agent asks for its API key and saves it to
+`secrets.toml`. **Sign in** on a saved, enabled profile opens an interactive
+terminal in a modal, run by the daemon on its own machine, and returns to
+Settings when it finishes. Save a new or changed profile before signing in.
+
 Environment variable values are never sent to the browser. Literal values are
 shown as hidden and can be replaced, but not read. Use the terminal for
-native-session import, **Discard changes since checkpoint**, signing a profile
-with `mj login --profile <id>`, setup that must inspect a host before changing
-its build cache, and choosing a reviewer's model and effort with the terminal
-picker. The Settings page identifies actions that need the terminal.
+native-session import, **Discard changes since checkpoint**, setup that must
+inspect a host before changing its build cache, and choosing a reviewer's model
+and effort with the terminal picker. The Settings page identifies actions that
+need the terminal.
 
 ## Recover a port conflict
 

@@ -5,7 +5,6 @@ package controller
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -94,9 +93,6 @@ func TestStoppedOriginDeltaWithStagedChangesStaysUnknownAtAPublishedHead(t *test
 }
 
 func TestRetainedClonePublicationRechecksRemoteAndUncommittedFiles(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
-	}
 	skipWhenUnported(t, func() {
 		source := CommittedRepository(t)
 		remote := t.TempDir()

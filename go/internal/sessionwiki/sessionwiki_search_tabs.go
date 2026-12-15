@@ -57,7 +57,7 @@ func (f *tabSearchFilter) onePerCopy(candidates []searchCandidate, limit int) []
 	return kept
 }
 
-func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query string, live, active map[string]struct{}, visibility *queryVisibility) (tabSearchFilter, error) {
+func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.WikiSearchTab, query string, live, active map[string]struct{}, visibility *queryVisibility) (tabSearchFilter, error) {
 	switch tab {
 	case client.WikiSearchTabSuspended, client.WikiSearchTabImport, client.WikiSearchTabArchived:
 	default:
@@ -65,7 +65,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	ownership := visibility.ownershipSnapshot()
 	needle := strToLowercase(query)
-	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime, size FROM files")
+	rows, err := conn.QueryContext(ctx, "SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime, size FROM files")
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
@@ -82,6 +82,9 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	archivedCopies := map[string]string{}
 	archivedTitled := map[string]bool{}
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return tabSearchFilter{}, err
+		}
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
 		var mtime, size int64
@@ -136,6 +139,9 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return tabSearchFilter{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return tabSearchFilter{}, err
 	}
 	for id, key := range archivedCopies {
@@ -245,15 +251,15 @@ func jsonIDs[V any](set map[string]V) (string, error) {
 	return string(encoded), nil
 }
 
-func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, userOnly bool, recent bool, tab client.WikiSearchTab, visibility *queryVisibility, hasSession func(string) bool) ([]client.WikiRow, error) {
-	conn, release, err := readSnapshot(conn)
+func queryRowsTabbedFrom(ctx context.Context, source store.Queryer, query string, limit int, live, active map[string]struct{}, userOnly bool, recent bool, tab client.WikiSearchTab, visibility *queryVisibility, hasSession func(string) bool) ([]client.WikiRow, error) {
+	conn, release, err := readSnapshot(source)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	limit = min(max(limit, 1), MaxWikiLimit)
 	query = strings.TrimSpace(query)
-	filter, err := newTabSearchFilter(conn, tab, query, live, active, visibility)
+	filter, err := newTabSearchFilter(ctx, conn, tab, query, live, active, visibility)
 	if err != nil {
 		return nil, err
 	}
@@ -263,13 +269,13 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f WHERE ` + filter.where +
 			` ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?`
 		args := append(slices.Clone(filter.args), limit)
-		candidates, err := readTabCandidates(conn, statement, args, limit)
+		candidates, err := readTabCandidates(ctx, conn, statement, args, limit)
 		if err != nil {
 			return nil, err
 		}
-		return tabWikiRows(conn, filter.onePerCopy(candidates, pageLimit), nil, hasSession)
+		return tabWikiRows(ctx, conn, filter.onePerCopy(candidates, pageLimit), nil, hasSession)
 	}
-	if err := ensureSearchTokenizer(conn); err != nil {
+	if err := ensureSearchTokenizerContext(ctx, conn); err != nil {
 		return nil, err
 	}
 
@@ -295,7 +301,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		args := []any{escapeIDPrefix(query) + "%", encodedNative}
 		args = append(args, filter.args...)
 		args = append(args, remaining())
-		ids, err := readTabCandidates(conn, statement, args, remaining())
+		ids, err := readTabCandidates(ctx, conn, statement, args, remaining())
 		if err != nil {
 			return nil, err
 		}
@@ -311,14 +317,14 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		fts = &compiled
 	}
 	if recent && remaining() > 0 {
-		hits, err := recentTabCandidates(conn, fts, userOnly, filter, found, remaining())
+		hits, err := recentTabCandidates(ctx, conn, fts, userOnly, filter, found, remaining())
 		if err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, hits...)
 	} else if !recent {
 		if fts != nil && remaining() > 0 {
-			hits, err := rankedTabCandidates(conn, *fts, userOnly, filter, found, remaining())
+			hits, err := rankedTabCandidates(ctx, conn, *fts, userOnly, filter, found, remaining())
 			if err != nil {
 				return nil, err
 			}
@@ -328,7 +334,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 			}
 		}
 		if !userOnly && remaining() > 0 {
-			hits, err := namedTabCandidates(conn, filter, found, remaining())
+			hits, err := namedTabCandidates(ctx, conn, filter, found, remaining())
 			if err != nil {
 				return nil, err
 			}
@@ -348,7 +354,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 			if err != nil {
 				return nil, err
 			}
-			matches, err := rankedTabCandidates(conn, *fts, userOnly, tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}}, nil, len(selected))
+			matches, err := rankedTabCandidates(ctx, conn, *fts, userOnly, tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}}, nil, len(selected))
 			if err != nil {
 				return nil, err
 			}
@@ -363,13 +369,13 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 			}
 		}
 	}
-	if err := fillTabCandidateRows(conn, candidates); err != nil {
+	if err := fillTabCandidateRows(ctx, conn, candidates); err != nil {
 		return nil, err
 	}
-	return tabWikiRows(conn, candidates, fts, hasSession)
+	return tabWikiRows(ctx, conn, candidates, fts, hasSession)
 }
 
-func rankedTabCandidates(conn store.Queryer, fts string, userOnly bool, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
+func rankedTabCandidates(ctx context.Context, conn contextQueryer, fts string, userOnly bool, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
 	excluded, err := jsonIDs(found)
 	if err != nil {
 		return nil, err
@@ -390,10 +396,10 @@ func rankedTabCandidates(conn store.Queryer, fts string, userOnly bool, filter t
 	args = append(args, excluded, limit)
 	// MATERIALIZED makes bm25 available to the aggregate, so SQL reads every
 	// match but returns only the page's best session and message IDs.
-	return readTabCandidateKeys(conn, statement, args, limit)
+	return readTabCandidateKeys(ctx, conn, statement, args, limit)
 }
 
-func recentTabCandidates(conn store.Queryer, fts *string, userOnly bool, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
+func recentTabCandidates(ctx context.Context, conn contextQueryer, fts *string, userOnly bool, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
 	excluded, err := jsonIDs(found)
 	if err != nil {
 		return nil, err
@@ -425,10 +431,10 @@ func recentTabCandidates(conn store.Queryer, fts *string, userOnly bool, filter 
 		FROM candidates GROUP BY session_id
 		ORDER BY COALESCE(ended, started) DESC, session_id LIMIT ?`
 	args = append(args, limit)
-	return readTabCandidateKeys(conn, statement, args, limit)
+	return readTabCandidateKeys(ctx, conn, statement, args, limit)
 }
 
-func namedTabCandidates(conn store.Queryer, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
+func namedTabCandidates(ctx context.Context, conn contextQueryer, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
 	excluded, err := jsonIDs(found)
 	if err != nil {
 		return nil, err
@@ -438,16 +444,11 @@ func namedTabCandidates(conn store.Queryer, filter tabSearchFilter, found map[st
 			AND f.session_id NOT IN (SELECT value FROM json_each(?))
 		ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?`
 	args := []any{filter.titled, excluded, limit}
-	return readTabCandidates(conn, statement, args, limit)
+	return readTabCandidates(ctx, conn, statement, args, limit)
 }
 
-func readTabCandidateKeys(conn store.Queryer, statement string, args []any, limit int) ([]searchCandidate, error) {
-	prepared, err := conn.Prepare(statement)
-	if err != nil {
-		return nil, err
-	}
-	defer prepared.Close()
-	rows, err := prepared.Query(args...)
+func readTabCandidateKeys(ctx context.Context, conn contextQueryer, statement string, args []any, limit int) ([]searchCandidate, error) {
+	rows, err := conn.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -455,6 +456,9 @@ func readTabCandidateKeys(conn store.Queryer, statement string, args []any, limi
 	candidates := make([]searchCandidate, 0, limit)
 	seen := map[string]struct{}{}
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var messageID sql.NullInt64
 		var sessionID string
 		if err := rows.Scan(&messageID, &sessionID); err != nil {
@@ -477,7 +481,7 @@ func readTabCandidateKeys(conn store.Queryer, statement string, args []any, limi
 	return candidates, nil
 }
 
-func fillTabCandidateRows(conn store.Queryer, candidates []searchCandidate) error {
+func fillTabCandidateRows(ctx context.Context, conn contextQueryer, candidates []searchCandidate) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -491,7 +495,7 @@ func fillTabCandidateRows(conn store.Queryer, candidates []searchCandidate) erro
 	}
 	statement := `SELECT NULL, ` + tabFileColumns + ` FROM files f
 		WHERE f.session_id IN (SELECT value FROM json_each(?))`
-	rows, err := readTabCandidates(conn, statement, []any{encoded}, len(ids))
+	rows, err := readTabCandidates(ctx, conn, statement, []any{encoded}, len(ids))
 	if err != nil {
 		return err
 	}
@@ -510,13 +514,8 @@ func fillTabCandidateRows(conn store.Queryer, candidates []searchCandidate) erro
 	return nil
 }
 
-func readTabCandidates(conn store.Queryer, statement string, args []any, limit int) ([]searchCandidate, error) {
-	prepared, err := conn.Prepare(statement)
-	if err != nil {
-		return nil, err
-	}
-	defer prepared.Close()
-	rows, err := prepared.Query(args...)
+func readTabCandidates(ctx context.Context, conn contextQueryer, statement string, args []any, limit int) ([]searchCandidate, error) {
+	rows, err := conn.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -524,6 +523,9 @@ func readTabCandidates(conn store.Queryer, statement string, args []any, limit i
 	candidates := make([]searchCandidate, 0, limit)
 	seen := map[string]struct{}{}
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var messageID sql.NullInt64
 		var candidate searchCandidate
 		row := &candidate.row
@@ -546,26 +548,20 @@ func readTabCandidates(conn store.Queryer, statement string, args []any, limit i
 	return candidates, nil
 }
 
-func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, hasSession func(string) bool) ([]client.WikiRow, error) {
-	var snippetOf *sql.Stmt
-	var err error
-	if fts != nil {
-		snippetOf, err = conn.Prepare("SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2")
-		if err != nil {
-			return nil, err
-		}
-		defer snippetOf.Close()
-	}
+func tabWikiRows(ctx context.Context, conn contextQueryer, candidates []searchCandidate, fts *string, hasSession func(string) bool) ([]client.WikiRow, error) {
 	rows := make([]client.WikiRow, 0, len(candidates))
 	for _, hit := range candidates {
-		if hit.messageID == 0 || snippetOf == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if hit.messageID == 0 || fts == nil {
 			row := wikiRow(hit.row, nil, hasSession)
 			row.Ended = hit.row.Ended
 			rows = append(rows, row)
 			continue
 		}
 		var snippet string
-		if err := snippetOf.QueryRow(hit.messageID, *fts).Scan(&snippet); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2", hit.messageID, *fts).Scan(&snippet); err != nil {
 			return nil, err
 		}
 		plain := strings.NewReplacer("\u0002", "", "\u0003", "").Replace(snippet)
@@ -576,7 +572,7 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 		row.Ended = hit.row.Ended
 		rows = append(rows, row)
 	}
-	if err := fillSessionTags(conn, rows); err != nil {
+	if err := fillSessionTags(ctx, conn, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -629,11 +625,17 @@ var tabChildMemo = struct {
 }{entries: make(map[tabChildKey]tabChildDecision)}
 
 func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size int64) bool {
+	if err := v.ctx.Err(); err != nil {
+		return true
+	}
 	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
 		return true
 	}
-	child, _, err := tabNativeChild(row, mtime, size, v.cache)
+	child, _, err := tabNativeChild(v.ctx, row, mtime, size, v.cache)
 	if err != nil {
+		if v.ctx.Err() != nil {
+			return true
+		}
 		slog.Warn("skipping an indexed session whose source could not be classified; the next search tries again", "session_id", row.SessionID, "error", err.Error())
 		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(err)))
 		return true
@@ -641,7 +643,10 @@ func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size 
 	return child
 }
 
-func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *mjimport.NativeScanCache) (bool, bool, error) {
+func tabNativeChild(ctx context.Context, row *brokksessionwiki.SessionRow, mtime, size int64, cache *mjimport.NativeScanCache) (bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	// The index stores whole-second times and also compares size, so both
 	// make up its change token. Archive status also changes the classifier.
 	// The lock guards the map only: reading a
@@ -654,9 +659,12 @@ func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *
 	if found && decision.mtime == mtime && decision.size == size && decision.archived == row.Archived {
 		return decision.child, false, nil
 	}
-	child, definitive, err := childDecision(row, &topLevelSnapshot{}, cache)
+	child, definitive, err := childDecisionContext(ctx, row, &topLevelSnapshot{}, cache)
 	if err != nil {
 		return false, true, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, false, err
 	}
 	if definitive {
 		tabChildMemo.Lock()
@@ -692,7 +700,7 @@ func warmTabChildren(ctx context.Context, conn store.Queryer, cache *mjimport.Na
 		if !ok || (kind != core.HarnessKindCodex && kind != core.HarnessKindClaude) {
 			continue
 		}
-		_, didWork, err := tabNativeChild(&row, mtime, size, cache)
+		_, didWork, err := tabNativeChild(ctx, &row, mtime, size, cache)
 		if didWork {
 			worked++
 		}

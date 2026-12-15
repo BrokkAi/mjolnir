@@ -1,7 +1,7 @@
 ---
 title: "Docker para o Mjolnir"
 description: "Configuração do Docker, diretórios anexados com OverlayFS, ciclo de vida e verificação para os destinos de contêiner do Mjolnir."
-sourceHash: "37d4bbb18dd6"
+sourceHash: "09324e29ece5"
 ---
 
 Este é o contrato operacional para os hosts que executam destinos Docker do Mjolnir.
@@ -115,6 +115,22 @@ grafia `--pull=newer`, portanto o Mjolnir mapeia `newer` e `always` explícitos 
 `docker run --pull=always`: o Docker verifica o digest do manifesto no registro e
 reutiliza as camadas inalteradas. `missing` e `never` correspondem diretamente às
 políticas de execução equivalentes do Docker.
+
+## Windows nativo
+
+No Windows nativo, o Docker Desktop executa o mecanismo Linux dele em uma máquina
+virtual. O destino `docker` integrado funciona com ele, sem máquina SSH nem
+distribuição Linux própria.
+
+1. Instale o [Docker Desktop](https://www.docker.com/products/docker-desktop/) e
+   inicie-o no modo de contêineres Linux.
+2. Execute `mj doctor` e depois `mj doctor --smoke`. O segundo comando executa um
+   contêiner de teste e anexa a ele um diretório de teste somente leitura.
+
+O Docker Desktop acessa as pastas do Windows por meio de um compartilhamento de
+arquivos, que não pode servir de base para um overlay com cópia na gravação,
+portanto cada diretório anexado é montado como somente leitura (veja abaixo). O
+Mjolnir executa o Docker a partir do Windows PowerShell e não precisa de `sh`.
 
 ## Diretórios anexados graváveis
 

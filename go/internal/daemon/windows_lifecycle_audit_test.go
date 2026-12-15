@@ -509,7 +509,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		liveMust(t, err)
 		request.WorkspaceID = destination.ID
 	}
-	if changeDuringProvisioning && otherWorkspace {
+	if otherWorkspace {
 		liveMust(t, store.SaveTerminalDraft(session.ID, "audit", 42, 1, core.DetachedSessionDraft{Text: "unfinished draft"}))
 	}
 	if !changeDuringProvisioning {
@@ -570,6 +570,15 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 	}
 	if resumed.State != core.SessionStateRunning {
 		t.Fatalf("state after resume = %v", resumed.State)
+	}
+	if otherWorkspace {
+		original, err := store.ListDetachedDrafts(workspace.ID)
+		liveMust(t, err)
+		destination, err := store.ListDetachedDrafts(request.WorkspaceID)
+		liveMust(t, err)
+		if len(original) != 0 || len(destination) != 1 || destination[0].Text != "unfinished draft" {
+			t.Fatalf("drafts after resume: original=%+v destination=%+v", original, destination)
+		}
 	}
 	materialized, err := store.LoadMaterializedSession(session.ID)
 	liveMust(t, err)

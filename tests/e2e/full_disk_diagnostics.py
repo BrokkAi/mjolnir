@@ -21,7 +21,7 @@ import tempfile
 import sys
 import time
 
-from reliability_lab import daemon_request
+from reliability_lab import web_viewer_access
 
 
 def wait_for(predicate, process, label):
@@ -153,10 +153,10 @@ for line in sys.stdin:
                 wait_for(metadata_path.exists, daemon, "isolated daemon ready")
                 # The enabled viewer prints its code to full stdout at startup.
                 def viewer_ready():
-                    access = daemon_request(base / "data", {"action": "web_viewer_access"})["value"]
+                    access = web_viewer_access(base / "data")
                     return "Ready" in access
                 wait_for(viewer_ready, daemon, "viewer ready after full-stdout diagnostic")
-                access = daemon_request(base / "data", {"action": "web_viewer_access"})["value"]["Ready"]
+                access = web_viewer_access(base / "data")["Ready"]
                 url = urllib.parse.urlsplit(access["viewer_url"])
                 connection = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
                 try:

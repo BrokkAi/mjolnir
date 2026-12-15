@@ -1,10 +1,10 @@
 {
-  "version": "2.6.3",
+  "version": "2.10.0",
   "platforms": {
-    "linux-x86_64": {"filename":"kimi-code-linux-x64","sha256":"5999b710b1a34c19e93989973c54a8f1c167df8f8bec2fbf3171bfc304f6bdb9"},
-    "linux-aarch64": {"filename":"kimi-code-linux-arm64","sha256":"4e97ef1e7c32abad5fd581a4884111e11348677aa51207490c0568e9af028eae"},
-    "macos-x86_64": {"filename":"kimi-code-darwin-x64","sha256":"67db663dbfbb3dc78704640d7d0633a99bfa9cca4989294a45e5be81111be5e3"},
-    "macos-aarch64": {"filename":"kimi-code-darwin-arm64","sha256":"df09cf4540c389f27679d5a67ca7d7cb917dddf73463778ff3c114d467052b22"},
-    "windows-x86_64": {"filename":"kimi-code-win32-x64.zip","sha256":"8bde198845d238c32b5e682cf1dac881f766b1aa8cafa60154b329682bdfad1f"}
+    "linux-x86_64": {"filename":"kimi-code-linux-x64","sha256":"065a41113b5d7f917e3a9d67314d0ba3620f79fcfd9b2ed29071293918083b14"},
+    "linux-aarch64": {"filename":"kimi-code-linux-arm64","sha256":"e45cd5ef7ca02a773ca5314763520d1d55f02744cbb959f4e6322bf53f1aa8d9"},
+    "macos-x86_64": {"filename":"kimi-code-darwin-x64","sha256":"a73d25f6e5d64b83bfa933f8aab4c6f2666abb45111a95c5dc9f51463cccdfe8"},
+    "macos-aarch64": {"filename":"kimi-code-darwin-arm64","sha256":"79689722e5d41b23d05fec4b566133e83f3a5a33a768a6c26ef0ee0459304391"},
+    "windows-x86_64": {"filename":"kimi-code-win32-x64.zip","sha256":"34e7b666126d435349acdc0365764c8a91a9c83e59a3df3fdf74ec9ddac62d1c"}
   }
 }

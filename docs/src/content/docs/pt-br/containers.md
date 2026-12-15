@@ -1,14 +1,15 @@
 ---
 title: Destinos de contêiner
 description: Configurar um destino de contêiner descartável para o Mjolnir e iniciar sua primeira sessão isolada.
-sourceHash: "712c3a0d6979"
+sourceHash: "665e81e745a0"
 ---
 
 ## O que os destinos de contêiner oferecem
 
 Cada sessão em um destino de contêiner é executada no próprio contêiner
-descartável e rotulado, com um destes ambientes de execução: o Podman no Linux
-ou no WSL2, o Docker com um daemon Linux acessível (incluindo uma VM no macOS)
+descartável e rotulado, com um destes ambientes de execução: o Podman no Linux,
+no WSL2 ou no Windows nativo com uma máquina Podman, o Docker com um daemon Linux
+acessível (incluindo uma VM no macOS ou o Docker Desktop no Windows nativo)
 ou o ambiente de execução `container` da Apple no macOS 26 ou mais recente em
 Apple silicon. Esses ambientes de execução podem ser executados no host
 controlador ou em um host compatível via SSH. O isolamento em contêiner sempre
@@ -88,9 +89,12 @@ Instale cada ambiente de execução que você quer usar como destino:
 - **Podman sem root 4.0 ou mais recente** no Linux ou no WSL2. Consulte
   [Podman para o Mjolnir](/pt-br/podman/) para ver as etapas de instalação e
   verificação.
-- **Docker com um daemon Linux acessível**, incluindo o Colima no macOS.
-  Consulte [Docker para o Mjolnir](/pt-br/docker/) para ver o contrato de
-  OverlayFS e de ciclo de vida dele.
+- **Uma máquina Podman** no Windows nativo, por exemplo a partir do Podman Desktop.
+  Consulte [Windows nativo](/pt-br/podman/#windows-nativo).
+- **Docker com um daemon Linux acessível**, incluindo o Colima no macOS e o
+  Docker Desktop no Windows nativo. Consulte [Docker para o Mjolnir](/pt-br/docker/)
+  para ver o contrato de OverlayFS e de ciclo de vida dele, e
+  [Windows nativo](/pt-br/docker/#windows-nativo).
 - **A CLI `container` da Apple** no macOS 26 ou mais recente em Apple silicon.
 
 As versões do controlador para Linux exigem a glibc 2.28 ou mais recente. Os

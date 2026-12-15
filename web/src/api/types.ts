@@ -1862,13 +1862,34 @@ export interface SettingsGroup {
   rows: SettingsRow[];
 }
 
+export interface SettingsAction {
+  id: string;
+  label: string;
+  disabled_reason?: string;
+}
+
+export interface SettingsAddEntry {
+  label: string;
+  named: boolean;
+  prompt?: string;
+}
+
+export interface ManagedHarnessChoice {
+  kind: string;
+  name: string;
+  description: string;
+  key_variable?: string;
+  login: boolean;
+}
+
 export interface SettingsPage {
   path: string[];
   breadcrumb: string[];
   help: string;
   groups: SettingsGroup[];
-  actions?: JsonValue[];
-  add?: JsonValue;
+  actions?: SettingsAction[];
+  add?: SettingsAddEntry | null;
+  managed_setup?: ManagedHarnessChoice[];
   removable: boolean;
   notices?: string[];
 }
@@ -1886,6 +1907,20 @@ export interface SettingsPageResponse {
   reviewer_options: JsonValue;
 }
 
+export interface ManagedProfileResponse extends SettingsDocument {
+  profile_id: string;
+  sign_in: boolean;
+}
+
+export type ProfileLoginStatus =
+  | 'SignedIn'
+  | 'Expired'
+  | 'SignedOut'
+  | { NotRequired: string }
+  | { Unknown: string };
+
+export type ProfileLoginStatuses = Record<string, ProfileLoginStatus>;
+
 export type SettingsEdit =
   | { kind: 'set'; path: string[]; text?: string; choice?: JsonValue }
   | { kind: 'toggle'; path: string[] }
@@ -1897,6 +1932,7 @@ export interface SettingsEditResponse {
   draft: JsonValue;
   page: SettingsPage;
   notice?: string;
+  warning?: string;
   error?: string;
 }
 

@@ -190,6 +190,8 @@ esac
 				t.Fatalf("%v %v", plan, err)
 			}
 			for index := range plan.Commands {
+				// The sh script is under test; see executeWithFakeDocker.
+				plan.Commands[index] = plan.Commands[index].WithWindowsHostSteps()
 				command := &plan.Commands[index]
 				command.Env = maps.Clone(command.Env)
 				command.Env["PATH"] = pathWithPrefix(bin)
@@ -398,7 +400,10 @@ type environmentVariable struct{ name, value string }
 
 func executeWithFakeDocker(t *testing.T, environment string, command *core.CommandSpec, extraEnv ...environmentVariable) core.CommandOutput {
 	t.Helper()
-	cloned := *command
+	// These tests are about the sh script and its fake docker; a Windows
+	// controller's PowerShell form is checked against the same engine calls in
+	// TestDockerHostStepsDoWhatTheHostScriptsDoGolden.
+	cloned := command.WithWindowsHostSteps()
 	cloned.Env = maps.Clone(command.Env)
 	if cloned.Env == nil {
 		cloned.Env = map[string]string{}

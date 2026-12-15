@@ -224,9 +224,10 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
-	// A Windows target runs in the selected checkout only (#1791): it offers
-	// no managed worktree, so the only choice an import can record is none.
-	offered := !config.Targets["local"].HostOS().IsWindows()
+	// A local Windows target offers and defaults to a managed clone for a
+	// primary checkout like any other controller.
+	offered := true
+	defaultCreate := true
 	choices := []bool{false}
 	if offered {
 		choices = append(choices, true)
@@ -261,8 +262,8 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 	if prompt.managedWorktree.Available != offered {
 		t.Fatalf("a managed worktree is offered = %v, want %v", prompt.managedWorktree.Available, offered)
 	}
-	if prompt.managedWorktree.DefaultCreate != offered {
-		t.Fatalf("a managed worktree is the default = %v, want %v", prompt.managedWorktree.DefaultCreate, offered)
+	if prompt.managedWorktree.DefaultCreate != defaultCreate {
+		t.Fatalf("a managed worktree is the default = %v, want %v", prompt.managedWorktree.DefaultCreate, defaultCreate)
 	}
 	canonicalRoot, err := core.Canonicalize(root)
 	if err != nil {

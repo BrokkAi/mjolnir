@@ -1785,7 +1785,12 @@ type DashboardState struct {
 	// distinguishes its tabs from the pinned manager button.
 	workspaceControlFocus         WorkspaceControlFocus
 	workspaceManagementGeneration uint64
-	renderChangeSnapshot          RenderChangeSnapshot
+	workspaceManagementRevision   uint64
+	// workspaceManager is the manager for workspaceManagementGeneration. It
+	// stays reachable while another modal displaces the manager so a mutation
+	// already in flight still receives its result and refresh.
+	workspaceManager     *WorkspaceManager
+	renderChangeSnapshot RenderChangeSnapshot
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool

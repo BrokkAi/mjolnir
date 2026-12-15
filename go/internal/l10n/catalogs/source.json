@@ -5203,7 +5203,7 @@
     },
     "ChatGPT subscription or an OpenAI-compatible provider": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "ChatGPT subscription quota": {
@@ -5476,7 +5476,7 @@
     },
     "Claude Pro, Max, Team, or an Anthropic API key": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "Claude permission mode": {
@@ -6552,6 +6552,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Could not read the saved configuration.": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Could not read the store fence: %s": {
       "in": [
         "internal/cli/main.go"
@@ -7062,7 +7067,7 @@
     },
     "DeepSeek API key": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "Default": {
@@ -7315,13 +7320,9 @@
     },
     "Detect profiles": {
       "in": [
+        "internal/client/settings_view.go",
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go"
-      ]
-    },
-    "Detect profiles and managed setup run in the terminal: open Settings › Agent Profiles in mj.": {
-      "in": [
-        "internal/client/settings_view.go"
       ]
     },
     "Detect runtimes": {
@@ -7937,6 +7938,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Enable the profile before signing in.": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Enabled": {
       "in": [
         "internal/client/settings_page.go",
@@ -7985,6 +7991,7 @@
     },
     "Enter %s to save it.": {
       "in": [
+        "internal/server/server_settings.go",
         "internal/tui/setup_draft.go"
       ]
     },
@@ -8849,7 +8856,7 @@
     },
     "Google OAuth login": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "Gracefully replace the daemon with this Mjolnir build": {
@@ -8859,7 +8866,7 @@
     },
     "Grok Build subscription": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "Group sessions by project, or list the ones that need you first without project headings.": {
@@ -9682,7 +9689,7 @@
     },
     "Kimi Code subscription": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "LAST ACTIVE": {
@@ -10267,17 +10274,17 @@
     },
     "Meta account through Muse Code's own `muse acp` server; container use is supported": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "Meta account through the muse-acp bridge; container use is supported": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "MiniMax API key": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "Missing Git origin": {
@@ -11720,7 +11727,7 @@
     },
     "OpenCode provider login or an API key": {
       "in": [
-        "internal/tui/setup_render.go"
+        "internal/client/settings_profiles.go"
       ]
     },
     "OpenSSH argument used from the destination to reach this host (repeatable)": {
@@ -14139,6 +14146,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Review the settings draft before detecting profiles: %s": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Review the settings draft before detecting runtimes: %s": {
       "in": [
         "internal/server/server_settings.go"
@@ -14550,9 +14562,19 @@
         "internal/tui/setup_form.go"
       ]
     },
+    "Save and enable the profile before signing in.": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Save as default sizing": {
       "in": [
         "internal/tui/wizards_picker.go"
+      ]
+    },
+    "Save changes to the profile before signing in.": {
+      "in": [
+        "internal/server/server_settings.go"
       ]
     },
     "Save conversation history and resume into a fresh checkout. Tearing down a managed clone also removes the shared .git directory used by any external linked worktrees": {
@@ -14568,6 +14590,11 @@
     "Save key": {
       "in": [
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Save the profile before signing in.": {
+      "in": [
+        "internal/server/server_settings.go"
       ]
     },
     "Saved account %s is unavailable. Use Change setup to choose an account, or %s to restore it.": {
@@ -15339,6 +15366,7 @@
     },
     "Set up managed": {
       "in": [
+        "internal/client/settings_view.go",
         "internal/tui/setup_form.go"
       ]
     },
@@ -15580,6 +15608,7 @@
     },
     "Sign in": {
       "in": [
+        "internal/client/settings_view.go",
         "internal/tui/setup_form.go"
       ]
     },
@@ -16672,6 +16701,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "That agent is not available for managed setup.": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "That is not one of this setting's choices.": {
       "in": [
         "internal/client/settings_model_choice.go",
@@ -16967,6 +17001,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The drafts were discarded, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "The existing composer draft is kept; copy the unsent text from this notice.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -17030,6 +17069,11 @@
     "The lifecycle operation could not finish. Retry the action; if the runtime is unavailable, Resume the session to repair it first.": {
       "in": [
         "internal/server/server_actions.go"
+      ]
+    },
+    "The list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.": {
@@ -17386,6 +17430,21 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "The workspace was created, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The workspace was deleted, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The workspace was renamed, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17442,6 +17501,11 @@
       ]
     },
     "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -17559,6 +17623,11 @@
     "This operation is at its commit boundary.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "This profile needs no interactive sign-in.": {
+      "in": [
+        "internal/server/server_settings.go"
       ]
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
@@ -17737,7 +17806,8 @@
     },
     "This workspace no longer exists. Close this dialog or refresh the workspace list.": {
       "in": [
-        "internal/daemon/daemon_close_workspace.go"
+        "internal/daemon/daemon_close_workspace.go",
+        "internal/server/server_api_workspaces.go"
       ]
     },
     "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": {
@@ -17758,11 +17828,6 @@
     "Title shown in session lists. Defaults to the project and profile": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "To sign this profile in, save it, then run `mj login --profile %s` in a terminal.": {
-      "in": [
-        "internal/client/settings_view.go"
       ]
     },
     "Toggle transcript rendering": {
@@ -19040,7 +19105,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)": {
+    "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -19141,7 +19206,17 @@
         "internal/setup/setup_machines.go"
       ]
     },
-    "a Windows target runs in the selected checkout (managed clones are not yet supported, #1791), so `branch` and `base` cannot choose its starting revision": {
+    "a Windows host reached over SSH cannot have a managed clone yet (#1791)": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "a Windows host reached over SSH cannot have a managed clone yet (#1791), so `branch` and `base` cannot choose its starting revision": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "a Windows host reached over SSH cannot have a managed clone yet (#1791); omit `create_managed_worktree` to run in the selected checkout": {
       "in": [
         "internal/controller/controller.go"
       ]
@@ -19169,16 +19244,6 @@
     "a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely": {
       "in": [
         "internal/core/state.go"
-      ]
-    },
-    "a managed clone is not yet supported on Windows targets (#1791)": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "a managed clone is not yet supported on Windows targets (#1791); omit `create_managed_worktree` to run in the selected checkout": {
-      "in": [
-        "internal/controller/controller.go"
       ]
     },
     "a newer daemon has not completed database initialization: %w": {

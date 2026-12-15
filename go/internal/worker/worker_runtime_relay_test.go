@@ -4973,22 +4973,30 @@ type runtimeRelayCapturedLog struct {
 }
 
 func newRuntimeRelayCapturedLog() *runtimeRelayCapturedLog {
-	return &runtimeRelayCapturedLog{changed: make(chan struct{})}
+	return &runtimeRelayCapturedLog{}
 }
 
 func (l *runtimeRelayCapturedLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.bytes = append(l.bytes, p...)
-	close(l.changed)
-	l.changed = make(chan struct{})
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
+	}
 	return len(p), nil
 }
 
-// current is the text so far and a channel closed at the next write.
+// current is the text so far and a channel closed at the next write. The
+// channel is created by the watcher, never by Write: a log write can race
+// with a synctest bubble, and a channel created inside that bubble must not
+// later be closed outside it.
 func (l *runtimeRelayCapturedLog) current() (string, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.changed == nil {
+		l.changed = make(chan struct{})
+	}
 	return string(l.bytes), l.changed
 }
 
@@ -5076,9 +5084,8 @@ func TestClientDisconnectDuringMemoryIoReleasesCheckpointAndRunsQueuedPrompt(t *
 			}
 			releasePending := true
 			log := newRuntimeRelayCapturedLog()
-			previousLogger := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
-			defer slog.SetDefault(previousLogger)
+			restoreLog := testSupportUseSlog(slog.New(slog.NewTextHandler(log, nil)))
+			defer restoreLog()
 			connection := defaultConnectionRuntime()
 			connection.projectMemory = endpoint
 			fatal, _ := fatalReports()

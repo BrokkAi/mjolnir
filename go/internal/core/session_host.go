@@ -56,18 +56,47 @@ func sessionHostOS(host sessionHost, sshOS SshHostOs) SshHostOs {
 	panic("unclassified session host")
 }
 
-// localBareProjectPathIsSafe is whether path can be a local bare session's
-// project directory: a path on this machine, absolute as this machine spells
-// it (a drive or UNC path on Windows), without `..`.
-func localBareProjectPathIsSafe(path string) bool {
+// localHostPathIsSafe is whether path can name a project or managed checkout
+// on this machine: a path absolute as this machine spells it (a drive or UNC
+// path on Windows), without `..`.
+func localHostPathIsSafe(path string) bool {
 	return filepath.IsAbs(path) && !statePathHasParentDir(path)
 }
 
 // ValidateLocalBareProjectPath is ValidateBareProjectPath for a local bare
 // session, whose project is on this machine.
 func ValidateLocalBareProjectPath(path string) error {
-	if !localBareProjectPathIsSafe(path) {
+	if !localHostPathIsSafe(path) {
 		return errors.New("bare project directory must be an absolute safe path")
 	}
 	return nil
+}
+
+// managedCloneAllowedOnHost is the one answer to whether a managed clone may
+// run on hostOS. A Windows host reached over SSH is refused; a Windows host
+// that is this controller (a local bare target) is allowed.
+func managedCloneAllowedOnHost(hostOS SshHostOs, local bool) bool {
+	return !hostOS.IsWindows() || local
+}
+
+// ManagedCloneSupported reports whether a configured target template may have
+// a managed clone. Only a Windows host reached over SSH is refused; a local
+// bare Windows target runs on this controller.
+func ManagedCloneSupported(template TargetTemplate) bool {
+	_, local := template.(TargetTemplateLocalBare)
+	return managedCloneAllowedOnHost(template.HostOS(), local)
+}
+
+// TargetsTargetTemplateManagedCloneSupported is ManagedCloneSupported for the
+// execution-plan target template family.
+func TargetsTargetTemplateManagedCloneSupported(template *TargetsTargetTemplate) bool {
+	if template == nil {
+		return false
+	}
+	local := template.Kind == TargetsTargetTemplateLocalBare
+	hostOS := SshHostOsPosix
+	if template.SSH != nil {
+		hostOS = template.SSH.Os
+	}
+	return managedCloneAllowedOnHost(hostOS, local)
 }

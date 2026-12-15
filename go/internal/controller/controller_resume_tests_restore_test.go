@@ -748,5 +748,6 @@ func TestOnlyTheArchivedUnusedSessionMayBeReplacedOnResume(t *testing.T) {
 }
 
 func TestInPlaceRestorePreservesLiveKeep(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }

@@ -213,6 +213,12 @@ func openLoginTerminal(ctx context.Context, state *serverState, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
+	return openLoginTerminalRequest(ctx, state, request)
+}
+
+// openLoginTerminalRequest opens the daemon's login terminal for request
+// after the caller validated who may ask.
+func openLoginTerminalRequest(ctx context.Context, state *serverState, request client.LoginTerminalRequest) (*Response, error) {
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err

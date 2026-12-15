@@ -440,9 +440,10 @@ describe('new session wizard', () => {
   });
 
   // New session opens on a target that can run a session: a saved default
-  // that cannot falls back to this computer, and a runtime Mjolnir supplies by
-  // default whose engine this host lacks is not offered at all.
-  it('starts on a target that can run and leaves out a default runtime this host lacks', async () => {
+  // that cannot falls back to this computer, and a runtime whose engine this
+  // host lacks is not offered at all, whether Mjolnir supplied it by default
+  // or the user configured it.
+  it('starts on a target that can run and leaves out a runtime this host lacks', async () => {
     const target = (id: string, kind: string, overrides: Partial<LaunchOptions['targets'][number]> = {}) =>
       ({ id, kind, requires_project_directory: false, availability: 'ready' as const, ...overrides });
     mockFetch({
@@ -451,6 +452,7 @@ describe('new session wizard', () => {
         targets: [
           target('a-broken', 'ssh-bare', { availability: 'unavailable', unavailable_reason: 'builder did not answer' }),
           target('docker', 'local-docker', { availability: 'unavailable', unavailable_reason: 'Docker is not installed on this host', runtime_missing: true, default_candidate: true }),
+          target('my-docker', 'local-docker', { availability: 'unavailable', unavailable_reason: 'Docker is not installed on this host', runtime_missing: true }),
           target('localhost', 'local-bare'),
           target('podman', 'local-podman'),
         ],

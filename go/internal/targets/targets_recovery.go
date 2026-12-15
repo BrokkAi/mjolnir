@@ -156,7 +156,7 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 			containerID,
 		}).
 			WithPurpose("check for Mjolnir session container").
-			WithWindowsHostSteps(core.HostContainerExists{Container: containerID})
+			WithWindowsHostSteps(core.HostContainerExists{Engine: "podman", Container: containerID})
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
 		start = core.NewCommandSpec("podman", []string{"start", containerID}).
@@ -167,7 +167,8 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 			`docker container inspect "$1" >/dev/null 2>&1 && exit 0; docker info >/dev/null 2>&1 && exit 1; exit 125`,
 			"mj-docker-exists",
 			containerID,
-		}).WithPurpose("check for Mjolnir Docker session container")
+		}).WithPurpose("check for Mjolnir Docker session container").
+			WithWindowsHostSteps(core.HostContainerExists{Engine: "docker", Container: containerID})
 		inspect = core.NewCommandSpec("docker", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir Docker session container")
 		start = core.NewCommandSpec("docker", []string{"start", containerID}).

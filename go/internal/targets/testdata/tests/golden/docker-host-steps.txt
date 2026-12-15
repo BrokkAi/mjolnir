@@ -1,0 +1,63 @@
+== launch ==
+-- start session container: status 0
+docker [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
+docker [run] [--pull=missing] [--init] [--stop-signal] [KILL] [--pids-limit=8192] [--detach] [--name] [mj-018f9dd2a3b4-d0f791] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [--label] [dev.mj.managed=true] [--label] [dev.mj.instance=test-instance] [--annotation=note=a "quoted" \value\] [--annotation=empty=] [--mount] [type=volume,source=mj-018f9dd2a3b4-d0f791-tmp,target=/tmp,volume-nocopy] [example.test/session:1] [sh] [-c] [trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity]
+docker [exec] [--user] [0] [mj-018f9dd2a3b4-d0f791] [sh] [-c] [set -eu; chown 0:0 /tmp; chmod 1777 /tmp]
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== launch whose run fails ==
+-- start session container: status 125
+docker [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
+docker [run] [--pull=missing] [--init] [--stop-signal] [KILL] [--pids-limit=8192] [--detach] [--name] [mj-018f9dd2a3b4-d0f791] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [--label] [dev.mj.managed=true] [--label] [dev.mj.instance=test-instance] [--annotation=note=a "quoted" \value\] [--annotation=empty=] [--mount] [type=volume,source=mj-018f9dd2a3b4-d0f791-tmp,target=/tmp,volume-nocopy] [example.test/session:1] [sh] [-c] [trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity]
+docker [volume] [rm] [--force] [mj-018f9dd2a3b4-d0f791-tmp]
+== launch over a foreign volume ==
+-- start session container: status 1
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== launch with a secret ==
+-- start session container: status 0
+docker [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
+docker [run] [--pull=missing] [--init] [--stop-signal] [KILL] [--pids-limit=8192] [--detach] [--name] [mj-018f9dd2a3b4-d0f791] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [--label] [dev.mj.managed=true] [--label] [dev.mj.instance=test-instance] [--annotation=note=a "quoted" \value\] [--annotation=empty=] [--env] [MJ_TEST_SECRET] [--mount] [type=volume,source=mj-018f9dd2a3b4-d0f791-tmp,target=/tmp,volume-nocopy] [example.test/session:1] [sh] [-c] [trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity]
+env MJ_TEST_SECRET=s3cret "é" $x
+docker [exec] [--user] [0] [mj-018f9dd2a3b4-d0f791] [sh] [-c] [set -eu; chown 0:0 /tmp; chmod 1777 /tmp]
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== home directory ==
+-- initialize session container home: status 0
+docker [exec] [mj-018f9dd2a3b4-d0f791] [sh] [-c] [printf "%s:%s" "$(id -u)" "$(id -g)"]
+docker [exec] [mj-018f9dd2a3b4-d0f791] [sh] [-c] [printf "%s/" "${HOME:?container HOME is unset}"]
+docker [exec] [--user] [0] [mj-018f9dd2a3b4-d0f791] [sh] [-c] [set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"] [mj-home] [/home/agent] [1000:1000]
+== stop ==
+-- confirm owned container writers stopped through the engine: status 0
+docker [stop] [--time] [0] [mj-018f9dd2a3b4-d0f791]
+left container-mj-018f9dd2a3b4-d0f791
+left stopped
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== stop a foreign container ==
+-- confirm owned container writers stopped through the engine: status 2
+left container-mj-018f9dd2a3b4-d0f791
+== stop what is not there ==
+-- confirm owned container writers stopped through the engine: status 0
+== close ==
+-- remove local Docker session container, overlay volumes, and cache state: status 0
+docker [rm] [--force] [mj-018f9dd2a3b4-d0f791]
+docker [volume] [rm] [--force] [mj-018f9dd2a3b4-d0f791-tmp]
+== close a foreign container ==
+-- remove local Docker session container, overlay volumes, and cache state: status 2
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== close what is not there ==
+-- remove local Docker session container, overlay volumes, and cache state: status 0
+== absent ==
+-- confirm exact Docker session resources are absent: status 0
+== absent with a container left ==
+-- confirm exact Docker session resources are absent: status 1
+left container-mj-018f9dd2a3b4-d0f791
+== absent with a volume left ==
+-- confirm exact Docker session resources are absent: status 1
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== exists ==
+-- check for Mjolnir Docker session container: status 0
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== does not exist ==
+-- check for Mjolnir Docker session container: status 1

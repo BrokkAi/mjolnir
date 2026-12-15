@@ -146,18 +146,13 @@ func TagsRead(conn store.Queryer, sessionIDs []string) (map[string]MjTags, error
 // readTagsChunk reads the tags of one chunk of session ids into found.
 func readTagsChunk(conn store.Queryer, chunk []string, found map[string]MjTags) error {
 	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ")
-	statement, err := conn.Prepare(fmt.Sprintf(
-		`SELECT session_id, tag FROM tags
-                 WHERE tag LIKE 'mj-%%' AND session_id IN (%s)`, placeholders))
-	if err != nil {
-		return fmt.Errorf("prepare the indexed metadata query: %w", err)
-	}
-	defer statement.Close()
 	args := make([]any, len(chunk))
 	for i, id := range chunk {
 		args[i] = id
 	}
-	rows, err := statement.Query(args...)
+	rows, err := conn.Query(fmt.Sprintf(
+		`SELECT session_id, tag FROM tags
+                 WHERE tag LIKE 'mj-%%' AND session_id IN (%s)`, placeholders), args...)
 	if err != nil {
 		return fmt.Errorf("read the indexed session metadata: %w", err)
 	}

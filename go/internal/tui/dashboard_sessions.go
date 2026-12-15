@@ -1970,6 +1970,7 @@ func (d *DashboardState) CancelModal() {
 	d.sessionPreflightGeneration++
 	if _, ok := d.mode.(ModeWorkspaceManager); ok {
 		d.workspaceManagementGeneration++
+		d.workspaceManager = nil
 	}
 	d.mode = ModeDashboard{}
 	d.RebuildResumeRows()

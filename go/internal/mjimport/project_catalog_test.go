@@ -343,12 +343,12 @@ func TestDiscoverySeedsTenSessionsOnceAndRefreshesOnlyMjolnirChanges(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	mentionsMissing := false
+	// The missing-claude profile has no local home, so it seeds nothing
+	// instead of failing every refresh until someone creates the folder.
 	for _, message := range errs {
-		mentionsMissing = mentionsMissing || strings.Contains(message, "missing")
-	}
-	if !mentionsMissing {
-		t.Fatalf("errors = %q", errs)
+		if strings.Contains(message, "missing") {
+			t.Fatalf("absent profile home must seed empty, errors = %q", errs)
+		}
 	}
 	view, err := store.ReadProjectCatalog()
 	if err != nil {
@@ -473,17 +473,12 @@ func TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted(t *testin
 	record := store.TestSession("managed-gone", "legacy-raw")
 	record.ProjectDirectory = nil
 	record.TargetTemplateID = "localhost"
-	// The saved descriptor names a POSIX target. A Windows controller's
-	// native temporary directory is only a host I/O path, not that target.
 	sourceRepository := repository
-	if runtime.GOOS == "windows" {
-		sourceRepository = "/fixture/source"
-	}
 	record.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
 		SourceProjectDirectory: sourceRepository,
 		SourceRepository:       sourceRepository,
-		WorktreeRoot:           filepath.Join(sourceRepository, ".mj/clones/managed-gone"),
+		WorktreeRoot:           core.Join(sourceRepository, ".mj/clones/managed-gone"),
 		Branch:                 "main",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,
