@@ -400,3 +400,79 @@ func TestWorkspaceRenameConfirmedThenRefreshFails(t *testing.T) {
 		t.Fatalf("notice = %v", drainsTestDescribe(notice))
 	}
 }
+
+// Distinct feed publications must reach Activity in arrival order, even when
+// the second publication's completion has an earlier source timestamp.
+func TestRuntimeDrainPreservesActivityPublicationOrder(t *testing.T) {
+	state := core.NewStateState()
+	failure := core.SessionRecord{ID: "failed", Title: "Failure session", WorkspaceID: core.DefaultWorkspaceID, State: core.SessionStateRunning, UpdatedAt: "2026-12-01T00:00:00Z"}
+	completion := core.SessionRecord{ID: "complete", Title: "Completion session", WorkspaceID: core.DefaultWorkspaceID, State: core.SessionStateRunning, UpdatedAt: "2026-12-01T00:00:00Z"}
+	state.Sessions.Insert(failure.ID, failure)
+	state.Sessions.Insert(completion.ID, completion)
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
+	workspace := core.DefaultWorkspaceID
+	dashboard.SetActiveWorkspace(&workspace)
+	idle := core.NewSnapshotMap[string, core.SessionAttention]()
+	idle.Insert(failure.ID, core.SessionAttentionIdle)
+	idle.Insert(completion.ID, core.SessionAttentionIdle)
+	emptyCards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	dashboard.BeginPriorityPublication()
+	dashboard.SetSessionAttention(idle)
+	dashboard.SetNotificationCards(&emptyCards)
+	dashboard.EndPriorityPublication()
+
+	failedRecords := state.Sessions
+	failure.State = core.SessionStateError
+	failure.LastError = pointer("worker failed")
+	failedRecords.Insert(failure.ID, failure)
+	failedAttention := idle
+	failedAttention.Insert(failure.ID, core.SessionAttentionFailed)
+	failureTarget := core.NewSnapshotMap[string, core.NotificationDismissal]()
+	failureTarget.Insert(failure.ID, core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: core.SessionStateError, LastError: failure.LastError}})
+	base := daemonfeed.RuntimeStateUpdate{Records: failedRecords, SessionAttention: failedAttention,
+		NotificationDismissals: failureTarget, NotificationCards: &emptyCards,
+		WorkspaceNames: map[string]string{workspace: workspace}, DefaultWorkspaceExists: true}
+	withCompletion := base
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert(completion.ID, wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: 1,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
+	withCompletion.NotificationCards = &cards
+	watch := async.NewWatchCell(daemonfeed.RuntimeStateUpdate{})
+	feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
+	watch.SendReplace(base)
+	first, ok := feed.Wait(context.Background())
+	if !feed.Accept(first, ok) {
+		t.Fatal("failure publication not accepted")
+	}
+	watch.SendReplace(withCompletion)
+	c := dashboardContext{dashboard: dashboard, controller: controller.Controller{State: state},
+		runtimeState:    feed,
+		knownWorkspaces: map[string]struct{}{workspace: {}}, knownWorkspaceLayouts: map[string]struct{}{workspace: {}},
+		workspaceLayouts: map[string]core.ConversationLayout{}, chats: map[string]*chat.ActiveChat{},
+		departedRecords: map[string]core.SessionRecord{}, questionDrafts: map[string][]cachedQuestionDraft{},
+		transcriptPositions: map[string]chat.TranscriptPosition{}, attachments: map[string]*sessionAttachment{},
+		openingChatSessions: map[tui.PaneId]string{}, startup: idleStartupSession(),
+		readReceipts: readReceipts{sessions: map[string]*receipt{}, failures: map[string]string{}}}
+	c.drainRuntimeState()
+	dashboard.ShowPriority()
+	terminal := newDashboardTerminal(140, 40)
+	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, nil, nil, false) })
+	failureRow, completionRow := -1, -1
+	for index, line := range terminal.rows() {
+		// The Activity viewport is to the right of the Sessions pane.
+		runes := []rune(line)
+		if len(runes) <= 50 {
+			continue
+		}
+		viewport := string(runes[50:])
+		if strings.Contains(viewport, "Failure session") {
+			failureRow = index
+		}
+		if strings.Contains(viewport, "Completion session") {
+			completionRow = index
+		}
+	}
+	if failureRow < 0 || completionRow < 0 || failureRow >= completionRow {
+		t.Fatalf("Activity must show failure before later completion, got rows %d and %d:\n%s", failureRow, completionRow, strings.Join(terminal.rows(), "\n"))
+	}
+}

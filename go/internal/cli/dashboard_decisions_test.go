@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -152,5 +154,47 @@ func TestDecisionCardFeedAlertsOncePerDecisionID(t *testing.T) {
 	publish(decisionsTestCard("dec_old"), appended)
 	if events := dashboard.NotificationEvents(); len(events) != 0 {
 		t.Fatalf("an append alerted again: %+v", events)
+	}
+}
+
+func TestDecisionDrainPreservesAcceptedPublicationOrder(t *testing.T) {
+	state := core.NewStateState()
+	state.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "Worker", State: core.SessionStateRunning})
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	dashboard.BeginPriorityPublication()
+	dashboard.SetNotificationCards(&cards)
+	dashboard.EndPriorityPublication()
+	first, second := decisionsTestCard("first"), decisionsTestCard("second")
+	first.Headline, first.CreatedAtMs = "First observed decision", 200_000
+	second.Headline, second.CreatedAtMs = "Later observed decision", 1
+	watch := async.NewWatchCell([]core.DecisionCard(nil))
+	feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
+	watch.SendReplace([]core.DecisionCard{first})
+	accepted, ok := feed.Wait(context.Background())
+	if !feed.Accept(accepted, ok) {
+		t.Fatal("first decision publication not accepted")
+	}
+	watch.SendReplace([]core.DecisionCard{first, second})
+	drainDecisionCards(feed, dashboard)
+	dashboard.ShowPriority()
+	terminal := newDashboardTerminal(120, 35)
+	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, nil, nil, false) })
+	firstRow, secondRow := -1, -1
+	for row, line := range terminal.rows() {
+		separator := strings.Index(line, "││")
+		if separator < 0 {
+			continue
+		}
+		viewport := line[separator+len("││"):]
+		if strings.Contains(viewport, first.Headline) {
+			firstRow = row
+		}
+		if strings.Contains(viewport, second.Headline) {
+			secondRow = row
+		}
+	}
+	if firstRow < 0 || secondRow < 0 || firstRow >= secondRow {
+		t.Fatalf("decision Activity order is %d then %d:\n%s", firstRow, secondRow, strings.Join(terminal.rows(), "\n"))
 	}
 }

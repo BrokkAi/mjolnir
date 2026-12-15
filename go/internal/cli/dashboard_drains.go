@@ -114,8 +114,6 @@ func (c *dashboardContext) cancelBackgroundWork() {
 // The report is what lets a timer wakeup that had nothing of its own to show
 // still draw the message that rode with it.
 func (c *dashboardContext) drainFeeds() bool {
-	c.dashboard.BeginPriorityPublication()
-	defer c.dashboard.EndPriorityPublication()
 	c.cancelStalePathInput()
 	c.drainQuotaUpdates()
 	c.drainRuntimeState()
@@ -369,18 +367,24 @@ func (c *dashboardContext) drainRuntimeDecisionCards() {
 	drainDecisionCards(c.runtimeDecisionCards, c.dashboard)
 }
 
-func drainDecisionCards(feed *daemonfeed.Feed[[]core.DecisionCard], dashboard *tui.DashboardState) {
-	var latest []core.DecisionCard
-	arrived := false
+// readyPublications collects the accepted wakeup and any later watch value
+// before applying either, so a hot producer cannot prolong expensive work.
+func readyPublications[T any](feed *daemonfeed.Feed[T]) []T {
+	var publications []T
 	for {
-		cards, ok := feed.NextReady()
+		value, ok := feed.NextReady()
 		if !ok {
-			break
+			return publications
 		}
-		latest, arrived = cards, true
+		publications = append(publications, value)
 	}
-	if arrived {
-		dashboard.SetDecisionCards(latest)
+}
+
+func drainDecisionCards(feed *daemonfeed.Feed[[]core.DecisionCard], dashboard *tui.DashboardState) {
+	for _, cards := range readyPublications(feed) {
+		dashboard.BeginPriorityPublication()
+		dashboard.SetDecisionCards(cards)
+		dashboard.EndPriorityPublication()
 	}
 }
 
@@ -496,21 +500,17 @@ func workspaceExistence(names map[string]string, defaultExists bool) map[string]
 }
 
 func (c *dashboardContext) drainRuntimeState() {
-	var update daemonfeed.RuntimeStateUpdate
-	arrived := false
-	for {
-		latest, ok := c.runtimeState.NextReady()
-		if !ok {
-			break
-		}
-		update, arrived = latest, true
+	for _, update := range readyPublications(c.runtimeState) {
+		c.applyRuntimeState(update)
 	}
-	if !arrived {
-		return
-	}
+}
+
+func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdate) {
 	if c.runtimeSubagentParents != nil && !maps.Equal(update.SubagentParents, c.runtimeSubagentParents.Borrow()) {
 		return
 	}
+	c.dashboard.BeginPriorityPublication()
+	defer c.dashboard.EndPriorityPublication()
 	if notice, ok := c.dashboard.Notice(); ok && (readsAs(notice, "Loading sub-agents…") || readsAs(notice, "Loading reviewers…")) {
 		c.dashboard.ClearNotice()
 	}
