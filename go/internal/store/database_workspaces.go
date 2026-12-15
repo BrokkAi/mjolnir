@@ -75,7 +75,20 @@ func workspacesImmediate(path string, body func(tx *Transaction) error) error {
 // workspace named `default`, so none of those sessions is hidden (launch
 // finding H-3).
 func ListWorkspaces() ([]core.WorkspaceRecord, error) {
-	return ListWorkspacesFrom(DatabasePath())
+	listing, err := ListWorkspacesListing()
+	if err != nil {
+		return nil, err
+	}
+	return listing.Workspaces, nil
+}
+
+// WorkspaceListing is the listed workspace snapshot together with whether the
+// raw legacy `default` workspace row still exists. The default row is hidden
+// from the list while it holds no sessions, so the list alone cannot tell an
+// emptied default workspace from a deleted one.
+type WorkspaceListing struct {
+	Workspaces             []core.WorkspaceRecord
+	DefaultWorkspaceExists bool
 }
 
 // refuseLegacyDefaultName refuses the name of the hidden `default` row. The
@@ -253,7 +266,39 @@ func SaveWorkspaceLayoutTo(path, workspaceID string, layout *core.ConversationLa
 }
 
 func ListWorkspacesFrom(path string) ([]core.WorkspaceRecord, error) {
-	return queryWorkspaces(path, "")
+	listing, err := ListWorkspacesListingFrom(path)
+	if err != nil {
+		return nil, err
+	}
+	return listing.Workspaces, nil
+}
+
+// ListWorkspacesListing reads the listed workspaces and the raw default row
+// existence from one read snapshot.
+func ListWorkspacesListing() (WorkspaceListing, error) {
+	return ListWorkspacesListingFrom(DatabasePath())
+}
+
+func ListWorkspacesListingFrom(path string) (WorkspaceListing, error) {
+	connection, err := openReader(path)
+	if err != nil {
+		return WorkspaceListing{}, err
+	}
+	defer connection.Close()
+	tx, err := connection.Begin()
+	if err != nil {
+		return WorkspaceListing{}, err
+	}
+	defer tx.Rollback()
+	workspaces, err := queryWorkspacesWith(tx, "")
+	if err != nil {
+		return WorkspaceListing{}, err
+	}
+	var defaultExists bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", core.DefaultWorkspaceID).Scan(&defaultExists); err != nil {
+		return WorkspaceListing{}, err
+	}
+	return WorkspaceListing{Workspaces: workspaces, DefaultWorkspaceExists: defaultExists}, nil
 }
 
 // WorkspaceRecord is one listed workspace, read without aggregating every
@@ -272,6 +317,10 @@ func queryWorkspaces(path string, filter string, parameters ...any) ([]core.Work
 		return nil, err
 	}
 	defer connection.Close()
+	return queryWorkspacesWith(connection, filter, parameters...)
+}
+
+func queryWorkspacesWith(connection Queryer, filter string, parameters ...any) ([]core.WorkspaceRecord, error) {
 	rows, err := valuesQueryMap(connection, fmt.Sprintf(`SELECT w.workspace_id, w.name, w.created_at, w.last_opened_at,
                 s.harness_kind, s.state, count(s.session_id)
           FROM workspaces w
