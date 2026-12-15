@@ -650,7 +650,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		if err := connection.QueryRow(`SELECT rowid FROM files WHERE path = ?`, path).Scan(&rowid); err != nil {
 			t.Fatal(err)
 		}
-		candidates = append(candidates, nativeBackfillRow{rowid: rowid, path: path, tool: "dsh"})
+		candidates = append(candidates, nativeBackfillRow{rowid: rowid, sessionID: path, path: path, tool: "dsh", mtime: 1, size: 1})
 	}
 	indexPath, ok := brokksessionwiki.ExistingDBPath()
 	if !ok {
@@ -670,14 +670,14 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	visits := 0
-	count, err := backfillNativeRows(ctx, connection, candidates, func(c *store.Connection, row nativeBackfillRow) (bool, error) {
+	count, err := backfillNativeRows(ctx, connection, candidates, func(ctx context.Context, c *store.Connection, row nativeBackfillRow) (bool, error) {
 		visits++
 		if visits == 2 {
 			if err := blocker.Commit(); err != nil {
 				return false, err
 			}
 		}
-		return backfillNativeID(c, row)
+		return backfillNativeID(ctx, c, row)
 	})
 	if err != nil || count != 1 {
 		t.Fatalf("busy pass: count=%d err=%v", count, err)
@@ -694,6 +694,48 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	}
 	if count, err := backfillNativeIDs(ctx, connection); err != nil || count != 1 {
 		t.Fatalf("deferred retry: count=%d err=%v", count, err)
+	}
+	// The competing writer can commit while a source is being read. If it
+	// rewrites the row, the old identity must not be installed afterwards.
+	var changed []nativeBackfillRow
+	for _, name := range []string{"rewritten.json", "unchanged.json"} {
+		path := filepath.Join(root, name)
+		topLevelTestWrite(t, path, `{"id":"old-`+name+`"}`)
+		if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'dsh', ?, 1, 1)`, path, path); err != nil {
+			t.Fatal(err)
+		}
+		var rowid int64
+		if err := connection.QueryRow(`SELECT rowid FROM files WHERE path=?`, path).Scan(&rowid); err != nil {
+			t.Fatal(err)
+		}
+		changed = append(changed, nativeBackfillRow{rowid: rowid, sessionID: path, path: path, tool: "dsh", mtime: 1, size: 1})
+	}
+	count, err = backfillNativeRows(ctx, connection, changed, func(ctx context.Context, c *store.Connection, row nativeBackfillRow) (bool, error) {
+		return backfillNativeIDWith(ctx, c, row, func(kind core.HarnessKind, path string) (string, bool, bool) {
+			id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(kind, path)
+			if path == changed[0].path {
+				if _, err := other.Exec(`UPDATE files SET mtime=2, size=3 WHERE path=?`, path); err != nil {
+					t.Fatalf("concurrent commit during source read: %v", err)
+				}
+				topLevelTestWrite(t, path, `{"id":"new-id"}`)
+			}
+			return id, ok, definitive
+		})
+	})
+	if err != nil || count != 1 {
+		t.Fatalf("rewrite pass: count=%d err=%v", count, err)
+	}
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, changed[0].path).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first != nil {
+		t.Fatalf("rewritten row retained stale identity %q", *first)
+	}
+	if count, err := backfillNativeIDs(ctx, connection); err != nil || count != 1 {
+		t.Fatalf("rewrite retry: count=%d err=%v", count, err)
+	}
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, changed[0].path).Scan(&first); err != nil || first == nil || *first != "new-id" {
+		t.Fatalf("rewritten identity = %v, %v", first, err)
 	}
 	tabChildMemo.Lock()
 	retained, found := tabChildMemo.entries[tabChildKey{retainedPath, retainedPath}]

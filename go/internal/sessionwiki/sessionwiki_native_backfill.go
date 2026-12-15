@@ -2,8 +2,6 @@ package sessionwiki
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -13,21 +11,23 @@ import (
 )
 
 type nativeBackfillRow struct {
-	rowid      int64
-	path, tool string
+	rowid                 int64
+	sessionID, path, tool string
+	mtime, size           int64
+	indexedAt             *string
 }
 
 // backfillNativeIDs processes one snapshot and write transaction per row.
 func backfillNativeIDs(ctx context.Context, conn *store.Connection) (int, error) {
 	started := time.Now()
-	rows, err := conn.Query(`SELECT rowid, path, tool FROM files WHERE archived_at IS NULL AND native_id IS NULL`)
+	rows, err := conn.Query(`SELECT rowid, session_id, path, tool, mtime, size, indexed_at FROM files WHERE archived_at IS NULL AND native_id IS NULL`)
 	if err != nil {
 		return 0, err
 	}
 	var candidates []nativeBackfillRow
 	for rows.Next() {
 		var row nativeBackfillRow
-		if err := rows.Scan(&row.rowid, &row.path, &row.tool); err != nil {
+		if err := rows.Scan(&row.rowid, &row.sessionID, &row.path, &row.tool, &row.mtime, &row.size, &row.indexedAt); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -53,13 +53,13 @@ func backfillNativeIDs(ctx context.Context, conn *store.Connection) (int, error)
 	return updated, nil
 }
 
-func backfillNativeRows(ctx context.Context, conn *store.Connection, candidates []nativeBackfillRow, fill func(*store.Connection, nativeBackfillRow) (bool, error)) (int, error) {
+func backfillNativeRows(ctx context.Context, conn *store.Connection, candidates []nativeBackfillRow, fill func(context.Context, *store.Connection, nativeBackfillRow) (bool, error)) (int, error) {
 	updated := 0
 	for _, row := range candidates {
 		if ctx.Err() != nil || core.UpgradeIsDraining() {
 			return updated, nil
 		}
-		worked, err := fill(conn, row)
+		worked, err := fill(ctx, conn, row)
 		if store.IsBusyError(err) {
 			continue // A later sync retries this row.
 		}
@@ -73,11 +73,19 @@ func backfillNativeRows(ctx context.Context, conn *store.Connection, candidates 
 	return updated, nil
 }
 
-// Taking the writer lock before inspecting a candidate prevents a sync from
-// invalidating the read before the update. Each transaction covers one row.
-func backfillNativeID(conn *store.Connection, row nativeBackfillRow) (bool, error) {
+// Source reads run without a database transaction. The conditional update
+// rejects a row the indexer replaced or changed during that read.
+func backfillNativeID(ctx context.Context, conn *store.Connection, row nativeBackfillRow) (bool, error) {
+	return backfillNativeIDWith(ctx, conn, row, mjimport.NativeSessionIDFromPathDefinitive)
+}
+
+func backfillNativeIDWith(ctx context.Context, conn *store.Connection, row nativeBackfillRow, resolve func(core.HarnessKind, string) (string, bool, bool)) (bool, error) {
 	harness, ok := harnessForTool(row.tool)
 	if !ok {
+		return false, nil
+	}
+	id, ok, definitive := resolve(harness, row.path)
+	if !ok || !definitive || id == "" || ctx.Err() != nil || core.UpgradeIsDraining() {
 		return false, nil
 	}
 	tx, err := conn.BeginWith(store.TransactionImmediate)
@@ -85,23 +93,16 @@ func backfillNativeID(conn *store.Connection, row nativeBackfillRow) (bool, erro
 		return false, err
 	}
 	defer tx.Rollback()
-	var current int64
-	err = tx.QueryRow(`SELECT rowid FROM files WHERE rowid = ? AND path = ? AND tool = ? AND archived_at IS NULL AND native_id IS NULL`, row.rowid, row.path, row.tool).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	result, err := tx.Exec(`UPDATE files SET native_id = ? WHERE rowid = ? AND session_id = ? AND path = ? AND tool = ? AND native_id IS NULL AND archived_at IS NULL AND mtime = ? AND size = ? AND indexed_at IS ?`, id, row.rowid, row.sessionID, row.path, row.tool, row.mtime, row.size, row.indexedAt)
 	if err != nil {
 		return false, err
 	}
-	id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(harness, row.path)
-	if !ok || !definitive || id == "" {
-		return false, nil
-	}
-	if _, err := tx.Exec(`UPDATE files SET native_id = ? WHERE rowid = ?`, id, current); err != nil {
+	count, err := result.RowsAffected()
+	if err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	return true, nil
+	return count != 0, nil
 }
