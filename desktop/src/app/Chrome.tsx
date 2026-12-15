@@ -21,6 +21,8 @@ interface Shortcut {
   mod?: boolean;
   /** Held with Ctrl on every platform, macOS too, as editors do for the terminal. It also works while typing. */
   ctrl?: boolean;
+  /** This shortcut also works in inputs. The composer handles its own sends. */
+  scope?: 'anywhere' | 'composer';
   /** Held with Shift as well. */
   shift?: boolean;
   /** `KeyboardEvent.code` to match in place of `key`, for a key whose character moves between keyboard layouts. */
@@ -32,6 +34,11 @@ interface Shortcut {
 /** Every key the shell answers. The key handler, the button and palette hints and the help dialog all read this list. */
 export const SHORTCUTS: Shortcut[] = [
   { command: 'palette', key: 'k', mod: true, label: () => t('Search sessions and commands') },
+  { command: 'find', key: 'f', mod: true, label: () => t('Find in page') },
+  { command: 'recent', key: 'tab', ctrl: true, label: () => t('Switch to recent session') },
+  { command: 'recent-reverse', key: 'tab', ctrl: true, shift: true, label: () => t('Cycle recent sessions in reverse') },
+  { command: 'focus-pane', key: 'f6', scope: 'anywhere', label: () => t('Focus other conversation') },
+  { command: 'send-next', key: 'enter', mod: true, shift: true, scope: 'composer', label: () => t('Send & Next') },
   { command: 'priority', key: 'p', mod: true, label: () => t('Open priority') },
   { command: 'toggle-sidebar', key: 'b', mod: true, label: () => t('Toggle sidebar') },
   { command: 'toggle-panel', key: 'd', mod: true, label: () => t('Toggle changes, review and agents') },
@@ -52,7 +59,7 @@ export const SHORTCUTS: Shortcut[] = [
 export function shortcutKeys(command: string): string {
   const shortcut = SHORTCUTS.find(item => item.command === command);
   if (!shortcut) return '';
-  const key = shortcut.key === 'escape' ? 'Esc' : shortcut.key.toUpperCase();
+  const key = ({ escape: 'Esc', enter: 'Enter', tab: 'Tab' } as Record<string, string>)[shortcut.key] ?? shortcut.key.toUpperCase();
   const held = shortcut.ctrl ? 'Ctrl ' : shortcut.mod ? `${MOD} ` : '';
   return `${held}${shortcut.shift ? 'Shift ' : ''}${key}`;
 }
@@ -238,6 +245,11 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'afk', label: t('Go AFK'), hint: shortcutKeys('go-afk'), run: goAfk },
       { id: 'resume', label: t('Resume a suspended session…'), run: () => emit('resume-session') },
       { id: 'split', label: t('Toggle split view'), hint: shortcutKeys('toggle-split'), run: () => emit('toggle-split') },
+      ...SHORTCUTS.filter(item => ['find', 'recent', 'focus-pane'].includes(item.command)).map(item => ({
+        id: item.command, label: item.label(), hint: shortcutKeys(item.command),
+        // The palette must release its keyboard focus first.
+        run: () => requestAnimationFrame(() => emit(item.command)),
+      })),
       { id: 'terminal', label: t('Toggle terminal'), hint: shortcutKeys('toggle-terminal'), run: () => emit('toggle-terminal') },
       { id: 'dictate', label: t('Start or stop dictation'), hint: shortcutKeys('dictate'), run: () => emit('dictate') },
       { id: 'phone', label: t('Open on your phone…'), run: () => emit('phone') },
@@ -367,13 +379,14 @@ export function ShortcutsDialog() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const groups = [
-    { title: t('Anywhere'), items: SHORTCUTS.filter(item => item.mod || item.ctrl) },
-    { title: t('When not typing'), items: SHORTCUTS.filter(item => !item.mod && !item.ctrl) },
+    { title: t('Anywhere'), items: SHORTCUTS.filter(item => item.scope !== 'composer' && (item.mod || item.ctrl || item.scope === 'anywhere')) },
+    { title: t('In the message box'), items: SHORTCUTS.filter(item => item.scope === 'composer') },
+    { title: t('When not typing'), items: SHORTCUTS.filter(item => !item.mod && !item.ctrl && !item.scope) },
   ];
   return (
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={close}>
       {/* Focused so keys typed while it is open do not reach the message box behind it. */}
-      <div role="dialog" aria-label={t('Keyboard shortcuts')} tabIndex={-1} ref={node => node?.focus()} className="h-fit w-[420px] rounded-lg border border-line bg-surface p-4 shadow-2xl outline-none" onMouseDown={event => event.stopPropagation()}>
+      <div role="dialog" aria-label={t('Keyboard shortcuts')} tabIndex={-1} ref={node => node?.focus()} className="h-fit max-h-[80vh] w-[420px] overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-2xl outline-none" onMouseDown={event => event.stopPropagation()}>
         <h2 className="text-[15px] font-semibold">{t('Keyboard shortcuts')}</h2>
         {groups.map(group => (
           <section key={group.title} className="mt-3">

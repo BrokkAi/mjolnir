@@ -1,0 +1,96 @@
+import { useSessionStore } from '@/stores/useSessionStore';
+import { useUiStore } from '@/stores/useUiStore';
+import { operatorAwayShown } from '@/features/notifications/operatorPresence';
+import { t } from '@/l10n';
+import { useDesktop } from './store';
+import { RecentSessions } from './sessionNavigationState';
+
+const recent = new RecentSessions();
+let focusRequest = 0;
+
+type Pane = 'main' | 'split';
+
+/** Check at dispatch and again before moving focus after a render. */
+export function canNavigate(): boolean {
+  return useSessionStore.getState().auth === 'signed_in' && !operatorAwayShown() &&
+    !useUiStore.getState().layers.length && !document.querySelector('dialog[open], [role="dialog"], [role="menu"]');
+}
+
+function currentSession(): string | null {
+  const route = useUiStore.getState().route;
+  if (route.name !== 'conversation') return null;
+  const { focused, splitId } = useDesktop.getState();
+  return focused === 'split' && splitId ? splitId : route.sessionId;
+}
+
+function available(id: string): boolean {
+  // Absence from the current snapshot is not proof: archived and on-demand
+  // conversations may not be listed. A successful 404 is authoritative.
+  return !useSessionStore.getState().missingSessions[id];
+}
+
+export function hasAttachments(pane: Pane): boolean {
+  return Boolean(document.querySelector(`section[data-pane="${pane}"] [data-has-attachments="true"]`));
+}
+
+export function focusComposer(section: HTMLElement): void {
+  const composer = section.querySelector<HTMLTextAreaElement>('[data-has-attachments] textarea:not(:disabled)');
+  (composer ?? section).focus();
+}
+
+function focusPane(pane: Pane, id: string): void {
+  const request = ++focusRequest;
+  requestAnimationFrame(() => {
+    if (request !== focusRequest || currentSession() !== id) return;
+    if (!canNavigate()) return;
+    const section = document.querySelector<HTMLElement>(`section[data-pane="${pane}"]`);
+    if (section) focusComposer(section);
+  });
+}
+
+/** Select an already visible pane, or open the session in the focused pane. */
+export function activateSession(id: string): void {
+  const route = useUiStore.getState().route;
+  const desktop = useDesktop.getState();
+  if (route.name === 'conversation' && route.sessionId === id) desktop.focus('main');
+  else if (route.name === 'conversation' && desktop.splitId === id) desktop.focus('split');
+  else desktop.open(id);
+  focusPane(useDesktop.getState().focused, id);
+}
+
+/** Focus the other visible conversation. */
+export function focusOtherPane(): void {
+  const route = useUiStore.getState().route;
+  const desktop = useDesktop.getState();
+  if (route.name !== 'conversation' || !desktop.splitId) return;
+  activateSession(desktop.focused === 'main' ? desktop.splitId : route.sessionId);
+}
+
+/** Call for each Ctrl+Tab, then finishRecentSessionCycle on Ctrl release. */
+export function cycleRecentSession(reverse: boolean): void {
+  const current = currentSession();
+  const id = recent.next(current, reverse, available);
+  if (!id) return;
+  const route = useUiStore.getState().route;
+  const desktop = useDesktop.getState();
+  if (route.name === 'conversation' && id !== route.sessionId && id !== desktop.splitId && hasAttachments(desktop.focused)) {
+    useUiStore.getState().pushToast('info', t('Finish or remove attachments before switching sessions.'));
+    return;
+  }
+  activateSession(id);
+}
+
+export function finishRecentSessionCycle(): void {
+  recent.finish(currentSession());
+}
+
+/** Call when the focused conversation changes, including route history. */
+export function recordFocusedSession(id: string | null): void {
+  if (id && available(id)) recent.visit(id);
+}
+
+/** Forget visits when this window changes or loses its signed-in identity. */
+export function clearRecentSessions(): void {
+  focusRequest++;
+  recent.clear();
+}

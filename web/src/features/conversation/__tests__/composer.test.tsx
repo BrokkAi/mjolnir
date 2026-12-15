@@ -57,6 +57,145 @@ afterEach(() => {
 });
 
 describe('Composer', () => {
+  it('offers desktop Send & Next only after an accepted send', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(next).not.toHaveBeenCalled();
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(next).toHaveBeenCalledOnce());
+    expect(message).toHaveValue('');
+  });
+
+  it('keeps the clicked Send & Next button focused while the send is pending', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<Composer session={session()} onSendAndNext={next} />);
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Answer' } });
+    const button = screen.getByRole('button', { name: 'Send & Next' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(next).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the current composer when send fails or the person edits or moves', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<><Composer session={session()} onSendAndNext={next} /><button>Elsewhere</button></>);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'First' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send & Next' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.change(message, { target: { value: 'Next draft' } });
+    screen.getByRole('button', { name: 'Elsewhere' }).focus();
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send & Next' })).toHaveAttribute('aria-disabled', 'false'));
+    expect(message).toHaveValue('Next draft');
+    expect(next).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus();
+
+    message.focus();
+    finish = undefined as never;
+    fireEvent.keyDown(message, { key: 'Enter', metaKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    finish(new Response('Failed', { status: 500 }));
+    await screen.findByRole('alert');
+    expect(message).toHaveValue('Next draft');
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('leaves composing Enter and modified Tab to the browser', () => {
+    installRoutes();
+    const next = vi.fn();
+    render(<Composer session={session({ available_commands: [{ name: 'help', description: 'Help', source: 'agent' }] })} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    fireEvent.change(message, { target: { value: '/' } });
+    const tab = createEvent.keyDown(message, { key: 'Tab', ctrlKey: true, shiftKey: true });
+    fireEvent(message, tab);
+    expect(tab.defaultPrevented).toBe(false);
+    const enter = createEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true, isComposing: true });
+    fireEvent(message, enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newly attached file when Send & Next is in flight', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({
+      '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }),
+      '/api/v1/sessions/s1/attachments': () => jsonResponse({ file: { filename: 'new.txt' } }),
+    });
+    const next = vi.fn();
+    const view = render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'First' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [new File(['data'], 'new.txt')] } });
+    await waitFor(() => expect(screen.getByTestId('composer')).toHaveAttribute('data-has-attachments', 'true'));
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(screen.getByText('new.txt')).toBeInTheDocument());
+    await waitFor(() => expect(message).toHaveValue(''));
+    expect(next).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('preserves a deliberately retyped draft even when it matches the sent text', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'Same' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.change(message, { target: { value: '' } });
+    fireEvent.change(message, { target: { value: 'Same' } });
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send & Next' })).toHaveAttribute('aria-disabled', 'false'));
+    expect(message).toHaveValue('Same');
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('does not render Send & Next in the web composer', () => {
+    installRoutes();
+    render(<Composer session={session()} />);
+    expect(screen.queryByRole('button', { name: 'Send & Next', hidden: true })).not.toBeInTheDocument();
+  });
+
+  it('does not advance when focus leaves and returns while sending', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<><Composer session={session()} onSendAndNext={next} /><button>Elsewhere</button></>);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    screen.getByRole('button', { name: 'Elsewhere' }).focus();
+    message.focus();
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(message).toHaveValue(''));
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('shows model and effort inline and sends effort changes', async () => {
     const fetchMock = installRoutes();
     const options = [

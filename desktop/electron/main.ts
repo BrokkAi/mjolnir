@@ -318,6 +318,8 @@ function buildMenu(): Menu {
               },
             ] as MenuItemConstructorOptions[])
           : ([{ role: 'delete', label: t('Delete') }, { type: 'separator' }, { role: 'selectAll', label: t('Select All') }] as MenuItemConstructorOptions[])),
+        { type: 'separator' },
+        { label: t('Find…'), accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: command('find') },
       ],
     },
     {

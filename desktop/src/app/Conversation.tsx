@@ -8,12 +8,14 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
+import { inboxItems, priorityEntries, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
+import { activateSession, canNavigate, focusComposer, hasAttachments } from './sessionNavigation';
 import { openPriority, useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
@@ -119,9 +121,44 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
+  const sendAndNext = useCallback(() => {
+    const desktop = useDesktop.getState();
+    const route = useUiStore.getState().route;
+    const mainId = route.name === 'conversation' ? route.sessionId : null;
+    if (!canNavigate() || !mainId || desktop.focused !== pane) return;
+    if ((pane === 'main' ? mainId : desktop.splitId) !== sessionId) return;
+    const state = useSessionStore.getState();
+    const rows = Object.values(state.sessionsById);
+    const entries = priorityEntries(inboxItems(rows), visibleDecisionCards(state.decisionCards, new Map(rows.map(row => [row.id, row]))));
+    for (const entry of entries) {
+      if (entry.kind === 'decision') {
+        if (entry.card.session_id === sessionId) continue;
+        const otherPane = pane === 'main' ? 'split' : 'main';
+        if (hasAttachments(otherPane)) {
+          useUiStore.getState().pushToast('info', t('Finish or remove attachments before opening Priority.'));
+          return;
+        }
+        openPriority({ tab: 'decisions', decisionId: entry.card.decision_id });
+        return;
+      }
+      const { row } = entry.item;
+      if (row.id === sessionId || !row.capabilities.open || state.missingSessions[row.id]) continue;
+      activateSession(row.id);
+      return;
+    }
+    useUiStore.getState().pushToast('info', t('No other sessions need you.'));
+  }, [pane, sessionId]);
 
   useRetainedSessionDetail(sessionId);
   useRetainedSessionDetail(session?.subagent_parent_id);
+
+  // On a cold switch the pane can receive keyboard focus before the composer
+  // mounts. Pass it along only if the reader has left focus on that pane.
+  useEffect(() => {
+    const section = document.activeElement;
+    if (detail?.capabilities.open && focused && section instanceof HTMLElement &&
+        section.dataset.pane === pane && canNavigate()) focusComposer(section);
+  }, [detail?.capabilities.open, focused, pane]);
 
   // A prompt the session accepted into its queue is shown in the queue; its
   // optimistic transcript row must not linger as "Sending…".
@@ -205,6 +242,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   return (
     <section
       data-pane={pane}
+      tabIndex={-1}
       data-testid="conversation-pane"
       onPointerDownCapture={() => focus(pane)}
       onFocusCapture={() => focus(pane)}
@@ -222,7 +260,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         <>
           <LiveActivityBars session={detail} />
           <ElicitationHost session={detail} />
-          <Composer session={detail} onFollowBottom={scroll.follow} offerDictation />
+          <Composer session={detail} onFollowBottom={scroll.follow} onSendAndNext={sendAndNext} offerDictation />
         </>
       ) : (
         <p className="shrink-0 border-t border-line bg-surface px-3 py-3 text-center text-[12px] text-muted">

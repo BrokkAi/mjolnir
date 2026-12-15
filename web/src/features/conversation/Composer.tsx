@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   History,
   ImagePlus,
+  ListEnd,
   LoaderCircle,
   Map as MapIcon,
   Mic,
@@ -162,9 +163,11 @@ export interface ComposerProps {
   onFollowBottom?: () => void;
   /** Show the microphone button. Only the desktop app offers dictation; the web viewer does not. */
   offerDictation?: boolean;
+  /** Desktop can advance after an accepted send, while this composer still owns focus. */
+  onSendAndNext?: () => void;
 }
 
-export function Composer({ session, onFollowBottom, offerDictation = false }: ComposerProps) {
+export function Composer({ session, onFollowBottom, offerDictation = false, onSendAndNext }: ComposerProps) {
   const capabilities = session.capabilities;
   const transitioning = Boolean(session.transitioning || session.verdict.transition);
   const canPrompt = capabilities.open && capabilities.prompt && !transitioning;
@@ -175,11 +178,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   // Text the reader left unsent survives leaving and re-entering the session.
   const [text, setTextState] = useState(() => getPendingDraft(session.id) ?? '');
   const textRef = useRef(text);
+  const edits = useRef(0);
+  const textRevision = useRef(Symbol());
   // True once the reader (not the server draft) has changed the text.
   const userEdited = useRef(false);
   const setText = useCallback((next: string, fromUser = true) => {
     textRef.current = next;
-    if (fromUser) userEdited.current = true;
+    if (fromUser) { userEdited.current = true; edits.current++; textRevision.current = Symbol(); }
     setTextState(next);
   }, []);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -300,6 +305,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   const pickFiles = useCallback(
     async (list: ArrayLike<File> | null, kind: 'image' | 'file') => {
       if (!list || list.length === 0) return;
+      edits.current++;
       for (const file of Array.from(list)) {
         if (kind === 'image' && !session.prompt_images_supported) continue;
         const id = newCommandId();
@@ -376,6 +382,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   };
 
   const removeAttachment = useCallback((id: string) => {
+    edits.current++;
     setAttachments(current => {
       const target = current.find(item => item.id === id);
       if (!target) return current;
@@ -384,10 +391,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     });
   }, []);
 
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (advance = false) => {
     if (submittingRef.current) return;
     const value = textRef.current;
     const items = attachments;
+    const revision = edits.current;
+    const sentTextRevision = textRevision.current;
+    const focused = document.activeElement;
     if (!value.trim() && items.length === 0) return;
     if (items.some(item => item.uploading)) {
       setError(t('Wait for every attachment to finish uploading.'));
@@ -417,6 +427,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     }
 
     const commandId = newCommandId();
+    let moved = false;
+    const noteFocusChange = () => { moved = true; };
+    if (advance) {
+      document.addEventListener('focusin', noteFocusChange);
+      document.addEventListener('pointerdown', noteFocusChange);
+      window.addEventListener('blur', noteFocusChange);
+    }
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -449,22 +466,29 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
       }
       // Clear only what was sent: words typed while the request was in
       // flight belong to the next message and must survive its response.
-      if (textRef.current === value) {
+      const mayAdvance = advance && !moved && edits.current === revision && document.activeElement === focused;
+      if (textRevision.current === sentTextRevision && textRef.current === value) {
         setText('');
         writeDraftNow(session.id, '');
       }
       setAttachments(current => current.filter(item => !items.includes(item)));
       revokePreviews(items);
       onFollowBottom?.();
-      textareaRef.current?.focus();
+      if (mayAdvance) onSendAndNext?.();
+      else if (!advance) textareaRef.current?.focus();
     } catch (failure) {
       useTranscriptStore.getState().removePendingPrompt(session.id, commandId);
       setError(describeError(failure));
     } finally {
+      if (advance) {
+        document.removeEventListener('focusin', noteFocusChange);
+        document.removeEventListener('pointerdown', noteFocusChange);
+        window.removeEventListener('blur', noteFocusChange);
+      }
       submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [attachments, canPrompt, canShell, onFollowBottom, session.id, setText]);
+  }, [attachments, canPrompt, canShell, onFollowBottom, onSendAndNext, session.id, setText]);
 
   const togglePlanMode = useCallback(async () => {
     if (planPending) return;
@@ -522,6 +546,8 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   );
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Tab' && (event.ctrlKey || event.metaKey)) return;
     if (matches.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -548,7 +574,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     // Cmd/Ctrl+Enter sends on every device, including phones.
     if (event.metaKey || event.ctrlKey) {
       event.preventDefault();
-      void submit();
+      void submit(Boolean(event.shiftKey && onSendAndNext));
       return;
     }
     if (event.shiftKey) return; // newline
@@ -595,7 +621,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
           : t('This session cannot take messages.');
 
   return (
-    <div className="shrink-0 border-t border-line bg-surface pb-keyboard" data-testid="composer">
+    <div className="shrink-0 border-t border-line bg-surface pb-keyboard" data-testid="composer" data-has-attachments={attachments.length > 0}>
       <div className="mx-auto w-full max-w-3xl px-3 py-2">
         {error && (
           <div
@@ -923,6 +949,18 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
                 </button>
               </div>
             )}
+            {onSendAndNext && <button
+              type="button"
+              onClick={() => void submit(true)}
+              aria-label={t('Send & Next')}
+              title={t('Send & Next')}
+              disabled={sendDisabled && !submitting}
+              aria-disabled={sendDisabled}
+              aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
+              className="grid size-9 shrink-0 self-end place-items-center rounded-lg border border-line text-fg aria-disabled:text-muted"
+            >
+              <ListEnd className="size-4" aria-hidden />
+            </button>}
             <button
               type="button"
               aria-label={t('Send')}

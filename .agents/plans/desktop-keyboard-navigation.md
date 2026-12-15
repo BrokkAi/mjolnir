@@ -1,0 +1,76 @@
+# Navigate desktop conversations from the keyboard
+
+Maintain this ExecPlan in accordance with `.agents/PLANS.md` from the repository root.
+
+## Purpose / Big Picture
+
+A person supervising several sessions can find a line in a loaded conversation or diff, switch back to a recent session, work in two panes and send a reply before advancing to the next item in Priority. The existing shortcuts dialog and command palette should teach these controls. The tray branch is independent of this work.
+
+## Progress
+
+- [x] (2026-12-15 03:52Z) Checked the existing shortcuts, Priority ordering, composer submission and pane ownership. Returned to master at f5f4f1fbc with the owner's approval.
+- [x] (2026-12-15 04:03Z) Integrated recent sessions, shortcut help, split controls and the first Find implementation. Verified split focus, draft retention and resizing in Electron.
+- [ ] Replace native Find and verify typing through successive matches.
+- [x] (2026-12-15 04:03Z) Connected Send & Next to accepted sends and Priority. Verified a refused send, delayed acceptance, routing to a decision and routing to another conversation.
+- [ ] Verify the integrated app, review and publish.
+
+## Surprises & Discoveries
+
+The shared Composer already sends on Ctrl+Shift+Enter because it checks the control key before Shift. Its completion handler normally focuses the text box. A delayed reply therefore needs to respect later edits and navigation. The transcript renders loaded rows, and older pages and collapsed details need to be opened before the browser can search them.
+
+In Electron 45 the native page search can move focus from the React search box to the document body on a hit. The first live test found eight matches but Enter could not advance. Restoring the input after each result still lost letters during a typing probe. This matters because single letters can also trigger desktop shortcuts.
+
+## Decision Log
+
+On 2026-12-15 the desktop team chose Ctrl+Tab for recent sessions on every platform, leaving numbered shortcuts to decision cards. F6 moves between split conversations. Keep terminal control keys in the shell.
+
+After the live typing failure, keep page search in the renderer with DOM ranges and CSS highlights. A normal search box can keep keyboard focus while the document highlights matches. The Edit menu still uses the shared shortcut command. No search requests need to cross the Electron process boundary.
+
+Use the same newest-first ordering as Priority for Send & Next. Advance only on acceptance, skipping the sending session. An existing split target should get keyboard focus and retain its draft. Leave ordinary web and desktop Send behavior in place.
+
+## Outcomes & Retrospective
+
+The web suite passed all 511 tests. Localization checks, web typecheck, the embedded web build, the Go server compile check and Go lint passed. Desktop verification is in progress.
+
+## Context and Orientation
+
+`desktop/src/app/App.tsx` routes keyboard and native menu commands. `desktop/src/app/Chrome.tsx` lists shortcuts and palette actions. The main conversation is a route in the shared web UI store, and `desktop/src/app/store.ts` holds the second pane and saved layout. The renderer is the browser page running the app. `desktop/electron/preload.ts` exposes a restricted interface to Electron's main process, which owns the native window. The daemon is the background service that accepts messages and publishes session state.
+
+## Plan of Work
+
+First, expose Find from the Edit menu in `desktop/electron/main.ts`. Mount a keyboard-accessible FindBar in App with match counts, highlighting and forward and backward navigation. Add recent-session navigation in `desktop/src/app/sessionNavigation.ts` using the two existing stores. Replace the fixed split bar with a focusable divider. Verify finding text, focus, tab order, resizing and shortcut help in Electron.
+
+Second, make `web/src/features/conversation/Composer.tsx` optionally call the desktop after an accepted submission. `desktop/src/app/Conversation.tsx` supplies the desktop behavior, using `priorityEntries` from `web/src/features/notifications/notificationsLogic.ts` and the same navigation function as recent-session switching. Confirm that declined sends and editing during delivery never advance. Translate each new label and refresh the Go program's embedded web viewer.
+
+## Concrete Steps
+
+From the repository root, with Node 24, installed web and desktop dependencies and the Go development tools available, run the following.
+
+    npm --prefix web run l10n -- --update
+    npm --prefix web run l10n
+    npm --prefix web run typecheck
+    npm --prefix desktop run typecheck
+    npm --prefix desktop test
+    npm --prefix web test
+    npm --prefix web run build
+    npm --prefix desktop run build
+    go/scripts/go-dev test -run '^$' ./internal/server
+    (cd go && golangci-lint run ./...)
+
+## Validation and Acceptance
+
+Expect successful checks. In Electron with three live sessions, visit each and use Ctrl+Tab to go back, then cycle in reverse with Shift held. Open a split with Cmd/Ctrl+backslash, use F6, and drag the divider or focus it and use the arrow keys. Both drafts must survive. Cmd/Ctrl+F should show match counts for loaded text, Enter and Shift+Enter should change matches, and Escape should restore focus. Cmd/Ctrl+Shift+Enter should submit once, wait for acceptance, then open the next waiting item. Exercise rejection and the empty queue. The browser viewer should keep its existing send behavior.
+
+## Idempotence and Recovery
+
+The checks can be repeated. Rebuild the embedded web assets from source after edits, keep the parked branch untouched and use isolated test sessions. A failed send leaves the original draft available. Revert only these commits if a regression requires rollback.
+
+## Artifacts and Notes
+
+Keep the live Electron checks isolated from user sessions and record their results here. No additional runtime packages are needed.
+
+## Interfaces and Dependencies
+
+Use the CSS Custom Highlight API, React and the existing stores. The shell calls openFind(), cycleRecentSession(reverse), focusOtherPane() and activateSession(id). Keep the composer callback optional and use the existing dispatchAction response for acceptance.
+
+Initial plan recorded on 2026-12-15 to coordinate separate keyboard, find and composer changes. Revised after Electron keyboard testing on the same day to keep Find in the renderer.

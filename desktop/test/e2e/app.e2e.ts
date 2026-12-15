@@ -77,6 +77,40 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.getByText('No sessions yet', { exact: true }).waitFor();
     assert.equal(page.url().startsWith('mj://app/'), true);
 
+    // Find searches the window, can walk multiple matches in either direction,
+    // and returns keyboard focus to the control that opened it.
+    const newSession = page.getByRole('button', { name: /^New session/ });
+    await newSession.focus();
+    await page.keyboard.press('ControlOrMeta+f');
+    const find = page.getByRole('searchbox', { name: 'Find in page' });
+    const findStatus = page.getByRole('search', { name: 'Find in page' }).getByRole('status');
+    await find.waitFor();
+    await page.keyboard.type('s');
+    await page.waitForFunction(() => {
+      const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
+      const count = /^(\d+) of (\d+)$/.exec(label);
+      return count !== null && Number(count[2]) > 0;
+    });
+    assert.equal(await find.evaluate(element => element === document.activeElement), true);
+    await page.keyboard.type('ession');
+    assert.equal(await find.inputValue(), 'session');
+    await page.waitForFunction(() => {
+      const label = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') ?? '';
+      const count = /^(\d+) of (\d+)$/.exec(label);
+      return count !== null && Number(count[2]) > 1;
+    });
+    const firstMatch = await findStatus.getAttribute('aria-label');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(previous => {
+      const current = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label');
+      return Boolean(current && current !== previous);
+    }, firstMatch);
+    await page.keyboard.press('Shift+Enter');
+    await page.waitForFunction(first => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === first, firstMatch);
+    await page.keyboard.press('Escape');
+    await find.waitFor({ state: 'detached' });
+    assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
+
     // Hard-won: 1cb207db7: New session on a fresh install only showed a toast telling the person to run `mj workspaces create`.
     // This daemon has no workspace yet, and a new session belongs to one. New
     // session makes the first one and opens the form, instead of sending the

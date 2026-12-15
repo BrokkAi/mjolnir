@@ -25,17 +25,26 @@ interface Saved {
   sidebarOpen: boolean;
   panel: PanelMode | null;
   sidebarWidth: number;
+  splitPercent: number;
   panelWidth: number;
   /** Height of the terminal drawer, in pixels. */
   terminalHeight: number;
 }
 
 const KEY = 'mj-desktop-layout';
-const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520, terminalHeight: 280 };
+const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, splitPercent: 50, panelWidth: 520, terminalHeight: 280 };
+
+// Keep both panes reachable even when the window changes size.
+export const SPLIT_MIN = 20;
+export const SPLIT_MAX = 100 - SPLIT_MIN;
+export function splitPosition(percent: number): number {
+  return Number.isFinite(percent) ? Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.round(percent))) : DEFAULTS.splitPercent;
+}
 
 function load(): Saved {
   try {
-    return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>) };
+    const saved = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>) };
+    return { ...saved, splitPercent: splitPosition(saved.splitPercent) };
   } catch {
     return DEFAULTS;
   }
@@ -121,9 +130,9 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   },
   set(patch) {
     set(patch);
-    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } = get();
+    const { groupBy, sidebarOpen, panel, sidebarWidth, splitPercent, panelWidth, terminalHeight } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } satisfies Saved));
+      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, splitPercent, panelWidth, terminalHeight } satisfies Saved));
     } catch {
       // Layout is a convenience; a full or disabled store only loses it.
     }

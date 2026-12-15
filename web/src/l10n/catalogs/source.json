@@ -556,6 +556,7 @@
     },
     "%d of %d": {
       "in": [
+        "desktop/src/app/FindBar.tsx",
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
@@ -1858,6 +1859,7 @@
     "Close": {
       "in": [
         "desktop/electron/main.ts",
+        "desktop/src/app/FindBar.tsx",
         "desktop/src/app/Pages.tsx",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
@@ -2390,6 +2392,11 @@
         "desktop/electron/main.ts"
       ]
     },
+    "Cycle recent sessions in reverse": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
     "Daemon": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -2879,9 +2886,30 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
+    "Find in page": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/FindBar.tsx"
+      ]
+    },
     "Find what this computer and every machine can run now": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Find…": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Finish or remove attachments before opening Priority.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "Finish or remove attachments before switching sessions.": {
+      "in": [
+        "desktop/src/app/sessionNavigation.ts"
       ]
     },
     "Finish the project and resource choices above.": {
@@ -2897,6 +2925,11 @@
     "Fix: %s": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Focus other conversation": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Folder path": {
@@ -3220,6 +3253,11 @@
     "In place: only the harness and profile are replaced. The environment and workspace stay.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "In the message box": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "In-flight %s in %s.": {
@@ -3945,6 +3983,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Next match": {
+      "in": [
+        "desktop/src/app/FindBar.tsx"
+      ]
+    },
     "Next session in the sidebar": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -4056,6 +4099,11 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "No other sessions need you.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
     "No paths reported.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -4106,6 +4154,11 @@
     "No recovery copy is saved; only the session history can be resumed.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No results": {
+      "in": [
+        "desktop/src/app/FindBar.tsx"
       ]
     },
     "No review has run on this session.": {
@@ -4568,6 +4621,11 @@
     "Preparing is read-only. Nothing is stopped or provisioned until you confirm.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Previous match": {
+      "in": [
+        "desktop/src/app/FindBar.tsx"
       ]
     },
     "Previous move %s.": {
@@ -5070,6 +5128,11 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
+    "Resize conversations": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Resource overrides": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -5463,6 +5526,12 @@
       "in": [
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Send & Next": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Send test": {
@@ -6079,6 +6148,11 @@
     "Switch to Mjolnir on another computer…": {
       "in": [
         "desktop/src/app/App.tsx",
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Switch to recent session": {
+      "in": [
         "desktop/src/app/Chrome.tsx"
       ]
     },
