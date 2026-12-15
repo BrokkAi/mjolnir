@@ -6,6 +6,7 @@ package brokksessionwiki
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -181,6 +182,17 @@ func TestResolveByStoredNativeID(t *testing.T) {
 	ordered := SelectResolveMatches(raw)
 	if len(ordered) != 1 || ordered[0].SessionID != "Case:ID" {
 		t.Fatalf("ordered resolve: %+v", ordered)
+	}
+
+	upper := "ABCDEF12-3456-4789-ABCD-0123456789AB"
+	upperSID := qrySeed(t, c, "codex", "/archive/"+upper+".jsonl")
+	lowerSID := qrySeed(t, c, "codex", "/live/"+strings.ToLower(upper)+".jsonl")
+	if _, err := c.Exec("UPDATE files SET archived_at='now' WHERE session_id=?", upperSID); err != nil {
+		t.Fatal(err)
+	}
+	hits := qryResolve(t, c, upper)
+	if len(hits) != 1 || hits[0].SessionID != upperSID || !hits[0].Archived {
+		t.Fatalf("literal path UUID vs %s: %+v", lowerSID, hits)
 	}
 
 }

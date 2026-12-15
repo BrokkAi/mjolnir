@@ -804,7 +804,13 @@ func Resolve(conn store.Queryer, id string) ([]ResolveMatch, error) {
 			return nil, err
 		}
 		for _, row := range prefix {
-			matches = append(matches, ResolveMatch{Row: row, Kind: ResolveNativePrefix})
+			kind := ResolveNativePrefix
+			if row.NativeID == nil {
+				if _, native, ok := ResolveWikiNative(row.Tool, row.Path, nil, nil); ok && native == id {
+					kind = ResolveNativeLiteral
+				}
+			}
+			matches = append(matches, ResolveMatch{Row: row, Kind: kind})
 		}
 	}
 	return matches, nil

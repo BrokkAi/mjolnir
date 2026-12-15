@@ -1170,6 +1170,48 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 			t.Fatalf("membership fallback %s %q: %+v %v", tc.tab, tc.query, rows, err)
 		}
 	}
+	// Legacy dashboards cannot join DSH or Muse, and exclude managed checkouts.
+	for _, item := range []struct {
+		row, tool, path, native, marker string
+		archived                        bool
+	}{
+		{"legacy-dsh", "dsh", "/native/dsh", "dsh-legacy", "legacydsh", false}, {"legacy-dsh-copy", "dsh", "/retained/dsh", "dsh-legacy", "legacydsh", true},
+		{"legacy-muse", "muse", "/native/muse", "muse-legacy", "legacymuse", false}, {"legacy-muse-copy", "muse", "/retained/muse", "muse-legacy", "legacymuse", true},
+		{"legacy-managed", "codex", "/native/30000000-0000-4000-8000-000000000001.jsonl", "30000000-0000-4000-8000-000000000001", "legacymanaged", false},
+		{"legacy-managed-copy", "codex", "/retained/30000000-0000-4000-8000-000000000001.jsonl", "30000000-0000-4000-8000-000000000001", "legacymanaged", true},
+		{"legacy-supported", "codex", "/native/30000000-0000-4000-8000-000000000002.jsonl", "30000000-0000-4000-8000-000000000002", "legacysupported", false},
+	} {
+		index(item.row, item.tool, item.path, "main", item.marker, "legacyfilterword "+item.marker, "2029-01-01T00:00:00Z", item.archived)
+		if _, err := connection.Exec("UPDATE files SET native_id=? WHERE session_id=?", item.native, item.row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := connection.Exec("UPDATE files SET project='/managed/checkout/project' WHERE session_id='legacy-managed'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, recent := range []bool{false, true} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "legacyfilterword", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(&legacy, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != "legacy-supported" {
+			t.Fatalf("legacy Import recent=%v: %+v %v", recent, rows, err)
+		}
+	}
+	for query, want := range map[string]string{"legacydsh": "legacy-dsh-copy", "legacymuse": "legacy-muse-copy", "legacymanaged": "legacy-managed-copy"} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, query, 1, live, active, false, false, client.WikiSearchTabArchived, newQueryVisibility(&legacy, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != want {
+			t.Fatalf("legacy Archived %s: %+v %v", query, rows, err)
+		}
+	}
+	for _, item := range []struct {
+		harness         core.HarnessKind
+		id, query, want string
+	}{{core.HarnessKindDsh, "dsh-legacy", "legacydsh", "legacy-dsh"}, {core.HarnessKindMuse, "muse-legacy", "legacymuse", "legacy-muse"}, {core.HarnessKindCodex, "30000000-0000-4000-8000-000000000001", "legacymanaged", "legacy-managed"}} {
+		importable[core.NativeIdentityKey(item.harness, item.id)] = struct{}{}
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, item.query, 10, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || (rows[0].ID != item.want && rows[0].ID != item.want+"-copy") {
+			t.Fatalf("listed Import %s: %+v %v", item.query, rows, err)
+		}
+	}
+
 	{
 		upperID := "ABCDEF12-3456-4789-ABCD-0123456789AB"
 		index("upper-fallback", "codex", "/native/"+upperID+".jsonl", "main", "upper fallback", "uppercasefallbacktoken", "2026-01-01T00:00:00Z", false)
