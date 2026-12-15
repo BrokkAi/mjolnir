@@ -11,12 +11,15 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const acceptedNextAction = "The oracle's answer arrives later as a Mjolnir message. Do independent work meanwhile; if none remains, end your turn with a brief waiting status."
@@ -106,10 +109,12 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		if err != nil {
 			return nil, err
 		}
-		excludedProfile := ""
 		if found {
-			oracleSession, exists := a.exports.SessionRecord(oracle)
-			if !exists || !a.exports.oracleQuotaBlocked(oracle, oracleSession.LastProfile) {
+			exhausted, err := a.oracleQuotaExhausted(ctx, primaryID, oracle)
+			if err != nil {
+				return nil, err
+			}
+			if !exhausted {
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
 			mailbox, _, accepted, err := parentInputAcceptance(ctx, oracle, request.RequestID)
@@ -119,12 +124,10 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 			if mailbox || accepted {
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
-			excludedProfile = oracleSession.LastProfile
 		}
-		selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), primary.LastProfile, choices, excludedProfile)
+		selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), primary.LastProfile, choices)
 		if err != nil {
 			if found {
-				a.exports.forgetOracleQuota(oracle)
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
 			return nil, errors.New(apiFailureText(err))
@@ -216,6 +219,41 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		reply.Set("notice", "The earlier oracle could no longer answer, so its context was lost; a fresh oracle is answering.")
 	}
 	return reply, nil
+}
+
+// oracleQuotaExhausted reads the same health owner and effective model used by selection and agent listings.
+func (a *ApiBackend) oracleQuotaExhausted(ctx context.Context, parent, oracle string) (bool, error) {
+	session, found := a.exports.SessionRecord(oracle)
+	if !found {
+		return false, nil
+	}
+	details, err := apiBlocking(ctx, "load oracle selection", func() ([]store.SubagentListingDetails, error) { return store.ListSubagentDetails(parent) })
+	if err != nil {
+		return false, err
+	}
+	index := slices.IndexFunc(details, func(detail store.SubagentListingDetails) bool { return detail.Relation.ChildSessionID == oracle })
+	if index < 0 {
+		return false, nil
+	}
+	projection, available, err := a.exports.RuntimeProjection()
+	if err != nil {
+		return false, err
+	}
+	var current *wiretypes.RuntimeProjection
+	if available {
+		current = &projection
+	}
+	model := liveAgentSelection(current, &details[index], &session.LastProfile).Model
+	if model == nil {
+		return false, nil
+	}
+	health := accounts.ProfileHealthShared()
+	health.Lock()
+	defer health.Unlock()
+	mark := health.Health.Unhealthy(session.LastProfile, *model, time.Now())
+	// Unmarked quota stops and expired backoffs reuse the oracle. A lost
+	// acknowledgement racing replacement can leave both answering.
+	return mark != nil && mark.Fault == accounts.ProfileFaultQuotaExhausted, nil
 }
 
 // The primary's newest oracle that can still be asked a question.

@@ -128,7 +128,7 @@ func TestSlowQuotaSchedulingFinishesAndYieldsToAPersonsMove(t *testing.T) {
 		}
 		scheduling := make(chan outcome, 1)
 		go func() {
-			view, err := wait(ctx, &environment, id, &blocked, &recovery, nil)
+			view, err := wait(ctx, &environment, id, &blocked, &recovery)
 			scheduling <- outcome{view: view, err: err}
 		}()
 		reached := time.Now().Add(5 * time.Second)

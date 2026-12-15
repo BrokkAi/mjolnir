@@ -285,8 +285,6 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
-	oracleQuotaMu              sync.Mutex
-	oracleQuota                map[string]oracleQuotaHint
 	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
 	startupRetryBackoff        time.Duration
@@ -1144,31 +1142,4 @@ func fromRuntimeLifecycleKindFrom(kind lifecycleKind) wiretypes.RuntimeLifecycle
 	default:
 		return wiretypes.RuntimeLifecycleKindCleanup
 	}
-}
-
-// oracleQuotaBlocked is a daemon-local hint; expiry lets the oracle keep its context.
-func (r *RuntimeState) oracleQuotaBlocked(id, profile string) bool {
-	r.oracleQuotaMu.Lock()
-	defer r.oracleQuotaMu.Unlock()
-	hint, ok := r.oracleQuota[id]
-	if ok && (hint.profile != profile || (hint.reset != nil && *hint.reset <= time.Now().UnixMilli())) {
-		delete(r.oracleQuota, id)
-		return false
-	}
-	return ok
-}
-
-func (r *RuntimeState) forgetOracleQuota(id string) {
-	r.oracleQuotaMu.Lock()
-	defer r.oracleQuotaMu.Unlock()
-	delete(r.oracleQuota, id)
-}
-
-func (r *RuntimeState) rememberOracleQuota(id string, hint oracleQuotaHint) {
-	r.oracleQuotaMu.Lock()
-	defer r.oracleQuotaMu.Unlock()
-	if r.oracleQuota == nil {
-		r.oracleQuota = make(map[string]oracleQuotaHint)
-	}
-	r.oracleQuota[id] = hint
 }

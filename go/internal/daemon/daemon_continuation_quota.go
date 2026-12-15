@@ -28,11 +28,6 @@ import (
 //sumtype:decl
 type plan interface{ isPlan() }
 
-type oracleQuotaHint struct {
-	profile string
-	reset   *int64
-}
-
 type planObsolete struct{}
 
 type planPending struct {
@@ -40,8 +35,7 @@ type planPending struct {
 }
 
 type planWait struct {
-	oracle *oracleQuotaHint
-	value  core.QuotaRecovery
+	value core.QuotaRecovery
 }
 
 type planMove struct {
@@ -52,7 +46,6 @@ type planMove struct {
 	reason    string
 	fallback  core.QuotaRecovery
 	childKind *core.SubagentKind
-	oracle    *oracleQuotaHint
 }
 
 func (planObsolete) isPlan() {}
@@ -335,7 +328,6 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		profile           core.HarnessProfile
 		child             bool
 		childKind         *core.SubagentKind
-		parentID          string
 		ownedChild        bool
 		handedBack        bool
 		checkStoredReport bool
@@ -378,7 +370,6 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			profile:           profile,
 			child:             child,
 			childKind:         childKind,
-			parentID:          relation.ParentSessionID,
 			ownedChild:        known && owns && child,
 			handedBack:        handedBack,
 			checkStoredReport: checkStoredReport && !handedBack,
@@ -552,25 +543,9 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
 		}
 	}
-	var oracle *oracleQuotaHint
-	if childKind != nil && *childKind == core.SubagentKindOracle && !handedBack {
-		pooled, err := spawnBlockingJoin(ctx, "check pooled oracle", func() (bool, error) {
-			children, err := store.OraclePoolChildren(facts.parentID)
-			if err != nil {
-				return false, err
-			}
-			return slices.ContainsFunc(children, func(child store.OraclePoolChild) bool { return child.Relation.ChildSessionID == id }), nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		if !pooled {
-			oracle = &oracleQuotaHint{profile: profileID, reset: resetMsPointer}
-		}
-	}
 	if answerOnly {
 		answerWithRecoveryOff(&fallback, childKind)
-		return planWait{value: fallback, oracle: oracle}, nil
+		return planWait{value: fallback}, nil
 	}
 	var statedAt *int64
 	if stated != nil {
@@ -621,7 +596,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 				if child {
 					appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 				}
-				return planWait{value: fallback, oracle: oracle}, nil
+				return planWait{value: fallback}, nil
 			}
 		}
 		protocol := uint32(0)
@@ -633,7 +608,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			if child {
 				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 			}
-			return planWait{value: fallback, oracle: oracle}, nil
+			return planWait{value: fallback}, nil
 		}
 		if model != nil {
 			moved, err := prepareQuotaMovePlan(ctx, state, id, turn, harness, *model, &fallback, quotaMoveShape{
@@ -643,9 +618,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 				return nil, err
 			}
 			if moved != nil {
-				move := moved.(planMove)
-				move.oracle = oracle
-				return move, nil
+				return moved, nil
 			}
 		} else {
 			slog.Warn("quota Move skipped: session model is unknown", "session_id", id)
@@ -655,7 +628,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	if child {
 		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 	}
-	return planWait{value: fallback, oracle: oracle}, nil
+	return planWait{value: fallback}, nil
 }
 
 // answerWithRecoveryOff turns a child's fallback into the no-retry answer
@@ -732,7 +705,6 @@ type schedule struct {
 	commandID string
 	command   core.RelayCommand
 	state     scheduleState
-	oracle    *oracleQuotaHint
 }
 
 type scheduleState int
@@ -808,7 +780,7 @@ func sameWaitFrontier(env *environment, id string, view *client.ManagedSessionVi
 		equalOptions(optionalEvidenceOrdinal(current), optionalEvidenceOrdinal(view))
 }
 
-func wait(ctx context.Context, env *environment, id string, view *client.ManagedSessionView, recovery *core.QuotaRecovery, oracle *oracleQuotaHint) (*client.ManagedSessionView, error) {
+func wait(ctx context.Context, env *environment, id string, view *client.ManagedSessionView, recovery *core.QuotaRecovery) (*client.ManagedSessionView, error) {
 	admission, err := admit(env, id)
 	if err != nil {
 		return nil, err
@@ -855,7 +827,6 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 			commandID: commandID,
 			command:   core.RelayCommandSetQuotaRecovery{Expected: expected, Recovery: &recorded},
 			state:     scheduleStateUnconfirmed,
-			oracle:    oracle,
 		}
 	}
 	remember := func() {
@@ -873,9 +844,6 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 		var refused client.Refused
 		switch {
 		case err == nil:
-			if scheduled.oracle != nil && env.childSwitchRuntime != nil {
-				env.childSwitchRuntime.rememberOracleQuota(id, *scheduled.oracle)
-			}
 			scheduled.state = scheduleStateAccepted
 			remember()
 		case invalidRequest(err):
@@ -921,11 +889,9 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 		}
 	}()
 	var fallback core.QuotaRecovery
-	var plannedOracle *oracleQuotaHint
 	switch planned := plan.(type) {
 	case planWait:
 		fallback = planned.value
-		plannedOracle = planned.oracle
 	case planMove:
 		fallback = planned.fallback
 		destination, reason, reservation := planned.destination, planned.reason, planned.reservation
@@ -943,7 +909,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 				reservation.Release()
 				fallback.ResetAtMs = nil
 				fallback.RetryAtMs = nil
-				return wait(ctx, env, id, &current, &fallback, nil)
+				return wait(ctx, env, id, &current, &fallback)
 			}
 		}
 		continuation := core.QuotaMoveContinuationPrompt
@@ -1010,7 +976,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			}
 			defer admission.Release()
 			recorded := fallback
-			return wait(ctx, env, id, &view, &recorded, planned.oracle)
+			return wait(ctx, env, id, &view, &recorded)
 		}()
 		// Retry an unanswered exchange, transient refusal/draining, or
 		// temporary worker disconnect; stop only once the session leaves
@@ -1034,7 +1000,7 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 	default:
 		panic(fmt.Sprintf("unclassified quota plan %T", planned))
 	}
-	return wait(ctx, env, id, &view, &fallback, plannedOracle)
+	return wait(ctx, env, id, &view, &fallback)
 }
 
 // debugOptionalString is `{:?}` of an `Option<String>`.

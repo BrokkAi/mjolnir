@@ -17,7 +17,6 @@ import (
 )
 
 type oracleTestExports struct {
-	quotaHints RuntimeState
 	*parkingTestExports
 	muOracle     sync.Mutex
 	spawnMu      sync.Mutex
@@ -150,9 +149,3 @@ func (e *oracleTestExports) PowerRanking() accounts.PowerRankingSnapshot {
 }
 func (e *oracleTestExports) RecordPlacement(string, string)                           {}
 func (e *oracleTestExports) PublishedQuotaProjections() []core.ProfileQuotaProjection { return nil }
-
-func (e *oracleTestExports) oracleQuotaBlocked(id, profile string) bool {
-	return e.quotaHints.oracleQuotaBlocked(id, profile)
-}
-
-func (e *oracleTestExports) forgetOracleQuota(id string) { e.quotaHints.forgetOracleQuota(id) }

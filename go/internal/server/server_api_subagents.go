@@ -325,10 +325,10 @@ func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend
 // ResolveOracleSelection is the profile and effort for the oracle's model
 // choices. Like a spawn, it ranks the enabled profiles that offer any
 // configured model by quota.
-func ResolveOracleSelection(ctx context.Context, backend SubagentBackend, parentProfile string, choices []core.SubagentChoice, excludedProfile string) (SubagentSelection, error) {
+func ResolveOracleSelection(ctx context.Context, backend SubagentBackend, parentProfile string, choices []core.SubagentChoice) (SubagentSelection, error) {
 	category := "oracle"
 	return resolveChoicesSelection(ctx, backend, choices,
-		modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: parentProfile, excludedProfile: excludedProfile}, &category)
+		modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: parentProfile}, &category)
 }
 
 // ResolvePrimarySessionSelection load-balances a bare `mj new` session across
@@ -713,7 +713,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			return SubagentSelection{}, ApiFailureFromError(ctx, err)
 		}
 	}
-	offered, unavailable := source.offered(candidates.Offered), candidates.Unavailable
+	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
 	var excluded []string
@@ -868,18 +868,9 @@ const (
 // modelProfileCandidateSource is where the candidate profiles come from:
 // Session{rankingAnchor}, Subagents{parentProfile}, Reviewers, ReviewersReady.
 type modelProfileCandidateSource struct {
-	kind            candidateSourceKind
-	rankingAnchor   *string
-	parentProfile   string
-	excludedProfile string
-}
-
-func (s modelProfileCandidateSource) offered(candidates []accounts.SubagentCandidate) []accounts.SubagentCandidate {
-	offered := slices.Clone(candidates)
-	if s.excludedProfile != "" {
-		offered = slices.DeleteFunc(offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == s.excludedProfile })
-	}
-	return offered
+	kind          candidateSourceKind
+	rankingAnchor *string
+	parentProfile string
 }
 
 // configured is whether the candidates are the profiles the user configured
@@ -1133,7 +1124,7 @@ func resolveModelProfileSelectionFrom(
 	category *string,
 	reviewerChoice *core.SubagentChoice,
 ) (SubagentSelection, error) {
-	offered, unavailable := source.offered(candidates.Offered), candidates.Unavailable
+	offered, unavailable := slices.Clone(candidates.Offered), candidates.Unavailable
 	if profileID != nil {
 		requested := *profileID
 		for _, entry := range unavailable {

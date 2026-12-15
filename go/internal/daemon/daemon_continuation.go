@@ -997,7 +997,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 		if reconcile {
 			abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 				defer upgradeWork.Release()
-				result, err := wait(ctx, env2(env), session, &quotaView, nil, nil)
+				result, err := wait(ctx, env2(env), session, &quotaView, nil)
 				return continuationJob{session, epoch, outcomeSubmitted{value: async.Result[*client.ManagedSessionView]{Value: result, Err: err}}}
 			})
 			phase = continuationPhaseSubmitting{}

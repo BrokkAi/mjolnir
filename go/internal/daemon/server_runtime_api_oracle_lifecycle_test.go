@@ -843,10 +843,15 @@ func TestOraclePoolFollowupHandoffRefusalRetriesDelivery(t *testing.T) {
 	}
 }
 
-func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
+func TestQuotaHealthOracleReplacement(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
+	health := accounts.ProfileHealthShared()
+	health.Lock()
+	health.Health = accounts.ProfileHealth{}
+	health.Unlock()
+	t.Cleanup(func() { health.Lock(); health.Health = accounts.ProfileHealth{}; health.Unlock() })
 	parent := apiParentRecord("parent-1", "parent")
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
@@ -854,84 +859,48 @@ func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
 	exports := newOracleTestExports()
 	backend := oracleTestBackend(t, exports)
 	call := func(id string) core.SubagentToolResult {
-		return backend.executeSubagentToolPrepared(t.Context(), "parent-1", askOracleRequest(id, "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		return backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest(id, "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	}
 	if result := call("first"); result.IsError {
 		t.Fatal(result.Message)
 	}
-
 	exports.setState(t, "oracle-1", core.SessionStateParked)
-	expired := time.Now().Add(-time.Minute).UnixMilli()
-	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high", reset: &expired})
-	if result := call("expired"); result.IsError {
+	if result := call("accepted"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	mark := func() {
+		health.Lock()
+		health.Health.Record("codex-high", "luna", accounts.ProfileFaultQuotaExhausted, &core.TurnDiagnostic{Message: "quota exhausted"}, time.Now())
+		health.Unlock()
+	}
+	mark()
+	if result := call("accepted"); result.IsError {
 		t.Fatal(result.Message)
 	}
 	if len(exports.captured()) != 1 {
-		t.Fatal("expired hint started a replacement")
+		t.Fatal("accepted request started a replacement")
 	}
-
-	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
-	if result := call("expired"); result.IsError {
-		t.Fatal(result.Message)
-	}
-	if len(exports.captured()) != 1 {
-		t.Fatal("accepted request was sent to a replacement")
-	}
-	if !exports.quotaHints.oracleQuotaBlocked("oracle-1", "codex-high") {
-		t.Fatal("accepted replay cleared quota hint")
-	}
-	exports.mu.Lock()
-	moved := exports.records["oracle-1"]
-	moved.LastProfile = "parent"
-	exports.records["oracle-1"] = moved
-	exports.mu.Unlock()
-	if result := call("moved"); result.IsError {
-		t.Fatal(result.Message)
-	}
-	if len(exports.captured()) != 1 {
-		t.Fatal("moved oracle was replaced")
-	}
-	exports.quotaHints.oracleQuotaMu.Lock()
-	_, stillBlocked := exports.quotaHints.oracleQuota["oracle-1"]
-	exports.quotaHints.oracleQuotaMu.Unlock()
-	if stillBlocked {
-		t.Fatal("move did not clear quota hint")
-	}
-	exports.mu.Lock()
-	moved.LastProfile = "codex-high"
-	exports.records["oracle-1"] = moved
-	exports.mu.Unlock()
-	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
 	originalCatalog := backend.profileCatalogField
 	onlyExhausted, _ := selectionBackend(t, map[string][]string{"codex-high": {"luna"}})
 	backend.profileCatalogField = onlyExhausted.profileCatalogField
-	reports := backend.quotaReports.Lock()
-	savedReports := make(map[string]accounts.QuotaReportPublication, len(*reports))
-	for id, publication := range *reports {
-		savedReports[id] = publication
-	}
-	clear(*reports)
-	backend.quotaReports.Unlock()
-	if result := call("only-exhausted"); result.IsError {
+	if result := call("no-alternative"); result.IsError {
 		t.Fatal(result.Message)
 	}
 	if len(exports.captured()) != 1 {
-		t.Fatal("exhausted profile started a replacement")
+		t.Fatal("no eligible choice started a replacement")
 	}
 	backend.profileCatalogField = originalCatalog
-	reports = backend.quotaReports.Lock()
-	for id, publication := range savedReports {
-		(*reports)[id] = publication
-	}
-	backend.quotaReports.Unlock()
 	refillParent(backend)
-	if result := call("after-fallback"); result.IsError {
+	health.Lock()
+	health.Health.RecordSuccess("codex-high", "luna", time.Now().Add(time.Second))
+	health.Unlock()
+	if result := call("recovered"); result.IsError {
 		t.Fatal(result.Message)
 	}
 	if len(exports.captured()) != 1 {
-		t.Fatal("fallback did not clear quota hint")
+		t.Fatal("healthy oracle was replaced")
 	}
-	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
+	mark()
 	result := call("replacement")
 	if result.IsError || !strings.Contains(result.Message, `"context_lost": true`) {
 		t.Fatalf("replacement: %#v", result)
@@ -940,7 +909,6 @@ func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
 	if len(requests) != 2 || requests[1].ReplacesOracle != "oracle-1" || requests[1].ProfileID != "parent" {
 		t.Fatalf("requests: %#v", requests)
 	}
-
 }
 
 func TestConcurrentOracleReplacementsKeepBothQuestions(t *testing.T) {
