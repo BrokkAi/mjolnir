@@ -112,6 +112,9 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 	frameBytes := len(empty)
 	root, err := keepS3OpenDirectory(dir)
 	if errors.Is(err, fs.ErrNotExist) {
+		if after != "" {
+			return nil, false, 0, 0, errors.New("keep directory disappeared during scan; retrying")
+		}
 		return files, false, 0, 0, nil
 	}
 	if err != nil {

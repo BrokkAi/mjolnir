@@ -43,28 +43,40 @@ func classifyKeepS3RestoreIOError(err error) error {
 
 // RestoreKeepS3 verifies all objects before replacing the destination.
 func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *http.Client) error {
-	if spec == nil || spec.DestinationKeepDir == "" || !filepath.IsAbs(spec.DestinationKeepDir) {
+	if spec == nil || spec.DestinationKeepDir == "" || spec.DestinationKeepDir == "." || spec.DestinationKeepDir == "~" {
 		return errors.New("invalid keep restore destination")
 	}
-	dest := filepath.Clean(spec.DestinationKeepDir)
+	resolvedDest, err := resolveHomeRelativeTargetPath(spec.DestinationKeepDir)
+	if err != nil {
+		return fmt.Errorf("invalid keep restore destination: %w", err)
+	}
+	dest := filepath.Clean(resolvedDest)
+	var resolvedStage string
 	switch spec.StageMode {
 	case "":
 		if spec.StageDir != "" {
 			return errors.New("invalid keep restore stage")
 		}
 	case "stage", "commit", "abort":
-		clean := filepath.Clean(spec.StageDir)
-		if !filepath.IsAbs(spec.StageDir) || filepath.Dir(clean) != filepath.Dir(dest) || !strings.HasPrefix(filepath.Base(clean), ".mj-keep-s3-stage-") {
+		if spec.StageDir == "" || spec.StageDir == "." || spec.StageDir == "~" {
 			return errors.New("invalid keep restore stage")
 		}
-		if err := ensureNoSymlinkedKeepAncestors(clean); err != nil {
+		stagePath, err := resolveHomeRelativeTargetPath(spec.StageDir)
+		if err != nil {
+			return fmt.Errorf("invalid keep restore stage: %w", err)
+		}
+		resolvedStage = filepath.Clean(stagePath)
+		if filepath.Dir(resolvedStage) != filepath.Dir(dest) || !strings.HasPrefix(filepath.Base(resolvedStage), ".mj-keep-s3-stage-") {
+			return errors.New("invalid keep restore stage")
+		}
+		if err := ensureNoSymlinkedKeepAncestors(resolvedStage); err != nil {
 			return err
 		}
 		if spec.StageMode == "abort" {
 			if len(spec.Files) != 0 {
 				return errors.New("invalid keep restore abort")
 			}
-			return os.RemoveAll(clean)
+			return os.RemoveAll(resolvedStage)
 		}
 	default:
 		return errors.New("invalid keep restore stage mode")
@@ -95,11 +107,10 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 		return err
 	}
 	var stage string
-	var err error
 	if spec.StageMode == "" {
 		stage, err = os.MkdirTemp(parent, ".mj-keep-s3-stage-*")
 	} else {
-		stage = filepath.Clean(spec.StageDir)
+		stage = resolvedStage
 		err = os.Mkdir(stage, 0700)
 		if errors.Is(err, os.ErrExist) {
 			err = nil

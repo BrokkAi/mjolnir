@@ -655,7 +655,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 		if err != nil {
 			return nil, err
 		}
-		if saved != nil && len(saved.Manifest.Files) > 0 {
+		if saved != nil && !saved.Manifest.Retired && len(saved.Manifest.Files) > 0 {
 			keepDir, err := c.resolveRestoreKeepDir(executor, backend, sessionID, restore, fresh.workspaceRoot)
 			if err != nil {
 				return nil, err

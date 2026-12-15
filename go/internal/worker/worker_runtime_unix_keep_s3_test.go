@@ -666,4 +666,11 @@ func TestKeepS3ScanVanishedEntryPreservesSiblings(t *testing.T) {
 	if _, _, _, _, err := keepS3ScanPage(t.Context(), dir, nil, "vanished-dir/child", 1); err == nil {
 		t.Fatal("accepted backward vanished directory marker")
 	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if files, truncated, _, _, err := keepS3ScanPage(t.Context(), missing, nil, "", 1); err != nil || truncated || len(files) != 0 {
+		t.Fatalf("first page missing root: %+v %v %v", files, truncated, err)
+	}
+	if _, _, _, _, err := keepS3ScanPage(t.Context(), missing, nil, "a.txt", 1); err == nil {
+		t.Fatal("accepted missing root on continuation page")
+	}
 }

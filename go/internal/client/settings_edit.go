@@ -781,6 +781,11 @@ func (s SettingsText) RemoveEntry(draft *any, path []string) (Removal, error) {
 	if removedFromList && slices.Equal(parent, []string{"review", "reviewers"}) {
 		clearReviewLegacy(draft)
 	}
+	if removedFromList && len(parent) == 3 && parent[0] == "machines" && parent[2] == "extra_args" {
+		for _, id := range RuntimeIDsOnMachine(*draft, parent[1]) {
+			refreshKeepS3Target(draft, id)
+		}
+	}
 	var notice *string
 	if targets, ok := settingsObject(settingsGet(*draft, "targets")); ok && len(runtimes) > 0 {
 		for _, runtime := range runtimes {

@@ -82,11 +82,6 @@ func DraftOpen(config *core.Config) (original, draft any) {
 	EnsureLocalMachine(&draft)
 	path := []string{}
 	Expand(&draft, &path)
-	if targets, ok := settingsObject(settingsGet(draft, "targets")); ok {
-		for _, target := range targets {
-			refreshKeepS3Target(&draft, target.Key)
-		}
-	}
 	return original, draft
 }
 
@@ -228,6 +223,16 @@ func EnsureLocalMachine(draft *any) {
 	}
 	root.Set("machines", machines)
 	*draft = root
+}
+
+func refreshAllKeepS3Targets(draft *any) {
+	targets, ok := settingsObject(settingsGet(*draft, "targets"))
+	if !ok {
+		return
+	}
+	for _, target := range targets {
+		refreshKeepS3Target(draft, target.Key)
+	}
 }
 
 // refreshKeepS3Target derives settings visibility from the managed key path.

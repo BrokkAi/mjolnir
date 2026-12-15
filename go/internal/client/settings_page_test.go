@@ -430,4 +430,56 @@ func TestSettingsEc2KeepDefaultsAndOverrides(t *testing.T) {
 	if !HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") {
 		t.Fatal("fields visible for Docker")
 	}
+
+	probeCfg := core.DefaultConfig()
+	probeMachine := core.MachineSsh{
+		SSH:             core.SshConnection{Host: "example", ExtraArgs: []string{"-i", identity}},
+		WorkspacePrefix: "work",
+	}
+	probeCfg.Machines["ec2"] = probeMachine
+	_, probeDraft := DraftOpen(&probeCfg)
+	probe := &wiretypes.MachineRuntimeProbe{
+		MachineID: "ec2",
+		Machine:   probeMachine,
+		Finding: wiretypes.MachineFindingAnswered{
+			Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+				{
+					First: "ec2-podman",
+					Second: core.TargetTemplateSshPodman{
+						SSH:               probeMachine.SSH,
+						ContainerTemplate: core.ContainerTemplate{Image: "img", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}},
+					},
+				},
+				{
+					First: "ec2-nitro",
+					Second: core.TargetTemplateSshNitro{
+						SSH:               probeMachine.SSH,
+						ContainerTemplate: core.ContainerTemplate{Image: "img", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}},
+					},
+				},
+			},
+		},
+	}
+	added, err := AddProbedRuntimes(&probeDraft, &probeCfg, probe)
+	if err != nil || len(added) != 2 {
+		t.Fatalf("AddProbedRuntimes: added=%v err=%v", added, err)
+	}
+	for _, id := range added {
+		entry := settingsPath(probeDraft, "targets", id)
+		if HiddenKey([]string{"targets", id}, entry, "keep_s3") || HiddenKey([]string{"targets", id}, entry, "keep_bucket") {
+			t.Fatalf("probed EC2 runtime %s hid keep S3 fields", id)
+		}
+		if err := Stage(&probeDraft, []string{"targets", id, "keep_s3"}, true); err != nil {
+			t.Fatalf("could not stage keep_s3 on probed runtime %s: %v", id, err)
+		}
+	}
+	if _, err := RemoveEntry(&probeDraft, []string{"machines", "ec2", "extra_args", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range added {
+		entry := settingsPath(probeDraft, "targets", id)
+		if !HiddenKey([]string{"targets", id}, entry, "keep_s3") {
+			t.Fatalf("removing EC2 key from extra_args did not hide keep_s3 on %s", id)
+		}
+	}
 }

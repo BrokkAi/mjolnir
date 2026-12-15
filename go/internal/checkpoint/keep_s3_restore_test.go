@@ -188,4 +188,40 @@ func TestRestoreKeepS3Staging(t *testing.T) {
 	if err := classifyKeepS3RestoreIOError(other); !errors.Is(err, other) {
 		t.Fatalf("expected passthrough error, got %v", err)
 	}
+	t.Run("home-relative paths and staging", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+
+		relDest := "mjolnir-workspaces/sess/.mj/keep/sess"
+		relStage := "mjolnir-workspaces/sess/.mj/keep/.mj-keep-s3-stage-rel"
+		stageSpec := KeepS3RestoreSpec{DestinationKeepDir: relDest, StageDir: relStage, StageMode: "stage", Files: []KeepS3RestoreFile{entry("a")}}
+		if err := RestoreKeepS3(t.Context(), &stageSpec, nil); err != nil {
+			t.Fatal(err)
+		}
+		commitSpec := KeepS3RestoreSpec{DestinationKeepDir: relDest, StageDir: relStage, StageMode: "commit", Files: []KeepS3RestoreFile{entry("b")}}
+		if err := RestoreKeepS3(t.Context(), &commitSpec, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"a", "b"} {
+			got, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(relDest), name))
+			if err != nil || string(got) != "data" {
+				t.Fatalf("%s: %q %v", name, got, err)
+			}
+		}
+
+		tildeDest := "~/mjolnir-workspaces/sess2/.mj/keep/sess2"
+		tildeSpec := KeepS3RestoreSpec{DestinationKeepDir: tildeDest, Files: []KeepS3RestoreFile{entry("c")}}
+		if err := RestoreKeepS3(t.Context(), &tildeSpec, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(home, "mjolnir-workspaces", "sess2", ".mj", "keep", "sess2", "c")); err != nil || string(got) != "data" {
+			t.Fatalf("tilde restore: %q %v", got, err)
+		}
+
+		bad := KeepS3RestoreSpec{DestinationKeepDir: "../escape", Files: []KeepS3RestoreFile{entry("d")}}
+		if err := RestoreKeepS3(t.Context(), &bad, nil); err == nil {
+			t.Fatal("accepted parent traversal in relative destination")
+		}
+	})
 }

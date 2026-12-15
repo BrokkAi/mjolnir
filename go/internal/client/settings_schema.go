@@ -320,6 +320,9 @@ func Expand(value *any, path *[]string) {
 			*path = (*path)[:len(*path)-1]
 		}
 		*value = expanded
+		if len(*path) == 0 {
+			refreshAllKeepS3Targets(value)
+		}
 	case []any:
 		for index := range typed {
 			*path = append(*path, strconv.Itoa(index))
