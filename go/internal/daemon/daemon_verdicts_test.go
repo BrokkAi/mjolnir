@@ -854,8 +854,8 @@ func TestInterruptAllRecordsOnlyDescendantTurnIntent(t *testing.T) {
 			if len(commands) != 1 || commands[0].sessionID != tc.target || !equalCommands(commands[0].command, cancel) {
 				t.Fatalf("commands = %v, want one cancel for %s", commands, tc.target)
 			}
-			if marked := strings.HasPrefix(commands[0].commandID, core.InterruptAllPrefix+"-"); marked != (tc.root != "") {
-				t.Fatalf("command ID %q: Interrupt All prefix = %v, want %v", commands[0].commandID, marked, tc.root != "")
+			if !strings.HasPrefix(commands[0].commandID, core.OperatorInterruptPrefix+"-") {
+				t.Fatalf("command ID %q lacks the operator interrupt prefix", commands[0].commandID)
 			}
 			got, found := verdQuietInterrupts(t)[commands[0].commandID]
 			if found != (tc.markedID != "") || got != tc.markedID {
@@ -887,6 +887,9 @@ func TestAncestorInterruptAllJoinsExistingChildInterrupt(t *testing.T) {
 			request, ok := raw.(sessionruntime.RemoteSessionRequestSubmit)
 			if !ok {
 				t.Fatalf("request = %T, want interrupt submission", raw)
+			}
+			if !strings.HasPrefix(request.CommandID, core.OperatorInterruptPrefix+"-") {
+				t.Fatalf("leader command ID %q lacks the operator interrupt prefix", request.CommandID)
 			}
 			replied := false
 			defer func() {

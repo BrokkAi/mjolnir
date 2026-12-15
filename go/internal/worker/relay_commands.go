@@ -1276,7 +1276,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		// Journal the effective wake decision once, after deduplication and
 		// before budget checks. Retrying the same mailbox key after idle
 		// cannot make it wake again.
-		if r.snapshot.InterruptAllID != "" {
+		if r.snapshot.OperatorInterruptID != "" {
 			delivery.Event.Wake = false
 			command = delivery
 		}

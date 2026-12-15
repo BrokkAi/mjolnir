@@ -6971,7 +6971,7 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	}
 }
 
-func TestInterruptAllQuietsMailUntilTheCancelledTurnAndControlFinish(t *testing.T) {
+func TestOperatorInterruptQuietsMailUntilTheCancelledTurnAndControlFinish(t *testing.T) {
 	for _, cancelFirst := range []bool{false, true} {
 		name := "turn first"
 		if cancelFirst {
@@ -6984,8 +6984,9 @@ func TestInterruptAllQuietsMailUntilTheCancelledTurnAndControlFinish(t *testing.
 			submitRelay(relay, "running-prompt", prompt("work"))
 			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "running-prompt")
 			interrupt := core.RelayCommandCancelTurnFor{ActivePromptID: "running-prompt"}
-			submitRelay(relay, "interrupt-all-123", interrupt)
-			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt-all-123")
+			interruptID := core.OperatorInterruptPrefix + "-123"
+			submitRelay(relay, interruptID, interrupt)
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, interruptID)
 
 			first := mailboxFixtureEvent("during-interrupt", true)
 			firstCommand := core.RelayCommandDeliverMailboxEvent{Event: first}
@@ -6997,7 +6998,7 @@ func TestInterruptAllQuietsMailUntilTheCancelledTurnAndControlFinish(t *testing.
 				t.Fatalf("retry ordinal = %d, want %d", got, accepted)
 			}
 
-			finishControl := func() { rtMust(relay.RecordCommandCompleted("interrupt-all-123", core.RelayCommandOutcomeCancelled{})) }
+			finishControl := func() { rtMust(relay.RecordCommandCompleted(interruptID, core.RelayCommandOutcomeCancelled{})) }
 			finishTurn := func() { rtMust(relay.RecordCommandCompleted("running-prompt", rtPromptOutcome("Cancelled"))) }
 			if cancelFirst {
 				finishControl()
@@ -7041,7 +7042,7 @@ func TestInterruptAllQuietsMailUntilTheCancelledTurnAndControlFinish(t *testing.
 	}
 }
 
-func TestInterruptAllQuietsMailDuringAutonomousTurnCancellation(t *testing.T) {
+func TestOperatorInterruptQuietsMailDuringAutonomousTurnCancellation(t *testing.T) {
 	for _, controlFirst := range []bool{false, true} {
 		name := "turn first"
 		if controlFirst {
@@ -7053,10 +7054,11 @@ func TestInterruptAllQuietsMailDuringAutonomousTurnCancellation(t *testing.T) {
 			rtMust(relay.RecordObservation(rtSessionConfigured()))
 			start := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
 			interrupt := core.RelayCommandCancelTurnTarget{Target: core.TurnInterruptTargetAutonomous{StartOrdinal: start}}
-			submitRelay(relay, "interrupt-all-autonomous", interrupt)
-			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt-all-autonomous")
+			interruptID := core.OperatorInterruptPrefix + "-autonomous"
+			submitRelay(relay, interruptID, interrupt)
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, interruptID)
 			finishControl := func() {
-				rtMust(relay.RecordCommandCompleted("interrupt-all-autonomous", core.RelayCommandOutcomeCancelled{}))
+				rtMust(relay.RecordCommandCompleted(interruptID, core.RelayCommandOutcomeCancelled{}))
 			}
 			finishTurn := func() { rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})) }
 			if controlFirst {

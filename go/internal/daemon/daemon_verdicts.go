@@ -1072,11 +1072,9 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wire
 		command = turn
 	}
 	key := interruptTargetKeyFromProjection(view, live, command)
-	prefix := "interrupt-turn"
-	if interruptAllRoot != "" {
-		prefix = core.InterruptAllPrefix
-	}
-	commandID, err := core.NewCommandID(prefix)
+	// Interrupt All can join a single interrupt after submission. Both
+	// must give the interrupted worker the same local mailbox behavior.
+	commandID, err := core.NewCommandID(core.OperatorInterruptPrefix)
 	if err != nil {
 		return err
 	}
