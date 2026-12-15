@@ -312,13 +312,20 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 	var newest *priorityCandidate
 	var newestRec uint64
 	newestKey := ""
+	previewTier := func(c *priorityCandidate) int {
+		if c.workComplete != nil {
+			return 1
+		}
+		return 0
+	}
 	candidates := d.priorityCandidates()
 	for index := range candidates {
 		candidate := &candidates[index]
 		if !d.candidateIsDecision(candidate) {
 			continue
 		}
-		// The same time and sort ID the decks order entries by.
+		// Prefer open decisions/questions ahead of Work Complete follow-ups,
+		// then order by the same time, kind, and sort ID the decks use.
 		rec, key := uint64(0), candidate.id
 		if candidate.decision != nil {
 			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
@@ -329,7 +336,7 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 		} else {
 			rec = d.notificationRecency(candidate.id, d.notificationSession(candidate.id), candidate.published)
 		}
-		if newest == nil || cmp.Or(cmp.Compare(newestRec, rec), cmp.Compare(d.candidateDecisionKind(candidate), d.candidateDecisionKind(newest)), strings.Compare(key, newestKey)) < 0 {
+		if newest == nil || cmp.Or(cmp.Compare(previewTier(candidate), previewTier(newest)), cmp.Compare(newestRec, rec), cmp.Compare(d.candidateDecisionKind(candidate), d.candidateDecisionKind(newest)), strings.Compare(key, newestKey)) < 0 {
 			newest, newestRec, newestKey = candidate, rec, key
 		}
 	}

@@ -5139,3 +5139,32 @@ func TestSkippedGlideQuestionWithoutDismissalExpiresOnNextOrdinal(t *testing.T) 
 		t.Fatal("next older-worker question inherited prior skip")
 	}
 }
+
+func TestPriorityBandPreviewPrefersDecisionOverNewerWorkComplete(t *testing.T) {
+	d := decisionFixtureDashboard()
+	now := decisionFixtureNow.UnixMilli()
+	card := decisionAt("dec_open", "d1", now-60_000)
+	d.SetDecisionCards([]core.DecisionCard{card})
+	v := d.verdict("d2")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-new", IdleSinceMs: now - 1_000}
+	d.setSessionVerdict("d2", v)
+	title, recency, ok := d.newestDecisionPreview()
+	if !ok || title != card.Headline || recency != card.CreatedAtMs {
+		t.Fatalf("preview = (%q, %d, %v), want open decision (%q, %d, true)", title, recency, ok, card.Headline, card.CreatedAtMs)
+	}
+	// Once the Decision Card clears, an older waiting question still precedes Work Complete.
+	d.SetDecisionCards(nil)
+	title, _, ok = d.newestDecisionPreview()
+	if !ok || title == "Agent has finished its work" {
+		t.Fatalf("preview after decision cleared = (%q, %v), want waiting question ahead of Work Complete", title, ok)
+	}
+	// With only Work Complete waiting, the preview shows it.
+	onlyWork := decisionCardOnlyDashboard()
+	onlyWorkVerdict := onlyWork.verdict("d1")
+	onlyWorkVerdict.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-only", IdleSinceMs: now - 1_000}
+	onlyWork.setSessionVerdict("d1", onlyWorkVerdict)
+	title, recency, ok = onlyWork.newestDecisionPreview()
+	if !ok || title != "Agent has finished its work" || recency != now-1_000 {
+		t.Fatalf("work-complete-only preview = (%q, %d, %v)", title, recency, ok)
+	}
+}
