@@ -1085,12 +1085,12 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 
 	index("archived-message", "codex", "/native/archived-message.jsonl", "main", "archive", "restic archive", "2026-03-01T00:00:00Z", true)
 	index("archived-title", "codex", "/native/archived-title.jsonl", "main", "restic archive title", "unrelated", "2026-04-01T00:00:00Z", true)
-	index("import-message", "codex", "/native/0a000000-0000-4000-8000-000000000003.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
+	index("import-message", "codex", "/native/0a000000-0000-4000-8000-000000000003.jsonl", "main", "import", "restic import staleadoption", "2026-05-01T00:00:00Z", false)
 	index("archived-import-copy", "codex", "/retained/0a000000-0000-4000-8000-000000000003.jsonl", "main", "copied", "archiveduniqueterm", "2028-05-01T00:00:00Z", true)
 	index("archived-other-harness", "claude-code", "/retained/claude/0a000000-0000-4000-8000-000000000003.jsonl", "main", "different harness", "", "2028-05-01T00:00:00Z", true)
-	index("archived-owned-copy", "codex", "/retained/"+ownedNative+".jsonl", "main", "owned archive", "", "2028-05-01T00:00:00Z", true)
+	index("archived-owned-copy", "codex", "/retained/"+ownedNative+".jsonl", "main", "owned archive", "staleadoption", "2028-05-01T00:00:00Z", true)
 	index("import-title", "codex", "/native/0a000000-0000-4000-8000-000000000004.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
-	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
+	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned staleadoption", "2026-09-01T00:00:00Z", false)
 	index("shared-codex", "codex", "/native/"+sharedNative+".jsonl", "main", "cross harness", "", "2026-05-01T00:00:00Z", false)
 	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
 	index("kind-child", "codex", "/native/kind-child.jsonl", "sub", "kind child", "restic kind child", "2026-07-01T00:00:00Z", false)
@@ -1117,7 +1117,6 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		{Harness: core.HarnessKindCodex, NativeSessionID: ownedNative}:   {},
 		{Harness: core.HarnessKindClaude, NativeSessionID: sharedNative}: {},
 	}
-	delete(importable, store.NativeConversationKey{Harness: core.HarnessKindCodex, NativeSessionID: ownedNative})
 	ownership.childSessionIDs = map[string]struct{}{"child-held": {}}
 	ownership.childNativeIDs = map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: childNative}: {}}
 	ownership.localCheckoutRoots = []string{"/managed/checkout"}
@@ -1152,6 +1151,15 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		})
 	}
 	for _, recent := range []bool{false, true} {
+		for tab, want := range map[client.WikiSearchTab]string{client.WikiSearchTabImport: "import-message", client.WikiSearchTabArchived: "archived-owned-copy"} {
+			rows, err := queryRowsTabbedFrom(t.Context(), connection, "staleadoption", 1, live, active, false, recent, tab, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].ID != want {
+				t.Fatalf("recent=%v tab=%s stale membership rows = %+v, want %s", recent, tab, rows, want)
+			}
+		}
 		importRows, err := queryRowsTabbedFrom(t.Context(), connection, "archiveduniqueterm", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)

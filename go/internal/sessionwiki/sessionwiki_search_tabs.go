@@ -85,7 +85,9 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 	importCopies := map[string][]string{}
 	importable := map[string]struct{}{}
 	for key := range ownership.importableNative {
-		importable[string(key.Harness)+"\x00"+key.NativeSessionID] = struct{}{}
+		if tabImportableNow(key, ownership) {
+			importable[string(key.Harness)+"\x00"+key.NativeSessionID] = struct{}{}
+		}
 	}
 	archivedCopies := map[string]string{}
 	archivedTitled := map[string]bool{}
@@ -113,8 +115,8 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 			return child
 		}
 
-		// On Import, retained copies become candidates only if a live copy
-		// of the same conversation passes the actual Import rule.
+		// On Import, retained copies become candidates when their conversation
+		// is listed and has not been adopted since the listing was built.
 		if tab == client.WikiSearchTabImport && archived && tabAdmitsSession(client.WikiSearchTabArchived, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) && !isChild() {
 			if key, ok := tabNativeKey(tool, path, nativeID); ok {
 				archivedCopies[sessionID] = key
@@ -219,17 +221,19 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		if !known {
 			return false
 		}
-		if _, listed := ownership.importableNative[store.NativeConversationKey{Harness: harness, NativeSessionID: importID}]; !listed {
-			return false
-		}
-
-		_, owned := ownership.adoptedNative[store.NativeConversationKey{Harness: harness, NativeSessionID: importID}]
-		return !owned
+		return tabImportableNow(store.NativeConversationKey{Harness: harness, NativeSessionID: importID}, ownership)
 	case client.WikiSearchTabArchived:
 		return archived && (tool != mjolnirTool || !held)
 	default:
 		return false
 	}
+}
+
+// tabImportableNow combines the dashboard's listing with current ownership.
+func tabImportableNow(key store.NativeConversationKey, ownership *topLevelSnapshot) bool {
+	_, listed := ownership.importableNative[key]
+	_, adopted := ownership.adoptedNative[key]
+	return listed && !adopted
 }
 
 func jsonIDs[V any](set map[string]V) (string, error) {
