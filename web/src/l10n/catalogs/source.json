@@ -3687,11 +3687,6 @@
         "desktop/electron/daemon.ts"
       ]
     },
-    "Mjolnir is not responding": {
-      "in": [
-        "desktop/electron/main.ts"
-      ]
-    },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -6205,11 +6200,6 @@
         "desktop/electron/installer.ts"
       ]
     },
-    "The Mjolnir window is not responding.": {
-      "in": [
-        "desktop/electron/main.ts"
-      ]
-    },
     "The Mjolnir window stopped unexpectedly.": {
       "in": [
         "desktop/electron/main.ts"
@@ -7017,11 +7007,6 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
-    "Wait": {
-      "in": [
-        "desktop/electron/main.ts"
-      ]
-    },
     "Wait for every attachment to finish uploading.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -7131,11 +7116,6 @@
     "You are signed out of this daemon.": {
       "in": [
         "desktop/src/terminal/main.ts"
-      ]
-    },
-    "You can wait for it to recover, or reload the window (unsent local UI state may be lost).": {
-      "in": [
-        "desktop/electron/main.ts"
       ]
     },
     "Zoom": {

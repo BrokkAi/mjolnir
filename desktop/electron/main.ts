@@ -408,15 +408,6 @@ function createWindow(): void {
   rendererReady = false;
   let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
   let crashPromptOpen = false;
-  let replacingHungRenderer = false;
-  let unresponsiveTimer: ReturnType<typeof setTimeout> | undefined;
-  let hang: AbortController | undefined;
-  const cancelHang = () => {
-    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
-    unresponsiveTimer = undefined;
-    hang?.abort();
-    hang = undefined;
-  };
   const reloadRenderer = () => {
     if (quitting || created.isDestroyed() || window !== created) return;
     if (created.webContents.getURL()) created.webContents.reload();
@@ -434,12 +425,10 @@ function createWindow(): void {
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
   created.on('close', event => {
     if (process.platform === 'darwin' && !quitting) { event.preventDefault(); created.hide(); return; }
-    cancelHang();
     void windowState.flush();
   });
   created.on('closed', () => {
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
-    cancelHang();
     window = null;
     rendererReady = false;
   });
@@ -462,14 +451,6 @@ function createWindow(): void {
     if (quitting || created.isDestroyed() || window !== created) return;
     rendererReady = false;
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
-    cancelHang();
-    // A user-requested replacement has one reload owner and does not count
-    // against the automatic crash recovery budget.
-    if (replacingHungRenderer) {
-      replacingHungRenderer = false;
-      reloadRenderer();
-      return;
-    }
     const decision = crashRecovery.record(details.reason);
     if (decision.action === 'ignore') return;
     console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
@@ -489,29 +470,6 @@ function createWindow(): void {
       });
     }
   });
-  created.on('unresponsive', () => {
-    if (quitting || hang) return;
-    const controller = new AbortController();
-    hang = controller;
-    unresponsiveTimer = setTimeout(() => {
-      unresponsiveTimer = undefined;
-      if (controller.signal.aborted || quitting || created.isDestroyed()) return;
-      created.show();
-      created.focus();
-      void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0, signal: controller.signal }).then(({ response }) => {
-        if (hang !== controller || controller.signal.aborted) return;
-        hang = undefined;
-        if (response === 1 && !quitting && !created.isDestroyed() && window === created) {
-          replacingHungRenderer = true;
-          created.webContents.forcefullyCrashRenderer();
-        }
-      }).catch((error: unknown) => {
-        if (hang === controller) hang = undefined;
-        if (!controller.signal.aborted) console.warn('Could not show unresponsive window prompt:', error);
-      });
-    }, 15_000);
-  });
-  created.on('responsive', cancelHang);
   // The window only ever shows the app. Links open in the person's browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -523,7 +481,7 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) { cancelHang(); rendererReady = false; }
+    if (isMainFrame && !isInPlace) { rendererReady = false; }
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
