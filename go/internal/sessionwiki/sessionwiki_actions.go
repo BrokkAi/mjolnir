@@ -176,10 +176,11 @@ func historySummarizeActions(actions []historyAction) historyActionSummary {
 }
 
 type historyActionCollection struct {
-	actions    []historyAction
-	omitted    []any
-	consulted  bool
-	incomplete bool
+	actions          []historyAction
+	omitted          []any
+	consulted        bool
+	incomplete       bool
+	hasRefreshStatus bool
 }
 
 func (c *historyActionCollection) coverage() string {
@@ -252,15 +253,32 @@ func (c *historyActionCollection) collectRows(ctx context.Context, conn store.Qu
 	return nil
 }
 
+// actionIndexCapabilities are checked once per query, including legacy indexes.
+func actionIndexCapabilities(conn store.Queryer) (bool, bool, error) {
+	available, err := brokksessionwiki.HasMjToolActions(conn)
+	if err != nil || !available {
+		return available, false, err
+	}
+	hasRefreshStatus, err := brokksessionwiki.HasMjToolActionRefreshStatus(conn)
+	return available, hasRefreshStatus, err
+}
+
 func (c *historyActionCollection) collectIndexed(ctx context.Context, conn store.Queryer, row *brokksessionwiki.SessionRow, indices map[int]bool) error {
-	var valid bool
-	err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND f.path=?2 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+`)`, row.SessionID, row.Path).Scan(&valid)
+	refresh := "0"
+	if c.hasRefreshStatus {
+		refresh = "w.refresh_failed"
+	}
+	var failed bool
+	err := conn.QueryRow(`SELECT `+refresh+` FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND f.path=?2 AND `+brokksessionwiki.MjToolActionsValidConditionSQL("f", "w")+` LIMIT 1`, row.SessionID, row.Path).Scan(&failed)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.incomplete = true
+		return nil
+	}
 	if err != nil {
 		return c.gap(ctx, err)
 	}
-	if !valid {
+	if failed {
 		c.incomplete = true
-		return nil
 	}
 	return c.collectRows(ctx, conn, row.SessionID, `SELECT `+historyIndexedActionColumns+` FROM mj_tool_actions a WHERE a.session_id=?1 ORDER BY a.msg_index`, func(rows *sql.Rows) (*historyAction, bool, error) {
 		a, err := scanHistoryIndexedAction(rows, row)
@@ -372,11 +390,11 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 		}
 		until = &t
 	}
-	available, err := brokksessionwiki.HasMjToolActions(conn)
+	available, hasRefreshStatus, err := actionIndexCapabilities(conn)
 	if err != nil {
 		return nil, err
 	}
-	collection := historyActionCollection{incomplete: len(unresolved) > 0 || (!available && len(scope) > 0) || classificationGap}
+	collection := historyActionCollection{incomplete: len(unresolved) > 0 || (!available && len(scope) > 0) || classificationGap, hasRefreshStatus: hasRefreshStatus}
 	if available {
 		for _, id := range scope {
 			if err := collection.collectIndexed(ctx, conn, &files[id].row, nil); err != nil {

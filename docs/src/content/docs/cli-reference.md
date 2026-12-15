@@ -596,6 +596,8 @@ mj new --workspace eval --bundle product --target builder \
   the original call while its details are available.
   `--summary` prints counts and per-tool totals. Partial coverage means the
   totals may omit actions from the requested sessions or their descendants.
+  If a changed transcript could not be read, totals include its last
+  verified actions and may be out of date.
   Page through individual results with `--cursor`. Inspect one result with
   `mj history action <action-id>`. Use `--input` and `--output` to request retained details and
   `--output-limit` to set the output byte limit. Credential masking is best

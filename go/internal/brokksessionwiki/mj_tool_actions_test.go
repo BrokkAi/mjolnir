@@ -255,6 +255,72 @@ func TestHasMjToolActionsIsReadOnlyAndWriterOpenRepairs(t *testing.T) {
 	}
 }
 
+func TestMjToolActionRefreshStatusUpgradeAndArchive(t *testing.T) {
+	t.Setenv(core.SessionIndexEnv, t.TempDir())
+	conn, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := actionTestSession("refresh", filepath.Join(t.TempDir(), "session.jsonl"))
+	indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+	if err := archiveSession(conn, session.Path, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `ALTER TABLE mj_tool_actions_sessions DROP COLUMN refresh_failed`)
+	path, err := DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	readonly, err := store.OpenConnectionReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	available, err := HasMjToolActionRefreshStatus(readonly)
+	if err != nil || available {
+		t.Fatalf("old read-only schema: available=%t err=%v", available, err)
+	}
+	if available, err = HasMjToolActions(readonly); err != nil || !available {
+		t.Fatalf("old action tables: available=%t err=%v", available, err)
+	}
+	if err := readonly.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err = Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if available, err = HasMjToolActionRefreshStatus(conn); err != nil || !available {
+		t.Fatalf("upgraded schema: available=%t err=%v", available, err)
+	}
+	var failed int
+	if err := conn.QueryRow(`SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&failed); err != nil || failed != 0 {
+		t.Fatalf("upgrade default: failed=%d err=%v", failed, err)
+	}
+	mustExec(t, conn, `UPDATE mj_tool_actions_sessions SET refresh_failed=1`)
+	mustExec(t, conn, `DROP TABLE msgs; DROP TABLE messages; DROP TABLE files`)
+	if err := createCacheSchema(conn); err != nil {
+		t.Fatal(err)
+	}
+	if err := rehydrateArchive(conn); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := queryBool(conn, `SELECT EXISTS (SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id=f.session_id WHERE f.session_id=?1 AND `+MjToolActionsValidConditionSQL("f", "w")+`)`, session.ID)
+	if err != nil || !valid || actionCount(t, conn, session.ID) != 1 {
+		t.Fatalf("archived evidence: valid=%t err=%v", valid, err)
+	}
+	if err := conn.QueryRow(`SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&failed); err != nil || failed != 1 {
+		t.Fatalf("rebuild status: failed=%d err=%v", failed, err)
+	}
+	indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+	if err := conn.QueryRow(`SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1`, session.ID).Scan(&failed); err != nil || failed != 0 {
+		t.Fatalf("successful refresh: failed=%d err=%v", failed, err)
+	}
+}
+
 func TestSubagentSyncDeletesStaleActions(t *testing.T) {
 	conn := openMemory(t)
 	if err := createCacheSchema(conn); err != nil {

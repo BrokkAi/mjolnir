@@ -30,10 +30,11 @@ type rowState struct {
 // existingKey is one `files` row as the alias logic reads it: Rust's
 // `ExistingKey`. It compares by value, as the derived PartialEq does.
 type existingKey struct {
-	key       string
-	sessionID string
-	state     rowState
-	rowid     int64
+	key           string
+	sessionID     string
+	state         rowState
+	rowid         int64
+	refreshFailed bool
 }
 
 // readExistingKey scans `path, session_id, mtime, size, archived_at IS NOT

@@ -26,6 +26,7 @@ type sharedStoreOptions struct {
 type sharedKey struct {
 	key   string
 	token int64
+	old   existingKey
 }
 
 // sharedStoreSync indexes adapter's shared store; ok is false when the
@@ -34,7 +35,7 @@ type sharedKey struct {
 func sharedStoreSync(
 	conn *store.Connection,
 	adapter Adapter,
-	known map[string]rowState,
+	known map[string]existingKey,
 	options sharedStoreOptions,
 	onProgress func(done int, total *int),
 ) (archived int, ok bool, err error) {
@@ -95,7 +96,7 @@ func syncAliased(
 	adapter Adapter,
 	shared *Store,
 	aliases *pathKeys,
-	known map[string]rowState,
+	known map[string]existingKey,
 	options sharedStoreOptions,
 	onProgress func(done int, total *int),
 ) (int, error) {
@@ -106,6 +107,7 @@ func syncAliased(
 		key   string
 		token int64
 		parse bool
+		old   existingKey
 	}
 	sources := make([]source, 0, len(shared.Keys))
 	total := 0
@@ -114,6 +116,13 @@ func syncAliased(
 		if row, found := aliases.observe(entry.Key); found {
 			previous = &row
 		}
+		var old existingKey
+		if previous != nil {
+			old = known[previous.key]
+			if err := setRefreshFailure(conn, old, entry.Token, 0, false); err != nil {
+				return 0, err
+			}
+		}
 		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
 		if err != nil {
 			return 0, err
@@ -121,7 +130,7 @@ func syncAliased(
 		if parse {
 			total++
 		}
-		sources = append(sources, source{entry.Key, entry.Token, parse})
+		sources = append(sources, source{entry.Key, entry.Token, parse, old})
 	}
 	onProgress(0, &total)
 	attempted, failed := 0, 0
@@ -136,6 +145,9 @@ func syncAliased(
 			session, err := ParseSessionKey(adapter, key)
 			if err != nil {
 				failed++
+				if err := setRefreshFailure(conn, src.old, token, 0, true); err != nil {
+					return 0, err
+				}
 				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, key, err)
 				onProgress(attempted, &total)
 				continue
@@ -180,7 +192,7 @@ func claimAndIndex(
 	key string,
 	token int64,
 	parsed *Session,
-	known map[string]rowState,
+	known map[string]existingKey,
 	options sharedStoreOptions,
 ) error {
 	tx, err := conn.BeginWith(store.TransactionImmediate)
@@ -232,7 +244,11 @@ func claimAndIndex(
 		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil); err != nil {
 			return err
 		}
-		known[indexedKey] = rowState{mtime: token}
+		row, err := readExistingKey(tx.QueryRow(`SELECT path, session_id, mtime, size, archived_at IS NOT NULL, rowid FROM files WHERE path = ?1`, indexedKey))
+		if err != nil {
+			return err
+		}
+		known[indexedKey] = row
 	}
 	return tx.Commit()
 }
@@ -241,7 +257,7 @@ func syncStore(
 	conn *store.Connection,
 	adapter Adapter,
 	shared *Store,
-	known map[string]rowState,
+	known map[string]existingKey,
 	options sharedStoreOptions,
 	onProgress func(done int, total *int),
 ) (int, error) {
@@ -254,14 +270,21 @@ func syncStore(
 	for _, entry := range shared.Keys {
 		var previous *existingKey
 		if row, found := known[entry.Key]; found {
-			previous = &existingKey{key: entry.Key, state: row}
+			if err := setRefreshFailure(conn, row, entry.Token, 0, false); err != nil {
+				return 0, err
+			}
+			previous = &row
 		}
 		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
 		if err != nil {
 			return 0, err
 		}
 		if parse {
-			pending = append(pending, sharedKey{entry.Key, entry.Token})
+			var old existingKey
+			if previous != nil {
+				old = *previous
+			}
+			pending = append(pending, sharedKey{entry.Key, entry.Token, old})
 		} else if previous != nil && previous.state.archived {
 			restore = append(restore, entry.Key)
 		}
@@ -301,7 +324,7 @@ func indexSharedPending(
 	conn *store.Connection,
 	adapter Adapter,
 	pending []sharedKey,
-	known map[string]rowState,
+	known map[string]existingKey,
 	options sharedStoreOptions,
 	onProgress func(done int, total *int),
 ) error {
@@ -334,6 +357,9 @@ func indexSharedPending(
 		session, resume, err := ParseSessionKeyResuming(adapter, item.key, committed)
 		if err != nil {
 			failed++
+			if err := setRefreshFailure(tx, item.old, item.token, 0, true); err != nil {
+				return err
+			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
 			done := i + 1
 			onProgress(done, &total)
@@ -348,6 +374,9 @@ func indexSharedPending(
 			session, resume, err = ParseSessionKeyResuming(adapter, item.key, nil)
 			if err != nil {
 				failed++
+				if err := setRefreshFailure(tx, item.old, item.token, 0, true); err != nil {
+					return err
+				}
 				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
 				done := i + 1
 				onProgress(done, &total)
@@ -358,7 +387,11 @@ func indexSharedPending(
 		if err != nil {
 			return err
 		}
-		known[item.key] = rowState{mtime: item.token}
+		row, err := readExistingKey(tx.QueryRow(`SELECT path, session_id, mtime, size, archived_at IS NOT NULL, rowid FROM files WHERE path = ?1`, item.key))
+		if err != nil {
+			return err
+		}
+		known[item.key] = row
 		done := i + 1
 		onProgress(done, &total)
 	}

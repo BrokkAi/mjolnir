@@ -1214,3 +1214,67 @@ func TestHistoryActionNegativeIndexIsNotSelected(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryActionsKeepVerifiedRowsAfterRefreshFailure(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	for _, id := range []string{"failed", "healthy"} {
+		TagsTestingIndexRow(t, db, id, "codex")
+		historyExec(t, db, `INSERT INTO messages(session_id,role,text) VALUES (?1,'user','hello'),(?1,'tool','output')`, id)
+		historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id=?1`, id)
+		historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error) VALUES (?1,1,'call','shell','verified',1)`, id)
+	}
+	historyExec(t, db, `UPDATE mj_tool_actions_sessions SET refresh_failed=1 WHERE session_id='failed'`)
+	run := func(conn store.Queryer, query core.HistoryQuery) any {
+		t.Helper()
+		result, err := historyQueryIn(conn, historyTestRequest(query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testJSONOf(t, result)
+	}
+	list := run(db, core.HistoryQueryQueryActions{SessionID: actionPtr("failed"), Limit: 10})
+	if testJSONAt(list, "actions_coverage") != "partial" || testJSONAt(list, "total_matched") != int64(1) || testJSONAt(testJSONAt(list, "summary"), "total") != int64(1) {
+		t.Fatalf("failed source list: %#v", list)
+	}
+	rows := testJSONArray(t, testJSONAt(list, "actions"))
+	id := testJSONString(t, testJSONAt(rows[0], "action_id"))
+	detail := run(db, core.HistoryQueryQueryActions{ActionID: &id})
+	if testJSONAt(detail, "preview") != "verified" {
+		t.Fatalf("retained detail: %#v", detail)
+	}
+	for _, tc := range []struct{ id, coverage string }{{"healthy", "complete"}, {"failed", "partial"}} {
+		aggregate := run(db, core.HistoryQueryReadSession{SessionID: tc.id, Aggregate: true})
+		if testJSONAt(aggregate, "actions_coverage") != tc.coverage || testJSONAt(testJSONAt(aggregate, "actions"), "total") != int64(1) {
+			t.Fatalf("aggregate %s: %#v", tc.id, aggregate)
+		}
+	}
+	healthy := run(db, core.HistoryQueryQueryActions{SessionID: actionPtr("healthy"), Limit: 10})
+	if testJSONAt(healthy, "actions_coverage") != "complete" || testJSONAt(healthy, "total_matched") != int64(1) {
+		t.Fatalf("failed source outside scope: %#v", healthy)
+	}
+	historyExec(t, db, `UPDATE files SET path=path || '.changed' WHERE session_id='failed'`)
+	invalid := run(db, core.HistoryQueryQueryActions{SessionID: actionPtr("failed"), Limit: 10})
+	if testJSONAt(invalid, "actions_coverage") != "unavailable" || testJSONAt(invalid, "total_matched") != int64(0) {
+		t.Fatalf("invalid witness: %#v", invalid)
+	}
+	// Old read-only indexes have no failure column and require no DDL.
+	historyExec(t, db, `ALTER TABLE mj_tool_actions_sessions DROP COLUMN refresh_failed`)
+	path, err := brokksessionwiki.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readonly, err := store.OpenConnectionReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readonly.Close()
+	legacy := run(readonly, core.HistoryQueryQueryActions{SessionID: actionPtr("healthy"), Limit: 10})
+	if testJSONAt(legacy, "actions_coverage") != "complete" || testJSONAt(legacy, "total_matched") != int64(1) {
+		t.Fatalf("old read-only index: %#v", legacy)
+	}
+	legacyAggregate := run(readonly, core.HistoryQueryReadSession{SessionID: "healthy", Aggregate: true})
+	if testJSONAt(legacyAggregate, "actions_coverage") != "complete" || testJSONAt(testJSONAt(legacyAggregate, "actions"), "total") != int64(1) {
+		t.Fatalf("old read-only aggregate: %#v", legacyAggregate)
+	}
+}

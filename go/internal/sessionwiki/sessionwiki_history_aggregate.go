@@ -44,11 +44,11 @@ func historyReadAggregate(ctx context.Context, conn store.Queryer, deps *History
 	if query.Role != nil {
 		result.Set("filtered_messages", len(matching))
 	}
-	available, err := brokksessionwiki.HasMjToolActions(conn)
+	available, hasRefreshStatus, err := actionIndexCapabilities(conn)
 	if err != nil {
 		return nil, err
 	}
-	collection := historyActionCollection{incomplete: !available}
+	collection := historyActionCollection{incomplete: !available, hasRefreshStatus: hasRefreshStatus}
 	if available {
 		if err := collection.collectIndexed(ctx, conn, row, indices); err != nil {
 			return nil, err

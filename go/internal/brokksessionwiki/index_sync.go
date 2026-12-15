@@ -358,20 +358,21 @@ func SyncWith(conn *store.Connection, adapters []Adapter, since *int64) error {
 }
 
 // knownRows is the index's view of every stored path before a sync.
-func knownRows(conn store.Queryer) (map[string]rowState, error) {
-	rows, err := conn.Query("SELECT path, mtime, size, archived_at IS NOT NULL FROM files")
+func knownRows(conn store.Queryer) (map[string]existingKey, error) {
+	rows, err := conn.Query(`SELECT f.path, f.mtime, f.size, f.archived_at IS NOT NULL, f.session_id, f.rowid,
+		COALESCE(w.refresh_failed, 0)
+		FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id AND w.path = f.path`)
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]rowState{}
+	known := map[string]existingKey{}
 	for rows.Next() {
-		var path string
-		var state rowState
-		if err := rows.Scan(&path, &state.mtime, &state.size, &state.archived); err != nil {
+		var row existingKey
+		if err := rows.Scan(&row.key, &row.state.mtime, &row.state.size, &row.state.archived, &row.sessionID, &row.rowid, &row.refreshFailed); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		known[path] = state
+		known[row.key] = row
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -445,6 +446,23 @@ type pendingFile struct {
 	path  string
 	mtime int64
 	size  int64
+	old   existingKey
+}
+
+// setRefreshFailure changes only the witness belonging to the observed row.
+// A successful concurrent index replaces that row.
+func setRefreshFailure(conn store.Queryer, old existingKey, mtime, size int64, failed bool) error {
+	if old.sessionID == "" || (!failed && !old.refreshFailed) {
+		return nil
+	}
+	_, err := conn.Exec(`UPDATE mj_tool_actions_sessions SET refresh_failed = ?1
+		WHERE session_id = ?2 AND path = ?3 AND refresh_failed != ?1
+		AND ((?1 = 1 AND (mtime != ?4 OR size != ?5)) OR (?1 = 0 AND mtime = ?4 AND size = ?5))
+		AND EXISTS (SELECT 1 FROM files f WHERE f.path = ?3 AND f.session_id = ?2
+		AND f.rowid = ?6 AND f.mtime = ?7 AND f.size = ?8 AND (f.archived_at IS NOT NULL) = ?9
+		AND (?1 = 1 OR `+MjToolActionsValidConditionSQL("f", "mj_tool_actions_sessions")+`))`,
+		failed, old.sessionID, old.key, mtime, size, old.rowid, old.state.mtime, old.state.size, old.state.archived)
+	return err
 }
 
 // syncAdapter indexes one adapter and returns how many sessions it newly
@@ -452,7 +470,7 @@ type pendingFile struct {
 func syncAdapter(
 	conn *store.Connection,
 	adapter Adapter,
-	known map[string]rowState,
+	known map[string]existingKey,
 	since *int64,
 	outputMode ToolOutputMode,
 	progress bool,
@@ -502,8 +520,13 @@ func syncAdapter(
 		size := info.Size()
 		key := file
 		old, found := known[key]
+		if found {
+			if err := setRefreshFailure(conn, old, mtime, size, false); err != nil {
+				return 0, err
+			}
+		}
 		switch {
-		case found && old.archived && old.mtime == mtime && old.size == size:
+		case found && old.state.archived && old.state.mtime == mtime && old.state.size == size:
 			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(conn, key)
 			if err != nil {
 				return 0, err
@@ -511,18 +534,18 @@ func syncAdapter(
 			if witnessCurrent {
 				restore = append(restore, key)
 			} else {
-				pending = append(pending, pendingFile{file, mtime, size})
+				pending = append(pending, pendingFile{file, mtime, size, old})
 			}
-		case found && !old.archived && old.mtime == mtime && old.size == size:
+		case found && !old.state.archived && old.state.mtime == mtime && old.state.size == size:
 			witnessCurrent, err := liveMjToolActionsWitnessCurrent(conn, key)
 			if err != nil {
 				return 0, err
 			}
 			if !witnessCurrent {
-				pending = append(pending, pendingFile{file, mtime, size})
+				pending = append(pending, pendingFile{file, mtime, size, old})
 			}
-		case (found && (old.archived || old.mtime < 0 || old.size < 0)) || since == nil || mtime >= *since:
-			pending = append(pending, pendingFile{file, mtime, size})
+		case (found && (old.state.archived || old.state.mtime < 0 || old.state.size < 0)) || since == nil || mtime >= *since:
+			pending = append(pending, pendingFile{file, mtime, size, old})
 		}
 		seen = append(seen, key)
 	}
@@ -584,6 +607,9 @@ func indexPendingFiles(
 		session, err := ParseSession(adapter, file.path)
 		if err != nil {
 			failed++
+			if err := setRefreshFailure(tx, file.old, file.mtime, file.size, true); err != nil {
+				return err
+			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, file.path, err)
 			report(done, &total)
 			continue

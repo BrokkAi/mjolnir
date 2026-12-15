@@ -36,8 +36,17 @@ func ensureMjToolActionsSchema(conn store.Queryer) error {
 		size INTEGER NOT NULL,
 		msg_count INTEGER NOT NULL,
 		archived INTEGER NOT NULL DEFAULT 0,
+		refresh_failed INTEGER NOT NULL DEFAULT 0,
 		schema_version INTEGER NOT NULL DEFAULT 1
 	);`)
+	if err != nil {
+		return err
+	}
+	present, err := HasMjToolActionRefreshStatus(conn)
+	if err != nil || present {
+		return err
+	}
+	_, err = conn.Exec(`ALTER TABLE mj_tool_actions_sessions ADD COLUMN refresh_failed INTEGER NOT NULL DEFAULT 0`)
 	return err
 }
 
@@ -49,6 +58,11 @@ func HasMjToolActions(conn store.Queryer) (bool, error) {
 	) AND EXISTS(
 		SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mj_tool_actions_sessions'
 	)`)
+}
+
+// HasMjToolActionRefreshStatus checks for the optional refresh status without DDL.
+func HasMjToolActionRefreshStatus(conn store.Queryer) (bool, error) {
+	return queryBool(conn, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('mj_tool_actions_sessions') WHERE name = 'refresh_failed')`)
 }
 
 func deleteMjToolActions(conn store.Queryer, sessionID string) error {
@@ -107,7 +121,7 @@ func syncMjToolActions(tx store.Queryer, session *Session, key string, mtime, si
 	) VALUES (?1,?2,?3,?4,?5,0,1)
 	ON CONFLICT(session_id) DO UPDATE SET
 		path=excluded.path, mtime=excluded.mtime, size=excluded.size,
-		msg_count=excluded.msg_count, archived=0, schema_version=1`,
+		msg_count=excluded.msg_count, archived=0, refresh_failed=0, schema_version=1`,
 		session.ID, key, mtime, size, int64(session.KeptMessages+len(session.Messages)))
 	return err
 }

@@ -939,8 +939,20 @@ func prepareIndex(conn *store.Connection, path string) error {
 			return err
 		}
 	}
-	if err := ensureMjToolActionsSchema(conn); err != nil {
+	hasActions, err := HasMjToolActions(conn)
+	if err != nil {
 		return err
+	}
+	hasRefreshStatus, err := HasMjToolActionRefreshStatus(conn)
+	if err != nil {
+		return err
+	}
+	if !hasActions || !hasRefreshStatus {
+		if _, err := immediateTransaction(conn, func() (struct{}, error) {
+			return struct{}{}, ensureMjToolActionsSchema(conn)
+		}); err != nil {
+			return err
+		}
 	}
 	// Durable-table versioning, independent of user_version (the cache).
 	// `meta` was opened before any cache schema changes above.
