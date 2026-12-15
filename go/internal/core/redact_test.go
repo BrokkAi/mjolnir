@@ -50,6 +50,34 @@ func TestRedactStructuredCredentials(t *testing.T) {
 	}
 }
 
+func TestRedactKnownCamelCaseCredentialKeys(t *testing.T) {
+	for input, want := range map[string]string{
+		`{"accessToken":"access-value"}`:                `{"accessToken":"[redacted:secret]"}`,
+		`{"REFRESHTOKEN":"refresh-value"}`:              `{"REFRESHTOKEN":"[redacted:secret]"}`,
+		`{"clientSecret":"client-value"}`:               `{"clientSecret":"[redacted:secret]"}`,
+		`{"IdToKeN":"id-value"}`:                        `{"IdToKeN":"[redacted:secret]"}`,
+		`{"refreshToken":true}`:                         `{"refreshToken":true}`,
+		`{"refreshTokenCount":"keep","token_count":42}`: `{"refreshTokenCount":"keep","token_count":42}`,
+	} {
+		if got := RedactSecrets(input); got != want {
+			t.Errorf("%q => %q, want %q", input, got, want)
+		}
+	}
+
+	for _, key := range []string{"accessToken", "REFRESHTOKEN", "clientSecret", "idToken"} {
+		got := RedactJSONValue(map[string]any{key: "opaque-value"}).(map[string]any)
+		if got[key] != "[redacted:secret]" {
+			t.Errorf("structured key %q => %v", key, got[key])
+		}
+	}
+	for _, key := range []string{"refreshTokenCount", "token_count"} {
+		got := RedactJSONValue(map[string]any{key: "keep"}).(map[string]any)
+		if got[key] != "keep" {
+			t.Errorf("overmatched structured key %q => %v", key, got[key])
+		}
+	}
+}
+
 func TestRedactQuotedCredentialValues(t *testing.T) {
 	for input, want := range map[string]string{
 		`output {"password":"abc(def)ghi"} done`:                  `output {"password":"[redacted:secret]"} done`,

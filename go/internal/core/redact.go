@@ -60,6 +60,10 @@ func looksLikeAuthToken(token string) bool {
 
 func credentialKey(key string) bool {
 	key = strings.ToUpper(key)
+	switch key {
+	case "ACCESSTOKEN", "REFRESHTOKEN", "CLIENTSECRET", "IDTOKEN":
+		return true
+	}
 	if strings.HasPrefix(key, "--") {
 		switch key {
 		case "--TOKEN", "--API-KEY", "--APIKEY", "--PASSWORD", "--PASSWD", "--SECRET", "--ACCESS-TOKEN", "--AUTH-TOKEN":
