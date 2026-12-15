@@ -431,7 +431,7 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 	}
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted)
+		return sessionwiki.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
