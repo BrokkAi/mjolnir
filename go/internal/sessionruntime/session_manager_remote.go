@@ -587,6 +587,7 @@ func SpawnRemoteSessionManager(ctx context.Context) (*RemoteSessionManagerChanne
 			GuardianStage1:     &async.OnceLock[GuardianStage1]{},
 			GuardianStats:      &async.OnceLock[GuardianStatsRecorder]{},
 			SyncRepositories:   &async.OnceLock[SyncRepositoryProvider]{},
+			KeepS3Sync:         &async.OnceLock[KeepS3SyncProvider]{},
 			ModelPolicies:      modelPolicies,
 			SessionCPU:         sessionCPU,
 			Commands:           commandsTx,

@@ -6226,6 +6226,62 @@ PRAGMA user_version=%[1]d;`, startupStepsMetadataIndexRevision))
 		}
 	}
 
+	// Compatible: older builds ignore the additive session_keep_s3 and ec2_keep_s3_bucket_setup tables; the floor stays at 201.
+	if version < sessionKeepS3Revision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_keep_s3 (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    bucket TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    region TEXT NOT NULL,
+    account TEXT NOT NULL,
+    aws_profile TEXT,
+    is_default_bucket INTEGER NOT NULL DEFAULT 0,
+    manifest_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ec2_keep_s3_bucket_setup (bucket_key TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, sessionKeepS3Revision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older builds ignore descendant interrupt intent records.
+	if version < descendantInterruptsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS descendant_interrupts (
+    child_id TEXT NOT NULL REFERENCES subagent_sessions(child_session_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL,
+    command_id TEXT NOT NULL,
+    PRIMARY KEY(child_id, turn_id, command_id)
+) STRICT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

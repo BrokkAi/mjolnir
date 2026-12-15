@@ -328,6 +328,12 @@ func LoadStateFrom(path string) (core.StateState, error) {
 
 // LoadStateWith loads the controller state through connection.
 func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
+	return loadStateWith(connection, sessionsRoot, nil)
+}
+
+// loadStateWith appends retained session IDs in catalog order while decoding
+// when retainedIDs is non-nil.
+func loadStateWith(connection Queryer, sessionsRoot string, retainedIDs *[]string) (core.StateState, error) {
 	state := core.NewStateState()
 	if err := connection.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").
 		Scan(&state.OperatorPresence.Away, &state.OperatorPresence.Revision); err != nil {
@@ -396,6 +402,9 @@ func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, er
 				return err
 			}
 			if session != nil {
+				if retainedIDs != nil && SessionRuntimeStateRetained(session) {
+					*retainedIDs = append(*retainedIDs, session.ID)
+				}
 				sessions[session.ID] = *session
 			}
 		}

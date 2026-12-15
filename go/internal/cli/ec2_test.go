@@ -1966,3 +1966,17 @@ func TestEc2ExactOperationIgnoresCorruptSibling(t *testing.T) {
 		t.Fatal("corrupt exact operation accepted")
 	}
 }
+
+func TestEc2KeepBucketValidationBeforeProvision(t *testing.T) {
+	for _, tc := range []struct {
+		bucket string
+		keep   bool
+	}{{"s3://bad..name", false}, {"off", true}} {
+		args := ec2TestCreateArgs()
+		args.keepBucket = &tc.bucket
+		args.keepS3 = tc.keep
+		if err := ec2Create(args, t.TempDir()); err == nil {
+			t.Fatalf("accepted %q", tc.bucket)
+		}
+	}
+}

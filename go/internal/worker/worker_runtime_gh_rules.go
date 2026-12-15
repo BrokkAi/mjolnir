@@ -45,13 +45,10 @@ const musePrefixes = "MUSE_ACP_ALLOW_COMMAND_PREFIXES"
 // `root` and `sessionID` identify the session's private staged profile: a
 // home that is not one may be the person's own, so it is never edited.
 func configureNativeRules(root string, sessionID string, home string, harness core.HarnessKind, policy core.ExecutionPolicy, denials openCodeDenials, environment map[string]string) error {
-	switch approval := harness.GhApproval().(type) {
-	case core.GhApprovalSessionConfigDocument:
-		// OpenCode reads its documents in order and takes the last matching
-		// rule, so its approval and denials are asserted in the document
-		// Mjolnir supplies last. Nothing outside the launch environment is
-		// read or written for it, so no staged home is involved.
+	if harness == core.HarnessKindOpenCode {
 		return configureOpencodeRules(policy, denials, environment)
+	}
+	switch approval := harness.GhApproval().(type) {
 	case core.GhApprovalAdapterEnvironment:
 		// Muse keeps command prefixes in its adapter, not its settings.
 		if policy == core.ExecutionPolicyConfiguredApprovals {
@@ -62,7 +59,7 @@ func configureNativeRules(root string, sessionID string, home string, harness co
 		// A session's own request options, and the destinations another part
 		// of the launch owns, are written where their contents are decided:
 		// `session_request_meta` for Claude, `stage_antigravity_grants` for
-		// agy's project grants, and the ACP permission callback for DSH.
+		// agy's project grants, and the ACP permission callback.
 		return nil
 	case core.GhApprovalStagedFile:
 		// Windows profile paths are recognized now, but these rules have not

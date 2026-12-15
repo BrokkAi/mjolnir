@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 
@@ -22,6 +23,31 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func (c *Controller) cleanupSettledMoveKeepS3(ctx context.Context, sessionID string, executor core.CommandExecutor) {
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil || current.Target == nil {
+		return
+	}
+	backend, err := targets.BackendLocator(current.Target, current, &c.Config)
+	if err == nil {
+		c.cleanupSettledKeepS3(ctx, sessionID, &backend, executor)
+	}
+}
+
+func (c *Controller) cleanupSettledKeepS3(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return
+	}
+	template, ok := c.Config.Targets[current.TargetTemplateID]
+	if !ok {
+		return
+	}
+	if err := c.CleanupSessionKeepS3AfterMove(ctx, sessionID, template, backend, executor); err != nil {
+		slog.Warn("could not clean up the previous EC2 keep S3 destination after Move", "session_id", sessionID, "error", err)
+	}
+}
 
 func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, error) {
 	if preparation := operation.AcceptedPreparation; preparation != nil {

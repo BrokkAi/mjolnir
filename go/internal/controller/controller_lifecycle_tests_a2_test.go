@@ -346,7 +346,7 @@ func TestForceStopWithoutARecoveryArchiveDoesNotTouchTheTarget(t *testing.T) {
 
 	PersistControllerFixture(&controller)
 	outcome, err := lifecycleAScope(t, sessionID, func(ctx context.Context) (SuspendWithoutCheckpointOutcome, error) {
-		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, executor, func(*core.SessionRecord) error { return nil })
+		return controller.suspendWithoutCheckpointWith(ctx, sessionID, true, executor, true, func(*core.SessionRecord) error { return nil })
 	})
 	requireNoError(t, err)
 

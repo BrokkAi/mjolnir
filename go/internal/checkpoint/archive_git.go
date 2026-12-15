@@ -471,8 +471,9 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
 		}
-		snapshot.LinkedWorktrees, err = collectLinkedWorktreeContents(runner, prepared, untrackedFiles,
-			linkedDirectories, progress, payloads)
+		snapshot.LinkedWorktrees, err = collectLinkedWorktrees(len(prepared), func(i int) (LinkedWorktreeSnapshotOf[B], error) {
+			return collectLinkedWorktreeContent(runner, &prepared[i], untrackedFiles, linkedDirectories, progress, payloads)
+		})
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
 		}
@@ -2426,33 +2427,25 @@ func includeWorktreeHistory[B repositoryPayloadBody](
 	return nil
 }
 
-func collectLinkedWorktreeContents[B repositoryPayloadBody](
-	runner GitCommandRunner,
-	worktrees []preparedWorktree[B],
-	untrackedFiles UntrackedFiles,
-	linkedWorktrees map[string]struct{},
-	progress func(GitSnapshotProgress) error,
-	payloads capturePayloads[B],
-) ([]LinkedWorktreeSnapshotOf[B], error) {
-	if len(worktrees) == 0 {
+// collectLinkedWorktrees waits for every checkout and reports results and
+// the first error in discovery order, independent of Git command timing.
+func collectLinkedWorktrees[T any](count int, collect func(int) (T, error)) ([]T, error) {
+	if count == 0 {
 		return nil, nil
 	}
-	snapshots := make([]LinkedWorktreeSnapshotOf[B], len(worktrees))
-	failures := make([]error, len(worktrees))
+	results := make([]T, count)
+	failures := make([]error, count)
 	var group sync.WaitGroup
-	for index := range worktrees {
+	for index := range count {
 		group.Go(func() {
-			snapshots[index], failures[index] = collectLinkedWorktreeContent(runner, &worktrees[index],
-				untrackedFiles, linkedWorktrees, progress, payloads)
+			results[index], failures[index] = collect(index)
 		})
 	}
 	group.Wait()
-	for _, err := range failures {
-		if err != nil {
-			return nil, err
-		}
+	if err := firstError(failures); err != nil {
+		return nil, err
 	}
-	return snapshots, nil
+	return results, nil
 }
 
 func collectLinkedWorktreeContent[B repositoryPayloadBody](

@@ -1777,6 +1777,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 			if _, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.SettleStoppedSuspend(sessionID) }); err != nil {
 				return nil, err
 			}
+			r.wakeKeepS3Cleanup()
 		}
 		if route == closeRouteDeferredCleanup {
 			return daemonLifecycleResultDeferredCleanup{}, nil
@@ -1880,10 +1881,8 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 	r.resumeMoveDestinationCleanups(ctx, immediately)
 	ids := withOwner(r, func(owner *runtimeStateOwner) []string {
 		var ids []string
-		for session := range owner.controller().State.Sessions.Values() {
-			if session.State != core.SessionStateStartupCleanup {
-				continue
-			}
+		for id := range owner.indexes.startupCleanup.Keys() {
+			session := owner.controller().State.Sessions.Index(id)
 			if operation, ok := owner.lifecycle[session.ID]; ok && operation.isRunning() {
 				continue
 			}
@@ -2002,13 +2001,18 @@ func startupCleanupPending(sessionID string) (bool, error) {
 
 func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 	sessionIDs, err := blocking(ctx, func() ([]string, error) {
-		loaded, err := controller.ControllerLoad()
+		config, err := core.ConfigLoad()
+		if err != nil {
+			return nil, core.RefusalPrecondition(err.Error()).Wrap(err)
+		}
+		snapshot, err := r.indexedState()
 		if err != nil {
 			return nil, err
 		}
+		loaded := controller.Controller{Config: config, State: snapshot.state}
 		var ids []string
-		for id, session := range loaded.State.Sessions.All() {
-			if session.State == core.SessionStateStopped && session.Target != nil && !loaded.DeferredCleanupFailureUnchanged(id) {
+		for id := range snapshot.indexes.retainedCleanup.Keys() {
+			if !loaded.DeferredCleanupFailureUnchanged(id) {
 				ids = append(ids, id)
 			}
 		}

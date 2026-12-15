@@ -70,7 +70,7 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
+	r := testRuntimeStateFollowingStore(t)
 	calls := make(chan string, 10)
 	responses := make(chan int, 10)
 	flush := make(chan string, 20)
@@ -277,6 +277,7 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := testRuntimeState(t)
+	followActiveTestStore(t, r)
 	calls := make(chan string, 3)
 	responses := make(chan int)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
@@ -310,7 +311,16 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
 	}
-	runAndExit()
+	s.ensureImdsWatcher("spot", op)
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("non-auto-replace Spot host was not watched")
+	}
+	s.stopImdsWatcher("spot")
+	for len(calls) > 0 {
+		<-calls
+	}
 	rec.AutoReplace = true
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
@@ -374,6 +384,7 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 				t.Fatal(err)
 			}
 			r := testRuntimeState(t)
+			followActiveTestStore(t, r)
 			calls := make(chan string, 2)
 			responses := make(chan int, 2)
 			wakes := make(chan bool, 10)
@@ -457,7 +468,9 @@ func newImdsRound2Fixture(t *testing.T) imdsRound2Fixture {
 	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
 	session.TargetRuntime = &rt
-	return imdsRound2Fixture{root: root, oldOp: oldOp, newOp: newOp, session: session, runtime: testRuntimeState(t), calls: make(chan string, 10), responses: make(chan int, 10)}
+	runtime := testRuntimeState(t)
+	followActiveTestStore(t, runtime)
+	return imdsRound2Fixture{root: root, oldOp: oldOp, newOp: newOp, session: session, runtime: runtime, calls: make(chan string, 10), responses: make(chan int, 10)}
 }
 func (f imdsRound2Fixture) config() ec2ReplacementServiceConfig {
 	return ec2ReplacementServiceConfig{imdsRetryDelay: 10 * time.Millisecond, imdsFlushInterval: 20 * time.Millisecond, imdsFallbackWakeDelay: time.Hour, imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
@@ -779,7 +792,7 @@ func TestEc2ImdsReenableTargetRearmsWatcherWithoutReconnect(t *testing.T) {
 	if err := store.SaveSession(&f.session); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeStateLoadingTheStore(t)
+	r := testRuntimeStateFollowingStore(t)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), f.config())
 	defer s.stop()
 	s.ensureImdsWatcher("spot", f.newOp)
@@ -817,6 +830,285 @@ func TestEc2ImdsReenableTargetRearmsWatcherWithoutReconnect(t *testing.T) {
 			if err != nil || record == nil || record.State != core.SessionStateRunning {
 				t.Fatalf("session changed: %+v %v", record, err)
 			}
+		})
+	}
+}
+
+func TestEc2ImdsWatcherWithoutAutoReplaceFlushesWithoutReplacementWake(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := controller.LoadEc2Record(f.root, f.newOp)
+	if err != nil || !found {
+		t.Fatalf("load EC2 record: %v", err)
+	}
+	record.AutoReplace = false
+	if err := record.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateFollowingStore(t)
+	flushes := make(chan string, 20)
+	wakes := make(chan bool, 20)
+	cfg := f.config()
+	cfg.imdsFlushInterval = 10 * time.Millisecond
+	cfg.imdsFallbackWakeDelay = 30 * time.Millisecond
+	cfg.triggerLiveSync = func(_ context.Context, id, trigger string) bool {
+		flushes <- id + ":" + trigger
+		return true
+	}
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), cfg)
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	s.ensureImdsWatcher("spot", f.newOp)
+	f.waitProbe(t)
+	f.responses <- 0
+	for range 2 {
+		select {
+		case got := <-flushes:
+			if got != "session:ec2_spot_interruption" {
+				t.Fatalf("flush = %s", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("non-auto-replace host did not flush")
+		}
+	}
+	r.NotifySessionUnreachable(f.session.ID)
+	select {
+	case hint := <-wakes:
+		t.Fatalf("non-auto-replace host woke replacement: %t", hint)
+	case <-time.After(100 * time.Millisecond):
+	}
+	record.AutoReplace = true
+	if err := record.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	r.NotifySessionUnreachable(f.session.ID)
+	select {
+	case hint := <-wakes:
+		if !hint {
+			t.Fatal("re-enabled replacement wake lacked hint")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("re-enabling auto-replace did not wake replacement")
+	}
+}
+
+func TestEc2ImdsStartupWithoutAutoReplaceNoticeAndDisconnect(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := controller.LoadEc2Record(f.root, f.newOp)
+	if err != nil || !found {
+		t.Fatalf("load record: %v", err)
+	}
+	record.AutoReplace = false
+	if err := record.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	notices := make(chan string, 10)
+	cfg := f.config()
+	cfg.notify = func(msg string) { notices <- msg }
+	s := newEc2ReplacementServiceWithConfig(testRuntimeStateFollowingStore(t), t.Context(), cfg)
+	defer s.stop()
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.waitProbe(t)
+	f.responses <- 76
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "pre-termination mirror and keep flushes may not run") {
+			t.Fatalf("failure notice: %s", notice)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing failure notice")
+	}
+	f.waitProbe(t)
+	f.responses <- 75
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "monitoring resumed") {
+			t.Fatalf("recovery notice: %s", notice)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing recovery notice")
+	}
+	f.waitProbe(t)
+	f.session.State = core.SessionStateDisconnected
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	f.responses <- 75
+	pollDaemonTest(t, 3*time.Second, "disconnected watcher exit", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}] == nil
+	})
+}
+
+func TestEc2ImdsNitroSpotFlushWithoutReplacement(t *testing.T) {
+	for _, mode := range []string{"ensure", "reconcile", "startup"} {
+		t.Run(mode, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := newImdsRound2Fixture(t)
+			cfg, err := core.ConfigLoadFrom(core.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			podman := cfg.Targets["spot"].(core.TargetTemplateSshPodman)
+			cfg.Targets["spot"] = core.TargetTemplateSshNitro{SSH: podman.SSH, ContainerTemplate: podman.ContainerTemplate}
+			if err := cfg.Save(); err != nil {
+				t.Fatal(err)
+			}
+			rec, found, err := controller.LoadEc2Record(f.root, f.newOp)
+			if err != nil || !found {
+				t.Fatal(err)
+			}
+			rec.LaunchSpec.Runtime = controller.Ec2Runtime("nitro")
+			rec.AutoReplace = true
+			if err := rec.Save(f.root); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			r := testRuntimeStateFollowingStore(t)
+			flush := make(chan string, 100)
+			wakes := make(chan bool, 10)
+			serviceCfg := f.config()
+			serviceCfg.imdsFlushInterval = 10 * time.Millisecond
+			serviceCfg.imdsFallbackWakeDelay = 20 * time.Millisecond
+			serviceCfg.triggerLiveSync = func(_ context.Context, id, trigger string) bool { flush <- id + ":" + trigger; return true }
+			s := newEc2ReplacementServiceWithConfig(r, t.Context(), serviceCfg)
+			s.wakes.stop()
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+			r.setEc2ReplacementService(s)
+			defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+			switch mode {
+			case "ensure":
+				s.ensureImdsWatcher("spot", f.newOp)
+			case "reconcile":
+				s.reconcileImdsWatchers(t.Context())
+			case "startup":
+				if err := s.runStartupRecovery(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.waitProbe(t)
+			f.responses <- 0
+			select {
+			case got := <-flush:
+				if got != "session:ec2_spot_interruption" {
+					t.Fatal(got)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no keep flush")
+			}
+			r.NotifySessionUnreachable(f.session.ID)
+			s.wakeImdsReplacement("spot", f.newOp)
+			select {
+			case <-wakes:
+				t.Fatal("nitro woke automatic replacement")
+			case <-time.After(100 * time.Millisecond):
+			}
+			f.session.State = core.SessionStateDisconnected
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			pollDaemonTest(t, 3*time.Second, "disconnected nitro watcher exit", func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}] == nil
+			})
+		})
+	}
+}
+
+func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		disable bool
+	}{
+		{name: "removed", disable: false},
+		{name: "disabled", disable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := newImdsRound2Fixture(t)
+			cfg, err := core.ConfigLoadFrom(core.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			podman := cfg.Targets["spot"].(core.TargetTemplateSshPodman)
+			cfg.Targets["spot-alt"] = podman
+			if tc.disable {
+				if cfg.DisabledTargets == nil {
+					cfg.DisabledTargets = map[string]struct{}{}
+				}
+				cfg.DisabledTargets["spot"] = struct{}{}
+			} else {
+				delete(cfg.Targets, "spot")
+			}
+			if err := cfg.Save(); err != nil {
+				t.Fatal(err)
+			}
+			f.session.TargetTemplateID = "spot-alt"
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			r := testRuntimeStateFollowingStore(t)
+			flush := make(chan string, 100)
+			wakes := make(chan bool, 10)
+			serviceCfg := f.config()
+			serviceCfg.imdsFlushInterval = 10 * time.Millisecond
+			serviceCfg.imdsFallbackWakeDelay = 20 * time.Millisecond
+			serviceCfg.triggerLiveSync = func(_ context.Context, id, trigger string) bool { flush <- id + ":" + trigger; return true }
+			s := newEc2ReplacementServiceWithConfig(r, t.Context(), serviceCfg)
+			s.wakes.stop()
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+			r.setEc2ReplacementService(s)
+			defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+
+			s.reconcileImdsWatchers(t.Context())
+			f.waitProbe(t)
+			f.responses <- 0
+			select {
+			case got := <-flush:
+				if got != "session:ec2_spot_interruption" {
+					t.Fatal(got)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no pre-termination flush for differently named runtime")
+			}
+			s.wakeImdsReplacement("spot", f.newOp)
+			select {
+			case <-wakes:
+				t.Fatal("woke auto-replacement for disabled/removed same-named target")
+			case <-time.After(100 * time.Millisecond):
+			}
+			f.session.State = core.SessionStateDisconnected
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			pollDaemonTest(t, 3*time.Second, "disconnected alt-runtime watcher exit", func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}] == nil
+			})
 		})
 	}
 }

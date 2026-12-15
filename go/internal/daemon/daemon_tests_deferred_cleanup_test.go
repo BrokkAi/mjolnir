@@ -40,6 +40,7 @@ func TestDeferredCleanupYieldsHandoffReapsRemovalAndRetriesOnStartup(t *testing.
 	defer cancel()
 	if phase == "recovery" {
 		state, _, upgrades := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+		followActiveTestStore(t, state)
 		state.resumeRetainedCleanups(ctx)
 		cleaned := false
 		for deadline := time.Now().Add(deferredCleanupTestTimeout); !cleaned; time.Sleep(5 * time.Millisecond) {

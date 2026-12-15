@@ -546,9 +546,59 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 	return false, nil
 }
 
+func acceptedDescendantInterrupt(tx Queryer, childID, turnID string, completed uint64) (bool, error) {
+	var quiet bool
+	err := tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM descendant_interrupts i JOIN materialized_accepted_commands a
+		 ON a.session_id=i.child_id AND a.command_id=i.command_id
+		WHERE i.child_id=?1 AND i.turn_id=?2 AND a.discarded=0
+		  AND a.accepted_ordinal < ?3)`, childID, turnID, completed).Scan(&quiet)
+	return quiet, err
+}
+
+// RecordDescendantInterrupt orders an Interrupt All request against the
+// transaction that commits the child's report. A caller joining an earlier
+// cancellation may arrive too late to change its already issued report.
+func RecordDescendantInterrupt(childID, commandID, turnID string) error {
+	_, err := submitDatabaseWrite("record descendant interrupt", func(conn *Connection) (unitResult, error) {
+		tx, err := conn.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		inserted, err := changedRows(tx.Exec(`INSERT INTO descendant_interrupts(child_id, turn_id, command_id)
+			VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING`, childID, turnID, commandID))
+		if err != nil {
+			return unitResult{}, err
+		}
+		if inserted != 0 {
+			if open, err := quietOpenPoolMember(tx, childID, turnID); err != nil {
+				return unitResult{}, err
+			} else if open {
+				return unitResult{}, tx.Commit()
+			}
+			var reported bool
+			if err := tx.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM subagent_sessions s JOIN materialized_sessions m ON m.session_id=s.child_session_id
+				WHERE s.child_session_id=?1 AND json_extract(m.last_turn_outcome_json,'$.command_id')=?2
+				  AND json_extract(m.last_turn_outcome_json,'$.completed_ordinal') =
+				      coalesce(json_extract(s.record_json,'$.reported_finish.completed_ordinal'),
+				               json_extract(s.record_json,'$.reported_finish.last_completed_ordinal')))`, childID, turnID).Scan(&reported); err != nil {
+				return unitResult{}, err
+			}
+			if reported {
+				return unitResult{}, errors.New("the child already reported that turn to its parent")
+			}
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 // SubagentFinishReport is one finished child's report for
 // EnqueueSubagentReports, with the finish identity it tells.
 type SubagentFinishReport struct {
+	CancelledTurn     *core.MaterializedTurnOutcome
 	ObservedState     core.SessionState
 	ObservedUpdatedAt string
 	Identity          core.SubagentFinishIdentity
@@ -590,11 +640,11 @@ func unansweredKeysListedInReports(connection Queryer, parent, child string) (ma
 }
 
 // subagentFinishedEvent is the mailbox event that carries report under key.
-func subagentFinishedEvent(key string, report core.SubagentFinishedReport) (string, error) {
+func subagentFinishedEvent(key string, report core.SubagentFinishedReport, wake bool) (string, error) {
 	event := core.MailboxEvent{
 		Key:         key,
 		Source:      "mjolnir",
-		Wake:        true,
+		Wake:        wake,
 		CreatedAtMs: uint64(max(core.EpochMillis(), 0)),
 		Body:        core.MailboxEventBodySubagentFinished{Report: &report},
 	}
@@ -655,7 +705,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				return false, err
 			}
 			if pool {
-				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)})
+				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)}, poolInterrupt{})
 				if err != nil {
 					return false, err
 				}
@@ -667,7 +717,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err != nil {
 				return false, err
 			}
-			event, err := subagentFinishedEvent(key, notice.Report)
+			event, err := subagentFinishedEvent(key, notice.Report, true)
 			if err != nil {
 				return false, err
 			}
@@ -717,6 +767,16 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err := json.Unmarshal([]byte(stored), &relation); err != nil {
 				return false, err
 			}
+			// Only descendants of the interrupted root have a parent inside
+			// the interrupted tree. Their worker journal records the interrupt
+			// before the resulting cancellation, even across daemon handoff.
+			var quiet bool
+			if turn := finished.CancelledTurn; turn != nil {
+				quiet, err = acceptedDescendantInterrupt(transaction, childID, turn.CommandID, turn.CompletedOrdinal)
+				if err != nil {
+					return false, err
+				}
+			}
 			var pool bool
 			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=?1 AND dispatch_key=?2)", parent, relation.RequestKey).Scan(&pool); err != nil {
 				return false, err
@@ -740,7 +800,11 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 						outcome.Output, outcome.Truncated = core.BoundedOracleReport(*finished.Report.Output)
 						outcome.Truncated = outcome.Truncated || finished.Report.Truncated
 					}
-					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome)
+					interrupt := poolInterrupt{Quiet: quiet}
+					if turn := finished.CancelledTurn; turn != nil {
+						interrupt.ChildID, interrupt.TurnID, interrupt.Completed = childID, turn.CommandID, turn.CompletedOrdinal
+					}
+					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome, interrupt)
 					if err != nil {
 						return false, err
 					}
@@ -829,7 +893,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				// local report must not claim any message delivery as told
 				// to the parent.
 				report.MessageDeliveries = []json.RawMessage{}
-				event, err := subagentFinishedEvent(key, report)
+				event, err := subagentFinishedEvent(key, report, true)
 				if err != nil {
 					return false, err
 				}
@@ -872,11 +936,12 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			case core.SettlementPlanSkip:
 				continue
 			}
-			event, err := subagentFinishedEvent(key, report)
+			wake := !quiet
+			event, err := subagentFinishedEvent(key, report, wake)
 			if err != nil {
 				return false, err
 			}
-			if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, false); err != nil {
+			if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, wake, false); err != nil {
 				return false, err
 			}
 			inserted = true
@@ -1079,7 +1144,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				// The old model may have seen this report before an
 				// acknowledgement was lost. Deliver it again rather than
 				// risk losing it on upgrade.
-				event, err := subagentFinishedEvent(key, report)
+				event, err := subagentFinishedEvent(key, report, true)
 				if err != nil {
 					return nil, err
 				}

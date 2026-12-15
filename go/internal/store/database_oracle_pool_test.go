@@ -70,6 +70,163 @@ func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 	}
 }
 
+func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_QUIET", "pool-quiet", "TestOraclePoolQuietSettlementPersistsAcrossMembers") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	owner := session("pool-parent", "project")
+	delegationMust(t, SaveSession(&owner))
+	for _, tc := range []struct {
+		name                  string
+		firstQuiet, lastQuiet bool
+		wantWake              bool
+	}{
+		{"first quiet", true, false, true},
+		{"last quiet", false, true, true},
+		{"both quiet", true, true, false},
+		{"neither quiet", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			round, created, err := OpenOraclePoolRound(owner.ID, tc.name, []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+			if err != nil || !created {
+				t.Fatalf("open = %#v, %v, %v", round, created, err)
+			}
+			settle := func(index int, quiet bool) {
+				t.Helper()
+				_, err := submitDatabaseWrite("test oracle pool settlement", func(connection *Connection) (unitResult, error) {
+					tx, err := connection.BeginWith(TransactionImmediate)
+					if err != nil {
+						return unitResult{}, err
+					}
+					defer tx.Rollback()
+					if _, _, err := settleOraclePoolMemberWith(tx, round.Members[index].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}, poolInterrupt{Quiet: quiet}); err != nil {
+						return unitResult{}, err
+					}
+					return unitResult{}, tx.Commit()
+				})
+				delegationMust(t, err)
+			}
+			settle(0, tc.firstQuiet)
+			// Reload from the store between settlements, as a restarted daemon does.
+			loaded, found, err := LoadOraclePoolRound(owner.ID, tc.name)
+			if err != nil || !found || loaded.Members[0].OutcomeJSON == nil || loaded.Members[1].OutcomeJSON != nil {
+				t.Fatalf("partial round = %#v, %v, %v", loaded, found, err)
+			}
+			settle(1, tc.lastQuiet)
+			loaded, found, err = LoadOraclePoolRound(owner.ID, tc.name)
+			if err != nil || !found || loaded.DeliveredEventKey == nil {
+				t.Fatalf("settled round = %#v, %v, %v", loaded, found, err)
+			}
+			connection, err := openReader(DatabasePath())
+			delegationMust(t, err)
+			defer connection.Close()
+			var encoded string
+			var wake bool
+			if err := connection.QueryRow("SELECT event_json, wake FROM mailbox_outbox WHERE event_key=?1", *loaded.DeliveredEventKey).Scan(&encoded, &wake); err != nil {
+				t.Fatal(err)
+			}
+			var event core.MailboxEvent
+			if err := json.Unmarshal([]byte(encoded), &event); err != nil {
+				t.Fatal(err)
+			}
+			if wake != tc.wantWake || event.Wake != tc.wantWake {
+				t.Fatalf("outbox wake = %v, event wake = %v; want %v", wake, event.Wake, tc.wantWake)
+			}
+		})
+	}
+}
+
+func TestOraclePoolLateInterruptAllJoinBeforeAggregate(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_LATE_INTERRUPT", "pool-late-interrupt", "TestOraclePoolLateInterruptAllJoinBeforeAggregate") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name, join string
+		wantWake   bool
+	}{
+		{"joined", "accepted", false},
+		{"no-join", "", true},
+		{"unaccepted-join", "unaccepted", true},
+		{"after-aggregate", "after", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := CheckpointTestSession("parent-" + tc.name)
+			delegationMust(t, SaveSession(&parent))
+			round, _, err := OpenOraclePoolRound(parent.ID, "pool-request", []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+			delegationMust(t, err)
+			childID := "child-" + tc.name
+			child := CheckpointTestSession(childID)
+			relation := testSubagent(parent.ID, childID)
+			relation.Kind = core.SubagentKindOracle
+			relation.RequestKey = round.Members[0].DispatchKey
+			delegationMust(t, SaveSubagentSession(&child, &relation))
+			cancelID, err := core.NewCommandID("interrupt-turn")
+			delegationMust(t, err)
+			conn, err := OpenConnection(DatabasePath())
+			delegationMust(t, err)
+			_, err = conn.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES (?1,?2,8,'digest')`, childID, cancelID)
+			delegationMust(t, err)
+			delegationMust(t, conn.Close())
+			start, accepted := uint64(3), uint64(2)
+			turn := core.MaterializedTurnOutcome{CommandID: "task-1", AcceptedOrdinal: &accepted, TurnStartPosition: &start, CompletedOrdinal: 9, Outcome: core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}}
+			conversation := core.MaterializedSessionEmpty(childID)
+			conversation.AppliedEventOrdinal = 9
+			conversation.AppliedEventDigest = strings.Repeat("0", 63) + "9"
+			conversation.LastTurnOutcome = &turn
+			delegationMust(t, SaveMaterializedSession(&conversation))
+			identity := core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, StartPosition: start, CompletedOrdinal: 9, State: "interrupted"}
+			report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: childID, State: "interrupted", Finished: true}
+			delegationMust(t, EnqueueSubagentReports(parent.ID, []SubagentFinishReport{{Identity: identity, Report: report, CancelledTurn: &turn}}, nil))
+			join := func(id string) error { return RecordDescendantInterrupt(childID, id, turn.CommandID) }
+			switch tc.join {
+			case "accepted":
+				delegationMust(t, join(cancelID))
+			case "unaccepted":
+				delegationMust(t, join("interrupt-turn-unaccepted"))
+			}
+			if tc.join != "after" {
+				delegationMust(t, DeleteSession(childID))
+			}
+			_, err = submitDatabaseWrite("test quiet pool settlement", func(connection *Connection) (unitResult, error) {
+				tx, err := connection.BeginWith(TransactionImmediate)
+				if err != nil {
+					return unitResult{}, err
+				}
+				defer tx.Rollback()
+				_, _, err = settleOraclePoolMemberWith(tx, round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "interrupted"}, poolInterrupt{Quiet: true})
+				if err != nil {
+					return unitResult{}, err
+				}
+				return unitResult{}, tx.Commit()
+			})
+			delegationMust(t, err)
+			if tc.join == "after" {
+				if err := join(cancelID); err == nil {
+					t.Fatal("interrupt after aggregate unexpectedly accepted")
+				}
+				delegationMust(t, DeleteSession(childID))
+			}
+			entries, err := PendingMailboxEvents(100)
+			delegationMust(t, err)
+			var matches []core.MailboxEvent
+			for _, entry := range entries {
+				if entry.TargetSessionID == parent.ID {
+					var event core.MailboxEvent
+					delegationMust(t, json.Unmarshal([]byte(entry.EventJSON), &event))
+					matches = append(matches, event)
+				}
+			}
+			if len(matches) != 1 || matches[0].Wake != tc.wantWake {
+				t.Fatalf("aggregate = %#v; want one event with wake %v", matches, tc.wantWake)
+			}
+		})
+	}
+}
+
 func TestOraclePoolFinishBeforeBindingAndDeletion(t *testing.T) {
 	if !delegationIsolated(t, "MJ_TEST_POOL_FINISH_DELETE", "pool-finish-delete", "TestOraclePoolFinishBeforeBindingAndDeletion") {
 		return

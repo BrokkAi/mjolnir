@@ -1020,26 +1020,24 @@ Mjolnir then adds its own files to the staged home:
   that turn off OpenCode's `execute` tool, so the `mj-agents` tools are
   ordinary tools named `mj-agents_spawn` and so on instead of reachable only
   through scripts, and, unless the session uses OpenCode's own delegation
-  (Native), its own `subagent` tool, and that carry the GitHub CLI approval
-  and, under configured approvals, turn off OpenCode's tools that never
+  (Native), its own `subagent` tool. Under configured approvals these rules
+  also turn off OpenCode's tools that never
   consult its permissions. OpenCode names a tool `<server>_<tool>`, so another
   server can carry the same name as a Mjolnir tool; the worker therefore never
-  approves OpenCode's requests for Mjolnir's tools itself, and under
-  configured approvals the
-  [Mjolnir guardian](/security/#the-mjolnir-guardian) reviews them;
+  approves OpenCode's requests for Mjolnir's tools itself. Under configured
+  approvals the [Mjolnir guardian](/security/#the-mjolnir-guardian) reviews
+  those calls by default;
 - for OpenCode under configured approvals, the Mjolnir guardian's plugin in
-  `OPENCODE_CONFIG_CONTENT`, whose permission hook runs after OpenCode's rules
-  and makes an allowed action that can reach outside the workspace ask;
+  `OPENCODE_CONFIG_CONTENT`. Explicit OpenCode permission rules take
+  precedence over the plugin's defaults, including allow rules from the
+  project;
 - the GitHub CLI approval in the harness's own configuration, under configured
   approvals: `rules/mj-gh.rules` for Codex, `config.toml` for Kimi Code and
   Grok Build, muse-acp's command prefixes for Muse Code, and agy's project
   grants for Antigravity. Claude Code takes `Bash(gh:*)` in the `allowedTools`
   of each session-open request, so the grant is scoped to the session and no
-  settings file is edited. OpenCode reads its configuration documents in order
-  and takes the last matching rule, so its approval goes in
-  `OPENCODE_CONFIG_CONTENT`, the document Mjolnir supplies last, where a
-  project's or profile's later rule cannot shadow it. DSH's `gh` permission
-  requests are answered by the worker;
+  settings file is edited. The worker answers OpenCode and DSH permission
+  requests for a single literal `gh` invocation;
 - for DSH, the staged `AGENTS.md` in the session's `DSH_ACP_DATA_DIR` (with
   `DSH_ACP_SYSTEM_PROMPT` cleared), and dsh-acp's `permission_mode` on every
   session open: `ask` under configured approvals, `allow` under an

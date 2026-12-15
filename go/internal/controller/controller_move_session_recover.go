@@ -213,6 +213,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 	}
 	if recovery.Entry != nil && *recovery.Entry == core.RecoveryEntryDestinationOwned {
 		if !core.DestinationQueueMayContinue(operation) {
+			c.cleanupSettledMoveKeepS3(ctx, id, executor)
 			return core.OperationCancelled("Move was cancelled; destination retained without further queue admission")
 		}
 		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {

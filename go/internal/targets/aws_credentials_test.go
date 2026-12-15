@@ -4,6 +4,7 @@ package targets
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -420,4 +422,23 @@ func cloneAwsCredentialSource(source *core.AwsCredentialSource) core.AwsCredenti
 	}
 	clone.Role = awsCloneRole(source.Role)
 	return clone
+}
+
+func TestExportAwsProcessCredentials(t *testing.T) {
+	profile := "sample"
+	exec := awsCredentialsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if !cmd.SensitiveOutput || cmd.Env["AWS_CLI_AUTO_PROMPT"] != "off" || !slices.Contains(cmd.Args, profile) {
+			t.Fatalf("bad command: %+v", cmd)
+		}
+		return core.CommandOutput{Stdout: []byte(`{"AccessKeyId":"access","SecretAccessKey":"secret","SessionToken":"token","Expiration":"2030-01-01T00:00:00Z"}`)}, nil
+	}}
+	c, err := ExportAwsProcessCredentials(context.Background(), &profile, exec)
+	if err != nil || c.AccessKeyID != "access" || c.SecretAccessKey != "secret" || c.SessionToken != "token" || c.Expiration == nil {
+		t.Fatalf("credentials: %v error: %v", c, err)
+	}
+	exec.execute = func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, fmt.Errorf("secret") }
+	_, err = ExportAwsProcessCredentials(context.Background(), nil, exec)
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("error leaked: %v", err)
+	}
 }

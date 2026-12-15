@@ -1,7 +1,7 @@
 ---
 title: Durabilidad y recuperación
 description: Conocer cómo los diarios, los puntos de control, la detención y la reanudación, la supervivencia de los workers, la adopción de huérfanos y las actualizaciones protegen una sesión de Mjolnir.
-sourceHash: "02fb8beef6b7"
+sourceHash: "d65abb98e10d"
 ---
 
 Mjolnir separa una sesión lógica del destino que la ejecuta en ese momento. El
@@ -79,8 +79,7 @@ El archivo incluye:
 
 - la transcripción canónica y el estado de la sesión en la frontera capturada;
 - los prompts en cola y los cambios de configuración en cola;
-- el delta con commit de cada repositorio, los cambios preparados y sin preparar, y los
-  archivos sin seguimiento;
+- el delta con commit de cada repositorio y los cambios preparados y sin preparar en archivos con seguimiento (añade primero los archivos sin seguimiento a Git; los ignorados no se conservan);
 - un conjunto de artefactos de la sesión nativa del harness seleccionado, incluidos en una lista de permitidos,
   entre ellos el objetivo de Codex seleccionado y su presupuesto y contabilidad; y
 - manifiestos que describen la sesión, el bundle, la procedencia del destino, las versiones y
@@ -96,6 +95,14 @@ directorio personal del usuario del destino, `/tmp`, las capas del contenedor y 
 espacio de trabajo del proyecto declarado son efímeros. Los directorios adjuntos no
 sustituyen al almacenamiento del espacio de trabajo del proyecto; copia los resultados duraderos en un
 repositorio del proyecto o haz push de ellos a un remoto.
+
+### Archivos temporales y recuperación de EC2 S3
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) contiene archivos temporales grandes, evidencias y recibos. Está excluido de Git y de los espejos de puntos de control del daemon. Mover a otra máquina lo transfiere directamente; Suspender lo descarta después de la confirmación para descartar keep.
+
+En destinos EC2 Spot, `.mj/keep` se sincroniza con S3 de forma predeterminada; en otros destinos EC2, actívala con `keep_s3 = true` (la opción de configuración del destino EC2; Automático la activa en Spot) o `mj ec2 create --keep-s3`. El bucket predeterminado, `mj-keep-<account-id>-<region>`, se crea cuando se necesita, con acceso público bloqueado, cifrado predeterminado AES-256, versionado desactivado y una regla que cancela las cargas multiparte incompletas tras un día. Cámbialo con `keep_bucket = "s3://bucket[/prefix]"` o `--keep-bucket s3://bucket[/prefix]`; usa `keep_bucket = "off"` o `--keep-bucket off` para desactivar la sincronización, incluso en Spot.
+
+El daemon firma previamente URL de corta duración con sus credenciales de AWS y las envía por el relay SSH; no se requiere un rol de IAM para la instancia. El worker carga los archivos modificados directamente a S3 al conectar el worker, terminar un turno, cambiar una referencia o commit de Git y recibir un aviso de interrupción Spot, con cargas multiparte por encima de 16 MiB; el daemon completa esas cargas y elimina las claves borradas. Tras la pérdida del host EC2, el reemplazo automático o `mj resume` en cualquier destino descarga los archivos guardados y verifica su SHA-256 antes de iniciar el worker. Si falla la descarga o la verificación, Reanudar se interrumpe antes de iniciar el worker, impidiendo que un directorio vacío sobrescriba S3. La barrera por pérdida de Spot conserva el prefijo; Suspender o Destruir intencionalmente, o Mover a un destino sin la misma configuración de keep en S3, elimina el prefijo de la sesión y las cargas multiparte incompletas.
 
 ## Verificación antes del desmontaje
 
@@ -113,9 +120,7 @@ elimina un destino simplemente porque se haya intentado un punto de control.
 ## Guardar un punto de control de recuperación
 
 Suspender guarda un punto de control de recuperación verificado antes de liberar el entorno.
-Las sesiones en ejecución no reciben copias de recuperación automáticas, y el comando
-explícito de punto de control se ha eliminado. Para guardar un punto de recuperación, suspende la
-sesión y reanúdala cuando quieras continuar.
+Las sesiones en ejecución publican puntos de control incrementales en vivo en el almacén local `session-mirrors/` del daemon al conectar el worker, terminar un turno, cambiar una referencia o commit de Git, recibir un aviso de interrupción de EC2 Spot y suspender explícitamente. El trabajo posterior al último espejo publicado todavía puede perderse si desaparece el destino. El comando explícito de punto de control se ha eliminado.
 
 El traslado, el reinicio del agente y la exportación de una sesión activa como bundle siguen usando sus
 rutas de punto de control existentes. Si el disco de un destino se pierde de forma permanente, el trabajo realizado desde
@@ -228,7 +233,8 @@ Los comandos de sesión y las pantallas de confirmación se tratan en
 | `mj daemon stop` o reinicio del controlador | Los workers de destino desconectados continúan; un nuevo daemon se vuelve a conectar y se pone al día a partir de sus diarios |
 | El host del controlador no está disponible | Los workers remotos pueden continuar el trabajo que ya está en cola; los destinos locales siguen dependiendo de que ese host siga activo |
 | El proceso del worker muere o deja de responder | Mjolnir lo diagnostica, reinicia un worker confirmado como muerto o que no responde, y recupera el estado de relay a partir de su instantánea y su diario en el destino |
-| Se pierde el destino | Reanudar solo puede recuperar mediante el archivo verificado más reciente del lado del controlador |
+| Se pierde el destino | Reanudar puede recuperar mediante el espejo verificado más reciente del controlador |
+| Interrupción de EC2 Spot | El aviso IMDSv2 activa el envío del espejo y, si está habilitado, de keep a S3; `--auto-replace` también provisiona un reemplazo y reanuda las sesiones |
 | El estado del controlador pierde la pista de un destino gestionado que sigue en ejecución | `mj recover scan` puede encontrar el huérfano y `mj recover adopt` puede volver a agregarlo |
 
 Si el historial nativo del proveedor ha desaparecido y no existe ningún punto de control de recuperación correspondiente,

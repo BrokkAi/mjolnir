@@ -1630,6 +1630,9 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 	}
 	var purged []string
 	if closeMove != nil && closeMove.suspended && session.State == core.SessionStateStopped {
+		if err := retireSessionKeepS3InTx(tx, session.ID); err != nil {
+			return err
+		}
 		if purged, err = purgeBorrowedDescendantsInTx(tx, session.ID, nil); err != nil {
 			return err
 		}
@@ -2848,6 +2851,9 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 		}
 		var purged []string
 		if suspended && sessionCopy.State == core.SessionStateStopped {
+			if err := retireSessionKeepS3InTx(tx, sessionCopy.ID); err != nil {
+				return unitResult{}, err
+			}
 			if purged, err = purgeBorrowedDescendantsInTx(tx, sessionCopy.ID, nil); err != nil {
 				return unitResult{}, err
 			}
@@ -2899,6 +2905,9 @@ func saveSuspendedSessionWith(session *core.SessionRecord, closeKind *core.Close
 		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
 			return unitResult{}, err
 		}
+		if err := retireSessionKeepS3InTx(tx, sessionCopy.ID); err != nil {
+			return unitResult{}, err
+		}
 		purged, err := purgeBorrowedDescendantsInTx(tx, sessionCopy.ID, nil)
 		if err != nil {
 			return unitResult{}, err
@@ -2927,6 +2936,9 @@ func SettleStoppedSuspend(sessionID string) error {
 		}
 		if !stopped {
 			return unitResult{}, errors.New("suspend no longer names a stopped session")
+		}
+		if err := retireSessionKeepS3InTx(tx, sessionID); err != nil {
+			return unitResult{}, err
 		}
 		purged, err := purgeBorrowedDescendantsInTx(tx, sessionID, nil)
 		if err != nil {

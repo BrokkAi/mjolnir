@@ -86,11 +86,11 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 			return
 		}
 		identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-		if !ec2ClaimEIPConfig(cfg, name, identity) {
+		if !ec2ImdsTargetConfig(cfg, name, identity) {
 			continue
 		}
 		rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
-		if err == nil && (!found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || !rec.AutoReplace || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil) {
+		if err == nil && (!found || !ec2ImdsRecordEligible(rec)) {
 			continue
 		}
 		row, err := store.LoadEc2HostReplacement(name)
@@ -107,6 +107,42 @@ func (s *ec2ReplacementService) isInterruptionNoticed(op string) bool {
 	return ok
 }
 
+func (s *ec2ReplacementService) loadImdsConfig() (core.Config, error) {
+	cfg, err := core.ConfigLoadFrom(s.cfg.configPath)
+	if err != nil {
+		return core.Config{}, fmt.Errorf("load configuration: %w", err)
+	}
+	if _, err := os.Stat(s.cfg.configPath); os.IsNotExist(err) {
+		return WithConfigOf(s.state, func(c *core.Config) core.Config { return *c }), nil
+	} else if err != nil {
+		return core.Config{}, fmt.Errorf("stat configuration: %w", err)
+	}
+	return cfg, nil
+}
+
+func (s *ec2ReplacementService) imdsAutoReplace(name, op string) bool {
+	cfg, err := s.loadImdsConfig()
+	if err != nil {
+		slog.Warn("EC2 Spot watcher could not check automatic replacement configuration", "target_id", name, "operation", op, "error", err)
+		return false
+	}
+	if !ec2ClaimEIPConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")) {
+		return false
+	}
+	record, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
+	if err != nil {
+		slog.Warn("EC2 Spot watcher could not check automatic replacement", "target_id", name, "operation", op, "error", err)
+		return false
+	}
+	return found && record.AutoReplace && record.LaunchSpec != nil && record.LaunchSpec.Runtime == controller.Ec2Runtime("podman")
+}
+
+func (s *ec2ReplacementService) wakeImdsReplacement(name, op string) {
+	if s.imdsAutoReplace(name, op) {
+		s.wakes.wake(name, true)
+	}
+}
+
 // imdsEligible reloads durable state off the UI and actor paths before every cycle.
 // It distinguishes transient read errors (err != nil) from definitive ineligibility (ok == false, err == nil).
 func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op string) (core.SshTarget, []string, bool, error) {
@@ -114,24 +150,19 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	if ctx.Err() != nil {
 		return empty, nil, false, nil
 	}
-	cfg, err := core.ConfigLoadFrom(s.cfg.configPath)
+	cfg, err := s.loadImdsConfig()
 	if err != nil {
-		return empty, nil, false, fmt.Errorf("load configuration: %w", err)
-	}
-	if _, err := os.Stat(s.cfg.configPath); os.IsNotExist(err) {
-		cfg = WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
-	} else if err != nil {
-		return empty, nil, false, fmt.Errorf("stat configuration: %w", err)
+		return empty, nil, false, err
 	}
 	identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-	if !ec2ClaimEIPConfig(cfg, name, identity) {
+	if !ec2ImdsTargetConfig(cfg, name, identity) {
 		return empty, nil, false, nil
 	}
 	rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("read EC2 record %s: %w", op, err)
 	}
-	if !found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || !rec.AutoReplace || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil {
+	if !found || !ec2ImdsRecordEligible(rec) {
 		return empty, nil, false, nil
 	}
 	s.mu.Lock()
@@ -147,20 +178,20 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	if row != nil && row.OldOperation == op {
 		return empty, nil, false, nil
 	}
-	state, err := store.LoadState()
+	snapshot, err := s.state.indexedState()
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("load sessions: %w", err)
 	}
 	var sessions []string
 	active := false
-	for session := range state.Sessions.Values() {
+	for session := range snapshot.records(snapshot.indexes.active) {
 		if !ec2FenceMatches(session, identity) {
 			continue
 		}
 		if session.State == core.SessionStateRunning {
 			active = true
 			sessions = append(sessions, session.ID)
-		} else if session.State == core.SessionStateDisconnected {
+		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && ec2ClaimEIPConfig(cfg, name, identity) {
 			active = true
 		}
 	}
@@ -292,7 +323,11 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if detail != reportedErr {
 				_, liveSessions, stillOK, checkErr := s.imdsEligible(ctx, name, op)
 				if checkErr == nil && stillOK && len(liveSessions) > 0 {
-					s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
+					if s.imdsAutoReplace(name, op) {
+						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
+					} else {
+						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.", name, detail))
+					}
 					reportedErr = detail
 				}
 			}
@@ -346,7 +381,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			dispatchTimeout := s.cfg.imdsFlushInterval
 			if elapsed := time.Since(started); elapsed >= s.cfg.imdsFallbackWakeDelay {
 				fallbackAttempts++
-				s.wakes.wake(name, true)
+				s.wakeImdsReplacement(name, op)
 				wait = ec2ImdsBackoff(s.cfg.imdsFlushInterval, fallbackAttempts)
 			} else if untilFallback := s.cfg.imdsFallbackWakeDelay - elapsed; untilFallback < wait {
 				wait = untilFallback

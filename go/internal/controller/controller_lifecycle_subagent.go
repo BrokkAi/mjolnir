@@ -221,7 +221,7 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 			fmt.Errorf("persist child teardown after synchronizing its final conversation: %w", err))
 	}
 	session := *c.State.Sessions.Index(sessionID)
-	outcome, outcomeErr := c.stopTargetAndSettle(ctx, sessionID, &session, executor, cloneRetirementPrerequisiteNone, store.SaveLifecycleSession)
+	outcome, outcomeErr := c.stopTargetAndSettle(ctx, sessionID, &session, executor, cloneRetirementPrerequisiteNone, store.SaveSuspendedSession)
 	if relay != nil {
 		controllerRelayLeaseRelease(relay)
 		relay = nil

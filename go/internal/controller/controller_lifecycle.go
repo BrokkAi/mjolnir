@@ -1940,7 +1940,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 			return false, err
 		}
 		defer syncExclusion.Release()
-		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.withoutCheckpoint)
+		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.IsSuspendLike(), settlement.withoutCheckpoint)
 		if err != nil {
 			return false, err
 		}
@@ -3161,7 +3161,7 @@ func (c *Controller) SuspendWithoutCheckpoint(ctx context.Context, sessionID str
 }
 
 func (c *Controller) StopWithoutCheckpoint(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (SuspendWithoutCheckpointOutcome, error) {
-	return c.suspendWithoutCheckpointWith(ctx, sessionID, confirmNoCheckpoint, executor, settlement.withoutCheckpoint)
+	return c.suspendWithoutCheckpointWith(ctx, sessionID, confirmNoCheckpoint, executor, settlement.IsSuspendLike(), settlement.withoutCheckpoint)
 }
 
 func (c *Controller) EnsureWithoutCheckpointAllowed(sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
@@ -3210,7 +3210,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 	return verifiedCheckpoint, clonePrerequisite, nil
 }
 
-func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, persist func(*core.SessionRecord) error) (SuspendWithoutCheckpointOutcome, error) {
+func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID string, confirmNoCheckpoint bool, executor core.CommandExecutor, deleteKeep bool, persist func(*core.SessionRecord) error) (SuspendWithoutCheckpointOutcome, error) {
 	verifiedCheckpoint, clonePrerequisite, err := c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, confirmNoCheckpoint, executor)
 	if err != nil {
 		return SuspendWithoutCheckpointOutcome{}, err
@@ -3297,7 +3297,7 @@ func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID 
 }
 
 func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
-	return c.DestroyAfterVerifiedCheckpointWith(ctx, sessionID, verified, executor, settlement.withCheckpoint)
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
 func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
@@ -3391,7 +3391,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 }
 
 func (c *Controller) destroyAfterVerifiedGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation}, executor, settlement.withCheckpoint)
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
 func (c *Controller) settleFinalGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
@@ -3399,10 +3399,10 @@ func (c *Controller) settleFinalGeneration(ctx context.Context, sessionID string
 }
 
 func (c *Controller) DestroyAfterVerifiedCheckpointWith(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, persist func(*core.SessionRecord) error) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, persist)
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, persist, true)
 }
 
-func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, sessionID string, verified verifiedSuspendSource, executor core.CommandExecutor, persist func(*core.SessionRecord) error) (bool, error) {
+func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, sessionID string, verified verifiedSuspendSource, executor core.CommandExecutor, persist func(*core.SessionRecord) error, deleteKeep bool) (bool, error) {
 	return store.RunBlocking(ctx, sessionID, "destroy after verified checkpoint with", executor, func(ctx context.Context) (bool, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -3822,6 +3822,10 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if operation != nil {
 		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
+	if err := c.DeleteSessionKeepFromS3(ctx, sessionID, executor); err != nil {
+		slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
+		return "", false, err
+	}
 	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
 		return "", false, err
 	}
@@ -3970,6 +3974,10 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			if err := c.CleanupPreparedMoveDestination(scoped, operation, executor); err != nil {
 				return err
 			}
+		}
+		if err := c.DeleteSessionKeepFromS3(scoped, id, executor); err != nil {
+			slog.Warn("could not delete EC2 keep S3 data during retired-session Destroy; its durable record was retained for retry", "session_id", id, "error", err)
+			return err
 		}
 		return finishRetiredSessionDestroy(id)
 	}()
@@ -4294,6 +4302,16 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		}
 		if executor.CancellationRequested() {
 			return DestroyOutcome{}, errors.New("destroy cancelled before removing session data")
+		}
+		keepErr := c.DeleteSessionKeepFromS3(ctx, sessionID, executor)
+		resource := "EC2 keep S3 data"
+		if keepErr != nil && cleanup == destroyCleanupBestEffort {
+			if saved, err := store.LoadSessionKeepS3(sessionID); err == nil && saved != nil {
+				resource = fmt.Sprintf("EC2 keep S3 data at s3://%s/%s", saved.Bucket, saved.Prefix)
+			}
+		}
+		if _, err := outcome.cleanup(keepErr, &session, resource, cleanup, executor); err != nil {
+			return DestroyOutcome{}, err
 		}
 		if operation != nil {
 			CleanupLocalMoveKeyFiles(operation.GrantedKeys)

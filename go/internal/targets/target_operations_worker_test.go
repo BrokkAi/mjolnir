@@ -1,10 +1,12 @@
 package targets
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -124,5 +126,127 @@ func TestWindowsCheckoutGitEncodesUserPath(t *testing.T) {
 	request, err := core.DecodeWindowsGitRequest(fixture.args[2])
 	if err != nil || !reflect.DeepEqual(request.Args, args) {
 		t.Fatalf("request=%+v err=%v", request, err)
+	}
+}
+
+type keepRestoreExecutor struct {
+	core.ProcessExecutor
+	command core.CommandSpec
+	status  int
+	stderr  []byte
+}
+
+func (e *keepRestoreExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.command = *command
+	stderr := e.stderr
+	if stderr == nil {
+		stderr = []byte("secret=presigned")
+	}
+	return core.CommandOutput{Status: e.status, Stderr: stderr}, nil
+}
+func TestRestoreKeepS3ViaWorker(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(t.TempDir(), id)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	payload, err := json.Marshal(map[string]string{"url": "https://example.com/?secret=presigned", "large": strings.Repeat("x", 150000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &keepRestoreExecutor{}
+	if err := RestoreKeepS3ViaWorker(locator, id, payload, fake); err != nil {
+		t.Fatal(err)
+	}
+	input, sensitive := fake.command.SensitiveStdin()
+	if !fake.command.SensitiveOutput || !sensitive || !reflect.DeepEqual(input, payload) || strings.Contains(strings.Join(fake.command.Args, " "), "presigned") {
+		t.Fatal("invalid command or input")
+	}
+	args := fake.command.Args
+	if len(args) < 4 || !reflect.DeepEqual(args[len(args)-4:], []string{"worker", "restore-keep-s3", "--spec", "-"}) {
+		t.Fatalf("args %v", args)
+	}
+	fake.status = 1
+	for _, tc := range []struct {
+		name      string
+		stderr    string
+		want      string
+		forbidSub string
+	}{
+		{
+			name:   "unknown error redacts stderr",
+			stderr: "secret=presigned",
+			want:   "keep restore worker failed with status 1",
+		},
+		{
+			name:   "no space left on device",
+			stderr: "Error: write /work/a: no space left on device (secret=presigned)",
+			want:   "keep restore worker failed with status 1: destination disk is full while restoring keep files",
+		},
+		{
+			name:      "case-insensitive collision",
+			stderr:    `Error: destination filesystem cannot represent colliding keep path "SecretFile" (secret=presigned)`,
+			want:      "case-sensitive target",
+			forbidSub: "SecretFile",
+		},
+		{
+			name:   "http 404 status",
+			stderr: "Error: keep restore download returned status 404 (secret=presigned)",
+			want:   "keep restore worker failed with status 1: S3 download returned HTTP 404",
+		},
+		{
+			name:   "invalid http status ignored",
+			stderr: "Error: keep restore download returned status 9999 (secret=presigned)",
+			want:   "keep restore worker failed with status 1",
+		},
+		{
+			name:   "hash mismatch",
+			stderr: "Error: keep restore hash mismatch (secret=presigned)",
+			want:   "keep restore worker failed with status 1: keep file verification failed (SHA-256 hash mismatch)",
+		},
+		{
+			name:   "size mismatch",
+			stderr: "Error: keep restore size mismatch (secret=presigned)",
+			want:   "keep restore worker failed with status 1: keep file verification failed (size mismatch)",
+		},
+		{
+			name:   "symlink refused",
+			stderr: "Error: refusing symlink in keep path or ancestor: /tmp/secret=presigned",
+			want:   "keep restore worker failed with status 1: refused symlink or unsafe keep directory on destination",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake.stderr = []byte(tc.stderr)
+			err := RestoreKeepS3ViaWorker(locator, id, payload, fake)
+			if err == nil || strings.Contains(err.Error(), "presigned") {
+				t.Fatalf("error %v", err)
+			}
+			if tc.forbidSub != "" && strings.Contains(err.Error(), tc.forbidSub) {
+				t.Fatalf("error leaked %q: %v", tc.forbidSub, err)
+			}
+			if tc.name == "case-insensitive collision" {
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got %q, want substring %q", err.Error(), tc.want)
+				}
+			} else if err.Error() != tc.want {
+				t.Fatalf("got %q, want %q", err.Error(), tc.want)
+			}
+		})
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell worker fixture")
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The worker fills stdout before reading stdin, forcing concurrent pipe draining.
+	script := "#!/bin/sh\nhead -c 131072 /dev/zero\ncat > \"$(dirname \"$0\")/payload\"\n"
+	if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreKeepS3ViaWorker(locator, id, payload, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "payload"))
+	if err != nil || !reflect.DeepEqual(got, payload) {
+		t.Fatalf("payload mismatch: %v", err)
 	}
 }

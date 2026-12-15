@@ -1273,6 +1273,13 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		return invalidRequest("notice text is required")
 	}
 	if delivery, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
+		// Journal the effective wake decision once, after deduplication and
+		// before budget checks. Retrying the same mailbox key after idle
+		// cannot make it wake again.
+		if r.snapshot.OperatorInterruptID != "" {
+			delivery.Event.Wake = false
+			command = delivery
+		}
 		event := delivery.Event
 		if strings.TrimSpace(event.Key) == "" ||
 			len(event.Key) > 1024 ||

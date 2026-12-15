@@ -119,7 +119,9 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 	}
 	data := core.CurrentDataLayout().Root()
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(data, "profile"))
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(data, "profile"))
+	profile.Models = []string{"allowed-model"}
+	config.Profiles["codex"] = profile
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
@@ -130,6 +132,7 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 	}{
 		{"interrupted", core.SessionStateDisconnected},
 		{"running-peer", core.SessionStateRunning},
+		{"stopped-history", core.SessionStateStopped},
 	} {
 		record := runtimeTestSession(entry.id, workspace.ID, entry.state)
 		record.ProjectDirectory = &data
@@ -195,6 +198,14 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 	}
 	if want := []string{"running-peer"}; !slices.Equal(sessionIDs, want) {
 		t.Fatalf("published targets = %v, want %v", sessionIDs, want)
+	}
+	policies := state.sessionManager.ModelPolicies.Borrow()
+	policy, found := policies["running-peer"]
+	if !found || policy.Profile != "codex" || !slices.Equal(policy.Offer.Models, []string{"allowed-model"}) {
+		t.Fatalf("policy when target is published = %+v, found %v", policy, found)
+	}
+	if _, found := policies["stopped-history"]; found {
+		t.Fatal("a historical session without an actor received a policy")
 	}
 	cancelToken(cancellation)
 	if _, err := refresher.Join(t.Context()); err != nil {

@@ -5557,6 +5557,43 @@ func TestAFailureSentenceIsStoredInPiecesAndBelongsToItsText(t *testing.T) {
 	}
 }
 
+func TestDescendantInterruptsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	defer connection.Close()
+	schemaTestExec(t, connection, `DROP TABLE descendant_interrupts;
+DELETE FROM schema_migrations WHERE version > ?1;`, sessionKeepS3Revision)
+	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d", sessionKeepS3Revision))
+	schemaTestExec(t, connection, `CREATE TRIGGER fail_interrupt_migration BEFORE INSERT ON schema_migrations
+BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
+	if err := migrateSchema(connection, nil); err == nil {
+		t.Fatal("migration unexpectedly succeeded")
+	}
+	if got := schemaTestInt(t, connection, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='descendant_interrupts'`); got != 0 {
+		t.Fatalf("table survived rollback: %d", got)
+	}
+	schemaTestExpectState(t, schemaTestState(t, connection), sessionKeepS3Revision, minimumCompatibleVersion)
+	schemaTestExec(t, connection, "DROP TRIGGER fail_interrupt_migration")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMust(t, state.ensureSupportedBy(sessionKeepS3Revision))
+	parent := session("interrupt-parent", "project")
+	child := session("interrupt-child", "project")
+	schemaTestMust(t, SaveSessionTo(path, &parent))
+	schemaTestMust(t, SaveSessionTo(path, &child))
+	schemaTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json)
+VALUES ('interrupt-child','interrupt-parent','request','{}');
+INSERT INTO descendant_interrupts(child_id,turn_id,command_id) VALUES ('interrupt-child','turn','cancel');`)
+	if _, err := connection.Exec(`INSERT INTO descendant_interrupts(child_id,turn_id,command_id) VALUES ('interrupt-child','turn','cancel')`); err == nil {
+		t.Fatal("duplicate interrupt was accepted")
+	}
+	schemaTestExec(t, connection, `DELETE FROM subagent_sessions WHERE child_session_id='interrupt-child'`)
+	if got := schemaTestInt(t, connection, `SELECT count(*) FROM descendant_interrupts`); got != 0 {
+		t.Fatalf("interrupts after child deletion = %d", got)
+	}
+}
+
 func TestAcceptedCommandsForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	connection := schemaTestWriter(t, path)
