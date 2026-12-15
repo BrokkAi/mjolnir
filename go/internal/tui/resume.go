@@ -1649,6 +1649,7 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 	if membership == nil || membership.revision != dialog.importRevision || membership.stateRevision != b.stateRevision {
 		membership = &resumeImportCache{revision: dialog.importRevision, stateRevision: b.stateRevision}
 		all := mergedResumeRows(&b.config, &b.state, dialog.history, dialog.profiles, nil, ResumeTabImport, false, false)
+		seen := map[client.WikiNativeKey]struct{}{}
 		for _, row := range all {
 			if row.key.Kind != ResumeRowKeyKindNative {
 				continue
@@ -1657,7 +1658,12 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 			if harness == core.HarnessKindMuseNative {
 				harness = core.HarnessKindMuse
 			}
-			membership.keys = append(membership.keys, client.WikiNativeKey{Harness: harness, NativeID: row.key.ID})
+			key := client.WikiNativeKey{Harness: harness, NativeID: row.key.ID}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			membership.keys = append(membership.keys, key)
 		}
 	}
 

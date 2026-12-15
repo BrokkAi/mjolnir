@@ -46,13 +46,10 @@ const (
 	defaultSessionTTL   = 30 * 24 * time.Hour
 	ephemeralSessionTTL = 24 * time.Hour
 	maxBodyBytes        = 128 * 1024
-	// Allow 16,384 native keys at 128 bytes each, plus the usual JSON
-	// envelope; the measured Import list exceeds the default at 1,900 keys.
-	maxWikiSearchBodyBytes = maxBodyBytes + 128*16_384
-	maxCodeFailures        = uint32(5)
-	codeLockoutBase        = 30 * time.Second
-	codeLockoutCap         = time.Hour
-	maxTitleChars          = 120
+	maxCodeFailures     = uint32(5)
+	codeLockoutBase     = 30 * time.Second
+	codeLockoutCap      = time.Hour
+	maxTitleChars       = 120
 	// maxPromptTextBodyBytes is the largest body of an API request that
 	// carries prompt or message text: the ordinary allowance plus the largest
 	// prompt the worker's relay accepts (core.RelayCommandByteBudget, measured

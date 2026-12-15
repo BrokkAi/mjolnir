@@ -348,7 +348,7 @@ func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit i
 func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	backend := &wikiOrderBackend{FakeBackend: &FakeBackend{}}
 	state := &serverState{upgradeGate: core.NewGate(), subagent: backend, shutdown: context.Background()}
-	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Route(http.MethodPost, "/wiki/search", wikiSearch, namedBodyLimit(maxWikiSearchBodyBytes)).Serve(state)
+	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Route(http.MethodPost, "/wiki/search", wikiSearch, disableBodyLimit).Layer(namedBodyLimit(maxBodyBytes)).Serve(state)
 	for _, target := range []string{
 		"/wiki/search?q=needle",
 		"/wiki/search?q=needle&order=recent&tab=suspended",
@@ -408,7 +408,7 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	if posted.Code != http.StatusOK || len(backend.importable) != 5 || !reflect.DeepEqual(backend.importable[4], []client.WikiNativeKey{{Harness: core.HarnessKindCodex, NativeID: "native-one"}}) {
 		t.Fatalf("posted identities: status %d, values %+v", posted.Code, backend.importable)
 	}
-	keys := make([]client.WikiNativeKey, 2500)
+	keys := make([]client.WikiNativeKey, 50_000)
 	for i := range keys {
 		keys[i] = client.WikiNativeKey{Harness: core.HarnessKindCodex, NativeID: fmt.Sprintf("%036d", i)}
 	}
@@ -418,7 +418,7 @@ func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(largeBody) <= maxBodyBytes {
+	if len(largeBody) <= 3*1024*1024 {
 		t.Fatalf("fixture only %d bytes", len(largeBody))
 	}
 	largeRequest := httptest.NewRequest(http.MethodPost, "/wiki/search?q=needle&tab=archived", bytes.NewReader(largeBody))

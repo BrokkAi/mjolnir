@@ -2080,6 +2080,33 @@ func TestResumeMembershipReusesBuildAcrossSearches(t *testing.T) {
 	}
 }
 
+func TestResumeMembershipDeduplicatesProfileIdentities(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	codexA := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Codex A", 1)})
+	codexB := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Codex B", 2)})
+	codexB.ProfileID = "codex-2"
+	muse := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Muse", 3)})
+	muse.ProfileID, muse.HarnessKind = "muse", core.HarnessKindMuse
+	native := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Muse native", 4)})
+	native.ProfileID, native.HarnessKind = "muse-native", core.HarnessKindMuseNative
+	openResumeDialog(dashboard, 1, []ImportProfileOption{codexA, codexB, muse, native})
+	_ = resumeTestRows(t, dashboard)
+	got := dashboard.ResumeImportable()
+	if len(got) != 2 {
+		t.Fatalf("Import identities = %+v, want one per harness", got)
+	}
+	want := map[client.WikiNativeKey]bool{{Harness: core.HarnessKindCodex, NativeID: "same-id"}: true, {Harness: core.HarnessKindMuse, NativeID: "same-id"}: true}
+	for _, key := range got {
+		if !want[key] {
+			t.Fatalf("unexpected or repeated identity %+v", key)
+		}
+		delete(want, key)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing identities: %+v", want)
+	}
+}
+
 func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{

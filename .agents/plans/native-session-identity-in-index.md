@@ -173,7 +173,7 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 Muse native-ID lookup now checks `Lstat` and reads only regular files; a symlink and FIFO are not opened. The index and SessionWiki suites, daemon wiki/ResumeCandidates/SessionText, client/server wiki routes, TUI Resume/Golden, cross-platform vet, gofmt and lint passed after this change. No daemon or instance was started.
 
-The tabbed request now includes Import keys only for Import and Archived, and its route allows 16,384 entries at 128 bytes each plus the standard envelope. A 2,500-entry request above 128 KiB passes the in-process route test; an empty Suspended request and legacy untabbed GET remain valid.
+The tabbed request includes deduplicated Import keys only for Import and Archived, and its authenticated route has no fixed body limit. A 50,000-entry request above 3 MiB passes the in-process route test; an empty Suspended request and legacy untabbed GET remain valid.
 
 Revision after the review check-in: merged upstream cancellation (`5972a0df4`) and moved definitive native-ID computation into sync, including unchanged NULL rows and pre-lock reads for aliased shared stores. Removed the separate backfill writer, source catalog and its post-sync-only refresh follower. A strictly read-only Go measurement of the specified index and Codex source headers found 1,083 paths, all definitively identified, in 719 ms; this is header-read time, not a full sync or a controlled cold-cache benchmark. Evidence: `mj2152-sync-header-timing.log` in the worker report directory.
 
