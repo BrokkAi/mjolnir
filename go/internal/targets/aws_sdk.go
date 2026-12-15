@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -41,7 +42,7 @@ func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Con
 			value := *profile
 			selected = &value
 		}
-		cfg.Credentials = aws.NewCredentialsCache(&awsProcessProvider{profile: selected, region: cfg.Region, sources: slices.Clone(sources.ProviderSources())})
+		cfg.Credentials = &awsProcessProvider{profile: selected, region: cfg.Region, sources: slices.Clone(sources.ProviderSources()), gate: async.NewSemaphore(1)}
 	}
 	return cfg, nil
 }
@@ -72,13 +73,34 @@ type awsProcessProvider struct {
 	profile *string
 	region  string
 	sources []aws.CredentialSource
+	gate    *async.Semaphore
+	cached  atomic.Pointer[aws.Credentials]
 }
 
 func (p *awsProcessProvider) ProviderSources() []aws.CredentialSource { return p.sources }
 
+// Invalidate does not wait for a running helper. A fresh empty value also
+// prevents that helper from repopulating a cache invalidated during its run.
+func (p *awsProcessProvider) Invalidate() { p.cached.Store(&aws.Credentials{}) }
+
 func (p *awsProcessProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	permit, err := p.gate.Acquire(ctx)
+	if err != nil {
+		return aws.Credentials{}, err
+	}
+	defer permit.Release()
+	if err := ctx.Err(); err != nil {
+		return aws.Credentials{}, err
+	}
+	cached := p.cached.Load()
+	if cached != nil && cached.HasKeys() && !cached.Expired() {
+		return *cached, nil
+	}
 	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
 	out, err := runAWSHelper(awsHelperRequest{Profile: p.profile, Region: p.region, SDKCredentials: true}, nil, executor)
+	if err != nil && ctx.Err() != nil {
+		return aws.Credentials{}, ctx.Err()
+	}
 	if safe := safeAWSHelperError(err); safe != nil {
 		return aws.Credentials{}, safe
 	}
@@ -86,9 +108,13 @@ func (p *awsProcessProvider) Retrieve(ctx context.Context) (aws.Credentials, err
 		return aws.Credentials{}, errors.New("AWS credential_process failed (details withheld)")
 	}
 	var credentials aws.Credentials
-	if json.Unmarshal(out.Stdout, &credentials) != nil || !credentials.HasKeys() {
+	if json.Unmarshal(out.Stdout, &credentials) != nil || !credentials.HasKeys() || credentials.Expired() {
 		return aws.Credentials{}, errors.New("AWS credential_process returned invalid credentials")
 	}
+	if err := ctx.Err(); err != nil {
+		return aws.Credentials{}, err
+	}
+	p.cached.CompareAndSwap(cached, &credentials)
 	return credentials, nil
 }
 

@@ -24,7 +24,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
-	"github.com/aws/smithy-go"
 )
 
 func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T) {
@@ -543,7 +542,7 @@ func TestEC2IngressChecksPortRangesAndAuthorizesOnlyWhenRequested(t *testing.T) 
 	if aws.ToString(call.GroupId) != "sg-one" || aws.ToString(call.IpPermissions[0].IpRanges[0].CidrIp) != "192.0.2.7/32" {
 		t.Fatalf("authorize call = %+v", call)
 	}
-	fixture.authorizeErr = &smithy.OperationError{ServiceID: ec2.ServiceID, OperationName: "AuthorizeSecurityGroupIngress", Err: &smithy.GenericAPIError{Code: "InvalidPermission.Duplicate"}}
+	fixture.authorizeErr = serviceFailure(ec2.ServiceID, "AuthorizeSecurityGroupIngress", "InvalidPermission.Duplicate")
 	duplicate, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), true)
 	requireNoError(t, err)
 	if !duplicate.Admitted || duplicate.AuthorizedGroup != nil {
@@ -568,7 +567,7 @@ func TestEC2GrantSDKRulesAndErrorClassification(t *testing.T) {
 		{"InvalidPermission.NotFound", Ec2ApiErrorNotFound{}},
 		{"RequestTimeout", Ec2ApiErrorOther{}},
 	} {
-		err := fmt.Errorf("wrapped: %w", &smithy.OperationError{ServiceID: ec2.ServiceID, OperationName: "AuthorizeSecurityGroupIngress", Err: &smithy.GenericAPIError{Code: tc.code}})
+		err := fmt.Errorf("wrapped: %w", serviceFailure(ec2.ServiceID, "AuthorizeSecurityGroupIngress", tc.code))
 		if reflect.TypeOf(classifyEc2Error(err)) != reflect.TypeOf(tc.want) {
 			t.Fatalf("%s classified as %T", tc.code, classifyEc2Error(err))
 		}

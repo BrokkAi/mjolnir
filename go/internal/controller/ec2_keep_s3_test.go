@@ -3085,3 +3085,29 @@ func TestKeepS3ConfigReportsMFAWithoutProviderDiagnostics(t *testing.T) {
 		t.Fatalf("prune config error = %v", err)
 	}
 }
+
+func TestEc2KeepS3CredentialErrorsRetainCleanupRecord(t *testing.T) {
+	for _, tc := range keepS3CredentialFailureCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			record := &store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true}
+			if err := store.SaveSessionKeepS3(record); err != nil {
+				t.Fatal(err)
+			}
+			provider := tc.provider(t)
+			ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+				return aws.Config{Credentials: provider}, nil
+			}
+			if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err == nil {
+				t.Fatal("credential failure accepted as successful cleanup")
+			}
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || saved == nil {
+				t.Fatalf("cleanup row lost: %+v %v", saved, err)
+			}
+		})
+	}
+}

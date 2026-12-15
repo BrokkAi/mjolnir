@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -26,24 +29,53 @@ import (
 // `mj ec2` owns.
 const ec2Manager = "mj-ec2"
 
-// awsServiceFailure recognizes the service's own API response, never an error
-// from a nested operation used by its credential provider.
-func awsServiceFailure(err error, service string) (string, smithy.APIError) {
+// awsServiceResponse accepts only a response owned by the outer service
+// operation, not an error returned while obtaining its credentials.
+func awsServiceResponse(err error, service string) (string, *smithyhttp.ResponseError) {
 	var operation *smithy.OperationError
 	for err != nil {
-		switch failure := err.(type) {
-		case *smithy.OperationError:
-			if operation != nil || failure.ServiceID != service {
+		if op, ok := err.(*smithy.OperationError); ok {
+			if operation != nil || op.ServiceID != service {
 				return "", nil
 			}
-			operation = failure
-		case smithy.APIError:
-			if operation != nil {
-				return operation.OperationName, failure
+			operation = op
+		} else if operation != nil {
+			if service == s3.ServiceID {
+				if response, ok := err.(interface {
+					s3.ResponseError
+					HTTPResponse() *smithyhttp.Response
+				}); ok {
+					var httpResponse *smithyhttp.ResponseError
+					if errors.As(response, &httpResponse) {
+						return operation.OperationName, httpResponse
+					}
+					return "", nil
+				}
+			} else if response, ok := err.(*awshttp.ResponseError); ok {
+				return operation.OperationName, response.ResponseError
 			}
-			return "", nil
+			if _, ok := err.(smithy.APIError); ok {
+				return "", nil
+			}
 		}
 		err = errors.Unwrap(err)
+	}
+	return "", nil
+}
+
+// awsServiceFailure classifies only API errors carried by the service response.
+func awsServiceFailure(err error, service string) (string, smithy.APIError) {
+	operation, response := awsServiceResponse(err, service)
+	if response == nil {
+		return "", nil
+	}
+	for cause := response.Err; cause != nil; cause = errors.Unwrap(cause) {
+		if _, nested := cause.(*smithy.OperationError); nested {
+			return "", nil
+		}
+		if api, ok := cause.(smithy.APIError); ok {
+			return operation, api
+		}
 	}
 	return "", nil
 }

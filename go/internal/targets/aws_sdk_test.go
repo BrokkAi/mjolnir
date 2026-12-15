@@ -12,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
@@ -275,7 +277,7 @@ func TestLoadAWSConfigLeavesRegionUnset(t *testing.T) {
 // a child test process; the values must never appear in an SDK error.
 func TestAWSCredentialProcessFixture(t *testing.T) {
 	if marker := os.Getenv("MJ_TEST_MALFORMED_AWS_PROCESS"); marker != "" {
-		if os.WriteFile(marker, []byte("ran"), 0600) != nil {
+		if os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
 			os.Exit(1)
 		}
 		if release := os.Getenv("MJ_TEST_AWS_PROCESS_RELEASE"); release != "" {
@@ -417,14 +419,19 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.WriteFile(release, nil, 0600) }()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { _, err := cfg.Credentials.Retrieve(ctx); done <- err }()
+	ownerCtx, cancelOwner := context.WithCancel(context.Background())
+	defer cancelOwner()
+	ownerDone := make(chan error, 1)
+	go func() { _, err := cfg.Credentials.Retrieve(ownerCtx); ownerDone <- err }()
 	deadline := time.After(10 * time.Second)
+	var pid int
 	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
+		contents, err := os.ReadFile(marker)
+		if err == nil {
+			pid, err = strconv.Atoi(string(contents))
+			if err == nil {
+				break
+			}
 		}
 		select {
 		case <-deadline:
@@ -433,20 +440,114 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	cancel()
+	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
+	waiterDone := make(chan error, 1)
+	go func() { _, err := cfg.Credentials.Retrieve(waiterCtx); waiterDone <- err }()
+	cancelWaiter()
 	select {
-	case err := <-done:
+	case err := <-waiterDone:
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled wait: %v", err)
+			t.Fatalf("cancelled waiter: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("cancelled wait did not return promptly")
+		t.Fatal("cancelled waiter did not return promptly")
+	}
+	if !client.ProcessIsAlive(uint32(pid)) {
+		t.Fatal("cancelled waiter terminated the owner")
+	}
+	successorDone := make(chan error, 1)
+	go func() { _, err := cfg.Credentials.Retrieve(context.Background()); successorDone <- err }()
+	cancelOwner()
+	select {
+	case err := <-ownerDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled owner: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled owner did not return")
+	}
+	deadline = time.After(5 * time.Second)
+	for client.ProcessIsAlive(uint32(pid)) {
+		select {
+		case <-deadline:
+			t.Fatalf("credential subprocess %d survived owner cancellation", pid)
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	if err := os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Join the SDK's shared refresh before removing fixture files.
+	select {
+	case err := <-successorDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waiting caller failed to obtain credentials")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := cfg.Credentials.Retrieve(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("valid cached credentials were not reused")
+	}
+	invalidator, ok := cfg.Credentials.(interface{ Invalidate() })
+	if !ok {
+		t.Fatal("credentials provider does not expose Invalidate")
+	}
+	invalidator.Invalidate()
+	if _, err := cfg.Credentials.Retrieve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("invalidated credentials were reused: %v", err)
+	}
+	// Invalidation during a refresh must not wait or let that refresh refill the cache.
+	invalidator.Invalidate()
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(release); err != nil {
+		t.Fatal(err)
+	}
+	refreshDone := make(chan error, 1)
+	go func() { _, err := cfg.Credentials.Retrieve(context.Background()); refreshDone <- err }()
+	deadline = time.After(10 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("refresh did not start")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	invalidated := make(chan struct{})
+	go func() { invalidator.Invalidate(); close(invalidated) }()
+	select {
+	case <-invalidated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("invalidation waited for refresh")
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-refreshDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Credentials.Retrieve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("refresh repopulated invalidated cache: %v", err)
 	}
 }

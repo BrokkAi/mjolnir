@@ -16,6 +16,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/iam v1.72.0
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.114.3 // v1.119.0 drops interleaved versions in TestKeepS3SDKDeletesVersionsAndMarkers
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.0
+	github.com/aws/aws-sdk-go-v2/service/sso v1.41.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.0
 	github.com/aws/smithy-go v1.30.1
 	github.com/charmbracelet/colorprofile v0.4.3
@@ -58,7 +59,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 // indirect
 	github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.41.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.0 // indirect
 	github.com/aymanbagabas/go-udiff v0.4.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

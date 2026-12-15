@@ -17,6 +17,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 func TestMbxS3UsesInstanceRoleAndEscapesKeys(t *testing.T) {
@@ -241,5 +243,56 @@ func TestMbxIMDSRejectsExpiredAndSanitizesInvalidExpiration(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestMbxS3CredentialHTTP404IsNotCacheMiss(t *testing.T) {
+	var s3Calls atomic.Int32
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest/api/token" {
+			w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+			_, _ = io.WriteString(w, "token")
+			return
+		}
+		http.Error(w, "metadata endpoint unavailable", http.StatusNotFound)
+	}))
+	defer metadata.Close()
+	bucket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s3Calls.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer bucket.Close()
+	bucketURL, err := url.Parse(bucket.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadataClient := imds.New(imds.Options{Endpoint: metadata.URL, HTTPClient: metadata.Client(), EnableFallback: aws.FalseTernary})
+	provider := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		_, err := metadataClient.GetMetadata(ctx, &imds.GetMetadataInput{Path: "fixture-credentials"})
+		return aws.Credentials{}, err
+	}))
+	store, err := microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", provider, bucketURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := store.get("namespace", "/missing")
+	if err == nil || response != nil {
+		t.Fatalf("metadata failure treated as miss: response=%v error=%v", response, err)
+	}
+	var httpError *smithyhttp.ResponseError
+	if !errors.As(err, &httpError) || httpError.HTTPStatusCode() != http.StatusNotFound {
+		t.Fatalf("expected metadata HTTP 404: %v", err)
+	}
+	if s3Calls.Load() != 0 {
+		t.Fatalf("S3 received %d requests", s3Calls.Load())
+	}
+
+	store, err = microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("id", "secret", "")), bucketURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err = store.get("namespace", "/missing")
+	if err != nil || response != nil || s3Calls.Load() != 1 {
+		t.Fatalf("S3 404: response=%v error=%v requests=%d", response, err, s3Calls.Load())
 	}
 }

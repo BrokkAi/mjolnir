@@ -167,13 +167,17 @@ func (s *microvmMbxS3) get(namespace string, route string) (*http.Response, erro
 	}
 	output, err := s.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
+		var s3Error s3.ResponseError
+		if !errors.As(err, &s3Error) {
+			return nil, fmt.Errorf("read S3: %w", err)
+		}
 		var response *smithyhttp.ResponseError
-		if !errors.As(err, &response) {
+		if !errors.As(s3Error, &response) {
 			return nil, fmt.Errorf("read S3: %w", err)
 		}
 		var api smithy.APIError
 		var code *string
-		if errors.As(err, &api) && api.ErrorCode() != "" && api.ErrorCode() != "UnknownError" && !(response.HTTPStatusCode() == http.StatusNotFound && api.ErrorCode() == "NotFound") {
+		if errors.As(s3Error, &api) && api.ErrorCode() != "" && api.ErrorCode() != "UnknownError" && !(response.HTTPStatusCode() == http.StatusNotFound && api.ErrorCode() == "NotFound") {
 			value := api.ErrorCode()
 			code = &value
 		}

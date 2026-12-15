@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/sso"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 func testS3Client(endpoint string) s3Client {
@@ -278,5 +282,128 @@ func TestKeepS3SDKPresignRenewalFailsSafely(t *testing.T) {
 				t.Fatalf("got %d provider calls, want exactly one renewal", calls)
 			}
 		})
+	}
+}
+
+// ssoNotFoundCredentials exercises an actual SSO operation nested inside S3 signing.
+func ssoNotFoundCredentials(t *testing.T) aws.CredentialsProvider {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Amz-Bucket-Region", "eu-central-1")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"__type":"ResourceNotFoundException","message":"private provider detail"}`)
+	}))
+	t.Cleanup(srv.Close)
+	client := sso.NewFromConfig(aws.Config{Region: "us-east-1", HTTPClient: srv.Client()}, func(o *sso.Options) { o.BaseEndpoint = aws.String(srv.URL) })
+	return aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		_, err := client.GetRoleCredentials(ctx, &sso.GetRoleCredentialsInput{AccessToken: aws.String("token"), AccountId: aws.String("account"), RoleName: aws.String("role")})
+		var response *smithyhttp.ResponseError
+		if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusNotFound {
+			t.Errorf("SSO fixture did not return HTTP 404: %v", err)
+		}
+		return aws.Credentials{}, err
+	})
+}
+
+type keepS3CredentialFailureCase struct {
+	name     string
+	provider func(*testing.T) aws.CredentialsProvider
+}
+
+func keepS3CredentialFailureCases() []keepS3CredentialFailureCase {
+	return []keepS3CredentialFailureCase{
+		{"nested_sso_404", ssoNotFoundCredentials},
+		{"bare_provider_not_found", func(*testing.T) aws.CredentialsProvider {
+			return aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				return aws.Credentials{}, &smithy.GenericAPIError{Code: "NotFound", Message: "private"}
+			})
+		}},
+	}
+}
+
+func TestKeepS3SDKCredentialErrorsAreNotS3Responses(t *testing.T) {
+	for _, tc := range keepS3CredentialFailureCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testS3Client("https://example.test")
+			c.config.Credentials = tc.provider(t)
+			err := c.HeadBucket(t.Context(), "bucket")
+			if err == nil || isMissingKeepS3Bucket(err) || isAccessDeniedKeepS3(err) || strings.Contains(err.Error(), "private") {
+				t.Fatalf("provider error classified as S3: %v", err)
+			}
+			region, err := c.ResolveBucketRegion(t.Context(), "bucket")
+			if err == nil || region != "" {
+				t.Fatalf("provider response supplied bucket region %q: %v", region, err)
+			}
+		})
+	}
+}
+
+func TestKeepS3SDKDirectMissingBucketCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `<Error><Code>NoSuchBucket</Code><Message>private</Message></Error>`)
+	}))
+	defer srv.Close()
+	c := testS3Client(srv.URL)
+	_, err := c.ListMultipartUploads(t.Context(), "bucket", "prefix")
+	var s3Err *s3Error
+	if !errors.As(err, &s3Err) || s3Err.Status != http.StatusNotFound || s3Err.Code != "NoSuchBucket" || strings.Contains(err.Error(), "private") {
+		t.Fatalf("direct S3 error: %v", err)
+	}
+}
+
+func TestKeepS3SDKDirectBucketRegionAndMissingBucket(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		region  string
+		want    string
+		missing bool
+	}{
+		{http.StatusMovedPermanently, "eu-central-1", "eu-central-1", false},
+		{http.StatusForbidden, "eu-west-1", "eu-west-1", false},
+		{http.StatusOK, "", "us-east-1", false},
+		{http.StatusNotFound, "eu-central-1", "", true},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Amz-Bucket-Region", tc.region)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			c := testS3Client(srv.URL)
+			region, err := c.ResolveBucketRegion(t.Context(), "bucket")
+			if region != tc.want || isMissingKeepS3Bucket(err) != tc.missing || (!tc.missing && err != nil) {
+				t.Fatalf("region %q err %v", region, err)
+			}
+		})
+	}
+}
+
+type keepS3InvalidatingProvider struct{ calls int }
+
+func (p *keepS3InvalidatingProvider) Invalidate() { p.calls++ }
+func (p *keepS3InvalidatingProvider) Retrieve(context.Context) (aws.Credentials, error) {
+	expires := time.Now().Add(90 * time.Second)
+	if p.calls > 0 {
+		expires = time.Now().Add(time.Hour)
+	}
+	return aws.Credentials{AccessKeyID: "access", SecretAccessKey: "secret", SessionToken: fmt.Sprint(p.calls), CanExpire: true, Expires: expires}, nil
+}
+func TestKeepS3SDKPresignRefreshesInvalidatingProvider(t *testing.T) {
+	provider := new(keepS3InvalidatingProvider)
+	c := testS3Client("https://example.test")
+	c.config.Credentials = provider
+	for range 2 {
+		raw, err := c.PresignPutObject(t.Context(), "bucket", "key", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Query().Get("X-Amz-Security-Token") != "1" {
+			t.Fatalf("invalid token %v %v", u, err)
+		}
+	}
+	if provider.calls != 1 {
+		t.Fatalf("invalidations %d", provider.calls)
 	}
 }

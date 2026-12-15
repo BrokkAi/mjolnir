@@ -15,7 +15,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 type s3Client struct {
@@ -59,15 +58,15 @@ func safeS3Error(err error) error {
 		return context.DeadlineExceeded
 	}
 	e := &s3Error{}
-	var response *smithyhttp.ResponseError
-	if errors.As(err, &response) {
+	_, response := awsServiceResponse(err, s3.ServiceID)
+	if response != nil {
 		e.Status = response.HTTPStatusCode()
-	}
-	var api smithy.APIError
-	if errors.As(err, &api) {
-		switch api.ErrorCode() {
-		case "NoSuchBucket", "NotFound", "NoSuchUpload", "AccessDenied", "BucketAlreadyExists", "BucketAlreadyOwnedByYou":
-			e.Code = api.ErrorCode()
+		var api smithy.APIError
+		if errors.As(response, &api) {
+			switch api.ErrorCode() {
+			case "NoSuchBucket", "NotFound", "NoSuchUpload", "AccessDenied", "BucketAlreadyExists", "BucketAlreadyOwnedByYou":
+				e.Code = api.ErrorCode()
+			}
 		}
 	}
 	return e
@@ -113,9 +112,9 @@ func (c *s3Client) presign(ctx context.Context, duration time.Duration, operatio
 			return "", safeS3Error(err)
 		}
 		// Refresh near-expiry cached credentials once before pinning the batch.
-		if cache, ok := c.config.Credentials.(*aws.CredentialsCache); ok && creds.CanExpire && time.Until(creds.Expires) < 2*time.Minute {
+		if cache, ok := c.config.Credentials.(interface{ Invalidate() }); ok && creds.CanExpire && time.Until(creds.Expires) < 2*time.Minute {
 			cache.Invalidate()
-			creds, err = cache.Retrieve(ctx)
+			creds, err = c.config.Credentials.Retrieve(ctx)
 			if err != nil {
 				return "", safeS3Error(err)
 			}
@@ -177,11 +176,11 @@ func (c *s3Client) ResolveBucketRegion(ctx context.Context, bucket string) (stri
 	out, err := c.client().HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket), ExpectedBucketOwner: c.owner()})
 	region := ""
 	status := 0
-	if out != nil {
+	if err == nil && out != nil {
 		region = aws.ToString(out.BucketRegion)
 	}
-	var response *smithyhttp.ResponseError
-	if errors.As(err, &response) {
+	_, response := awsServiceResponse(err, s3.ServiceID)
+	if response != nil {
 		status = response.HTTPStatusCode()
 		region = response.Response.Header.Get("X-Amz-Bucket-Region")
 	}

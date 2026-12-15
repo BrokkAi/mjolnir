@@ -4,18 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 func serviceFailure(service, operation, code string) error {
-	return &smithy.OperationError{ServiceID: service, OperationName: operation, Err: &smithy.GenericAPIError{Code: code, Message: "denied"}}
+	return &smithy.OperationError{ServiceID: service, OperationName: operation, Err: &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}},
+		Err:      &smithy.GenericAPIError{Code: code, Message: "denied"},
+	}}}
 }
 
 func TestEc2MutationRefusalRequiresDirectServiceError(t *testing.T) {
@@ -106,15 +114,24 @@ func TestEc2AllocationKeepsPendingAfterCredentialFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	cloud := NewEc2Cloud(nil, nil, nil)
-	cloud.loadConfig = func(_ context.Context, _ *string, _ string) (aws.Config, error) {
-		return aws.Config{Region: "us-east-1", Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+	provider := endpointcreds.New("http://credentials.invalid", func(o *endpointcreds.Options) {
+		o.Retryer = aws.NopRetryer{}
+		o.HTTPClient = &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
 			calls++
-			if calls == 1 {
-				return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}, nil
-			}
-			return aws.Credentials{}, serviceFailure(sts.ServiceID, "AssumeRole", "AccessDenied")
-		}), HTTPClient: &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":"AccessDenied","message":"denied"}`)), Request: r}, nil
+		})}
+	})
+	credentialCalls := 0
+	source := aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		credentialCalls++
+		if credentialCalls == 1 {
+			return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}, nil
+		}
+		return provider.Retrieve(ctx)
+	})
+	cloud := NewEc2Cloud(nil, nil, nil)
+	cloud.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+		return aws.Config{Region: "us-east-1", Credentials: source, Retryer: func() aws.Retryer { return aws.NopRetryer{} }, HTTPClient: &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
 			if err := r.ParseForm(); err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +143,43 @@ func TestEc2AllocationKeepsPendingAfterCredentialFailure(t *testing.T) {
 	}
 	_, _, err := Ec2AllocateAddressLocked(cloud, &record, root)
 	saved, found, loadErr := LoadEc2Record(root, record.Operation)
-	if err == nil || loadErr != nil || !found || !saved.EipAllocationPending || calls != 2 {
-		t.Fatalf("err=%v load=%v record=%+v credential calls=%d", err, loadErr, saved, calls)
+	if err == nil || loadErr != nil || !found || !saved.EipAllocationPending || calls != 1 || credentialCalls != 2 {
+		t.Fatalf("err=%v load=%v record=%+v credential requests=%d", err, loadErr, saved, calls)
+	}
+}
+
+// An endpoint credential failure has an API code but no nested SDK operation.
+func TestEndpointCredentialsErrorsAreNotEC2OrIAMResponses(t *testing.T) {
+	for _, code := range []string{"AccessDenied", "NoSuchEntity"} {
+		t.Run(code, func(t *testing.T) {
+			endpointCalls := 0
+			provider := endpointcreds.New("http://credentials.invalid", func(o *endpointcreds.Options) {
+				o.Retryer = aws.NopRetryer{}
+				o.HTTPClient = &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
+					endpointCalls++
+					return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `","message":"denied"}`)), Request: r}, nil
+				})}
+			})
+			cloud := NewEc2Cloud(nil, nil, nil)
+			cloud.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+				return aws.Config{Region: "us-east-1", Credentials: provider, Retryer: func() aws.Retryer { return aws.NopRetryer{} }, HTTPClient: &http.Client{Transport: ec2FixtureTransport(func(*http.Request) (*http.Response, error) { t.Fatal("service request reached AWS"); return nil, nil })}}, nil
+			}
+			profile := "cache-role"
+			_, _, launchErr := ec2LaunchInstance(t.Context(), cloud, &ec2.RunInstancesInput{MinCount: aws.Int32(1), MaxCount: aws.Int32(1)}, &profile, nil)
+			if launchErr == nil || Ec2DefinitiveLaunchRejection(launchErr) || endpointCalls != 1 {
+				t.Fatalf("launch err=%v credential requests=%d", launchErr, endpointCalls)
+			}
+			if operation, response := awsServiceResponse(launchErr, ec2.ServiceID); operation != "" || response != nil {
+				t.Fatalf("credential error classified as EC2 response: %s %+v", operation, response)
+			}
+			identity := &sts.GetCallerIdentityOutput{Arn: aws.String("arn:aws:iam::123456789012:user/example")}
+			_, iamErr := ec2PrepareMbxInstanceProfile(cloud, identity, "s3://test-bucket/cache")
+			if iamErr == nil || endpointCalls != 2 {
+				t.Fatalf("IAM err=%v credential requests=%d", iamErr, endpointCalls)
+			}
+			if operation, failure := awsServiceFailure(iamErr, iam.ServiceID); operation != "" || failure != nil {
+				t.Fatalf("credential error classified as IAM response: %s %v", operation, failure)
+			}
+		})
 	}
 }
