@@ -156,7 +156,9 @@ func TestKimiProfilePrepPreservesConfiguredRulesAndIsIdempotent(t *testing.T) {
                 allow = ["Read"]
                 deny = ["Bash(rm *)"]
                 ask = ["Bash(git push *)"]
-                rules = [{ decision = "deny", pattern = "Bash(gh *)" }]
+                [permission.rules]
+                decision = "deny"
+                pattern = "Bash(gh *)"
             `)
 	environment := map[string]string{}
 	if err := ghRulesConfigure(root, ghRulesSession, home, core.HarnessKindKimi, core.ExecutionPolicyConfiguredApprovals, environment); err != nil {
@@ -196,6 +198,32 @@ func TestKimiProfilePrepPreservesConfiguredRulesAndIsIdempotent(t *testing.T) {
 
 // Hard-won: 3ab26c4b9: Kimi prompted for its own project history tools.
 func TestKimiMCPRulesFollowLaunchAndPreserveUserRules(t *testing.T) {
+	t.Run("single rule table", func(t *testing.T) {
+		_, home := ghRulesStagedProfile(t)
+		path := filepath.Join(home, "config.toml")
+		original := "[permission.rules]\ndecision = 'deny'\npattern = 'Other'\n"
+		ghRulesWrite(t, path, original)
+		spec := LaunchSpec{Harness: core.HarnessKindKimi, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+		if err := configureKimiMCPRules(home, &spec); err != nil {
+			t.Fatal(err)
+		}
+		if got := ghRulesRead(t, path); got != original {
+			t.Fatalf("unconstrained config changed: %q", got)
+		}
+		spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+		spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{HistorySocket: acpTestsStringPointer("/worker/history.sock"), MCPDelivery: core.ProjectMemoryMcpDeliveryAcp}
+		if err := configureKimiMCPRules(home, &spec); err != nil {
+			t.Fatal(err)
+		}
+		config, err := core.TOMLTableFromStr(ghRulesRead(t, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules := config["permission"].(map[string]any)["rules"].([]any)
+		if rules[0].(map[string]any)["decision"] != "deny" || !strings.Contains(ghRulesRead(t, path), "mcp__mj-memory__read_session") {
+			t.Fatalf("rules %v", rules)
+		}
+	})
 	root, home := ghRulesStagedProfile(t)
 	path := filepath.Join(home, "config.toml")
 	ghRulesWrite(t, path, `[agent]
@@ -205,6 +233,7 @@ rules = [
   { decision = "allow", pattern = "mcp__mj-memory__search_history" },
   { decision = "ask", pattern = "mcp__mj-agents__spawn_worker", reason = "Mjolnir managed MCP tool" },
   { decision = "deny", pattern = "Other", reason = "Mjolnir managed MCP tool" },
+  { decision = "allow", pattern = "mcp__other__run", reason = "Mjolnir managed MCP tool" },
 ]
 `)
 	spec := reloadFallbackSpec(core.HarnessKindKimi)
@@ -234,7 +263,7 @@ rules = [
 		managed := map[string]bool{}
 		for _, rule := range config["permission"].(map[string]any)["rules"].([]any) {
 			table := rule.(map[string]any)
-			if table["reason"] == kimiManagedMCPRule && table["decision"] == "allow" {
+			if table["reason"] == kimiManagedMCPRule && table["decision"] == "allow" && table["pattern"] != "mcp__other__run" {
 				managed[table["pattern"].(string)] = true
 			} else {
 				user = append(user, rule)

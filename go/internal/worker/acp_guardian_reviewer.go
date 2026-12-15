@@ -90,7 +90,7 @@ const staleAuthorizationRetryReason = "New authorization arrived while the previ
 var reviewerExitGrace = 5 * time.Second
 
 // reviewerSupervisorSpec is the reviewer's supervisor spec, beside the
-// session's (Unix workers only).
+// session's, when the reviewer stages a private profile.
 const reviewerSupervisorSpec = "acp-supervisor-guardian.json"
 
 // HostSlot is a held lock on a guardian's reviewer host (Rust a tokio

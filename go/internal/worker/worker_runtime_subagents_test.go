@@ -300,7 +300,7 @@ func TestKimiPrivateProfileRemovesLegacyOwnedServers(t *testing.T) {
 	subagentsWrite(t, filepath.Join(home, "mcp.json"), body)
 	subagentsMust(t, configureExtraMCPProfile(root, "session", home, core.HarnessKindKimi, nil))
 	config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
-	for _, name := range ownedMCPServers {
+	for _, name := range core.ReservedMcpServerNames {
 		if subagentsGet(config, "mcpServers", name) != nil {
 			t.Fatalf("legacy server %s remains: %v", name, config)
 		}

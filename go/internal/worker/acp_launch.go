@@ -681,17 +681,6 @@ func approveOwnedMCP(spec *LaunchSpec, server schema.McpServerStdio) schema.McpS
 // under its `--gemini-dir`.
 const antigravityProjectID = "default-cli-project"
 
-// ownedMCPServers is every server name Mjolnir may register, so a grant left
-// by an earlier launch for a server this launch no longer registers is
-// removed.
-var ownedMCPServers = [5]string{
-	memoryMCPServer,
-	core.UtilMCPServer,
-	core.LegacyClaudeMCPServer,
-	core.SubagentMCPServer,
-	core.ReviewMCPServer,
-}
-
 // antigravityGhGrant is agy's rule for commands whose first word is `gh`. Its
 // Auto mode sends a `gh` call that leaves the sandbox to its reviewer, and
 // the worker grants the command so an agent's GitHub work does not interrupt
@@ -1003,8 +992,8 @@ func withAntigravityGrants(existing *any, servers []string, readRule string, sta
 		}
 		allow = slices.Clone(entries)
 	}
-	owned := make([]string, len(ownedMCPServers))
-	for i, server := range ownedMCPServers {
+	owned := make([]string, len(core.ReservedMcpServerNames))
+	for i, server := range core.ReservedMcpServerNames {
 		owned[i] = rule(server)
 	}
 	allow = slices.DeleteFunc(allow, func(entry any) bool {

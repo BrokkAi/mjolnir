@@ -176,14 +176,18 @@ func configureKimiMCPRules(home string, spec *LaunchSpec) error {
 		if err != nil {
 			return false, err
 		}
-		rules, ok := stagedTOMLArray(permission, "rules")
-		if !ok {
-			return false, fmt.Errorf("permission.rules in %s must be an array", path)
+		rules, err := kimiPermissionRules(permission, path)
+		if err != nil {
+			return false, err
 		}
 		kept := make([]any, 0, len(rules))
 		for _, rule := range rules {
 			table, ok := rule.(map[string]any)
-			if !ok || table["reason"] != kimiManagedMCPRule || table["decision"] != "allow" {
+			pattern, _ := table["pattern"].(string)
+			owned := slices.ContainsFunc(core.ReservedMcpServerNames[:], func(server string) bool {
+				return strings.HasPrefix(pattern, "mcp__"+server+"__")
+			})
+			if !ok || table["reason"] != kimiManagedMCPRule || table["decision"] != "allow" || !owned {
 				kept = append(kept, rule)
 			}
 		}
@@ -275,14 +279,28 @@ func stagedTOMLArray(table map[string]any, key string) ([]any, bool) {
 	return array, ok
 }
 
+// Kimi accepts a single rule table as well as an array of rule tables.
+func kimiPermissionRules(permission map[string]any, path string) ([]any, error) {
+	switch rules := permission["rules"].(type) {
+	case nil:
+		return nil, nil
+	case []any:
+		return rules, nil
+	case map[string]any:
+		return []any{rules}, nil
+	default:
+		return nil, fmt.Errorf("permission.rules in %s must be a table or array", path)
+	}
+}
+
 func addKimiRules(config map[string]any, path string) (bool, error) {
 	permission, err := permissionTable(config, path)
 	if err != nil {
 		return false, err
 	}
-	rules, ok := stagedTOMLArray(permission, "rules")
-	if !ok {
-		return false, fmt.Errorf("permission.rules in %s must be an array", path)
+	rules, err := kimiPermissionRules(permission, path)
+	if err != nil {
+		return false, err
 	}
 	changed := false
 	for _, pattern := range ghPatterns {

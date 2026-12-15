@@ -194,6 +194,17 @@ func TestKimiOwnedServersTravelOverAcpOnEveryOpen(t *testing.T) {
 		if got, want := acpTestsServerNames(request), []string{"mj-agents", "mj-review", "mj-util", "mj-memory"}; !slices.Equal(got, want) {
 			t.Fatalf("Kimi owned ACP servers = %v, want %v: %v", got, want, request)
 		}
+		// Kimi 2.6.3's acpMcpServersToConfigRecord binds untagged stdio
+		// entries to the local environment on the worker's target.
+		for _, server := range acpTestsArray(acpTestsGet(request, "mcpServers")) {
+			if acpTestsHas(server, "type") || !acpTestsHas(server, "command") {
+				t.Fatalf("expected an untagged stdio registration: %v", server)
+			}
+			if acpTestsGet(server, "name") == "mj-memory" && (acpTestsGet(server, "command") != spec.Command ||
+				!acpTestsJSONEqual(t, acpTestsGet(server, "args"), []string{"worker", "memory-mcp", "--history-socket", "/worker/history.sock"})) {
+				t.Fatalf("wrong target worker or history socket: %v", server)
+			}
+		}
 	}
 	spec.SubagentMCPSocket = nil
 	spec.UtilMCPSocket = nil

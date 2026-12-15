@@ -529,7 +529,7 @@ func configureExtraMCPProfile(root string, sessionID string, home string, harnes
 			return err
 		}
 		if harness == core.HarnessKindKimi {
-			for _, name := range ownedMCPServers {
+			for _, name := range core.ReservedMcpServerNames {
 				entries.SwapDelete(name)
 			}
 		}
