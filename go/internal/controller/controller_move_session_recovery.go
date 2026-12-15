@@ -205,6 +205,11 @@ func addReconcileReport(total *ReconcileReport, report ReconcileReport) {
 	total.RemainingPending += report.RemainingPending
 }
 
+type grantReconcileResult struct {
+	report ReconcileReport
+	err    error
+}
+
 // Live-safe EC2 grant reconciliation across every recorded security group.
 //
 // Uses [`Ec2GrantManager::reconcile_group`], which never prunes active users
@@ -216,39 +221,29 @@ func ReconcileEC2GrantsLive(storeArg Ec2GrantStore, clientArg Ec2SecurityGroupCl
 		return ReconcileReport{}, err
 	}
 	manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](storeArg, clientArg, daemonInstanceID, DefaultEc2GrantConfig())
-	var total ReconcileReport
+	// A stalled profile must not block cleanup in another group. The store
+	// serializes ownership changes and each group orders its own AWS calls.
+	tasks := make([]*core.JoinHandle[grantReconcileResult], 0, len(securityGroups))
 	for _, sg := range sortedSecurityGroups(securityGroups) {
 		route := securityGroups[sg]
-		report, err := manager.ReconcileGroup(sg, &route)
-		if err != nil {
-			return ReconcileReport{}, err
-		}
-		addReconcileReport(&total, report)
+		tasks = append(tasks, core.Spawn(func() grantReconcileResult {
+			report, err := manager.ReconcileGroup(sg, &route)
+			return grantReconcileResult{report, err}
+		}))
 	}
-	return total, nil
-}
-
-// Reconcile EC2 Move security-group grants at daemon startup against the set
-// of still-active Move operation IDs.
-func ReconcileEC2GrantsStartup(storeArg Ec2GrantStore, clientArg Ec2SecurityGroupClient, daemonInstanceID string, activeOperationIDs map[string]struct{}) (ReconcileReport, error) {
-	securityGroups, err := recordedSecurityGroups(storeArg)
-	if err != nil {
-		return ReconcileReport{}, err
-	}
-	manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](storeArg, clientArg, daemonInstanceID, DefaultEc2GrantConfig())
 	var total ReconcileReport
-	for _, sg := range sortedSecurityGroups(securityGroups) {
-		route := securityGroups[sg]
-		report, err := manager.ReconcileGroupStartup(sg, &route, func(operationID string) bool {
-			_, active := activeOperationIDs[operationID]
-			return active
-		})
+	var failures []error
+	for _, task := range tasks {
+		result, err := task.Join(context.Background())
 		if err != nil {
-			return ReconcileReport{}, err
+			failures = append(failures, err)
+		} else if result.err != nil {
+			failures = append(failures, result.err)
+		} else {
+			addReconcileReport(&total, result.report)
 		}
-		addReconcileReport(&total, report)
 	}
-	return total, nil
+	return total, errors.Join(failures...)
 }
 
 // The retry delays of both background loops: Rust starts at 5 seconds and
@@ -293,14 +288,10 @@ func SpawnEC2GrantReconcileBackground(ctx context.Context, activeOperationIDs ma
 	spawnMoveBackground("EC2 Move grant reconciliation", func() {
 		backoff := moveBackgroundInitialBackoff
 		for {
-			type outcome struct {
-				report ReconcileReport
-				err    error
-			}
-			joined, joinErr := core.SpawnBlocking(func() outcome {
+			joined, joinErr := core.SpawnBlocking(func() grantReconcileResult {
 				client := NewAwsEc2Client(ctx)
 				report, err := ReconcileEC2GrantsLive(&SqliteEc2GrantStore{}, &client, daemonInstanceID)
-				return outcome{report: report, err: err}
+				return grantReconcileResult{report, err}
 			}).Join(ctx)
 			if ctx.Err() != nil {
 				return

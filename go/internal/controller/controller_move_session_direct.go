@@ -184,14 +184,13 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 		// Rust: `daemon_instance_id().ok()`; without an instance id no grants
 		// are managed.
 		if instanceID, err := store.DaemonInstanceID(); err == nil {
-			client := NewAwsEc2Client(ctx)
+			client := newMoveGrantClient(ctx, executor)
 			manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](
 				&SqliteEc2GrantStore{},
 				&client,
 				instanceID,
 				DefaultEc2GrantConfig(),
 			)
-			manager.cleanupClient = newMoveGrantCleanupClient(client, executor)
 			ec2Manager = &manager
 		}
 	}

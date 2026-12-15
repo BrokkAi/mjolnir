@@ -74,13 +74,12 @@ func (f *cleanupGrantSDK) RevokeSecurityGroupIngress(ctx context.Context, _ *ec2
 type cleanupContextKey struct{}
 
 func cleanupGrantManager(ctx context.Context, shutdown context.Context, fixture *cleanupGrantSDK) (*Ec2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient], *InMemoryGrantStore) {
-	client := NewAwsEc2Client(ctx)
-	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
 	executor := core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx).WithShutdownCancellation(shutdown)
+	client := newMoveGrantClient(ctx, executor)
+	client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
 	store := NewInMemoryGrantStore()
 	var sdk Ec2SecurityGroupClient = &client
 	manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](&store, sdk, "daemon", ec2FastConfig())
-	manager.cleanupClient = newMoveGrantCleanupClient(client, executor)
 	return &manager, &store
 }
 
@@ -184,6 +183,69 @@ func TestMoveGrantCleanupShutdownRetainsRecovery(t *testing.T) {
 						t.Fatalf("revoked without completing ownership check: %+v", calls)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestMoveGrantCleanupRecoveredReconciliation(t *testing.T) {
+	for _, stage := range []string{"complete", "lookup", "verification", "revoke"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.WithValue(context.Background(), cleanupContextKey{}, "retained"))
+			defer cancel()
+			fixture := &cleanupGrantSDK{description: GrantDescription("daemon")}
+			started := make(chan struct{})
+			count := 0
+			fixture.onCall = func(ctx context.Context, name string) error {
+				count++
+				if stage == "lookup" && count == 1 || stage == "verification" && count == 2 || stage == "revoke" && name == "revoke" {
+					close(started)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			}
+			client := NewAwsEc2Client(ctx)
+			client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return fixture, nil }
+			store := NewInMemoryGrantStore()
+			key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
+			ec2Seed(t, &store, Ec2GrantRecord{Key: key, State: Ec2GrantStateInstalled, AttemptID: 1})
+			done := make(chan error, 1)
+			go func() { _, err := ReconcileEC2GrantsLive(&store, &client, "daemon"); done <- err }()
+			if stage != "complete" {
+				select {
+				case <-started:
+				case <-time.After(3 * time.Second):
+					t.Fatal("cleanup did not start")
+				}
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if stage == "complete" && err != nil {
+					t.Fatal(err)
+				}
+				if stage != "complete" && err == nil {
+					t.Fatal("cancellation did not interrupt reconciliation")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("reconciliation did not finish")
+			}
+			calls := fixture.snapshot()
+			if stage == "complete" && (len(calls) != 3 || calls[0].name != "describe" || calls[1].name != "describe" || calls[2].name != "revoke") {
+				t.Fatalf("calls: %+v", calls)
+			}
+			for i, call := range calls {
+				remaining := call.deadline.Sub(call.started)
+				if !call.hasDeadline || call.contextErr != nil || call.value != "retained" || remaining < moveSourceCleanupTimeout-time.Second || remaining > moveSourceCleanupTimeout {
+					t.Errorf("call %d: %+v", i, call)
+				}
+				if i > 0 && call.previousErr != context.Canceled {
+					t.Errorf("previous call still active: %+v", calls)
+				}
+			}
+			if stage == "complete" && len(store.Snapshot()) != 0 {
+				t.Fatalf("grant remains: %+v", store.Snapshot())
 			}
 		})
 	}

@@ -537,13 +537,9 @@ type Ec2InstanceNetwork struct {
 // A failure is one of the [`Ec2ApiError`] values (Duplicate, NotFound, Other),
 // returned as the `error`.
 type Ec2SecurityGroupClient interface {
-	ec2GrantCleanupClient
 	// Authorize `key.port` from `key.cidr_ip` on `key.security_group_id`.
 	AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, description string) error
 	DescribeInstance(instanceID string, region *string, awsProfile *string) (Ec2InstanceNetwork, error)
-}
-
-type ec2GrantCleanupClient interface {
 	RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) error
 	DescribeIngressRules(groupID string, region *string, awsProfile *string) ([]Ec2IngressRule, error)
 }
@@ -557,13 +553,30 @@ type ec2IngressAPI interface {
 }
 
 type AwsEc2Client struct {
-	ctx        context.Context
-	Region     *string
-	AwsProfile *string
-	newClient  func(region *string, profile *string) (ec2IngressAPI, error)
+	ctx             context.Context
+	Region          *string
+	AwsProfile      *string
+	newClient       func(region *string, profile *string) (ec2IngressAPI, error)
+	cleanupExecutor core.CommandExecutor
 }
 
 func NewAwsEc2Client(ctx context.Context) AwsEc2Client { return AwsEc2Client{ctx: ctx} }
+
+// Live Move cleanup outlives request cancellation, but remains bounded and stops on shutdown.
+func newMoveGrantClient(ctx context.Context, executor core.CommandExecutor) AwsEc2Client {
+	return AwsEc2Client{ctx: ctx, cleanupExecutor: core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)}
+}
+
+func (a AwsEc2Client) cleanup(purpose string) (AwsEc2Client, func(*error)) {
+	if a.cleanupExecutor != nil {
+		ctx, finish := core.CommandExecutorContext(context.WithoutCancel(a.ctx), a.cleanupExecutor, purpose)
+		a.ctx = ctx
+		return a, finish
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, moveSourceCleanupTimeout)
+	a.ctx = ctx
+	return a, func(*error) { cancel() }
+}
 
 func (a *AwsEc2Client) api(region, profile *string) (ec2IngressAPI, error) {
 	if region == nil {
@@ -627,12 +640,14 @@ func (a *AwsEc2Client) AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, 
 	return err
 }
 
-func (a *AwsEc2Client) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) error {
-	api, err := a.api(route.RegionField, route.AwsProfileField)
+func (a *AwsEc2Client) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) (err error) {
+	client, finish := a.cleanup("EC2 grant cleanup revoke")
+	defer finish(&err)
+	api, err := client.api(route.RegionField, route.AwsProfileField)
 	if err != nil {
 		return err
 	}
-	_, err = api.RevokeSecurityGroupIngress(a.ctx, &ec2.RevokeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, nil)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
+	_, err = api.RevokeSecurityGroupIngress(client.ctx, &ec2.RevokeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, nil)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
 	return err
 }
 
@@ -658,8 +673,10 @@ func (a *AwsEc2Client) DescribeInstance(instanceID string, region, profile *stri
 	return network, nil
 }
 
-func (a *AwsEc2Client) DescribeIngressRules(groupID string, region, profile *string) ([]Ec2IngressRule, error) {
-	groups, err := a.securityGroups(groupID, region, profile)
+func (a *AwsEc2Client) DescribeIngressRules(groupID string, region, profile *string) (_ []Ec2IngressRule, err error) {
+	client, finish := a.cleanup("EC2 grant cleanup lookup")
+	defer finish(&err)
+	groups, err := client.securityGroups(groupID, region, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -679,36 +696,6 @@ func (a *AwsEc2Client) DescribeIngressRules(groupID string, region, profile *str
 	return rules, nil
 }
 
-// Move cleanup survives a person's cancellation but stops for shutdown, with
-// a fresh budget for each AWS operation rather than for the transfer itself.
-type moveGrantCleanupClient struct {
-	client   AwsEc2Client
-	executor core.CommandExecutor
-}
-
-func newMoveGrantCleanupClient(client AwsEc2Client, executor core.CommandExecutor) *moveGrantCleanupClient {
-	return &moveGrantCleanupClient{client: client, executor: core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)}
-}
-
-func (c *moveGrantCleanupClient) start(purpose string) (AwsEc2Client, func(*error)) {
-	client := c.client
-	ctx, finish := core.CommandExecutorContext(context.WithoutCancel(client.ctx), c.executor, purpose)
-	client.ctx = ctx
-	return client, finish
-}
-
-func (c *moveGrantCleanupClient) DescribeIngressRules(groupID string, region, profile *string) (_ []Ec2IngressRule, err error) {
-	client, finish := c.start("EC2 grant cleanup lookup")
-	defer finish(&err)
-	return client.DescribeIngressRules(groupID, region, profile)
-}
-
-func (c *moveGrantCleanupClient) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) (err error) {
-	client, finish := c.start("EC2 grant cleanup revoke")
-	defer finish(&err)
-	return client.RevokeIngress(key, route)
-}
-
 // Tuning parameters for backoff waits in [`Ec2GrantManager`].
 type Ec2GrantConfig struct {
 	Backoff         time.Duration
@@ -722,10 +709,8 @@ func DefaultEc2GrantConfig() Ec2GrantConfig {
 
 // Coordinates transactional shared EC2 security-group ingress grants.
 type Ec2GrantManager[S Ec2GrantStore, C Ec2SecurityGroupClient] struct {
-	store  S
-	client C
-	// Cleanup can outlive a cancelled Move; recovery uses the daemon client.
-	cleanupClient    ec2GrantCleanupClient
+	store            S
+	client           C
 	daemonInstanceID string
 	config           Ec2GrantConfig
 	// Owned by the store, not the manager; see [`Ec2GrantStore::coordination`].
@@ -789,7 +774,6 @@ func NewEc2GrantManager[S Ec2GrantStore, C Ec2SecurityGroupClient](storeArg S, c
 	return Ec2GrantManager[S, C]{
 		store:            storeArg,
 		client:           clientArg,
-		cleanupClient:    clientArg,
 		daemonInstanceID: daemonInstanceID,
 		config:           config,
 		coordination:     coordination,
@@ -921,8 +905,8 @@ func (e *Ec2GrantManager[S, C]) runInstaller(target *Ec2GrantTarget, attemptID u
 	}
 	_, duplicate := classifyEc2Error(err).(Ec2ApiErrorDuplicate)
 	// Authorization may have succeeded even if Move cancellation hid its
-	// response. Resolve ownership with the cleanup client before releasing it.
-	rules, err := e.cleanupClient.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
+	// response. Resolve ownership before releasing it.
+	rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
 	if err != nil {
 		return AcquireOutcomeFallbackToDaemonStream, e.unregisterUserOnly(key, operationID)
 	}
@@ -1101,7 +1085,7 @@ func (e *Ec2GrantManager[S, C]) revokeConfirmedAndDelete(key *Ec2GrantKey, expec
 	}
 
 	ourDesc := e.Description()
-	rules, err := e.cleanupClient.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
+	rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
 	if err != nil {
 		return false, fmt.Errorf("describe EC2 security group %s before revoke: %s", key.SecurityGroupID, ec2ErrorText(err))
 	}
@@ -1116,7 +1100,7 @@ func (e *Ec2GrantManager[S, C]) revokeConfirmedAndDelete(key *Ec2GrantKey, expec
 		return false, nil
 	}
 
-	err = e.cleanupClient.RevokeIngress(key, route)
+	err = e.client.RevokeIngress(key, route)
 	if err == nil {
 		_, err := ec2GrantTransaction(e.store, func(records map[Ec2GrantKey]Ec2GrantRecord) (struct{}, error) {
 			if record, ok := records[*key]; ok && record.AttemptID == expectedAttemptID {
