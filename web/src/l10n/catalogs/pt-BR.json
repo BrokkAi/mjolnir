@@ -165,10 +165,6 @@
       "one": "%d disponível",
       "other": "%d disponíveis"
     },
-    "%d awaiting you": {
-      "one": "%d esperando por você",
-      "other": "%d esperando por você"
-    },
     "%d banked reset": {
       "one": "%d redefinição acumulada",
       "other": "%d redefinições acumuladas"
@@ -1053,7 +1049,6 @@
     "Not reported": "Não informados",
     "Nothing is waiting for you. Start a new session or check on a workspace.": "Nada está esperando por você. Inicie uma nova sessão ou confira um espaço de trabalho.",
     "Nothing matches.": "Nenhum resultado.",
-    "Nothing needs you right now.": "Nada precisa de você agora.",
     "Notices": "Avisos",
     "Notification delivery: %s": "Entrega de notificações: %s",
     "Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.": "A permissão de notificação não foi concedida. Permita-a nas configurações do site deste navegador para ativar as notificações.",

@@ -1822,8 +1822,8 @@ describe('Decisions tab', () => {
     }));
     render(<NotificationsView />);
     expect(useSessionStore.getState().attentionCount).toBe(1);
-    expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (0)' })).toBeInTheDocument();
     expect(screen.getByText('A session could not be started')).toBeInTheDocument();
     expect(screen.getByText('Clone failed.')).toBeInTheDocument();
     expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
@@ -1832,6 +1832,19 @@ describe('Decisions tab', () => {
     expect(useSessionStore.getState().attentionCount).toBe(0);
     expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
     expect(screen.getByText('All caught up')).toBeInTheDocument();
+  });
+
+  it('shows All caught up when the only launch failure belongs to a muted session', () => {
+    hydrate([liveRow('muted', { notifications_ignored: true })], []);
+    useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: [
+      { id: 'muted-launch', session_id: 'muted', workspace_id: 'w1', error: 'Clone failed.' },
+    ] } }));
+    render(<NotificationsView />);
+    expect(screen.getByRole('heading', { name: 'All caught up' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (0)' })).toBeInTheDocument();
+    expect(screen.queryByText('Clone failed.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/awaiting you/)).not.toBeInTheDocument();
   });
 
   it('groups adjacent launch and notification rows by session and keeps unattributed failures separate', () => {

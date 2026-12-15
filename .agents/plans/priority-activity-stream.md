@@ -98,3 +98,5 @@ On 2026-12-15 the user clarified that unmuting should show new events only. Muti
 The mute write only changes a flag. The first unmuted snapshot can also contain a completion after that write. The dashboard has no ordering signal within the snapshot, so the client uses the whole snapshot as its baseline. Apply locally accepted dismissals before counting the 1,000 slots. An incoming event can use a dismissed event's place immediately, even before the daemon removes it.
 
 Activity controls summary order, retention and seen state. Send & Next uses the full set of pending work because dropping a summary leaves its underlying task open. In the terminal, match a pending dismissal to its target so dismissing a message keeps a separate failure in its original position.
+
+On 2026-12-15 the user chose to keep only the Activity and Decisions counts on desktop and web. Remove the independent “awaiting you” total from the heading. It counted muted launch failures even when both tabs were empty. Test that a muted launch leaves the view caught up and that reading Activity leaves open decisions counted.

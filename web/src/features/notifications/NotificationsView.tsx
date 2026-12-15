@@ -23,7 +23,6 @@ import {
   relativeTime,
   flattenDecisionGroups,
   hasLiveElicitation,
-  inboxItems,
   isSeparateCardFailure,
   openRouteFor,
   visibleDecisionCards,
@@ -287,7 +286,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const rows = useMemo(() => Object.values(sessionsById), [sessionsById]);
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
-  const items = useMemo(() => inboxItems(rows, acceptedDismissals), [rows, acceptedDismissals]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const trackedActivity = useTrackedActivity();
   const { entries, lastNotification } = useMemo(() => {
@@ -446,14 +444,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
 
   const activityCount = entries.length;
   const activitySinceViewed = useActivitySinceViewed();
-  const awaitingCount = useMemo(() => {
-    const shownIds = new Set(items.map(item => item.row.id));
-    let unshownElicitations = 0;
-    for (const row of elicitationRows) {
-      if (!shownIds.has(row.id)) unshownElicitations += 1;
-    }
-    return items.length + visibleCards.length + launchFailures.length + unshownElicitations;
-  }, [elicitationRows, items, visibleCards, launchFailures]);
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
@@ -461,11 +451,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold text-fg">{t('Priority')}</h1>
-            <p className="mt-0.5 text-sm text-muted">
-              {awaitingCount === 0
-                ? t('Nothing needs you right now.')
-                : tn(awaitingCount, '%d awaiting you', '%d awaiting you', awaitingCount)}
-            </p>
           </div>
           <button
             type="button"

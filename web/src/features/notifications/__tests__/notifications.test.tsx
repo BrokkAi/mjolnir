@@ -98,7 +98,8 @@ describe('Notifications inbox', () => {
       'notification-s6',
       'notification-s2',
     ]);
-    expect(screen.getByText('4 awaiting you')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (0)' })).toBeInTheDocument();
     expect(screen.queryByText('Just idle')).not.toBeInTheDocument();
     expect(screen.queryByText('Muted session')).not.toBeInTheDocument();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
@@ -344,7 +345,7 @@ describe('Notifications inbox', () => {
     stop();
   });
 
-  it('keeps the awaiting count and Decisions link when dismissing the only Activity card leaves a live decision', async () => {
+  it('keeps the Decisions link when dismissing the only Activity card leaves a live decision', async () => {
     hydrate([
       liveRow('s1', {
         title: 'Asker',
@@ -360,7 +361,7 @@ describe('Notifications inbox', () => {
 
     fireEvent.click(within(screen.getAllByTestId('notification-s1').at(-1)!).getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
-    expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
     expect(within(screen.getByRole('tabpanel', { name: 'Activity' })).getByRole('button', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
 
@@ -480,7 +481,7 @@ describe('Notifications inbox', () => {
     stop();
   });
 
-  it('keeps counting a dismissed elicitation in the awaiting header alongside other Activity items', async () => {
+  it('keeps a dismissed elicitation in Decisions alongside other Activity items', async () => {
     hydrate([
       liveRow('s1', {
         title: 'Asker',
@@ -499,10 +500,11 @@ describe('Notifications inbox', () => {
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<NotificationsView />);
 
-    expect(screen.getByText('2 awaiting you')).toBeInTheDocument();
+    expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
     fireEvent.click(within(screen.getAllByTestId('notification-s1').at(-1)!).getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
-    expect(screen.getByText('2 awaiting you')).toBeInTheDocument();
+    expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
   });

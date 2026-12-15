@@ -469,12 +469,6 @@
       ],
       "other": "%d available"
     },
-    "%d awaiting you": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
-      ],
-      "other": "%d awaiting you"
-    },
     "%d banked reset": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
@@ -4303,11 +4297,6 @@
     "Nothing matches.": {
       "in": [
         "desktop/src/app/Chrome.tsx"
-      ]
-    },
-    "Nothing needs you right now.": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Notices": {
