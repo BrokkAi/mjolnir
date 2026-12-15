@@ -269,11 +269,7 @@ func (c historyCommandSearch) request() core.HistoryQuerySearchHistory {
 }
 
 func (c historyCommandRead) request() core.HistoryQueryReadSession {
-	query := core.HistoryQueryReadSession{SessionID: c.sessionID, Role: c.role, SliceBegin: c.begin, SliceEnd: c.end, Tail: c.tail, Aggregate: c.aggregate || c.summary, Limit: core.PageDefault(), MaxChars: core.TextDefault(), MaxMessageChars: c.maxMessageChars}
-	if query.SliceBegin == nil && query.SliceEnd == nil {
-		begin := int64(0)
-		query.SliceBegin = &begin
-	}
+	query := core.HistoryQueryReadSession{SessionID: c.sessionID, Role: c.role, SliceBegin: c.begin, SliceEnd: c.end, Tail: c.tail, Aggregate: c.aggregate || c.summary, MaxChars: core.TextDefault(), MaxMessageChars: c.maxMessageChars}
 	if c.offset != nil {
 		query.Offset = *c.offset
 	}

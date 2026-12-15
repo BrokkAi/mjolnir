@@ -260,26 +260,26 @@ func TestHistorySearchFTSEnvelopeRendersHits(t *testing.T) {
 	}
 }
 
-func TestHistoryReadDefaultsToSlice(t *testing.T) {
+func TestHistoryReadLeavesDefaultSliceToServer(t *testing.T) {
 	query := (historyCommandRead{sessionID: "s"}).request()
-	if query.SliceBegin == nil || *query.SliceBegin != 0 || query.SliceEnd != nil {
+	if query.SliceBegin != nil || query.SliceEnd != nil || query.Limit != 0 || query.MaxChars != core.TextDefault() {
 		t.Fatalf("default query %#v", query)
 	}
 	end := int64(-1)
 	query = (historyCommandRead{sessionID: "s", end: &end}).request()
-	if query.SliceBegin != nil || query.SliceEnd == nil || *query.SliceEnd != -1 {
+	if query.SliceBegin != nil || query.SliceEnd == nil || *query.SliceEnd != -1 || query.Limit != 0 {
 		t.Fatalf("end-only query %#v", query)
 	}
 }
 
-func TestHistoryReadTailUsesExplicitDefaultSlice(t *testing.T) {
+func TestHistoryReadTailLeavesDefaultSliceToServer(t *testing.T) {
 	parsed, err := parseCommandLine([]string{"history", "read", "session", "--tail"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	read := parsed.command.(commandHistory).args.command.(historyCommandRead)
 	query := read.request()
-	if !read.tail || !query.Tail || query.SliceBegin == nil || *query.SliceBegin != 0 || query.SliceEnd != nil {
+	if !read.tail || !query.Tail || query.SliceBegin != nil || query.SliceEnd != nil || query.Limit != 0 {
 		t.Fatalf("tail query %#v (command %#v)", query, read)
 	}
 	if _, err := parseCommandLine([]string{"history", "summary", "session", "--tail"}); err == nil {

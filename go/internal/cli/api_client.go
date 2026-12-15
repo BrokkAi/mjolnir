@@ -1447,8 +1447,11 @@ func (c *apiClient) historySearch(ctx context.Context, query core.HistoryQuerySe
 }
 
 func (c *apiClient) historyRead(ctx context.Context, query core.HistoryQueryReadSession) (json.RawMessage, error) {
-	type arguments core.HistoryQueryReadSession
-	return apiPostJSON[json.RawMessage](ctx, c, "/history/read", (*arguments)(&query), requestTimeout)
+	arguments, err := query.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
+	}
+	return apiPostJSON[json.RawMessage](ctx, c, "/history/read", arguments, requestTimeout)
 }
 
 func (c *apiClient) historyActions(ctx context.Context, query core.HistoryQueryQueryActions) (json.RawMessage, error) {

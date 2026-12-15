@@ -209,6 +209,65 @@ func TestReadSessionExplicitTailKeepsModernWireAndDefaultSlice(t *testing.T) {
 	}
 }
 
+func TestFreshReadArgumentsUseModernDefaultSlice(t *testing.T) {
+	role := "assistant"
+	begin, end := int64(2), int64(8)
+	for _, test := range []struct {
+		name      string
+		query     HistoryQueryReadSession
+		wantBegin int64
+		wantEnd   *int64
+	}{
+		{name: "plain", query: HistoryQueryReadSession{SessionID: "s"}, wantBegin: 0},
+		{name: "role and tail", query: HistoryQueryReadSession{SessionID: "s", Role: &role, Tail: true}, wantBegin: 0},
+		{name: "explicit slice", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin, SliceEnd: &end}, wantBegin: 2, wantEnd: &end},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			arguments, err := test.query.MarshalArgumentsJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(arguments, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := fields["start"]; present {
+				t.Fatalf("fresh read added legacy start: %s", arguments)
+			}
+			if _, present := fields["limit"]; present {
+				t.Fatalf("fresh read added legacy limit: %s", arguments)
+			}
+			wire, err := json.Marshal(struct {
+				Tool      string          `json:"tool"`
+				Arguments json.RawMessage `json:"arguments"`
+			}{Tool: "read_session", Arguments: arguments})
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := DefaultHistoryReadSlice(decoded).(HistoryQueryReadSession)
+			if read.SliceBegin == nil || *read.SliceBegin != test.wantBegin || (read.SliceEnd == nil) != (test.wantEnd == nil) {
+				t.Fatalf("defaulted slice %#v", read)
+			}
+			if read.SliceEnd != nil && *read.SliceEnd != *test.wantEnd {
+				t.Fatalf("slice end %d, want %d", *read.SliceEnd, *test.wantEnd)
+			}
+			if test.name == "role and tail" && (read.Role == nil || *read.Role != role || !read.Tail) {
+				t.Fatalf("role/tail lost: %#v", read)
+			}
+			if test.name == "explicit slice" {
+				request := RelayRequestHistoryQuery{Query: read}
+				if got := RelayRequestMinimumProtocol(request); got != RelayHistoryV3Protocol {
+					t.Fatalf("slice needs protocol %d, want %d", got, RelayHistoryV3Protocol)
+				}
+			}
+		})
+	}
+}
+
 func TestReadSessionValidationRejectsForwardCursorsWithBackwardPagingAndAcceptsZeroCap(t *testing.T) {
 	read := func(arguments string) error {
 		t.Helper()

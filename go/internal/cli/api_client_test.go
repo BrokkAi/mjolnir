@@ -162,6 +162,53 @@ func serveAPI(t *testing.T, versionHeader *string) (string, *seenRequests) {
 	return listening.URL, seen
 }
 
+func TestHistoryReadPostsModernArgumentsAndUsesServerDefaultSlice(t *testing.T) {
+	var posted []byte
+	var postedMu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/history/read", func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read posted body: %v", err)
+		}
+		postedMu.Lock()
+		posted = append([]byte(nil), body...)
+		postedMu.Unlock()
+		writeTestJSON(t, w, http.StatusOK, map[string]any{})
+	})
+	listening := httptest.NewServer(withVersion(pointer("1"), mux))
+	t.Cleanup(listening.Close)
+	api, err := newAPIClient(listening.URL, "secret-token")
+	check(t, err)
+	query := (historyCommandRead{sessionID: "s"}).request()
+	if _, err := api.historyRead(t.Context(), query); err != nil {
+		t.Fatal(err)
+	}
+
+	postedMu.Lock()
+	body := append([]byte(nil), posted...)
+	postedMu.Unlock()
+	var arguments map[string]json.RawMessage
+	check(t, json.Unmarshal(body, &arguments))
+	for _, key := range []string{"start", "limit", "arguments"} {
+		if _, present := arguments[key]; present {
+			t.Fatalf("modern CLI read posted %s: %s", key, body)
+		}
+	}
+	wire, err := json.Marshal(struct {
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
+	}{Tool: "read_session", Arguments: json.RawMessage(body)})
+	check(t, err)
+	decoded, err := core.DecodeHistoryQuery(wire)
+	check(t, err)
+	read := core.DefaultHistoryReadSlice(decoded).(core.HistoryQueryReadSession)
+	if read.SliceBegin == nil || *read.SliceBegin != 0 || read.MaxChars != core.TextDefault() {
+		t.Fatalf("server defaults for posted CLI query: %#v", read)
+	}
+}
+
 // The daemon words its answers in the language the client states, so the
 // commands people run (and not the ones agents run, which are English) say
 // theirs on every request.

@@ -188,16 +188,39 @@ func (q HistoryQuerySearchSession) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalAdjacent("tool", "search_session", "arguments", plain(q))
 }
 
-func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
-	type plain HistoryQueryReadSession
-	if !q.modernRead {
-		return transcriptMarshalAdjacent("tool", "read_session", "arguments", plain(q))
+func (q HistoryQueryReadSession) legacyReadArguments() bool {
+	if q.Start > 0 || q.Before != nil || q.limitExplicit {
+		return true
 	}
-	return transcriptMarshalAdjacent("tool", "read_session", "arguments", struct {
+	return q.Limit > 0 && (!q.modernRead || q.Limit != PageDefault())
+}
+
+// MarshalArgumentsJSON writes only read_session arguments, preserving legacy
+// paging fields while omitting defaults for modern reads.
+func (q HistoryQueryReadSession) MarshalArgumentsJSON() (json.RawMessage, error) {
+	type plain HistoryQueryReadSession
+	var arguments any = struct {
 		plain
 		Start *uint64 `json:"start,omitempty"`
 		Limit *uint64 `json:"limit,omitempty"`
-	}{plain: plain(q)})
+	}{plain: plain(q)}
+	if q.legacyReadArguments() {
+		if q.Limit == 0 && !q.limitExplicit && (q.Start > 0 || q.Before != nil) {
+			// Legacy paging defaults an omitted limit; explicit limit:0 stays zero.
+			q.Limit = PageDefault()
+		}
+		arguments = plain(q)
+	}
+	encoded, err := SerdeJSON(arguments)
+	return json.RawMessage(encoded), err
+}
+
+func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
+	arguments, err := q.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
+	}
+	return transcriptMarshalAdjacent("tool", "read_session", "arguments", arguments)
 }
 
 // DecodeHistoryQuery reads a HistoryQuery, filling serde's defaults for

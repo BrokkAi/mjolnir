@@ -313,14 +313,14 @@ func (c *HttpDaemonClient) HistorySearch(ctx context.Context, query core.History
 }
 
 func (c *HttpDaemonClient) HistoryRead(ctx context.Context, query core.HistoryQueryReadSession) (json.RawMessage, error) {
-	if query.Limit == 0 {
-		query.Limit = core.PageDefault()
-	}
 	if query.MaxChars == 0 {
 		query.MaxChars = core.TextDefault()
 	}
-	type arguments core.HistoryQueryReadSession
-	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/read", (*arguments)(&query))
+	arguments, err := query.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
+	}
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/read", arguments)
 }
 
 func (c *HttpDaemonClient) HistoryActions(ctx context.Context, query core.HistoryQueryQueryActions) (json.RawMessage, error) {

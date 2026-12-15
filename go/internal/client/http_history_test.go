@@ -77,3 +77,101 @@ func TestHistoryClientSendsRawArgumentsAndDetailQuery(t *testing.T) {
 		t.Fatalf("detail call %#v", calls[3])
 	}
 }
+
+func TestHistoryReadPostsBodiesThatSelectTheExpectedSlice(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	api, err := NewHttpDaemonClient(server.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decode := func(arguments string) core.HistoryQueryReadSession {
+		t.Helper()
+		query, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":` + arguments + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return query.(core.HistoryQueryReadSession)
+	}
+	u64 := func(value uint64) *uint64 { return &value }
+	i64 := func(value int64) *int64 { return &value }
+	role := "assistant"
+	begin, end := int64(2), int64(8)
+	for _, test := range []struct {
+		name         string
+		query        core.HistoryQueryReadSession
+		begin, end   *int64
+		start, limit *uint64
+		before       *uint64
+		role         *string
+		tail         bool
+	}{
+		{name: "plain", query: core.HistoryQueryReadSession{SessionID: "s"}, begin: i64(0)},
+		{name: "role and tail", query: core.HistoryQueryReadSession{SessionID: "s", Role: &role, Tail: true}, begin: i64(0), role: &role, tail: true},
+		{name: "decoded legacy paging", query: decode(`{"session_id":"s","start":0,"limit":20}`), start: u64(0), limit: u64(20)},
+		{name: "explicit legacy limit zero", query: decode(`{"session_id":"s","limit":0}`), start: u64(0), limit: u64(0)},
+		{name: "start defaults legacy limit", query: core.HistoryQueryReadSession{SessionID: "s", Start: 3}, start: u64(3), limit: u64(core.PageDefault())},
+		{name: "before defaults legacy limit", query: core.HistoryQueryReadSession{SessionID: "s", Before: u64(9)}, start: u64(0), limit: u64(core.PageDefault()), before: u64(9)},
+		{name: "explicit slice", query: core.HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin, SliceEnd: &end}, begin: &begin, end: &end},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := api.HistoryRead(context.Background(), test.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var args map[string]json.RawMessage
+			if err := json.Unmarshal(body, &args); err != nil {
+				t.Fatal(err)
+			}
+			checkUint := func(key string, want *uint64) {
+				t.Helper()
+				value, present := args[key]
+				if present != (want != nil) {
+					t.Fatalf("%s present=%t, want %t: %s", key, present, want != nil, body)
+				}
+				if want != nil {
+					var got uint64
+					if err := json.Unmarshal(value, &got); err != nil || got != *want {
+						t.Fatalf("%s=%s, want %d: %v", key, value, *want, err)
+					}
+				}
+			}
+			checkUint("start", test.start)
+			checkUint("limit", test.limit)
+			wire, err := json.Marshal(struct {
+				Tool      string          `json:"tool"`
+				Arguments json.RawMessage `json:"arguments"`
+			}{Tool: "read_session", Arguments: body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := core.DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := decoded.(core.HistoryQueryReadSession)
+			read = core.DefaultHistoryReadSlice(read).(core.HistoryQueryReadSession)
+			if (read.Before == nil) != (test.before == nil) || (read.Before != nil && *read.Before != *test.before) {
+				t.Fatalf("before %#v, want %#v", read.Before, test.before)
+			}
+			if (read.SliceBegin == nil) != (test.begin == nil) || (read.SliceBegin != nil && *read.SliceBegin != *test.begin) {
+				t.Fatalf("slice begin %#v, want %#v", read.SliceBegin, test.begin)
+			}
+			if (read.SliceEnd == nil) != (test.end == nil) || (read.SliceEnd != nil && *read.SliceEnd != *test.end) {
+				t.Fatalf("slice end %#v, want %#v", read.SliceEnd, test.end)
+			}
+			if (read.Role == nil) != (test.role == nil) || (read.Role != nil && *read.Role != *test.role) || read.Tail != test.tail {
+				t.Fatalf("role/tail %#v/%t", read.Role, read.Tail)
+			}
+		})
+	}
+}
