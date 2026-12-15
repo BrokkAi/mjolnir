@@ -1,5 +1,6 @@
+import { useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { ArrowLeft, Menu } from 'lucide-react';
-import { t, tn } from '../../l10n';
+import { t, tf } from '../../l10n';
 import { useSessionStore, selectConnection, selectSessionRow, type ConnectionState } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
@@ -54,6 +55,7 @@ export function MobileHeader() {
   const parent = useSessionStore(state => active?.subagent_parent_id ? selectSessionRow(state, active.subagent_parent_id) : undefined);
   const connection = useSessionStore(selectConnection);
   const attention = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   const shown = effectiveRoute(route, implicit, attention > 0, validRemembered);
   const rowById = (id: string) => id === active?.id ? active : id === parent?.id ? parent : undefined;
   const top = isTopLevelRoute(shown);
@@ -84,14 +86,14 @@ export function MobileHeader() {
           {routeTitle(shown, rowById)}
         </h1>
         <div id={HEADER_ACTIONS_ID} className="flex items-center gap-1" />
-        {shown.name !== 'priority' && attention > 0 && (
+        {activityCount > 0 && (
           <button
             type="button"
-            aria-label={tn(attention, 'Priority, %d needs attention', 'Priority, %d need attention', attention)}
-            onClick={() => navigate({ name: 'priority' })}
+            aria-label={tf('Activity (%d)', activityCount)}
+            onClick={() => { useUiStore.getState().setPriorityTab('activity'); navigate({ name: 'priority' }); }}
             className="flex h-11 items-center px-2"
           >
-            <AttentionBadge count={attention} />
+            <AttentionBadge count={activityCount} />
           </button>
         )}
         <span

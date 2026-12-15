@@ -30,6 +30,7 @@ type oracleTestExports struct {
 func newOracleTestExports() *oracleTestExports {
 	base := newParkingTestExports(core.SessionStateRunning, nil, true)
 	primary := apiParentRecord("parent-1", "parent")
+	primary.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	low := "low"
 	primary.OracleChoice = &core.SubagentChoice{Model: "luna", Effort: &low}
 	base.records = map[string]core.SessionRecord{"parent-1": primary, "child-1": base.records["child-1"]}

@@ -160,6 +160,80 @@ func TestAskOracleRefusesAChildAndASessionWithoutAnOracle(t *testing.T) {
 		t.Fatal("oracle was started")
 	}
 }
+
+func TestDisabledSubagentsRefuseNewOracleQuestions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     core.SubagentOracleMode
+		policy   core.SubagentPolicyMode
+		harness  core.HarnessKind
+		explicit bool
+	}{
+		{"none", core.OracleModeBalance, core.SubagentPolicyNone, core.HarnessKindCodex, false},
+		{"native", core.OracleModePool, core.SubagentPolicyNative, core.HarnessKindCodex, true},
+		{"legacy_kimi_balance", core.OracleModeBalance, core.SubagentPolicyMjolnir, core.HarnessKindKimi, true},
+		{"legacy_kimi_pool", core.OracleModePool, core.SubagentPolicyMjolnir, core.HarnessKindKimi, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedTestStore(t, apiTestsModule) {
+				return
+			}
+			parent := apiParentRecord("parent-1", "parent")
+			if err := store.SaveSession(&parent); err != nil {
+				t.Fatal(err)
+			}
+			exports := newOracleTestExports()
+			config := core.DefaultSubagentConfig()
+			config.OracleMode = tc.mode
+			config.Oracle = []core.SubagentChoice{{Model: "luna"}}
+			exports.config = &config
+			exports.mu.Lock()
+			primary := exports.records[parent.ID]
+			if !tc.explicit {
+				primary.OracleChoice = nil
+			}
+			primary.Subagents = &core.SubagentPolicy{Mode: tc.policy}
+			primary.HarnessKind = tc.harness
+			exports.records[parent.ID] = primary
+			exports.mu.Unlock()
+			backend := oracleTestBackend(t, exports)
+			call := func(id string) core.SubagentToolResult {
+				return backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest(id, "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+			}
+			if result := call("disabled-first"); !result.IsError || !strings.Contains(result.Message, "not configured") {
+				t.Fatalf("new oracle: %+v", result)
+			}
+			if len(exports.captured()) != 0 {
+				t.Fatal("disabled session started an oracle")
+			}
+			exports.mu.Lock()
+			primary.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+			primary.HarnessKind = core.HarnessKindCodex
+			exports.records[parent.ID] = primary
+			exports.mu.Unlock()
+			if result := call("accepted"); result.IsError {
+				t.Fatal(result.Message)
+			}
+			exports.mu.Lock()
+			primary.Subagents = &core.SubagentPolicy{Mode: tc.policy}
+			primary.HarnessKind = tc.harness
+			exports.records[parent.ID] = primary
+			exports.mu.Unlock()
+			before, err := store.PendingMailboxEvents(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := call("disabled-followup"); !result.IsError || !strings.Contains(result.Message, "not configured") {
+				t.Fatalf("existing oracle: %+v", result)
+			}
+			after, err := store.PendingMailboxEvents(10)
+			if err != nil || len(after) != len(before) || len(exports.captured()) != 1 {
+				t.Fatalf("disabled followup contacted oracle: events %d -> %d, starts %d, error %v", len(before), len(after), len(exports.captured()), err)
+			}
+		})
+	}
+}
+
 func TestAskOracleStartsAnAdvisorForAnOwningOrchestrator(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return

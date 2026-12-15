@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { configureLanguage } from '../l10n';
+import { getPriorityActivityEntries, useActivitySinceViewed } from '../stores/activitySinceViewed';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useTranscriptStore } from '../stores/useTranscriptStore';
 import { useUiStore } from '../stores/useUiStore';
@@ -45,6 +47,30 @@ describe('App shell', () => {
     expect(location.hash).toBe('#conversation/s1');
     expect(screen.getAllByRole('heading', { level: 1 })[0]).toHaveTextContent('Fix the build');
     await waitFor(() => expect(useTranscriptStore.getState().entries.s1?.hasLoaded).toBe(true));
+  });
+
+  it('keeps viewed Activity and arrival order across language changes, then resets on sign-out', async () => {
+    const first = liveRow('s1', { title: 'First', attention: 'failed', last_activity_at_ms: 100 });
+    mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([first])) });
+    location.hash = '#priority';
+    useUiStore.setState({ route: { name: 'priority' }, implicitRoute: false, priorityTab: 'activity' });
+    render(<App />);
+    await screen.findByRole('tablist', { name: 'Priority views' });
+    const { result } = renderHook(() => useActivitySinceViewed());
+    await waitFor(() => expect(result.current).toBe(0));
+    act(() => useUiStore.getState().navigate({ name: 'workspace' }));
+    const second = liveRow('s2', { title: 'Second', attention: 'failed', last_activity_at_ms: 1 });
+    act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s2: second } })));
+    expect(result.current).toBe(1);
+    const ids = getPriorityActivityEntries().map(entry => entry.id);
+    await act(async () => { await configureLanguage('fr'); });
+    expect(result.current).toBe(1);
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(ids);
+    act(() => useSessionStore.getState().handleSignedOut());
+    expect(result.current).toBe(0);
+    act(() => useSessionStore.setState({ auth: 'signed_in', sessionsById: { s1: first }, meta: snapshot([]) }));
+    expect(result.current).toBe(1);
+    await act(async () => { await configureLanguage('en'); });
   });
 
   it('tells the person an upgrade is in progress', async () => {

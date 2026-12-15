@@ -450,18 +450,6 @@
         ]
       }
     },
-    "notification message": {
-      "Next": {
-        "in": [
-          "internal/tui/priority_cards.go"
-        ]
-      },
-      "Previous": {
-        "in": [
-          "internal/tui/priority_cards.go"
-        ]
-      }
-    },
     "operation kind": {
       "checkpoint": {
         "in": [
@@ -1821,12 +1809,6 @@
       ],
       "other": "%d days ago"
     },
-    "%d decision": {
-      "in": [
-        "internal/tui/render_sessions.go"
-      ],
-      "other": "%d decisions"
-    },
     "%d draft": {
       "in": [
         "internal/tui/workspaces.go"
@@ -1956,11 +1938,6 @@
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
-    },
-    "%d of %d": {
-      "in": [
-        "internal/tui/priority_cards.go"
-      ]
     },
     "%d on": {
       "in": [
@@ -5479,6 +5456,16 @@
         "internal/tui/setup_events.go"
       ]
     },
+    "Choose Activity (%s) to see updates.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
+    "Choose Activity to see updates.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
     "Choose Create session from Commands to start.": {
       "in": [
         "internal/tui/welcome.go"
@@ -7206,7 +7193,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used": {
+    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -7292,7 +7279,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": {
+    "Destination delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -8019,8 +8006,7 @@
     },
     "Enable orchestrators (requires Mjolnir delegation)": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Enable the profile before signing in.": {
@@ -9051,8 +9037,7 @@
     },
     "Harness for the oracle sub-agent": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Harness for the selected model": {
@@ -9062,14 +9047,12 @@
     },
     "Harness for the straightforward sub-agent": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Harness for the subtle sub-agent": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Harness home discovery": {
@@ -11142,11 +11125,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Next message": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Next pane": {
       "in": [
         "internal/tui/actions.go"
@@ -11761,18 +11739,6 @@
         "internal/cli/ui_command.go"
       ]
     },
-    "One other update needs you; choose Activity (%s) to see them.": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ],
-      "other": "Other updates need you; choose Activity (%s) to see them."
-    },
-    "One other update needs you; choose Activity to see them.": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ],
-      "other": "Other updates need you; choose Activity to see them."
-    },
     "Only entries of a list can be removed.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -12085,18 +12051,12 @@
     },
     "Oracle effort; requires --subagent-oracle": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Oracle mode": {
       "in": [
         "internal/client/settings_schema.go"
-      ]
-    },
-    "Oracle model for this session, independent of delegation": {
-      "in": [
-        "internal/cli/api_commands.go"
       ]
     },
     "Oracles": {
@@ -12157,26 +12117,27 @@
     },
     "Override straightforward sub-agent effort (requires --subagent-straightforward)": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Override subtle sub-agent effort (requires --subagent-subtle)": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Override the configured model for straightforward Mjolnir sub-agents": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Override the configured model for subtle Mjolnir sub-agents": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Override the configured model for the Mjolnir oracle": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Override the destination configuration directory": {
@@ -12187,11 +12148,6 @@
     "Override the destination data directory": {
       "in": [
         "internal/cli/migrate.go"
-      ]
-    },
-    "Override the oracle model for this session": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "PERMISSION": {
@@ -12571,11 +12527,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Previous message": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Previous pane": {
       "in": [
         "internal/tui/actions.go"
@@ -12813,7 +12764,8 @@
     },
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Profile %s is no longer configured, so this session uses profile %s.": {
@@ -14244,8 +14196,7 @@
     },
     "Retired; use the four per-type sub-agent flags": {
       "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/api_commands.go"
       ]
     },
     "Retry": {
@@ -15882,16 +15833,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Show the next message on this notification card.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Show the previous message on this notification card.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Show the review the session has open: what it is doing, each reviewing role, and its verdict once it has one": {
       "in": [
         "internal/cli/api_commands.go"
@@ -17452,6 +17393,12 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session.": {
+      "in": [
+        "internal/daemon/daemon_create.go",
+        "internal/daemon/daemon_session_move.go"
+      ]
+    },
     "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": {
       "in": [
         "internal/core/subagent.go"
@@ -18159,6 +18106,11 @@
     "Title shown in session lists. Defaults to the project and profile": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Toggle transcript rendering": {

@@ -603,7 +603,7 @@ func (d *DashboardState) CycleFocus(reverse bool) bool {
 	previous := d.focus
 	d.focus = cycleControl(d.focus, d.focusRing(), reverse)
 	if d.focus != FocusNotifications {
-		d.notifications.decisions.qaArmed = false
+		d.notifications.decisions.qaArmed = ""
 	}
 	if reverse && previous == FocusSessions && d.focus == FocusWorkspaces {
 		d.workspaceControlFocus = WorkspaceControlFocusMenu

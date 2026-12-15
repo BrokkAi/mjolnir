@@ -880,6 +880,7 @@ export interface ViewerReviewConfig {
 }
 
 export interface ViewerLaunchFailure {
+  created_at_ms?: number;
   id: string;
   workspace_id: string;
   session_id?: string;
@@ -1436,6 +1437,8 @@ export interface MoveSelection {
   consent?: SuspendConsent;
   skip_keep_paths?: string[];
   clear_resource_allocation?: boolean;
+  /** Consumed during Move preparation. */
+  inherit_worker_choices?: boolean;
   session_id: string;
   profile_id?: string | null;
   target_template_id?: string | null;

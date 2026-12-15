@@ -344,34 +344,7 @@ type moveArgs struct {
 	// cancel cancels a dormant Move whose lifecycle is no longer running. A
 	// Move that already released dispatch finishes rather than cancelling.
 	cancel bool
-	// subagents is the destination delegation policy: native, mjolnir, or
-	// none (no delegation tools). Omit to retain the session's policy, or
-	// the recorded policy when retrying a sealed Move.
-	subagents *string
-	// orchestrators enables orchestrators (requires Mjolnir delegation).
-	orchestrators bool
-	// subagentStraightforward overrides the configured model for
-	// straightforward Mjolnir sub-agents.
-	subagentStraightforward *string
-	// subagentStraightforwardEffort overrides straightforward sub-agent
-	// effort (requires --subagent-straightforward).
-	subagentStraightforwardEffort  *string
-	subagentStraightforwardHarness *string
-	// subagentSubtle overrides the configured model for subtle Mjolnir
-	// sub-agents.
-	subagentSubtle *string
-	// subagentSubtleEffort overrides subtle sub-agent effort (requires
-	// --subagent-subtle).
-	subagentSubtleEffort  *string
-	subagentSubtleHarness *string
-	// subagentOracle overrides the oracle model for this session.
-	subagentOracle *string
-	// subagentOracleEffort is the oracle effort; requires --subagent-oracle.
-	subagentOracleEffort  *string
-	subagentOracleHarness *string
-	// subagentModel is retired (hidden); use the four per-type sub-agent
-	// flags.
-	subagentModel *string
+	subagentArgs
 	// discardUntracked discards untracked files, nested repositories, and
 	// untracked stashes on cross-target Move.
 	discardUntracked bool
@@ -380,9 +353,6 @@ type moveArgs struct {
 	// dryRun inspects what would be moved and what would be lost without
 	// changing anything.
 	dryRun bool
-	// subagentEffort is retired (hidden); use the four per-type sub-agent
-	// flags.
-	subagentEffort *string
 	// skipKeepPaths skips a relative path under `.mj/keep/<session-id>/`
 	// during cross-target Move (repeatable `--skip`). Skipped paths are
 	// deleted when a managed source is retired, or kept on a raw checkout.
@@ -422,22 +392,11 @@ type moveArgs struct {
 func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 	meta.flag(&args.cancel, "cancel", "Cancel a dormant Move whose lifecycle is no longer running. A Move that already released dispatch finishes rather than cancelling", conflictsWith("destination"))
-	meta.option("subagents", "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move", storeOptional(&args.subagents))
-	meta.flag(&args.orchestrators, "orchestrators", "Enable orchestrators (requires Mjolnir delegation)")
-	meta.option("subagent_straightforward", "Override the configured model for straightforward Mjolnir sub-agents", storeOptional(&args.subagentStraightforward))
-	meta.option("subagent_straightforward_effort", "Override straightforward sub-agent effort (requires --subagent-straightforward)", storeOptional(&args.subagentStraightforwardEffort))
-	meta.option("subagent_straightforward_harness", "Harness for the straightforward sub-agent", storeOptional(&args.subagentStraightforwardHarness), requires("subagent_straightforward"))
-	meta.option("subagent_subtle", "Override the configured model for subtle Mjolnir sub-agents", storeOptional(&args.subagentSubtle))
-	meta.option("subagent_subtle_effort", "Override subtle sub-agent effort (requires --subagent-subtle)", storeOptional(&args.subagentSubtleEffort))
-	meta.option("subagent_subtle_harness", "Harness for the subtle sub-agent", storeOptional(&args.subagentSubtleHarness), requires("subagent_subtle"))
-	meta.option("subagent_oracle", "Override the oracle model for this session", storeOptional(&args.subagentOracle))
-	meta.option("subagent_oracle_effort", "Oracle effort; requires --subagent-oracle", storeOptional(&args.subagentOracleEffort), requires("subagent_oracle"))
-	meta.option("subagent_oracle_harness", "Harness for the oracle sub-agent", storeOptional(&args.subagentOracleHarness), requires("subagent_oracle"))
-	meta.option("subagent_model", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentModel), hidden())
+	meta.option("subagents", "Destination delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move", storeOptional(&args.subagents))
+	args.subagentArgs.bind(meta)
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, and untracked stashes on cross-target Move")
 	meta.flag(&args.abortOperation, "abort_operation", "Abort any in-progress Git operation before moving")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be moved and what would be lost without changing anything")
-	meta.option("subagent_effort", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentEffort), hidden())
 	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple(), pathValue())
 	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), required())
 	meta.option("target", "Destination target template. Omit to retain the current target", storeOptional(&args.target))
@@ -1542,6 +1501,11 @@ func moveFailure(args *moveArgs, message string) core.MoveOutcome {
 	return outcome
 }
 
+func (args moveArgs) inheritWorkerChoices() bool {
+	return args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil &&
+		(args.subagentOracle != nil || args.orchestrators)
+}
+
 // moveSession runs the daemon-owned move operation from the one-shot CLI.
 //
 // Preparation is deliberately a separate request: it lets unattended
@@ -1580,12 +1544,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if args.target == nil && args.profile == nil && args.cpus == nil {
 		return l10n.Errorf("name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move")
 	}
-	subagents, err := subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort, args.subagentStraightforwardHarness,
-		args.subagentSubtle, args.subagentSubtleEffort, args.subagentSubtleHarness, args.subagentModel, args.subagentEffort, args.orchestrators)
-	if err != nil {
-		return err
-	}
-	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort, args.subagentOracleHarness)
+	subagents, oracleChoice, err := args.subagentArgs.parse()
 	if err != nil {
 		return err
 	}
@@ -1626,8 +1585,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	}
 	sizedByFlags := resourceAllocation != nil
 	selection := core.MoveSelection{
-		Subagents:    subagents,
-		OracleChoice: oracleChoice,
+		Subagents:            subagents,
+		OracleChoice:         oracleChoice,
+		InheritWorkerChoices: args.inheritWorkerChoices(),
 		Consent: core.SuspendConsent{
 			WithoutCheckpoint:   false,
 			ConfirmNoCheckpoint: false,
@@ -1647,26 +1607,6 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		selection.Consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
 	}
 	preparation, err := func() (core.MovePreparation, error) {
-		// With no policy or model flags, the opt-in only changes the
-		// orchestrator choice in the session's existing policy.
-		if args.orchestrators && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
-			api, err := daemon.HTTP(ctx)
-			if err != nil {
-				return core.MovePreparation{}, err
-			}
-			record, err := api.SessionRecord(ctx, args.session)
-			if err != nil {
-				return core.MovePreparation{}, err
-			}
-			if record != nil && record.Subagents != nil && record.Subagents.Mode == core.SubagentPolicyMjolnir {
-				selection.Subagents = &core.SubagentPolicy{
-					Mode:            core.SubagentPolicyMjolnir,
-					Straightforward: record.Subagents.Straightforward,
-					Subtle:          record.Subagents.Subtle,
-					Orchestrators:   true,
-				}
-			}
-		}
 		api, err := daemon.HTTP(ctx)
 		if err != nil {
 			return core.MovePreparation{}, err

@@ -666,16 +666,18 @@ func TestClaudeChildSettingsExcludeTheDefaultInstructionsAndDropNoiseOnce(t *tes
 	home := filepath.Join(root, "profile")
 	subagentsMust(t, os.MkdirAll(home, 0o777))
 	subagentsWrite(t, filepath.Join(home, "settings.json"),
-		`{"model":"opus","claudeMdExcludes":["/work/CLAUDE.md"],"promptSuggestionEnabled":true,"outputStyle":"Explanatory"}`)
+		`{"model":"opus","claudeMdExcludes":["/work/CLAUDE.md"],"remoteControlAtStartup":true,"promptSuggestionEnabled":true,"outputStyle":"Explanatory"}`)
 
 	for range 2 {
 		subagentsMust(t, excludeDefaultClaudeInstructions(root, "session", home, &login))
-		subagentsMust(t, configureClaudeSubagentSettings(root, "session", home))
+		subagentsMust(t, configureClaudeSettings(root, "session", home, true))
 	}
 	settings := subagentsJSONFile(t, filepath.Join(home, "settings.json"))
 	expected := map[string]any{
-		"model":            "opus",
-		"claudeMdExcludes": []any{"/work/CLAUDE.md", filepath.Join(login, ".claude/CLAUDE.md")},
+		"model":                  "opus",
+		"remoteControlAtStartup": false,
+		"disableRemoteControl":   true,
+		"claudeMdExcludes":       []any{"/work/CLAUDE.md", filepath.Join(login, ".claude/CLAUDE.md")},
 		// The child overrides the person's explicit setting.
 		"promptSuggestionEnabled":   false,
 		"disableClaudeAiConnectors": true,
@@ -689,7 +691,7 @@ func TestClaudeChildSettingsExcludeTheDefaultInstructionsAndDropNoiseOnce(t *tes
 	own := filepath.Join(login, ".claude")
 	subagentsMust(t, os.MkdirAll(own, 0o777))
 	subagentsMust(t, excludeDefaultClaudeInstructions(root, "session", own, &login))
-	subagentsMust(t, configureClaudeSubagentSettings(root, "session", own))
+	subagentsMust(t, configureClaudeSettings(root, "session", own, true))
 	if _, err := os.Stat(filepath.Join(own, "settings.json")); err == nil {
 		t.Fatal("the person's own settings must not be written")
 	}

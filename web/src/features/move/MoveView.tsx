@@ -264,22 +264,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
-      let subagents: SubagentPolicy;
-      if (subagentMode === 'none') subagents = { mode: 'none' };
-      else if (subagentMode === 'mjolnir') {
-        const stored = detail?.subagents;
-        subagents =
-          stored?.mode === 'mjolnir'
-            ? {
-                mode: 'mjolnir',
-                ...(stored.straightforward ? { straightforward: stored.straightforward } : {}),
-                ...(stored.subtle ? { subtle: stored.subtle } : {}),
-                ...(stored.orchestrators ? { orchestrators: true } : {}),
-              }
-            : { mode: 'mjolnir' };
-      } else {
-        subagents = { mode: 'native' };
-      }
       return {
         session_id: sessionId,
         profile_id: profileId || null,
@@ -287,7 +271,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
         additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
         resource_allocation: allocation,
-        subagents,
+        ...(subagentMode !== normalizeSubagents(detail?.subagents) ? { subagents: { mode: subagentMode } } : {}),
         skip_keep_paths: skip,
       };
     },

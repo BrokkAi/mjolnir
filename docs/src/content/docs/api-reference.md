@@ -490,7 +490,8 @@ ancestors. Directories you attach with `additional_mounts` are not checked.
 ```
 
 Choose `native` for harness delegation, `mjolnir` for Mjolnir-managed children,
-or `none` to turn off delegation. When omitted, Mjolnir is the default. If it is
+or `none` to turn off delegation, including `ask_oracle`. When omitted,
+Mjolnir is the default. If it is
 unconfigured or unavailable, the session uses `native` where supported and
 `none` on Antigravity. The response includes a `notice` describing the
 fallback. A named Antigravity profile refuses an explicit `native` choice. An explicit Mjolnir policy, including one with `"orchestrators": true`, requires Mjolnir
@@ -509,13 +510,18 @@ global configuration for the other. Omit `effort` to use the harness default;
 enabled profiles.
 When Mjolnir delegation is required and unavailable, the response is `422` with
 code `subagent_choice_unavailable`.
-Move can explicitly change the policy; omission retains it. Legacy `none`
-policies and child sessions remain readable. Per-profile defaults are ignored.
+Move keeps the policy when omitted. To keep worker model overrides and
+orchestrator access while changing the oracle or enabling orchestrators,
+send `inherit_worker_choices: true` during Move preparation with a `mjolnir`
+policy and no worker overrides. The prepared selection contains the resolved
+policy. Legacy `none` policies and child sessions remain readable. Per-profile
+defaults are ignored.
 
 `oracle_choice` (`{"model": "...", "effort": "..."}`) optionally overrides
-the session's read-only oracle model on Create and Move. When `[subagents].oracle`
-is configured, every workspace-owning session gets the oracle automatically.
-On Move, omission retains the session's model override.
+the session's read-only advisor on Create and Move. Workspace owners use
+`[subagents.oracle]` by default. On Move, omission retains the session's
+model override. Only `mjolnir` enables `ask_oracle`. In `native` or `none`
+mode, the saved model stays inactive until the session uses `mjolnir` again.
 
 `POST /api/v1/sessions/{session_id}/subagents` starts a child with `task_name`
 and `instructions`. Optional `task_type` is `straightforward` or `subtle`;

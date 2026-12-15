@@ -5907,7 +5907,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 }
 
 // Hard-won: ac93f8ce9: the managed-child marker was re-read after the environment filter removed it, so no override applied
-func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T) {
+func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testing.T) {
 	skipOnWindows(t, windowsPosixIntegrationFixture)
 	codexFeatures := []string{
 		"apps",
@@ -5931,7 +5931,7 @@ func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T
 				}
 				runtimeRelayWriteFile(t, codexConfig, []byte(contents))
 			} else {
-				runtimeRelayWriteFile(t, claudeSettings, []byte(`{"promptSuggestionEnabled":true,"disableClaudeAiConnectors":false,"outputStyle":"Explanatory"}`))
+				runtimeRelayWriteFile(t, claudeSettings, []byte(`{"remoteControlAtStartup":true,"disableRemoteControl":false,"promptSuggestionEnabled":true,"disableClaudeAiConnectors":false,"outputStyle":"Explanatory"}`))
 			}
 
 			config := launchConfig(home)
@@ -5968,6 +5968,12 @@ func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T
 			} else {
 				var settings map[string]any
 				runtimeRelayMust(t, json.Unmarshal(runtimeRelayReadFile(t, claudeSettings), &settings))
+				if value, ok := settings["remoteControlAtStartup"].(bool); !ok || value {
+					t.Fatalf("remoteControlAtStartup, managed=%v: %v", managed, settings["remoteControlAtStartup"])
+				}
+				if settings["disableRemoteControl"] != true {
+					t.Fatalf("disableRemoteControl, managed=%v: %v", managed, settings["disableRemoteControl"])
+				}
 				if value, ok := settings["promptSuggestionEnabled"].(bool); !ok || value != !managed {
 					t.Fatalf("promptSuggestionEnabled, managed=%v: %v", managed, settings["promptSuggestionEnabled"])
 				}

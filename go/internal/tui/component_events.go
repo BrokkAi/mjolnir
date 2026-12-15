@@ -29,7 +29,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 		}
 		point := uv.Pos(mouse.X, mouse.Y)
 		if last := state.previewClick; last != nil && last.transitioned && d.now().Sub(last.completed) <= chat.DoubleClickInterval {
-			for _, card := range d.notifications.priorityCardAreas {
+			for _, card := range d.notifications.visiblePriorityEvents {
 				if card.key == last.card && point.In(card.area) {
 					state.previewGesture = &priorityPreviewGesture{ignored: true}
 					selection.Clear()
@@ -37,22 +37,31 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 				}
 			}
 		}
-		// Session and skip buttons are dashboard actions outside the preview body.
-		for _, control := range d.notifications.controls {
-			if area, ok := d.surfaceForm.ControlArea(control.control()); ok && point.In(area) {
-				return false, nil
-			}
-		}
-		for _, card := range d.notifications.previewTextCards {
+		for _, card := range d.notifications.visiblePriorityEvents {
 			if !point.In(card.area) {
 				continue
 			}
-			preview := state.previews[card.key]
-			if preview == nil {
+			// Explicit actions, the editor, and live forms own their input.
+			if point.In(card.reply) || (d.notifications.formArea != nil && point.In(*d.notifications.formArea)) {
+				return false, nil
+			}
+			if control, ok := d.surfaceForm.ControlAt(mouse.X, mouse.Y); ok {
+				priority, isCard := control.(SurfaceControlPriority)
+				if !isCard || priority.Kind != priorityControlCard || priority.Index != priorityCardHeader {
+					return false, nil
+				}
+			}
+			key := priorityPreviewKey{card: card.key}
+			if card.preview != nil {
+				key = *card.preview
+				if state.previews[key] == nil {
+					return false, nil
+				}
+			} else if d.PriorityTab() != PriorityTabActivity {
 				return false, nil
 			}
 			active := state.current().active
-			gesture := &priorityPreviewGesture{key: card.key, inactive: active == nil || *active != card.key.card, x: mouse.X, y: mouse.Y}
+			gesture := &priorityPreviewGesture{key: key, inactive: state.current().collapsed || active == nil || *active != card.key, x: mouse.X, y: mouse.Y}
 			state.previewGesture = gesture
 			selection.OnMouseDown(mouse.X, mouse.Y, d.FrameSurfaces())
 			return true, nil
@@ -90,11 +99,12 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			return true, nil
 		}
 		selection.Clear()
-		// A click on an inactive preview opens its card. One on the active
-		// card's preview (loading, or a pane too short for the form) changes
-		// nothing, but either may be the first half of a double-click that
-		// lands on the live form when it replaces the preview, so both start
-		// the card's follow-up window.
+		if gesture.key.sessionID == "" {
+			key := gesture.key.card
+			d.activatePriorityControl(SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event})
+			return true, nil
+		}
+		// A preview can become a live form before the second click arrives.
 		if gesture.inactive {
 			if !d.focusPriorityCard(gesture.key.card) {
 				return true, nil

@@ -8,6 +8,7 @@ import type {
   NotificationStackEntry,
   SessionAttention,
   SessionRow,
+  ViewerLaunchFailure,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
 import { countsDecisionCard } from '../../stores/selectors';
@@ -25,14 +26,6 @@ export interface AcceptedDismissal {
   target: string;
   card: boolean;
 }
-
-const BADGE_RANK: Record<InboxBadge, number> = {
-  needs_input: 0,
-  important: 1,
-  failed: 2,
-  unreachable: 2,
-  attention: 3,
-};
 
 function isFailedAttention(attention: SessionAttention | undefined): boolean {
   return attention === 'failed' || attention === 'unreachable';
@@ -147,10 +140,7 @@ export function badgeTone(badge: InboxBadge): string {
   }
 }
 
-/**
- * Every session needing attention, newest first, with priority breaking ties.
- * Ignored and already-dismissed notifications do not appear.
- */
+/** Sessions needing attention, excluding ignored and dismissed notifications. */
 export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, AcceptedDismissal> = {}): InboxItem[] {
   const items: InboxItem[] = [];
   for (const row of rows) {
@@ -176,18 +166,7 @@ export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, 
         : sessionTimestamp(row),
     });
   }
-  return items.sort(
-    (left, right) =>
-      right.timestamp - left.timestamp ||
-      BADGE_RANK[left.badge] - BADGE_RANK[right.badge] ||
-      String(left.row.title || '').localeCompare(String(right.row.title || '')) ||
-      left.row.id.localeCompare(right.row.id),
-  );
-}
-
-/** When an ordinary notification was raised; the key Priority orders it by. */
-export function inboxItemTimestamp(item: InboxItem): number {
-  return item.timestamp;
+  return items;
 }
 
 /** Open Decision Cards whose session exists and is not muted; review check-ins ignore muting. */
@@ -202,49 +181,186 @@ export function visibleDecisionCards(
   });
 }
 
-export type PriorityEntry =
-  | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
-  | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
+/** A single event in the dashboard's Activity queue. */
+export type ActivityEntry =
+  | { kind: 'decision'; id: string; timestampMs: number; sessionId: string; card: DecisionCard }
+  | {
+      kind: 'notification'; id: string; timestampMs: number; sessionId: string;
+      item: InboxItem; part: 'entry' | 'form' | 'fallback'; completion?: NotificationStackEntry;
+    }
+  | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure };
 
-/** The Activity feed shared by the web view and desktop navigation. */
-export function selectPriorityEntries(state: {
-  sessionsById: Record<string, SessionRow>;
-  decisionCards: readonly DecisionCard[];
-  acceptedDismissals: Record<string, AcceptedDismissal>;
-}) {
-  const rows = Object.values(state.sessionsById);
-  const rowMap = new Map(rows.map(row => [row.id, row]));
-  const visibleCards = visibleDecisionCards(state.decisionCards, rowMap);
-  const items = inboxItems(rows, state.acceptedDismissals);
-  return { rows, rowMap, visibleCards, items, entries: priorityEntries(items, visibleCards) };
+function compareActivity(a: ActivityEntry, b: ActivityEntry): number {
+  return a.timestampMs - b.timestampMs ||
+    (a.kind === 'decision' ? 1 : 0) - (b.kind === 'decision' ? 1 : 0) ||
+    (a.kind === 'decision' && b.kind === 'decision'
+      ? b.id.localeCompare(a.id)
+      : (b.sessionId ?? '').localeCompare(a.sessionId ?? '')) ||
+    (a.kind === 'notification' && b.kind === 'notification' && a.completion && b.completion
+      ? a.completion.completed_ordinal - b.completion.completed_ordinal
+      : a.id.localeCompare(b.id));
 }
 
-/**
- * The unified Priority feed, newest first. Ties put Decision Cards before
- * notifications, then order by id, matching the Go TUI.
- * Nothing is dropped: a session's prose question is not the same question as
- * its Decision Card, and the Decisions tab is how to focus.
- * `cards` must already be visible (see `visibleDecisionCards`).
- */
-export function priorityEntries(
-  items: readonly InboxItem[],
+export interface ActivityFallbackEpisode {
+  id: string;
+  attention: SessionAttention | undefined;
+  generation: number | undefined;
+}
+
+export function fallbackActivityId(row: SessionRow, occurrence: number): string {
+  if (!isFailedSession(row)) return occurrence ? `notification:${row.id}:observed:${occurrence}` : `notification:${row.id}`;
+  const dismissal = row.notification_dismissal;
+  const failure = dismissal && 'failure' in dismissal ? dismissal.failure : null;
+  return failure
+    ? `failure:${row.id}:${failure.generation}:${row.attention}:observed:${occurrence}`
+    : `failure:${row.id}:observed:${occurrence}`;
+}
+
+export function hasFallbackActivity(row: SessionRow): boolean {
+  const card = row.notification_card;
+  return isFailedSession(row) || (card
+    ? !card.entries.length && !card.form
+    : row.attention === 'needs_input' || row.attention === 'important');
+}
+
+export function activityDecisionId(decisionId: string): string {
+  return `decision:${decisionId}`;
+}
+
+export function projectActivity(
+  rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
-): PriorityEntry[] {
-  const entries: PriorityEntry[] = cards.map(card => ({
-    kind: 'decision',
-    id: card.decision_id,
-    timestampMs: card.created_at_ms,
-    card,
+  failures: readonly ViewerLaunchFailure[],
+  fallbackEpisodes: ReadonlyMap<string, ActivityFallbackEpisode> = new Map(),
+): ActivityEntry[] {
+  const allRows = Array.from(rows);
+  const items = inboxItems(allRows);
+  const rowById = new Map(allRows.map(row => [row.id, row]));
+  const visible = visibleDecisionCards(cards, rowById).filter(card =>
+    card.kind === 'review_checkin' || !notificationsIgnored(rowById.get(card.session_id)!),
+  );
+  const result: ActivityEntry[] = visible.map(card => ({
+    kind: 'decision', id: activityDecisionId(card.decision_id),
+    timestampMs: card.created_at_ms, sessionId: card.session_id, card,
   }));
   for (const item of items) {
-    entries.push({ kind: 'notification', id: item.row.id, timestampMs: inboxItemTimestamp(item), item });
+    const { row } = item;
+    const card = row.notification_card;
+    const failed = isFailedSession(row);
+    for (const completion of card?.entries ?? []) {
+      const eventTime = completion.completed_at_ms != null && completion.completed_at_ms > 0
+        ? completion.completed_at_ms : 0;
+      result.push({
+        kind: 'notification', id: `completion:${row.id}:${completion.completed_ordinal}`,
+        timestampMs: eventTime || item.timestamp, sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'entry', completion,
+      });
+    }
+    if (card?.form) {
+      const eventTime = card.form.raised_at_ms != null && card.form.raised_at_ms > 0 ? card.form.raised_at_ms : 0;
+      result.push({
+        kind: 'notification',
+        id: `form:${row.id}:${card.holder ?? row.id}:${card.form.request_id}:${card.form.raised_at_ms ?? 0}`,
+        timestampMs: elicitationTimestamp(row), sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'form',
+      });
+    }
+    if (hasFallbackActivity(row)) {
+      const id = fallbackEpisodes.get(row.id)?.id ?? fallbackActivityId(row, 0);
+      const timestamp = failed ? sessionTimestamp(row) : item.timestamp;
+      result.push({
+        kind: 'notification', id, timestampMs: timestamp, sessionId: row.id,
+        item: failed
+          ? { ...item, timestamp: 0, badge: row.attention === 'unreachable' ? 'unreachable' : 'failed' }
+          : item,
+        part: 'fallback',
+      });
+    }
   }
-  return entries.sort(
-    (left, right) =>
-      right.timestampMs - left.timestampMs ||
-      (left.kind === right.kind ? 0 : left.kind === 'decision' ? -1 : 1) ||
-      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+  for (const failure of failures) {
+    const row = failure.session_id ? rowById.get(failure.session_id) : undefined;
+    if (row && notificationsIgnored(row)) continue;
+    result.push({
+      kind: 'launch', id: `launch-failure:${failure.id}`,
+      timestampMs: failure.created_at_ms ?? 0, sessionId: failure.session_id ?? null, failure,
+    });
+  }
+  return result;
+}
+
+/** A failure alongside a card is a distinct event, not part of its dismissal. */
+export function isSeparateCardFailure(entry: ActivityEntry): boolean {
+  return entry.kind === 'notification' && entry.part === 'fallback' &&
+    Boolean(entry.item.row.notification_card) && isFailedSession(entry.item.row);
+}
+
+/** Whether an accepted dismissal covers this event. */
+export function isAcceptedActivity(entry: ActivityEntry, accepted: Record<string, AcceptedDismissal>): boolean {
+  if (entry.kind !== 'notification' || isSeparateCardFailure(entry)) return false;
+  return acceptedMatches(entry.item.row, accepted);
+}
+
+export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, AcceptedDismissal>): ActivityEntry[] {
+  return entries.filter(entry => !isAcceptedActivity(entry, accepted));
+}
+
+/** All currently actionable Priority events, newest first for Send & Next. */
+export function actionablePriorityEntries(
+  rows: Iterable<SessionRow>,
+  cards: readonly DecisionCard[],
+  accepted: Record<string, AcceptedDismissal>,
+): ActivityEntry[] {
+  return filterAcceptedActivity(projectActivity(rows, cards, []), accepted)
+    .sort((a, b) => compareActivity(b, a));
+}
+
+export interface ActivityQueue {
+  entries: ActivityEntry[];
+  discarded: Set<string>;
+}
+
+/** Refresh retained payloads in place and append newly observed events. */
+export function retainActivity(
+  published: readonly ActivityEntry[],
+  previous?: ActivityQueue,
+  hiddenIds: ReadonlySet<string> = new Set(),
+  suppress: ReadonlySet<string> = new Set(),
+): ActivityQueue {
+  const byId = new Map(published.map(entry => [entry.id, entry]));
+  const entries: ActivityEntry[] = [];
+  const discarded = new Set<string>();
+  for (const id of suppress) {
+    if (byId.delete(id) || hiddenIds.has(id)) discarded.add(id);
+  }
+  if (previous) {
+    for (const old of previous.entries) {
+      const fresh = byId.get(old.id);
+      if (fresh) entries.push(fresh);
+      byId.delete(old.id);
+    }
+    for (const id of previous.discarded) {
+      if (byId.delete(id) || hiddenIds.has(id)) discarded.add(id);
+    }
+  }
+  const arrivals = Array.from(byId.values());
+  arrivals.sort((a, b) =>
+    (previous ? Number(isUndatedFailureActivity(a)) - Number(isUndatedFailureActivity(b)) : 0) || compareActivity(a, b),
   );
+  entries.push(...arrivals);
+  const overflow = Math.max(0, entries.length - 1000);
+  for (let i = 0; i < overflow; i++) discarded.add(entries[i].id);
+  return { entries: entries.slice(overflow), discarded };
+}
+
+function isUndatedFailureActivity(entry: ActivityEntry): boolean {
+  return (entry.kind === 'launch' && entry.timestampMs <= 0) ||
+    (entry.kind === 'notification' && entry.part === 'fallback' && isFailedSession(entry.item.row));
+}
+
+export function activityEntries(
+  rows: Iterable<SessionRow>,
+  cards: readonly DecisionCard[],
+  failures: readonly ViewerLaunchFailure[],
+): ActivityEntry[] {
+  return retainActivity(projectActivity(rows, cards, failures)).entries;
 }
 
 /** One thing the Decisions tab asks the person to answer, newest first. */

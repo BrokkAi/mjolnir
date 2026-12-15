@@ -744,6 +744,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		source.Target,
 		source.TargetRuntime,
 		source.NativeSessionID,
+		source.Subagents,
 		source.ResourceAllocation,
 		additionalMounts,
 		selection,

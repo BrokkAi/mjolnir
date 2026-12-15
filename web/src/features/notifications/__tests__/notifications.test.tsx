@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationCard, SessionRow } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
-import { liveRow, metadata, mockFetch, snapshot } from '../../../test-utils';
+import { cursor, liveRow, metadata, mockFetch, snapshot } from '../../../test-utils';
 import NotificationsView from '../NotificationsView';
 import { NotificationItem } from '../NotificationItem';
-import { inboxItems, selectPriorityEntries } from '../notificationsLogic';
+import { inboxItems } from '../notificationsLogic';
+import { getPriorityActivityEntries, installActivitySinceViewed } from '../../../stores/activitySinceViewed';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 
@@ -62,7 +63,7 @@ afterEach(() => {
 });
 
 describe('Notifications inbox', () => {
-  it('lists only sessions needing attention, ordered newest first with id breaking ties', () => {
+  it('lists only sessions needing attention, ordered oldest first with id breaking ties', () => {
     hydrate([
       liveRow('s1', {
         title: 'Needs a decision',
@@ -92,18 +93,19 @@ describe('Notifications inbox', () => {
 
     const items = screen.getAllByTestId(/^notification-/);
     expect(items.map(item => item.getAttribute('data-testid'))).toEqual([
-      'notification-s2',
-      'notification-s6',
-      'notification-s1',
       'notification-s3',
+      'notification-s1',
+      'notification-s6',
+      'notification-s2',
     ]);
-    expect(screen.getByText('4 awaiting you')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (0)' })).toBeInTheDocument();
     expect(screen.queryByText('Just idle')).not.toBeInTheDocument();
     expect(screen.queryByText('Muted session')).not.toBeInTheDocument();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
   });
 
-  it('orders a card by its latest stack entry instead of its oldest item', () => {
+  it('interleaves stack completions with other sessions', () => {
     hydrate([
       liveRow('older', { title: 'Older', attention: 'failed', last_message_at_ms: NOW - 5_000 }),
       liveRow('stack', { title: 'New stack entry', notification_card: card({ since_ms: NOW - 120_000, entries: [
@@ -114,10 +116,10 @@ describe('Notifications inbox', () => {
     mockFetch({});
     render(<NotificationsView />);
     expect(screen.getAllByTestId(/^notification-/).map(item => item.getAttribute('data-testid')))
-      .toEqual(['notification-stack', 'notification-older']);
+      .toEqual(['notification-stack', 'notification-older', 'notification-stack']);
   });
 
-  it('renders stack entries newest-first and breaks timestamp ties by ordinal', () => {
+  it('renders stack entries oldest first and breaks timestamp ties by ordinal', () => {
     const entries: NotificationCard['entries'] = [
       { completed_ordinal: 1, completed_at_ms: NOW - 120_000, kind: 'needs_input', message: 'none' },
       { completed_ordinal: 2, completed_at_ms: NOW - 60_000, kind: 'important', message: 'none' },
@@ -127,10 +129,9 @@ describe('Notifications inbox', () => {
     hydrate([liveRow('stack', { notification_card: card({ entries }) })]);
     mockFetch({});
     render(<NotificationsView />);
-    const item = screen.getByTestId('notification-stack');
-    const rows = within(item).getAllByRole('button', { name: 'Show full message' }).map(button => button.parentElement?.textContent);
-    expect(rows.map(row => row?.includes('Important update') ? 'important' : 'needs_input'))
-      .toEqual(['important', 'needs_input', 'important', 'needs_input']);
+    const rows = screen.getAllByRole('button', { name: 'Show full message' });
+    expect(rows.map(button => button.closest('[data-priority-entry]')?.getAttribute('data-priority-entry')))
+      .toEqual(['completion:stack:1', 'completion:stack:2', 'completion:stack:3', 'completion:stack:4']);
     expect(entries.map(entry => entry.completed_ordinal)).toEqual([1, 2, 3, 4]);
   });
 
@@ -149,6 +150,7 @@ describe('Notifications inbox', () => {
     const fetchMock = mockFetch({
       '/api/v1/actions': () => new Response(null, { status: 202 }),
     });
+    const stop = installActivitySinceViewed();
     const view = render(<NotificationsView />);
 
     const item = screen.getByTestId('notification-s1');
@@ -159,14 +161,21 @@ describe('Notifications inbox', () => {
       session_id: 's1',
       target: { question: { turn_id: 'turn-9', completed_ordinal: 7 } },
     });
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
     view.unmount();
-    expect(selectPriorityEntries(useSessionStore.getState()).entries).toHaveLength(0);
+    expect(getPriorityActivityEntries()).toHaveLength(0);
+    const back = render(<NotificationsView />);
+    expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0);
+    back.unmount();
+    const restarted = { ...snapshot([original], { sequence: 1 }), cursor: cursor(1, 'new-incarnation') };
+    act(() => useSessionStore.getState().applySnapshot(restarted));
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
     const fresh = liveRow('s1', { attention: 'needs_input', notification_card: card({ dismissal: { question: { turn_id: 'new', completed_ordinal: 8 } } }) });
     act(() => useSessionStore.getState().applySnapshot(snapshot([fresh], { sequence: 2 })));
-    expect(selectPriorityEntries(useSessionStore.getState()).entries.map(entry => entry.id)).toEqual(['s1']);
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
     act(() => useSessionStore.getState().applySnapshot(snapshot([original], { sequence: 3 })));
-    expect(selectPriorityEntries(useSessionStore.getState()).entries.map(entry => entry.id)).toEqual(['s1']);
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
+    stop();
   });
 
   it('does not accept a dismissal response from a previous identity', async () => {
@@ -178,7 +187,7 @@ describe('Notifications inbox', () => {
     hydrate([row]);
     respond(new Response(null, { status: 202 }));
     await pending;
-    expect(selectPriorityEntries(useSessionStore.getState()).entries.map(entry => entry.id)).toEqual(['s1']);
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
   });
 
   it('keeps a dismissal only for the identity accepted by the server', () => {
@@ -193,7 +202,7 @@ describe('Notifications inbox', () => {
   it('offers Unmute for an ignored card', async () => {
     const row = liveRow('s1', { notifications_ignored: true, notification_card: card() });
     const onMute = vi.fn().mockResolvedValue(undefined);
-    render(<NotificationItem item={{ row, badge: 'needs_input', timestamp: NOW }} now={NOW} onDismiss={vi.fn()} onMute={onMute} />);
+    render(<NotificationItem part="fallback" item={{ row, badge: 'needs_input', timestamp: NOW }} now={NOW} onDismiss={vi.fn()} onMute={onMute} />);
     fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
     await waitFor(() => expect(onMute).toHaveBeenCalledWith(row));
   });
@@ -202,8 +211,8 @@ describe('Notifications inbox', () => {
     hydrate([liveRow('s1', { attention: 'needs_input', notification_card: card({ has_decision_form: true, form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?', raised_at_ms: NOW - 1000 } }), pending_elicitations: [{ id: 'e1', message: 'Which colour?', fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }] }] })]);
     mockFetch({});
     render(<NotificationsView />);
-    const item = screen.getByTestId('notification-s1');
-    expect(within(item).getByText('Question waiting')).toBeInTheDocument();
+    const item = screen.getAllByTestId('notification-s1').find(el => within(el).queryByText('Which colour?'))!;
+    expect(within(item).getByText('Which colour?')).toBeInTheDocument();
     expect(within(item).getByRole('button', { name: 'Show form message' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
     expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
@@ -222,7 +231,7 @@ describe('Notifications inbox', () => {
     act(() => {
       hydrate([{ ...row, notifications_ignored: true }]);
     });
-    expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0);
     expect(screen.getByRole('tab', { name: 'Decisions (0)' })).toBeInTheDocument();
   });
 
@@ -255,6 +264,31 @@ describe('Notifications inbox', () => {
     expect(screen.getByText('bold detail')).toBeInTheDocument();
   });
 
+  it('loads only visible previews and reuses the text when expanded', async () => {
+    const callbacks: IntersectionObserverCallback[] = [];
+    class Observer {
+      constructor(callback: IntersectionObserverCallback) { callbacks.push(callback); }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('IntersectionObserver', Observer);
+    hydrate([liveRow('s1', { notification_card: card({ entries: [
+      { completed_ordinal: 1, completed_at_ms: 1, kind: 'important', message: { found: 'first' } },
+      { completed_ordinal: 2, completed_at_ms: 2, kind: 'important', message: { found: 'second' } },
+    ] }) })]);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/notification-message': () => new Response(JSON.stringify({ text: 'Readable message' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    render(<NotificationsView />);
+    expect(fetchMock.calls).toHaveLength(0);
+    act(() => callbacks[0]([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(await screen.findByText('Readable message')).toBeInTheDocument();
+    expect(fetchMock.calls).toHaveLength(1);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show full message' })[0]);
+    expect(fetchMock.calls).toHaveLength(1);
+  });
+
   it('toggles Operator Away with set-operator-away', async () => {
     hydrate([liveRow('s1', { title: 'Needs a decision', attention: 'needs_input' })], {
       auto_afk_minutes: 0,
@@ -279,7 +313,7 @@ describe('Notifications inbox', () => {
     expect(screen.getByRole('button', { name: 'Open Workspaces' })).toBeInTheDocument();
   });
 
-  it('hides and restores sessions across server stream mute and unmute updates', async () => {
+  it('suppresses muted history after unmute and shows later events', async () => {
     const baseRow = liveRow('s1', {
       title: 'Noisy',
       attention: 'important',
@@ -287,23 +321,31 @@ describe('Notifications inbox', () => {
     });
     hydrate([baseRow]);
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
-    render(<NotificationsView />);
+    const stop = installActivitySinceViewed();
+    const view = render(<NotificationsView />);
 
     fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Mute' }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
 
     // Server confirms mute, then later unmutes from another surface.
     act(() => {
-      hydrate([{ ...baseRow, notifications_ignored: true }]);
+      useSessionStore.setState({ sessionsById: { s1: { ...baseRow, notifications_ignored: true, notification_card: null } } });
+    });
+    expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0);
+    act(() => {
+      useSessionStore.setState({ sessionsById: { s1: { ...baseRow, notifications_ignored: false } } });
     });
     expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
-    act(() => {
-      hydrate([{ ...baseRow, notifications_ignored: false }]);
-    });
+    act(() => useSessionStore.setState({ sessionsById: { s1: { ...baseRow, notification_card: card({ entries: [
+      ...baseRow.notification_card!.entries,
+      { completed_ordinal: 5, completed_at_ms: NOW, kind: 'important', message: 'none' },
+    ] }) } } }));
     expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
+    view.unmount();
+    stop();
   });
 
-  it('keeps the awaiting count and Decisions link when dismissing the only Activity card leaves a live decision', async () => {
+  it('keeps the Decisions link when dismissing the only Activity card leaves a live decision', async () => {
     hydrate([
       liveRow('s1', {
         title: 'Asker',
@@ -317,9 +359,9 @@ describe('Notifications inbox', () => {
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<NotificationsView />);
 
-    fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
-    expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
+    fireEvent.click(within(screen.getAllByTestId('notification-s1').at(-1)!).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
     expect(within(screen.getByRole('tabpanel', { name: 'Activity' })).getByRole('button', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
 
@@ -360,7 +402,8 @@ describe('Notifications inbox', () => {
         return new Response(null, { status: 202 });
       },
     });
-    render(<NotificationsView />);
+    const stop = installActivitySinceViewed();
+    const view = render(<NotificationsView />);
 
     fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Mute' }));
     act(() => {
@@ -386,7 +429,8 @@ describe('Notifications inbox', () => {
     await act(async () => {
       resolveLiveMute();
     });
-    expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
+    expect(useSessionStore.getState().sessionsById.s1.notifications_ignored).toBe(false);
+    expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
 
     fireEvent.click(within(screen.getByTestId('notification-s2')).getByRole('button', { name: 'Mute' }));
     act(() => {
@@ -412,10 +456,32 @@ describe('Notifications inbox', () => {
         interned: {},
       });
     });
+    expect(useSessionStore.getState().sessionsById.s2.notifications_ignored).not.toBe(true);
+    expect(screen.queryByTestId('notification-s2')).not.toBeInTheDocument();
+    act(() => {
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: { incarnation: 'inc', sequence: 5 },
+        cursor: { incarnation: 'inc', sequence: 6 },
+        metadata: metadata({ server_time_ms: NOW, revision: 6 }),
+        sessions: [
+          ['s1', { ...live, notification_card: card({ entries: [
+            ...live.notification_card!.entries,
+            { completed_ordinal: 5, completed_at_ms: NOW, kind: 'important', message: 'none' },
+          ] }) }],
+          ['s2', { ...summary, attention: 'unreachable' }],
+        ],
+        detail_changed: [],
+        interned: {},
+      });
+    });
+    expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
     expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
+    view.unmount();
+    stop();
   });
 
-  it('keeps counting a dismissed elicitation in the awaiting header alongside other Activity items', async () => {
+  it('keeps a dismissed elicitation in Decisions alongside other Activity items', async () => {
     hydrate([
       liveRow('s1', {
         title: 'Asker',
@@ -434,11 +500,12 @@ describe('Notifications inbox', () => {
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<NotificationsView />);
 
-    expect(screen.getByText('2 awaiting you')).toBeInTheDocument();
-    fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
-    expect(screen.getByText('2 awaiting you')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+    fireEvent.click(within(screen.getAllByTestId('notification-s1').at(-1)!).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
+    expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
 });

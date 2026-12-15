@@ -128,10 +128,6 @@
       "interrupted": "interrompu",
       "working": "au travail"
     },
-    "notification message": {
-      "Next": "Suivant",
-      "Previous": "Précédent"
-    },
     "operation kind": {
       "checkpoint": "point de contrôle",
       "cleanup": "nettoyage",
@@ -515,10 +511,6 @@
       "one": "il y a %d jour",
       "other": "il y a %d jours"
     },
-    "%d decision": {
-      "one": "%d décision",
-      "other": "%d décisions"
-    },
     "%d draft": {
       "one": "%d brouillon",
       "other": "%d brouillons"
@@ -595,7 +587,6 @@
       "one": "%d montage",
       "other": "%d montages"
     },
-    "%d of %d": "%d sur %d",
     "%d on": {
       "one": "%d activée",
       "other": "%d activées"
@@ -1392,6 +1383,8 @@
     "Choose 1 or 2 [1]: ": "Choisissez 1 ou 2 [1] : ",
     "Choose 1 or 2 [2]: ": "Choisissez 1 ou 2 [2] : ",
     "Choose 1–3 reviewers for automatic review.": "Choisissez de 1 à 3 relecteurs pour la relecture automatique.",
+    "Choose Activity (%s) to see updates.": "Choisissez Activité (%s) pour voir les mises à jour.",
+    "Choose Activity to see updates.": "Choisissez Activité pour voir les mises à jour.",
     "Choose Create session from Commands to start.": "Choisissez Créer une session dans Commandes pour commencer.",
     "Choose a model for %s entry %d, or remove it.": "Choisissez un modèle pour l'entrée %[2]d de %[1]s, ou retirez-la.",
     "Choose a name for the new entry.": "Choisissez un nom pour la nouvelle entrée.",
@@ -1747,7 +1740,7 @@
     "Default memory for this project's container sessions (for example \"16g\"). Set together with Default CPUs, or leave both blank.": "Mémoire par défaut des sessions en conteneur de ce projet (par exemple \"16g\"). À définir avec CPU par défaut, ou laisser les deux vides.",
     "Default memory in GiB for each session container": "Mémoire par défaut en GiB pour chaque conteneur de session",
     "Delay before notifying (seconds)": "Délai avant notification (secondes)",
-    "Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used": "Politique de délégation : native, mjolnir ou none (aucun outil de délégation). Par défaut, mjolnir, avec un avis lorsqu'il est indisponible et que native ou none est utilisé",
+    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used": "Politique de délégation : native, mjolnir ou none (aucun outil de délégation, y compris ask_oracle). Par défaut, mjolnir, avec un avis lorsqu'il est indisponible et que native ou none est utilisé",
     "Delete %s?\n\nSuspend or close open sessions first.\nResumable histories are preserved.\n%s": "Supprimer %s ?\n\nSuspendez ou fermez d’abord les sessions ouvertes.\nLes historiques reprenables sont conservés.\n%s",
     "Delete a workspace after its sessions are suspended or closed, preserving history and discarding drafts.": "Supprime un espace de travail après la suspension ou la fermeture de ses sessions, en conservant l’historique et en supprimant les brouillons.",
     "Delete session in the command palette removes it for good.": "« Détruire la session » dans la palette de commandes la supprime définitivement.",
@@ -1764,7 +1757,7 @@
     "Delivery unconfirmed: preparing images…": "Envoi non confirmé : préparation des images…",
     "Desktop and terminal": "Bureau et terminal",
     "Destination container size: %d CPUs, %s GiB.": "Taille du conteneur de destination : %d CPU, %s GiB.",
-    "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": "Politique de délégation de la destination : native, mjolnir ou none (aucun outil de délégation). Omettez pour conserver la politique de la session, ou la politique enregistrée lors de la nouvelle tentative d'un déplacement scellé",
+    "Destination delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": "Politique de délégation de la destination : native, mjolnir ou none (aucun outil de délégation, y compris ask_oracle). Omettez pour conserver la politique de la session, ou la politique enregistrée lors de la nouvelle tentative d'un déplacement scellé",
     "Destination instance name": "Nom de l'instance de destination",
     "Destination is live; retry queue admission on this same destination. Already accepted work may have effects.": "La destination est active ; relancez l'admission de la file d'attente sur cette même destination. Le travail déjà accepté peut avoir eu des effets.",
     "Destination profile. Omit to retain the current profile": "Profil de destination. Omettez pour conserver le profil actuel",
@@ -2558,7 +2551,6 @@
     "New workspace name:": "Nom du nouvel espace de travail :",
     "Next": "Suivant",
     "Next card": "Carte suivante",
-    "Next message": "Message suivant",
     "Next pane": "Volet suivant",
     "Next process": "Processus suivant",
     "Next session needing you": "Session suivante qui vous attend",
@@ -2681,14 +2673,6 @@
     "On · sends turn text for classification": "Activé · envoie le texte des tours pour classification",
     "On · utility/ACP only": "Activé · utility/ACP uniquement",
     "One or more settings to stage, each as PATH=VALUE": "Un ou plusieurs paramètres à préparer, chacun sous la forme PATH=VALUE",
-    "One other update needs you; choose Activity (%s) to see them.": {
-      "one": "Une autre mise à jour vous attend ; choisissez Activité (%s) pour la voir.",
-      "other": "D'autres mises à jour vous attendent ; choisissez Activité (%s) pour les voir."
-    },
-    "One other update needs you; choose Activity to see them.": {
-      "one": "Une autre mise à jour vous attend ; choisissez Activité pour la voir.",
-      "other": "D'autres mises à jour vous attendent ; choisissez Activité pour les voir."
-    },
     "Only entries of a list can be removed.": "Seules les entrées d'une liste peuvent être retirées.",
     "Only the harness and profile are replaced; the environment and workspace are kept.": "Seuls le harness et le profil sont remplacés ; l'environnement et l'espace de travail sont conservés.",
     "Opaque action_id from history actions or a summary": "action_id opaque obtenu avec history actions ou un résumé",
@@ -2751,7 +2735,6 @@
     "Oracle": "Oracle",
     "Oracle effort; requires --subagent-oracle": "Effort de l'oracle ; nécessite --subagent-oracle",
     "Oracle mode": "Mode de l'oracle",
-    "Oracle model for this session, independent of delegation": "Modèle de l'oracle pour cette session, indépendant de la délégation",
     "Oracles": "Oracles",
     "Orchestrators": "Orchestrateurs",
     "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": "Les orchestrateurs ayant leur propre emplacement ne sont pas encore disponibles sur les cibles Windows (#1791)",
@@ -2767,9 +2750,9 @@
     "Override subtle sub-agent effort (requires --subagent-subtle)": "Remplacer l'effort des sous-agents de type délicat (nécessite --subagent-subtle)",
     "Override the configured model for straightforward Mjolnir sub-agents": "Remplacer le modèle configuré pour les sous-agents Mjolnir de type simple",
     "Override the configured model for subtle Mjolnir sub-agents": "Remplacer le modèle configuré pour les sous-agents Mjolnir de type délicat",
+    "Override the configured model for the Mjolnir oracle": "Remplacer le modèle configuré pour l'oracle de Mjolnir",
     "Override the destination configuration directory": "Remplacer le répertoire de configuration de la destination",
     "Override the destination data directory": "Remplacer le répertoire de données de la destination",
-    "Override the oracle model for this session": "Remplacer le modèle de l'oracle pour cette session",
     "PERMISSION": "AUTORISATION",
     "PLAN MODE": "MODE PLAN",
     "PREFIX": "PRÉFIXE",
@@ -2843,7 +2826,6 @@
     "Preview or explicitly queue a storage-preserving container upgrade": "Prévisualiser ou mettre explicitement en file d'attente une mise à niveau de conteneur qui préserve le stockage",
     "Previous": "Précédente",
     "Previous card": "Carte précédente",
-    "Previous message": "Message précédent",
     "Previous pane": "Volet précédent",
     "Previous session needing you": "Session précédente qui vous attend",
     "Previous workspace": "Espace de travail précédent",
@@ -3511,8 +3493,6 @@
     "Show only this profile; default lists every enabled profile": "Afficher uniquement ce profil ; par défaut, liste tous les profils activés",
     "Show the address and code for the browser and phone viewer.": "Afficher l'adresse et le code de la visionneuse pour navigateur et téléphone.",
     "Show the last notices the footer reported, newest first, including failures that replaced each other.": "Afficher les derniers avis signalés dans le pied de page, du plus récent au plus ancien, y compris les échecs qui se sont remplacés.",
-    "Show the next message on this notification card.": "Afficher le message suivant de cette carte de notification.",
-    "Show the previous message on this notification card.": "Afficher le message précédent de cette carte de notification.",
     "Show the review the session has open: what it is doing, each reviewing role, and its verdict once it has one": "Afficher la relecture ouverte de la session : ce qu'elle fait, chaque rôle de relecture et son verdict dès qu'elle en a un",
     "Show the selected agent's conversation (read-only).": "Afficher la conversation de l'agent sélectionné (lecture seule).",
     "Show the selected session's conversation and type in it.": "Afficher la conversation de la session sélectionnée et y écrire.",
@@ -3859,6 +3839,7 @@
     "The move ended before this prompt was admitted; its draft is kept.": "Le déplacement s'est terminé avant l'admission de ce prompt ; son brouillon est conservé.",
     "The operation ended before the prompt was ready; the draft is kept.": "L'opération s'est terminée avant que le prompt soit prêt ; le brouillon est conservé.",
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": "L'opération a été enregistrée, mais le flux d'exécution ne l'a pas confirmée. Reconnectez-vous pour actualiser la vue avant de réessayer",
+    "The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session.": "L'oracle (ask_oracle) nécessite la délégation Mjolnir et est inactif pour cette session.",
     "The oracle was stopped. If you were waiting for its answer, ask again; a fresh oracle will answer.": "L'oracle a été arrêté. Si vous attendiez sa réponse, reposez la question ; un nouvel oracle répondra.",
     "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.": "La copie de travail d'origine a été perdue avec son hôte, et ses modifications locales ne peuvent pas être récupérées. La conversation a repris dans une nouvelle copie de travail de la branche par défaut de l'origin.",
     "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": "La copie de travail d'origine a été perdue avec son hôte. Le Git capturé a été restauré, y compris les modifications suivies capturées ; les fichiers non suivis et les modifications de sous-modules n'ont pas été capturés.",
@@ -4001,6 +3982,7 @@
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Délai dépassé pour l'enregistrement (%s) après %d secondes ; le dernier choix n'a peut-être pas été enregistré",
     "Title displayed in Mjolnir's dashboard": "Titre affiché dans le tableau de bord de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Titre affiché dans les listes de sessions. Par défaut, le projet et le profil",
+    "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": "Pour conserver les modèles des agents de travail, sélectionnez la délégation Mjolnir sans préciser de nouveaux modèles pour ces agents.",
     "Toggle transcript rendering": "Basculer le rendu de la transcription",
     "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": "Activer ou désactiver la sonnerie et les notifications de bureau et push de cette session. Son état d'attention reste affiché.",
     "Tokens": "Tokens",

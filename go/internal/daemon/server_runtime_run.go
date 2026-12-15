@@ -735,6 +735,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					if completed.failure != nil && !closing {
 						detail := completed.failure.detail
 						launchFailure = &server.ViewerLaunchFailure{
+							CreatedAtMs: time.Now().UnixMilli(),
 							ID:          reference,
 							WorkspaceID: workspaceID,
 							SessionID:   clonedPointer(sessionID),

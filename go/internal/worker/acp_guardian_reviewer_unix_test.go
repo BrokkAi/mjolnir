@@ -107,7 +107,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		case core.HarnessKindCodex:
 			write(filepath.Join(home, "config.toml"), "[hooks]\n[mcp_servers.mj-agents]\n")
 		case core.HarnessKindClaude:
-			write(filepath.Join(home, "settings.json"), `{"hooks":{"PostToolBatch": []},"env":{"CLAUDE_MODEL":"custom"}}`)
+			write(filepath.Join(home, "settings.json"), `{"hooks":{"PostToolBatch": []},"remoteControlAtStartup":false,"env":{"CLAUDE_MODEL":"custom"}}`)
 			write(filepath.Join(home, ".claude.json"), `{"mcpServers":{"mj-agents": {}}}`)
 		case core.HarnessKindAntigravity:
 			if err := core.AtomicWrite(filepath.Join(home, "config/plugins/mjolnir-mailbox/hooks.json"), []byte("{}")); err != nil {
@@ -157,6 +157,9 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			}
 		case core.HarnessKindClaude:
 			settings := acpFeaturesJSONFile(t, filepath.Join(reviewer, "settings.json"))
+			if value, ok := acpFeaturesGet(settings, "remoteControlAtStartup"); !ok || value != false {
+				t.Fatalf("reviewer remoteControlAtStartup = %v", value)
+			}
 			config := acpFeaturesJSONFile(t, filepath.Join(reviewer, ".claude.json"))
 			if _, ok := acpFeaturesGet(settings, "hooks"); ok {
 				t.Fatal("hooks kept")

@@ -269,6 +269,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	config.Profiles = map[string]core.HarnessProfile{}
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindOpenCode, destinationHome)
+	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, destinationHome)
 	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
 
 	session := store.CheckpointTestSession("sess-no-utility")
@@ -308,6 +309,140 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if !preparation.InPlace {
 		t.Fatal("the preparation is not in place")
 	}
+	savedPolicy := &core.SubagentPolicy{
+		Mode:            core.SubagentPolicyMjolnir,
+		Straightforward: &core.SubagentChoice{Model: "destination-model"},
+		Subtle:          &core.SubagentChoice{Model: "destination-model"},
+	}
+	controller.State.Sessions.GetMut(selection.SessionID).Subagents = savedPolicy
+	controller.Config.Subagents.Straightforward = []core.SubagentChoice{{Model: "destination-model"}}
+	for _, orchestrators := range []bool{false, true} {
+		requestedPolicy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
+		requested := selection
+		requested.Subagents = requestedPolicy
+		requested.InheritWorkerChoices = true
+		if !orchestrators {
+			requested.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+		}
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil)
+		requireNoError(t, err)
+		expected := *savedPolicy
+		expected.Orchestrators = orchestrators
+		if !reflect.DeepEqual(prepared.Selection.Subagents, &expected) || requestedPolicy.Straightforward != nil || requestedPolicy.Subtle != nil || !reflect.DeepEqual(controller.State.Sessions.Index(selection.SessionID).Subagents, savedPolicy) {
+			t.Fatalf("inherited policy=%+v request=%+v source=%+v", prepared.Selection.Subagents, requestedPolicy, controller.State.Sessions.Index(selection.SessionID).Subagents)
+		}
+		if prepared.Selection.InheritWorkerChoices {
+			t.Fatal("inheritance intent leaked into the prepared selection")
+		}
+		reprepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+		requireNoError(t, err)
+		if !reflect.DeepEqual(reprepared.Selection.Subagents, &expected) || reprepared.Selection.InheritWorkerChoices {
+			t.Fatalf("re-prepared policy = %+v", reprepared.Selection.Subagents)
+		}
+		if !orchestrators {
+			changed := *savedPolicy
+			changed.Orchestrators = true
+			controller.State.Sessions.GetMut(selection.SessionID).Subagents = &changed
+			rechecked, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+			requireNoError(t, err)
+			if rechecked.Fingerprint == prepared.Fingerprint {
+				t.Fatal("source policy change did not invalidate the prepared Move")
+			}
+			controller.State.Sessions.GetMut(selection.SessionID).Subagents = savedPolicy
+		}
+	}
+	plain := selection
+	plain.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	plainPrepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, plain, executor, nil)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(plainPrepared.Selection.Subagents, plain.Subagents) {
+		t.Fatalf("plain Mjolnir request inherited choices: %+v", plainPrepared.Selection.Subagents)
+	}
+	for _, orchestrators := range []bool{false, true} {
+		reset := selection
+		reset.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
+		reset.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, reset, executor, nil)
+		requireNoError(t, err)
+		if !reflect.DeepEqual(prepared.Selection.Subagents, reset.Subagents) {
+			t.Fatalf("explicit reset inherited worker choices: %+v", prepared.Selection.Subagents)
+		}
+	}
+	// A different oracle is validated even if the delegation policy and harness stay the same.
+	oracleMove := selection
+	sourceProfile := "source"
+	oracleMove.ProfileID = &sourceProfile
+	oracleMove.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil {
+		t.Fatal("same-policy Move accepted an unavailable oracle")
+	}
+	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = oracleMove.OracleChoice
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
+		t.Fatalf("explicitly reselecting an unavailable oracle: %v", err)
+	}
+	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = nil
+	kimi := "kimi"
+	unsupported := selection
+	unsupported.ProfileID = &kimi
+	unsupported.Subagents = savedPolicy
+	unsupported.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
+		t.Fatalf("unsupported explicit delegation: %v", err)
+	}
+	// An unmodified Move can retain a historical incompatible policy.
+	unsupported.Subagents = nil
+	unsupported.OracleChoice = nil
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil)
+	requireNoError(t, err)
+	current := controller.State.Sessions.GetMut(selection.SessionID)
+	current.HarnessKind = core.HarnessKindKimi
+	current.LastProfile = kimi
+	current.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
+	for _, explicit := range []string{"policy", "oracle"} {
+		requested := unsupported
+		if explicit == "policy" {
+			requested.Subagents = savedPolicy
+		} else {
+			requested.OracleChoice = current.OracleChoice
+		}
+		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
+			t.Fatalf("unsupported unchanged %s: %v", explicit, err)
+		}
+	}
+	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyNone} {
+		requested := unsupported
+		requested.Subagents = &core.SubagentPolicy{Mode: mode}
+		requested.OracleChoice = current.OracleChoice
+		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil); err != nil {
+			t.Fatalf("dormant oracle with %s: %v", mode, err)
+		}
+	}
+	current.HarnessKind = core.HarnessKindClaude
+	current.LastProfile = "source"
+	current.OracleChoice = nil
+	controller.State.Sessions.GetMut(selection.SessionID).Subagents = nil
+	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	choice := core.SubagentChoice{Model: "advisor"}
+	// A stored dormant choice is not an explicit override in this Move.
+	sessionRecord := controller.State.Sessions.GetMut(selection.SessionID)
+	sessionRecord.Subagents = &none
+	sessionRecord.OracleChoice = &choice
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+	requireNoError(t, err)
+	activate := selection
+	activate.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil); err == nil {
+		t.Fatal("Move activated an unavailable dormant oracle")
+	}
+	activate.InheritWorkerChoices = true
+	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = nil
+	activated, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil)
+	requireNoError(t, err)
+	if activated.Selection.InheritWorkerChoices {
+		t.Fatal("inheritance intent leaked when the source has no Mjolnir policy")
+	}
+	sessionRecord.Subagents = nil
+	sessionRecord.OracleChoice = nil
 	var relation core.SubagentRecord
 	requireNoError(t, json.Unmarshal(taSubagentJSON(session.ID, "parent", "move child", "move-child", session.CreatedAt), &relation))
 	parent := store.CheckpointTestSession("parent")
@@ -489,6 +624,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	config := core.DefaultConfig()
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindClaude, destHome)
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "source-model"}}
 	// An SSH bare target, not the local one: the Move is the subject, and a
 	// Windows controller refuses a Move to or from its own machine (#1795).
 	config.Targets["ssh-bare"] = lifecycleDSSHBareTemplate("builder", "agent")
@@ -496,6 +632,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	session.HarnessKind = core.HarnessKindClaude
 	session.State = core.SessionStateStopped
 	session.LastProfile = "source"
+	session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "source-model"}}
 	session.TargetTemplateID = "ssh-bare"
 	session.Target = nil
 	checkout := "/srv/project"
@@ -508,6 +645,9 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 
 	failed := SourceRecoveryOperation(&session)
 	failed.Selection.TargetTemplateID = &session.TargetTemplateID
+	// A retry keeps the accepted empty worker choices, not the source's pins.
+	failed.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
 	failed.Phase = core.MovePhaseFailed
 	failed.Queue = core.ResumeQueueDispositionStart
 	failed.QueueAdmissionStarted = true
@@ -520,7 +660,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		Mailbox:           nil,
 		UncertainSteering: nil,
 	}
-	catalog := profilecatalog.NewProfileCatalog(ctx)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	// The SSH host is a stand-in that answers what preparing the Move asks
@@ -546,11 +686,38 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	}}
 	admission := store.SessionAdmission(session.ID)
 
+	// A retained source accepts its sealed oracle even when that model is no
+	// longer offered, but a changed delegation policy needs fresh validation.
+	retained := failed
+	retained.QueueAdmissionStarted = false
+	retained.RecoverySession = &session
+	requireNoError(t, store.SaveMoveOperation(&retained))
+	retainedSelection := retained.Selection
+	retainedSelection.InheritWorkerChoices = true
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, retainedSelection, executor, nil)
+	requireNoError(t, err)
+	changed := retained.Selection
+	changed.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, changed, executor, nil); err == nil {
+		t.Fatal("changed retry delegation accepted an unavailable oracle")
+	}
+
 	// 1) Empty captured queue: explicit conflicting choice is still refused;
 	//    omitted queue inherits the locked Start choice.
 	requireNoError(t, store.SaveMoveOperation(&failed))
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor, nil)
+	retrySelection := failed.Selection
+	retrySelection.InheritWorkerChoices = true
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, retrySelection, executor, nil)
 	requireNoError(t, err)
+	if preparation.Selection.InheritWorkerChoices {
+		t.Fatal("retry kept the preparation-only inheritance intent")
+	}
+	if preparation.Selection.OracleChoice == nil || preparation.Selection.OracleChoice.Model != "unavailable-model" {
+		t.Fatalf("retry lost oracle choice: %+v", preparation.Selection.OracleChoice)
+	}
+	if preparation.Selection.Subagents.Straightforward != nil {
+		t.Fatalf("retry inherited source workers: %+v", preparation.Selection.Subagents)
+	}
 	if len(preparation.QueuedCommands) != 0 {
 		t.Fatalf("queued commands = %d, want none", len(preparation.QueuedCommands))
 	}

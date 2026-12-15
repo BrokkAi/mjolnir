@@ -1011,6 +1011,23 @@ func TestNewReviewFlagsChooseTheSessionsOwnReview(t *testing.T) {
 	}
 }
 
+func parseSubagentCommand(t *testing.T, argv []string) (*core.SubagentPolicy, *core.SubagentChoice, error) {
+	t.Helper()
+	parsed, err := parseCommandLine(argv)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch command := parsed.command.(type) {
+	case commandNew:
+		return command.args.subagentArgs.parse()
+	case commandMove:
+		return command.args.subagentArgs.parse()
+	default:
+		t.Fatalf("new or move command, got %T", command)
+		return nil, nil, nil
+	}
+}
+
 func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 	commandLine := func(command string, extra []string) []string {
 		argv := []string{command, "--profile", "codex", "--target", "raw"}
@@ -1021,40 +1038,31 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		}
 		return append(argv, extra...)
 	}
-	parseCommand := func(command string, extra []string) (*core.SubagentPolicy, error) {
-		parsed, err := parseCommandLine(commandLine(command, extra))
+	for _, tc := range []struct {
+		flags   []string
+		inherit bool
+	}{
+		{nil, false},
+		{[]string{"--subagent-oracle", "advisor"}, true},
+		{[]string{"--orchestrators"}, true},
+		{[]string{"--subagents", "mjolnir", "--subagent-oracle", "advisor"}, false},
+		{[]string{"--subagents", "mjolnir", "--orchestrators"}, false},
+		{[]string{"--subagent-straightforward", "worker", "--subagent-oracle", "advisor"}, false},
+		{[]string{"--subagent-subtle", "worker", "--orchestrators"}, false},
+	} {
+		parsed, err := parseCommandLine(commandLine("move", tc.flags))
 		if err != nil {
-			return nil, err
+			t.Fatal(err)
 		}
-		switch parsed := parsed.command.(type) {
-		case commandNew:
-			return newSubagentPolicy(&parsed.args)
-		case commandMove:
-			args := parsed.args
-			return subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort, args.subagentStraightforwardHarness,
-				args.subagentSubtle, args.subagentSubtleEffort, args.subagentSubtleHarness, args.subagentModel, args.subagentEffort, args.orchestrators)
-		default:
-			t.Fatalf("new or move command, got %T", parsed)
-			return nil, nil
-		}
-	}
-	oracleOf := func(command string, extra []string) (*core.SubagentChoice, error) {
-		parsed, err := parseCommandLine(commandLine(command, extra))
-		if err != nil {
-			return nil, err
-		}
-		switch parsed := parsed.command.(type) {
-		case commandNew:
-			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.subagentOracleHarness)
-		case commandMove:
-			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.subagentOracleHarness)
-		default:
-			t.Fatalf("new or move command, got %T", parsed)
-			return nil, nil
+		if got := parsed.command.(commandMove).args.inheritWorkerChoices(); got != tc.inherit {
+			t.Errorf("move %q: inherit worker choices = %t, want %t", tc.flags, got, tc.inherit)
 		}
 	}
 	for _, command := range []string{"new", "move"} {
-		parse := func(extra ...string) (*core.SubagentPolicy, error) { return parseCommand(command, extra) }
+		parse := func(extra ...string) (*core.SubagentPolicy, error) {
+			policy, _, err := parseSubagentCommand(t, commandLine(command, extra))
+			return policy, err
+		}
 		mustPolicy := func(extra ...string) *core.SubagentPolicy {
 			t.Helper()
 			policy, err := parse(extra...)
@@ -1078,8 +1086,18 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 				t.Errorf("%s %q accepted", command, extra)
 			}
 		}
-		oracle := func(extra ...string) (*core.SubagentChoice, error) { return oracleOf(command, extra) }
-		choice, err := oracle("--subagents", "native", "--subagent-oracle", "advisor", "--subagent-oracle-effort", "high")
+		oracle := func(extra ...string) (*core.SubagentChoice, error) {
+			_, choice, err := parseSubagentCommand(t, commandLine(command, extra))
+			return choice, err
+		}
+		policy, selectedOracle, err := parseSubagentCommand(t, commandLine(command, []string{"--subagent-oracle", "advisor"}))
+		if err != nil || !reflect.DeepEqual(policy, &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}) || !reflect.DeepEqual(selectedOracle, &core.SubagentChoice{Model: "advisor"}) {
+			t.Errorf("%s oracle policy = %#v, oracle = %#v, error = %v", command, policy, selectedOracle, err)
+		}
+		if policy := mustPolicy("--orchestrators", "--subagent-oracle", "advisor"); policy == nil || !policy.OrchestratorsEnabled() {
+			t.Errorf("%s oracle and orchestrators: %#v", command, policy)
+		}
+		choice, err := oracle("--subagents", "mjolnir", "--subagent-oracle", "advisor", "--subagent-oracle-effort", "high")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1088,6 +1106,8 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		}
 		for _, extra := range [][]string{
 			{"--subagent-oracle-effort", "high"},
+			{"--subagents", "none", "--subagent-oracle", "advisor"},
+			{"--subagents", "native", "--subagent-oracle", "advisor"},
 			{"--subagent-oracle", "advisor", "--subagent-oracle-effort", "adaptive"},
 		} {
 			if _, err := oracle(extra...); err == nil {
@@ -2849,43 +2869,13 @@ func TestHarnessFlags(t *testing.T) {
 				}
 				flag := "--subagent-" + task
 				args = append(args, flag, "model", flag+"-harness", spelling)
-				parsed, err := parseCommandLine(args)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var choice *core.SubagentChoice
-				switch c := parsed.command.(type) {
-				case commandNew:
-					if task == "oracle" {
-						choice, err = oracleOverride(c.args.subagentOracle, c.args.subagentOracleEffort, c.args.subagentOracleHarness)
+				policy, choice, err := parseSubagentCommand(t, args)
+				if err == nil && task != "oracle" {
+					if task == "straightforward" {
+						choice = policy.Straightforward
 					} else {
-						var policy *core.SubagentPolicy
-						policy, err = newSubagentPolicy(&c.args)
-						if err == nil {
-							if task == "straightforward" {
-								choice = policy.Straightforward
-							} else {
-								choice = policy.Subtle
-							}
-						}
+						choice = policy.Subtle
 					}
-				case commandMove:
-					a := c.args
-					if task == "oracle" {
-						choice, err = oracleOverride(a.subagentOracle, a.subagentOracleEffort, a.subagentOracleHarness)
-					} else {
-						var policy *core.SubagentPolicy
-						policy, err = subagentPolicy(a.subagents, a.subagentStraightforward, a.subagentStraightforwardEffort, a.subagentStraightforwardHarness, a.subagentSubtle, a.subagentSubtleEffort, a.subagentSubtleHarness, a.subagentModel, a.subagentEffort, a.orchestrators)
-						if err == nil {
-							if task == "straightforward" {
-								choice = policy.Straightforward
-							} else {
-								choice = policy.Subtle
-							}
-						}
-					}
-				default:
-					t.Fatalf("unexpected command %T", c)
 				}
 				if err != nil || choice == nil || choice.Harness == nil || *choice.Harness != core.HarnessKindOpenCode {
 					t.Fatalf("%s %s %s: %+v %v", command, task, spelling, choice, err)

@@ -168,6 +168,7 @@ func TestEveryStagedGhApprovalFileIsCopiedByProfileStaging(t *testing.T) {
 
 func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) {
 	session := store.CheckpointTestSession("primary")
+	session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	choices := core.DefaultSubagentConfig()
 	effort := "high"
 	choice := core.SubagentChoice{Model: "strong", Effort: &effort}
@@ -185,6 +186,25 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 	choices.Oracle = nil
 	if !OracleLaunchEnabled(&session, true, &choices) {
 		t.Fatal("the session's own choice did not enable the oracle")
+	}
+	session.HarnessKind = core.HarnessKindKimi
+	choices.Oracle = []core.SubagentChoice{choice}
+	if OracleLaunchEnabled(&session, true, &choices) {
+		t.Fatal("Kimi launched an oracle with a legacy Mjolnir policy")
+	}
+	session.HarnessKind = core.HarnessKindCodex
+	for _, policy := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, {Mode: core.SubagentPolicyNone}} {
+		session.Subagents = policy
+		choices.Oracle = nil
+		session.OracleChoice = &choice
+		if OracleLaunchEnabled(&session, true, &choices) {
+			t.Fatalf("policy %v enabled the session's own oracle", policy)
+		}
+		session.OracleChoice = nil
+		choices.Oracle = []core.SubagentChoice{choice}
+		if OracleLaunchEnabled(&session, true, &choices) {
+			t.Fatalf("policy %v enabled the configured oracle", policy)
+		}
 	}
 }
 

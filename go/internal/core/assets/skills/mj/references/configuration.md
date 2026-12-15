@@ -524,7 +524,7 @@ command-line tool must match the version Mjolnir links.
 ## Sub-agents `[subagents]`
 
 A Claude, Codex, DSH, or OpenCode session can use Mjolnir's `spawn_worker` tool. Create and Move offer
-Native or Mjolnir. Native uses the harness's own delegation. OpenCode gets the tools
+Native, Mjolnir, or None. Native uses the harness's own delegation. OpenCode gets the tools
 as `mj-agents_spawn` and so on, learns of finished children at the end of its turn (it has
 no steering), and loses its own `subagent` tool unless the choice is Native. DSH's
 runtime has sub-agents of its own: Mjolnir removes their plugins unless the
@@ -557,11 +557,9 @@ effort = "high"
 
 When `[[subagents.primary]]` is configured, bare `mj new` (without `--profile`
 or `--model`) automatically load-balances across the configured primary choices.
-`[[subagents.oracle]]` is optional and independent of the other categories: it
-can be set without straightforward. It names the read-only advisor behind the
-`ask_oracle` tool, which every top-level session is offered whatever its
-delegation choice. It is also consulted for a second opinion when before-push
-review pauses at a check-in. Legacy singular `[subagents.<category>]` tables still load
+`[[subagents.oracle]]` selects a read-only advisor for `ask_oracle`.
+The agent can consult it for a second opinion when before-push review pauses
+at a check-in. Legacy singular `[subagents.<category>]` tables still load
 as 1-element lists, and removed `[subagents.yolo.*]` / `use_same_on_all_targets`
 keys are ignored on load and omitted on save.
 
@@ -594,20 +592,18 @@ a notice and uses `native` where supported or `none` on Antigravity.
 An explicit `--subagents mjolnir` or `--orchestrators` requires Mjolnir
 delegation to be available. `mj move --subagents native|mjolnir|none` retains
 the recorded policy when omitted, including any session override.
-`--subagent-straightforward M` and `--subagent-subtle M` independently override
-their matching task type and imply Mjolnir. An unspecified type uses its global
-choice, so one override can be combined with one global choice. Each model and
+`--subagent-straightforward M`, `--subagent-subtle M`, and `--subagent-oracle M`
+each override one role and imply Mjolnir. On Create, an unspecified role uses
+its global choice. Each model and
 optional effort must be offered by an enabled profile. Each effort flag requires
 its matching model flag; `adaptive` and combining an override with `native` or
 `none` are rejected. Omitted effort uses the harness default. The retired
 `--subagent-model` and `--subagent-effort` flags fail with guidance to use the
-four per-type flags. `none` (CLI only) gives a session no
-delegation tools, whatever its harness.
+per-role flags.
 
-When `[subagents].oracle` is configured, every workspace-owning session gets
-the read-only oracle automatically, independently of delegation policy.
-`--subagent-oracle M` overrides the oracle model for this session; the optional
-`--subagent-oracle-effort E` requires the model and rejects `adaptive`.
+Only Mjolnir delegation enables `ask_oracle`, so the oracle requires a
+Straightforward model. In `native` and `none` modes a saved oracle model
+stays inactive until Mjolnir delegation is selected again.
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
