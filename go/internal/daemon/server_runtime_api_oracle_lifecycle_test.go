@@ -841,3 +841,105 @@ func TestOraclePoolFollowupHandoffRefusalRetriesDelivery(t *testing.T) {
 		t.Fatalf("follow-up combined answers = %d, parent events = %d, events=%+v", combined, parentEvents, pending)
 	}
 }
+
+func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	backend := oracleTestBackend(t, exports)
+	call := func(id string) core.SubagentToolResult {
+		return backend.executeSubagentToolPrepared(t.Context(), "parent-1", askOracleRequest(id, "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	}
+	if result := call("first"); result.IsError {
+		t.Fatal(result.Message)
+	}
+
+	exports.setState(t, "oracle-1", core.SessionStateParked)
+	expired := time.Now().Add(-time.Minute).UnixMilli()
+	exports.quotaHints.rememberOracleQuota("oracle-1", &expired)
+	if result := call("expired"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatal("expired hint started a replacement")
+	}
+	exports.quotaHints.rememberOracleQuota("oracle-1", nil)
+	exports.mu.Lock()
+	changed := exports.records["parent-1"]
+	changed.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
+	exports.records["parent-1"] = changed
+	exports.mu.Unlock()
+	if result := call("no-choice"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatal("unavailable selection started a replacement")
+	}
+	exports.mu.Lock()
+	changed.OracleChoice = &core.SubagentChoice{Model: "luna"}
+	exports.records["parent-1"] = changed
+	exports.mu.Unlock()
+	result := call("replacement")
+	if result.IsError || !strings.Contains(result.Message, `"context_lost": true`) {
+		t.Fatalf("replacement: %#v", result)
+	}
+	requests := exports.captured()
+	if len(requests) != 2 || requests[1].ReplacesOracle != "oracle-1" {
+		t.Fatalf("requests: %#v", requests)
+	}
+
+}
+
+func TestConcurrentOracleReplacementsKeepBothQuestions(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	backend := oracleTestBackend(t, exports)
+	first := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("first", "First?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if first.IsError {
+		t.Fatal(first.Message)
+	}
+	exports.setState(t, "oracle-1", core.SessionStateParked)
+	results := make(chan error, 2)
+	for _, name := range []string{"one", "two"} {
+		go func() {
+			_, err := backend.StartSubagent(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindOracle, ParentSessionID: parent.ID, RequestKey: name, TaskName: "oracle", ProfileID: "codex-high", ReplacesOracle: "oracle-1", InitialPrompt: name})
+			results <- err
+		}()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	children := oracleTestChildren(t, parent.ID)
+	if len(children) != 3 || children[1].InitialPrompt == children[2].InitialPrompt {
+		t.Fatalf("children = %#v", children)
+	}
+	newest, found, err := backend.liveOracle(t.Context(), parent.ID)
+	if err != nil || !found || newest != children[2].ChildSessionID {
+		t.Fatalf("newest = %q, found %v, err %v", newest, found, err)
+	}
+	for _, replacement := range []string{"", "foreign-or-dead"} {
+		_, err := backend.StartSubagent(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindOracle, ParentSessionID: parent.ID, RequestKey: "refused-" + replacement, TaskName: "oracle", ProfileID: "codex-high", ReplacesOracle: replacement})
+		var already store.OracleAlreadyLive
+		if !errors.As(err, &already) {
+			t.Fatalf("replacement %q: expected OracleAlreadyLive, got %v", replacement, err)
+		}
+	}
+	_, err = backend.StartSubagent(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindOracle, ParentSessionID: parent.ID, RequestKey: "third", TaskName: "oracle", ProfileID: "codex-high", ReplacesOracle: newest, InitialPrompt: "third"})
+	if err != nil {
+		t.Fatalf("next generation: %v", err)
+	}
+
+}

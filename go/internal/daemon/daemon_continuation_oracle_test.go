@@ -27,6 +27,7 @@ type continuationOraclePlanOptions struct {
 	protocol        uint32
 	noDestination   bool
 	priorFailedMove bool
+	pooled          bool
 }
 
 func continuationOraclePlan(t *testing.T, options continuationOraclePlanOptions) plan {
@@ -77,6 +78,13 @@ func continuationOracleView(t *testing.T, options continuationOraclePlanOptions)
 	} else {
 		relation := runtimeTestSubagent(session.ID, parent.ID)
 		relation.Kind = *options.childKind
+		if options.pooled {
+			round, _, err := store.OpenOraclePoolRound(parent.ID, "pool", []core.SubagentChoice{{Model: "model"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			relation.RequestKey = round.Members[0].DispatchKey
+		}
 		relation.ProfileID = session.LastProfile
 		if err := store.RegisterSubagentWithStartup(&session, &relation, nil, nil, nil, false); err != nil {
 			t.Fatal(err)
@@ -412,6 +420,7 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 
 	remote := continuationRemote(t)
 	env := continuationEnvironment(remote)
+	env.childSwitchRuntime = state
 	env.claim = func(id string) claim { return continuationClaim(state, id) }
 	env.profile = func(string) (string, bool) { return "source", true }
 	env.startQuotaMove = func(_ context.Context, _ core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
@@ -448,6 +457,9 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 		!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
 		t.Fatalf("recovery = %#v", recovery)
 	}
+	if state.oracleQuotaBlocked("one") {
+		t.Fatal("hint recorded before the answer")
+	}
 	submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 4})
 	request, ok = continuationRequest(t, remote, 3*time.Second)
 	if !ok {
@@ -460,6 +472,9 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 	sync.Reply.Send(nil)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if !state.oracleQuotaBlocked("one") {
+		t.Fatal("recorded oracle answer did not set hint")
 	}
 	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -528,5 +543,32 @@ func TestFailedOracleMoveRecordsOracleFallbackAdviceOnce(t *testing.T) {
 	}
 	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestContinuationQuotaHintOnlyForSingleOracle(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	for _, tc := range []struct {
+		name         string
+		kind         core.SubagentKind
+		pooled, want bool
+	}{
+		{"single", core.SubagentKindOracle, false, true},
+		{"pooled", core.SubagentKindOracle, true, false},
+		{"worker", core.SubagentKindWorker, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, view := continuationOracleView(t, continuationOraclePlanOptions{id: tc.name, childKind: &tc.kind, pooled: tc.pooled, noDestination: true, resetAfterHours: 4})
+			planned, err := prepare(t.Context(), state, tc.name, &view, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wait, ok := planned.(planWait)
+			if !ok || (wait.oracle != nil) != tc.want {
+				t.Fatalf("plan = %#v", planned)
+			}
+		})
 	}
 }

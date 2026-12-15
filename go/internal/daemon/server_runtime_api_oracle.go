@@ -81,6 +81,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 	}
 	// A replay of a start that already chose its model starts it again
 	// unchanged, as `spawn` does.
+	var replacesOracle string
 	var selected store.PreparedSpawn
 	// The quota placement the selection reserved. Rust releases it when the
 	// slot is dropped; here every path that does not commit it releases it.
@@ -106,12 +107,18 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		if err != nil {
 			return nil, err
 		}
-		if found {
+		if found && !a.exports.oracleQuotaBlocked(oracle) {
 			return a.askLiveOracle(ctx, oracle, question, request)
 		}
 		selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), primary.LastProfile, choices)
 		if err != nil {
+			if found {
+				return a.askLiveOracle(ctx, oracle, question, request)
+			}
 			return nil, errors.New(apiFailureText(err))
+		}
+		if found {
+			replacesOracle = oracle
 		}
 		held := selection.Reservation
 		reservation = &held
@@ -138,6 +145,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		SpawnWorktree:       nil,
 		NoGithubCredentials: false,
 		Kind:                core.SubagentKindOracle,
+		ReplacesOracle:      replacesOracle,
 		Orchestrator:        false,
 		ReviewerLaunch:      nil,
 		ParentSessionID:     primaryID,
@@ -162,6 +170,10 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 	// A concurrent first question registered the oracle first; this
 	// one is an ordinary question to it.
 	case errors.As(err, &alreadyLive):
+		if reservation != nil {
+			reservation.Release()
+			reservation = nil
+		}
 		oracle, found, err := a.liveOracle(ctx, primaryID)
 		if err != nil {
 			return nil, err

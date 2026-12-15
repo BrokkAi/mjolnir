@@ -95,6 +95,9 @@ func (GithubSubscriptionQuery) isGithubSubscription() {}
 // built in a test without one. Startup admission and status also go through
 // this runtime, keeping their durable owner shared by every control surface.
 type ExportRuntime interface {
+	// oracleQuotaBlocked reports a daemon-local hint that a single-mode
+	// oracle cannot answer until its quota resets.
+	oracleQuotaBlocked(string) bool
 	ProposeDecision(context.Context, store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error)
 	AppendDecisionContext(context.Context, store.AppendDecisionContextInput) (core.DecisionCard, error)
 	WithdrawDecision(context.Context, string, string) (store.WithdrawDecisionOutcome, error)

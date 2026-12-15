@@ -68,8 +68,8 @@ type WorkspaceDurable struct {
 	// EnvironmentUpgrading: a member of the environment is recreating its
 	// container.
 	EnvironmentUpgrading bool
-	// OracleLive: the parent already has a live oracle.
-	OracleLive bool
+	// LiveOracles contains live single-mode oracle IDs for this parent.
+	LiveOracles []string
 	// Members are borrowed members and directly owned orchestrator children.
 	Members []Member
 	// LiveWorkerCap is the most live workers the owner may have.
@@ -116,7 +116,7 @@ func WorkspaceDurableOfOwner(state *StateState, ownerID, parentSessionID string,
 		member.Borrows = known && !owns
 		members = append(members, member)
 	}
-	oracleLive := false
+	var liveOracles []string
 	for relation := range state.Subagents.Values() {
 		if relation.ParentSessionID != parentSessionID || relation.Kind != SubagentKindOracle {
 			continue
@@ -125,14 +125,13 @@ func WorkspaceDurableOfOwner(state *StateState, ownerID, parentSessionID string,
 			continue
 		}
 		if session := state.Sessions.GetShared(relation.ChildSessionID); session != nil && session.State.CanReceiveChildWork() {
-			oracleLive = true
-			break
+			liveOracles = append(liveOracles, relation.ChildSessionID)
 		}
 	}
 	durable := WorkspaceDurable{
 		ParentState:     SessionStateStopped,
 		ParentHasTarget: false,
-		OracleLive:      oracleLive,
+		LiveOracles:     liveOracles,
 		Members:         members,
 		LiveWorkerCap:   liveWorkerCap,
 	}
@@ -249,8 +248,9 @@ func AdmitParentSnapshot(parentState SessionState, parentHasTarget bool) BorrowR
 
 // Registrant is what a new child is, for the checks that depend on it.
 type Registrant struct {
-	OraclePool bool
-	Kind       SubagentKind
+	OraclePool     bool
+	ReplacesOracle string
+	Kind           SubagentKind
 	// Borrows: the child will run in the parent's environment (not its own).
 	Borrows bool
 }
@@ -273,7 +273,8 @@ func AdmitRegistration(durable *WorkspaceDurable, gate RegistrationGate, registr
 	if registrant.Borrows && durable.EnvironmentUpgrading {
 		return BorrowRefusalContainerUpgrading{}
 	}
-	if registrant.Kind == SubagentKindOracle && !registrant.OraclePool && durable.OracleLive {
+	// Concurrent replacements may both proceed; each answers its own question.
+	if registrant.Kind == SubagentKindOracle && !registrant.OraclePool && len(durable.LiveOracles) > 0 && !slices.Contains(durable.LiveOracles, registrant.ReplacesOracle) {
 		return BorrowRefusalOracleAlreadyLive{}
 	}
 	return nil

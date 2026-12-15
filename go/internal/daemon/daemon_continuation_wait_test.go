@@ -22,7 +22,7 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 			})
 			run := func(view client.ManagedSessionView, recovery *core.QuotaRecovery) <-chan error {
 				done := make(chan error, 1)
-				go func() { _, err := wait(t.Context(), &env, "one", &view, recovery); done <- err }()
+				go func() { _, err := wait(t.Context(), &env, "one", &view, recovery, nil); done <- err }()
 				return done
 			}
 			awaitDone := func(label string, done <-chan error) error {
