@@ -780,7 +780,33 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			activity = &built
 		}
 		session.RetryAssessmentPending = activity != nil && activity.CheckingResponse
-		if connected != nil && activity != nil {
+		suppressIdleActivity := false
+		if connected != nil && activity != nil && !session.Verdict.Idle && activity.ReportedState != nil && activity.ReportedState.IsIdle() {
+			if len(connected.BackgroundCommands) != 0 || len(connected.ActiveAgentTerminals) != 0 || len(connected.ActiveUserShells) != 0 {
+				var oldest *int64
+				consider := func(started int64) {
+					if started >= 0 && (oldest == nil || started < *oldest) {
+						value := started
+						oldest = &value
+					}
+				}
+				for _, command := range connected.BackgroundCommands {
+					consider(command.StartedAtMs)
+				}
+				for _, terminal := range connected.ActiveAgentTerminals {
+					consider(terminal.StartedAtMs)
+				}
+				for _, shell := range connected.ActiveUserShells {
+					if shell.StartedAtMs != nil {
+						consider(*shell.StartedAtMs)
+					}
+				}
+				activity.ReportedState = &core.ActivityState{Kind: core.ActivityStateBackground, StartedAtMs: oldest}
+			} else {
+				suppressIdleActivity = true
+			}
+		}
+		if connected != nil && activity != nil && !suppressIdleActivity {
 			// Share activity classification with the terminal. The browser
 			// retains its detailed turn/step/background clock presentation.
 			var turnStartedAtMs *int64
@@ -826,6 +852,9 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			))
 		} else {
 			session.ActivityDetails = nil
+			if suppressIdleActivity {
+				session.Activity = ""
+			}
 		}
 		session.PlanModeActive = nil
 		if facts != nil && facts.SupportsPlanMode() {

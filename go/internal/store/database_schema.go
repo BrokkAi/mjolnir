@@ -6300,6 +6300,12 @@ PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
     armed_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 ) STRICT;
+INSERT OR IGNORE INTO session_work_complete(session_id, state, episode_id, completed_ordinal, completed_at_ms, idle_since_ms, armed_at_ms, updated_at_ms)
+SELECT s.session_id, 'dismissed', '',
+       COALESCE(CAST(json_extract(m.last_turn_outcome_json, '$.completed_ordinal') AS INTEGER), 0),
+       COALESCE(CAST(json_extract(m.last_turn_outcome_json, '$.completed_at_ms') AS INTEGER), 0),
+       0, 0, CAST(strftime('%%s','now') AS INTEGER) * 1000
+FROM sessions s LEFT JOIN materialized_sessions m ON m.session_id = s.session_id;
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, workCompleteRevision))
 			if err != nil {

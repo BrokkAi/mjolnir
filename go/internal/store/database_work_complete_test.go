@@ -10,10 +10,19 @@ func TestWorkCompleteForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	conn := schemaTestWriter(t, path)
 	defer conn.Close()
+	existing := session("legacy-baseline", "project")
+	schemaTestMust(t, SaveSessionTo(path, &existing))
+	schemaTestExec(t, conn, `INSERT INTO materialized_sessions(session_id,last_turn_outcome_json) VALUES ('legacy-baseline', '{"completed_ordinal":12,"completed_at_ms":123}') ON CONFLICT(session_id) DO UPDATE SET last_turn_outcome_json=excluded.last_turn_outcome_json`)
 	schemaTestExec(t, conn, `DROP TABLE session_work_complete; DELETE FROM schema_migrations WHERE version > ?`, descendantInterruptsRevision)
 	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version = %d", descendantInterruptsRevision))
 	schemaTestMust(t, migrateSchema(conn, nil))
 	schemaTestExpectState(t, schemaTestState(t, conn), schemaVersion, minimumCompatibleVersion)
+	var state, episode string
+	var ordinal, completedAt int64
+	schemaTestMust(t, conn.QueryRow(`SELECT state,episode_id,completed_ordinal,completed_at_ms FROM session_work_complete WHERE session_id='legacy-baseline'`).Scan(&state, &episode, &ordinal, &completedAt))
+	if state != "dismissed" || episode != "" || ordinal != 12 || completedAt != 123 {
+		t.Fatalf("migration baseline: %s %q %d %d", state, episode, ordinal, completedAt)
+	}
 	if got := schemaTestInt(t, conn, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_work_complete'`); got != 1 {
 		t.Fatalf("table count: %d", got)
 	}

@@ -2439,3 +2439,26 @@ it('cycles to the next card even after every card has been skipped', () => {
   expect(useUiStore.getState().activeDecisionId).toBe('two');
   expect(useUiStore.getState().skippedDecisionKeys).toEqual(['decision:two', 'decision:one']);
 });
+
+
+it('hides dismissal when an older worker publishes no dismissal target', async () => {
+  const { FollowUpCard } = await import('../FollowUpCard');
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: null }), notification_dismissal: null });
+  render(<FollowUpCard row={row} entryKey="q" kind="question" now={NOW} />);
+  expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+});
+
+it('shows every message in a mixed question stack and labels dismissal as all', async () => {
+  const { FollowUpCard } = await import('../FollowUpCard');
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: { stack: { revision: 1 } }, entries: [
+    { kind: 'needs_input', completed_ordinal: 1, message: { found: 'question' } },
+    { kind: 'important', completed_ordinal: 2, message: { found: 'important' } },
+  ] }) });
+  mockFetch({ '/api/v1/sessions/q/notification-message': url => jsonResponse({ text: url.includes('message_id=question') ? 'Question body' : 'Important body' }) });
+  render(<FollowUpCard row={row} entryKey="mixed" kind="question" now={NOW} />);
+  expect(await screen.findByText('Question body')).toBeInTheDocument();
+  expect(await screen.findByText('Important body')).toBeInTheDocument();
+  expect(screen.getAllByText('Waiting for your input')).toHaveLength(2);
+  expect(screen.getByText('Important update')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeInTheDocument();
+});

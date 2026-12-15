@@ -133,7 +133,7 @@ func TestOnlyAStoppedSubAgentCanReadItsHistory(t *testing.T) {
 	}
 }
 
-func TestPhoneSnapshotProjectsCapabilityGatedAndAgentCommandsWithProvenance(t *testing.T) {
+func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t *testing.T) {
 	controllerArg := controllerWithProfiles("claude")
 	record := phoneSessionS1("session-1", 0)
 	record.HarnessKind = core.HarnessKindClaude
@@ -338,12 +338,38 @@ func TestPhoneSnapshotProjectsCapabilityGatedAndAgentCommandsWithProvenance(t *t
 		t.Fatalf("activity = %q, want one starting with \"BG \"", backgroundRow.Activity)
 	}
 	edit(func(live *core.RelayOperationalState) {
+		idle := int64(5_000)
+		live.InferredIdleSinceMs = &idle
+		live.BackgroundCommands = []core.BackgroundCommand{{ID: "monitor:1", StartedAtMs: 1_000}}
+	})
+	monitor := firstViewerRow(t, project(operational))
+	if monitor.Verdict.Idle || monitor.Activity == "[idle]" || monitor.ActivityDetails == nil || monitor.ActivityDetails.Kind == core.ApiActivityKindIdle {
+		t.Fatalf("monitor reported idle: %+v", monitor)
+	}
+	edit(func(live *core.RelayOperationalState) {
 		live.BackgroundCommands = nil
-		// A phase flag alone can be stale; a current SDK step proves work.
+		live.ActiveAgentTerminals = []core.ActiveAgentTerminal{{TerminalID: "terminal", StartedAtMs: 900}}
+	})
+	terminal := firstViewerRow(t, project(operational))
+	if terminal.Verdict.Idle || terminal.Activity == "[idle]" || terminal.ActivityDetails == nil || terminal.ActivityDetails.Kind == core.ApiActivityKindIdle {
+		t.Fatalf("terminal reported idle: %+v", terminal)
+	}
+	edit(func(live *core.RelayOperationalState) {
+		live.ActiveAgentTerminals = nil
+		live.Assessment = &core.TurnAssessment{Status: core.StatusPending}
+	})
+	pending := firstViewerRow(t, project(operational))
+	if pending.Verdict.Idle || pending.Activity != "" || pending.ActivityDetails != nil {
+		t.Fatalf("pending reported idle: %+v", pending)
+	}
+	edit(func(live *core.RelayOperationalState) { live.InferredIdleSinceMs = nil; live.Assessment = nil })
+	edit(func(live *core.RelayOperationalState) {
+		live.BackgroundCommands = nil
+		// IdleFor retains a running execution until the worker reports it idle.
 		live.Execution = core.RelayExecutionStateRunning
 	})
-	if staleRunning := project(operational); !firstViewerRow(t, staleRunning).IsIdle {
-		t.Fatal("a stale running phase flag alone made the session busy")
+	if runningPhase := project(operational); firstViewerRow(t, runningPhase).IsIdle {
+		t.Fatal("running execution reported idle")
 	}
 	edit(func(live *core.RelayOperationalState) {
 		stepStartedAtMs := int64(1_000)

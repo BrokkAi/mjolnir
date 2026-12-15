@@ -96,16 +96,12 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 	var diagnostics []falseIdleDiagnostic
 	for id := range rows {
 		record := p.Records.GetShared(id)
-		if record == nil || p.Subagents.ContainsKey(id) || record.Archived || !record.State.IsActive() {
+		if record == nil || p.Subagents.ContainsKey(id) || record.Archived {
 			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
 		}
 	}
 	for id, record := range p.Records.All() {
-		if record.State != core.SessionStateRunning || record.Archived || p.Subagents.ContainsKey(id) {
-			continue
-		}
-		dash := p.DashboardIdle.GetShared(id)
-		if dash == nil || dash.SubtreeState == core.DashboardIdleUnknown {
+		if record.Archived || p.Subagents.ContainsKey(id) {
 			continue
 		}
 		row, exists := rows[id]
@@ -123,6 +119,30 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			ordinal, completedAt = outcome.CompletedOrdinal, outcome.CompletedAtMs
 		} else if live != nil && live.Assessment != nil {
 			ordinal, completedAt = live.Assessment.CompletedOrdinal, live.Assessment.CompletedAtMs
+		}
+		baseline := func() {
+			if exists && row.State == store.WorkCompleteStateDismissed && row.EpisodeID == "" && row.CompletedOrdinal >= ordinal {
+				return
+			}
+			row.SessionID, row.State, row.EpisodeID = id, store.WorkCompleteStateDismissed, ""
+			if ordinal > row.CompletedOrdinal {
+				row.CompletedOrdinal, row.CompletedAtMs = ordinal, completedAt
+			}
+			row.IdleSinceMs, row.ArmedAtMs, row.UpdatedAtMs = 0, 0, now
+			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
+		}
+		if !record.State.IsActive() {
+			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || ordinal > row.CompletedOrdinal)) || (!exists && ordinal > 0) {
+				baseline()
+			}
+			continue
+		}
+		if record.State != core.SessionStateRunning {
+			continue
+		}
+		dash := p.DashboardIdle.GetShared(id)
+		if dash == nil || dash.SubtreeState == core.DashboardIdleUnknown {
+			continue
 		}
 		switch dash.SubtreeState {
 		case core.DashboardIdleUnknown:
@@ -148,7 +168,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 						}
 					}
 				}
-				if !explained {
+				if !explained && (row.State == store.WorkCompleteStateOpen || row.EpisodeID != "") {
 					fields := map[string]any{"session_id": id, "episode_id": row.EpisodeID, "previous_state": row.State, "idle_since_ms": row.IdleSinceMs, "resumed_at_ms": now, "idle_duration_ms": now - row.IdleSinceMs, "blockers": dash.Blockers, "harness": record.HarnessKind, "assessment_action": nil, "assessment_status": nil, "working_descendants": 0, "review_working": false, "cause": "unnoticed_activity"}
 					if verdict := p.Verdicts.GetShared(id); verdict != nil {
 						fields["working_descendants"] = verdict.WorkingDescendants
@@ -160,6 +180,9 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 					}
 					diagnostics = append(diagnostics, falseIdleDiagnostic{id, fields})
 				}
+			}
+			if exists && row.CompletedOrdinal > ordinal {
+				ordinal, completedAt = row.CompletedOrdinal, row.CompletedAtMs
 			}
 			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: ordinal, CompletedAtMs: completedAt, ArmedAtMs: now, UpdatedAtMs: now}
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
@@ -177,12 +200,11 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				disqualified = true
 			}
 			if disqualified {
-				if exists && (row.State == store.WorkCompleteStateArmed || row.State == store.WorkCompleteStateOpen) {
-					mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
-				}
+				baseline()
 				continue
 			}
-			if exists && (row.State == store.WorkCompleteStateArmed || ((row.State == store.WorkCompleteStateOpen || row.State == store.WorkCompleteStateDismissed) && ordinal > row.CompletedOrdinal)) {
+			if (!exists && ordinal > 0) || (exists && (row.State == store.WorkCompleteStateArmed || ordinal > row.CompletedOrdinal)) {
+				row.SessionID = id
 				episode := fmt.Sprintf("%d:%d:%d:%d", ordinal, completedAt, time.Now().UnixNano(), workCompleteEpisodeSequence.Add(1))
 				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, ordinal, completedAt, now, now
 				mutations = append(mutations, store.WorkCompleteMutation{Row: row})

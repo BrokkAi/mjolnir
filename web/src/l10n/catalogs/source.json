@@ -2640,6 +2640,11 @@
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
+    "Dismiss all": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
     "Dismiss error": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -3271,6 +3276,7 @@
     "Important update": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },

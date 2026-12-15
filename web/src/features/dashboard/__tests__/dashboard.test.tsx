@@ -506,3 +506,14 @@ it('keeps the needs-input tone while a decision session is working', async () =>
   expect(statusTone(row)).toBe('waiting');
   expect(sessionActivityLabel(row)).toBe('Working');
 });
+
+
+it('uses the daemon working verdict over a stale raw idle activity', async () => {
+  const { sessionActivityLabel } = await import('../SessionCard');
+  const base = liveRow('connected', { activity: 'Idle', activity_details: { kind: 'idle' }, is_idle: false });
+  const row = { ...base, verdict: { ...base.verdict, working: true } };
+  expect(sessionActivityLabel(row)).toBe('Working');
+  expect(sessionActivityLabel({ ...row, activity: 'Checking quota', activity_details: { kind: 'turn' } })).toBe('Checking quota');
+  const legacy = { ...row, activity_details: { state: 'idle' } } as unknown as SessionRow;
+  expect(sessionActivityLabel(legacy)).toBe('Working');
+});

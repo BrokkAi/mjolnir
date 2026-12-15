@@ -90,12 +90,13 @@ func TestWorkCompleteTransitions(t *testing.T) {
 	}
 	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionNeedsInput)
 	apply(8)
-	if len(rows) != 0 {
-		t.Fatal("question failed to clear notice")
+	baseline := rows["s"]
+	if baseline.State != store.WorkCompleteStateDismissed || baseline.EpisodeID != "" {
+		t.Fatalf("question baseline: %+v", baseline)
 	}
 	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionIdle)
 	apply(9)
-	if len(rows) != 0 {
+	if rows["s"] != baseline {
 		t.Fatal("clearing question fabricated notice")
 	}
 }
@@ -109,7 +110,7 @@ func TestWorkCompleteInterruptedAndCoalesced(t *testing.T) {
 	p.Transcripts.Insert("s", tail)
 	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 8}}
 	mutations, _ := workCompleteTransitions(&p, rows, 20)
-	if len(mutations) != 1 || !mutations[0].Delete {
+	if len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed || mutations[0].Row.EpisodeID != "" || mutations[0].Row.CompletedOrdinal != 9 {
 		t.Fatalf("interrupted: %+v", mutations)
 	}
 	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{}}
@@ -212,5 +213,58 @@ func TestWorkCompleteRestartAndFalseIdleDiagnostics(t *testing.T) {
 	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
 	if d := reconcile(19); len(d) != 0 {
 		t.Fatalf("user prompt logged false idle: %+v", d)
+	}
+}
+
+func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	verdInsertRunningSession(&p, "s")
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	tail := wiretypes.SessionTail{}
+	setOrdinal := func(n uint64) {
+		tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: n, CompletedAtMs: 100, Outcome: core.TurnOutcomeKindCompleted{}}
+		p.Transcripts.Insert("s", tail)
+	}
+	rows := map[string]store.WorkCompleteRow{}
+	setOrdinal(10)
+	m, _ := workCompleteTransitions(&p, rows, 101)
+	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
+		t.Fatalf("coalesced first turn: %+v", m)
+	}
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 10}
+	m, _ = workCompleteTransitions(&p, rows, 102)
+	if len(m) != 0 {
+		t.Fatalf("baseline reopened: %+v", m)
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	m, d := workCompleteTransitions(&p, rows, 103)
+	if len(d) != 0 || len(m) != 1 || m[0].Row.State != store.WorkCompleteStateArmed {
+		t.Fatalf("baseline activity: %+v %+v", m, d)
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	setOrdinal(15)
+	m, _ = workCompleteTransitions(&p, rows, 104)
+	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
+		t.Fatalf("downtime completion: %+v", m)
+	}
+	rows["s"] = m[0].Row
+	record := *p.Records.GetShared("s")
+	record.State = core.SessionStateStopped
+	p.Records.Insert("s", record)
+	m, _ = workCompleteTransitions(&p, rows, 105)
+	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 15 {
+		t.Fatalf("suspend: %+v", m)
+	}
+	rows["s"] = m[0].Row
+	record.State = core.SessionStateRunning
+	p.Records.Insert("s", record)
+	m, _ = workCompleteTransitions(&p, rows, 106)
+	if len(m) != 0 {
+		t.Fatalf("bare resume reopened: %+v", m)
+	}
+	setOrdinal(16)
+	m, _ = workCompleteTransitions(&p, rows, 107)
+	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
+		t.Fatalf("after resume completion: %+v", m)
 	}
 }
