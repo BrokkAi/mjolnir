@@ -485,6 +485,26 @@ func (d *DashboardState) settlePriorityView(
 	return active, context, stream, state.scroll, maxScroll
 }
 
+func priorityStreamArea(dashboard *DashboardState, area uv.Rectangle) uv.Rectangle {
+	inner := chat.Panel(dashboard.focus == FocusNotifications).Inner(area)
+	if inner.Dy() == 2 {
+		return uv.Rect(inner.Min.X, inner.Min.Y+1, inner.Dx(), 1)
+	}
+	return uv.Rect(inner.Min.X, inner.Min.Y+min(inner.Dy(), 2), inner.Dx(), max(inner.Dy()-2, 0))
+}
+
+// preparePriorityActivity records a visible stream before its frame's counts are drawn.
+func preparePriorityActivity(dashboard *DashboardState, area uv.Rectangle) {
+	stream := priorityStreamArea(dashboard, area)
+	if dashboard.PriorityTab() != PriorityTabActivity || stream.Dx() <= 0 || stream.Dy() <= 0 {
+		return
+	}
+	dashboard.markActivityViewed(dashboard.priorityEntries(PriorityTabActivity))
+	if snapshot := dashboard.frameSnapshot; snapshot != nil {
+		snapshot.counts = nil
+	}
+}
+
 // renderPriority draws the Priority stream into area. chats are the warm
 // conversations, which hold the forms an inline card answers.
 func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, chats map[string]*chat.ActiveChat) {
@@ -526,13 +546,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	dashboard.pruneNotificationCaches(deck)
 	inner := chat.Panel(focused).Inner(area)
 	tabsArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), min(inner.Dy(), 1))
-	streamArea := uv.Rect(inner.Min.X, inner.Min.Y+min(inner.Dy(), 2), inner.Dx(), max(inner.Dy()-2, 0))
-	if inner.Dy() == 2 {
-		streamArea = uv.Rect(inner.Min.X, inner.Min.Y+1, inner.Dx(), 1)
-	}
-	if dashboard.PriorityTab() == PriorityTabActivity && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
-		dashboard.markActivityViewed(deck)
-	}
+	streamArea := priorityStreamArea(dashboard, area)
 	var (
 		context *streamContext
 		stream  *priorityStream

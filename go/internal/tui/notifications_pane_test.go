@@ -240,6 +240,7 @@ func (t *ratatuiTestTerminal) drawPriority(dashboard *DashboardState, chats map[
 		}
 		dashboard.beginSurfaceFrame()
 		dashboard.frameSurfaces.Clear()
+		preparePriorityActivity(dashboard, frame.Area())
 		renderPriority(frame, frame.Area(), dashboard, chats)
 		dashboard.endSurfaceFrame()
 	})

@@ -205,10 +205,6 @@
       "one": "%d ausente",
       "other": "%d ausentes"
     },
-    "%d needs you": {
-      "one": "%d te necesita",
-      "other": "%d te necesitan"
-    },
     "%d nested repository": {
       "one": "%d repositorio anidado",
       "other": "%d repositorios anidados"

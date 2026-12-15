@@ -4,8 +4,7 @@ import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
-import { installActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { useAttentionCount } from '@/components/shell/useSessionSelectors';
+import { installActivitySinceViewed, useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
@@ -171,19 +170,19 @@ function useShortcuts(): void {
   }, []);
 }
 
-/** Tell the operating system what needs the person: the dock badge and a notification per new request. */
+/** Update the dock badge and deliver a notification per new request. */
 function useSystemAttention(): void {
   const rows = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
-  const attentionCount = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   const loaded = useSessionStore(state => state.meta !== null);
   const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
   const incarnation = useSessionStore(state => state.cursor?.incarnation ?? null);
   const seenSessions = useRef<Set<string> | null>(null);
   const seenDecisions = useRef<{ incarnation: string | null; ids: Set<string> } | null>(null);
   useEffect(() => {
-    bridge?.setAttention(loaded ? attentionCount : 0);
-  }, [loaded, attentionCount]);
+    bridge?.setAttention(loaded ? activityCount : 0);
+  }, [loaded, activityCount]);
   useEffect(() => {
     if (!bridge) return;
     if (!loaded) {

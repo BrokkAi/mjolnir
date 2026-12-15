@@ -91,18 +91,18 @@ describe('plural forms', () => {
   // singular, and every language here leaves millions to its `many` form,
   // which a catalog may leave to `other`.
   it('chooses the form the active language gives the count', async () => {
-    const attention = (n: number) => tn(n, '%d needs you', '%d need you', n);
-    expect([0, 1, 2].map(attention)).toEqual(['0 need you', '1 needs you', '2 need you']);
+    const decisions = (n: number) => tn(n, '%d decision', '%d decisions', n);
+    expect([0, 1, 2].map(decisions)).toEqual(['0 decisions', '1 decision', '2 decisions']);
 
     await configureLanguage('fr');
-    expect([0, 1, 2, 1_000_000].map(attention)).toEqual([
-      '0 vous attend',
-      '1 vous attend',
-      '2 vous attendent',
-      '1000000 vous attendent',
+    expect([0, 1, 2, 1_000_000].map(decisions)).toEqual([
+      '0 décision',
+      '1 décision',
+      '2 décisions',
+      '1000000 décisions',
     ]);
 
     await configureLanguage('es');
-    expect([0, 1, 2].map(attention)).toEqual(['0 te necesitan', '1 te necesita', '2 te necesitan']);
+    expect([0, 1, 2].map(decisions)).toEqual(['0 decisiones', '1 decisión', '2 decisiones']);
   });
 });

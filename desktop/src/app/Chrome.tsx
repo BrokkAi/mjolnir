@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { quotaRemainingPercent } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
@@ -164,7 +163,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
   const totalSessions = meta?.total_sessions ?? all.length;
-  const you = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
@@ -183,11 +182,11 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       <span className="flex items-center gap-1.5">
         <button
           type="button"
-          onClick={() => openPriority()}
+          onClick={() => openPriority({ tab: 'activity' })}
           title={tf('Priority (%s)', shortcutKeys('priority'))}
-          className={you ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
+          className={activityCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
         >
-          {tn(you, '%d needs you', '%d need you', you)}
+          {tf('Activity (%d)', activityCount)}
         </button>
         <span aria-hidden>·</span>
         <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">

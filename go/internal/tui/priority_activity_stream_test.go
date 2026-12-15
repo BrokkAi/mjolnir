@@ -1039,3 +1039,35 @@ func TestEmptyDecisionsHintDoesNotDescribeSeenActivityAsWaiting(t *testing.T) {
 	d.SetNotificationCards(&cards)
 	check(1)
 }
+
+func TestActivityCountsOnlyEventsRenderedInStream(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	if got := d.PriorityWaiting(); got != 1 {
+		t.Fatalf("undrawn Activity count = %d, want 1", got)
+	}
+	tabOnly := newRatatuiTestTerminal(120, 3).drawPriority(d, nil)
+	if !anyLineContains(tabOnly, "Activity (1)") {
+		t.Fatalf("tab-only Activity hid the unseen count:\n%s", strings.Join(tabOnly, "\n"))
+	}
+	d.SelectActiveSession("q2")
+	if got := d.PriorityWaiting(); got != 1 {
+		t.Fatalf("tab-only Activity marked viewed: %d", got)
+	}
+	d.ShowPriority()
+	lines := drawn(d, 120, 30)
+	if d.PriorityWaiting() != 0 || !anyLineContains(lines, "Activity (0)") || !anyLineContains(lines, "0 updates") {
+		t.Fatalf("visible Activity did not clear counts in the same frame:\n%s", strings.Join(lines, "\n"))
+	}
+	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	lines = drawn(d, 120, 30)
+	if d.PriorityWaiting() != 0 || !anyLineContains(lines, "Activity (0)") || !anyLineContains(lines, "0 updates") {
+		t.Fatalf("live arrival blinked as unseen:\n%s", strings.Join(lines, "\n"))
+	}
+}

@@ -857,11 +857,9 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 	d.reconcileActivity()
 	deck := d.activity.events
 	counts.activity = len(deck)
-	if !(d.ViewingPriority() && d.PriorityTab() == PriorityTabActivity) {
-		for i := range deck {
-			if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
-				counts.unseen++
-			}
+	for i := range deck {
+		if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
+			counts.unseen++
 		}
 	}
 	if snapshot := d.frameSnapshot; snapshot != nil {

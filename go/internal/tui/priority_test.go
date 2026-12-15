@@ -75,6 +75,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q", got, want)
 	}
+	newRatatuiTestTerminal(120, 30).drawPriority(dashboard, nil)
 	if dashboard.PriorityWaiting() != 0 || dashboard.priorityDecisionCount() != 4 {
 		t.Fatalf("counts %d and %d", dashboard.PriorityWaiting(), dashboard.priorityDecisionCount())
 	}
@@ -105,7 +106,7 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsOldestFirst(t *testing.
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("Decisions after Skip %q, want %q", got, want)
 	}
-	if dashboard.PriorityWaiting() != 7 {
+	if dashboard.PriorityWaiting() != 0 {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
 	// Alt+a flips the tab back.
@@ -770,6 +771,7 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	if got, want := entryIDs(dashboard), []string{"i1", "q2", "dec_review"}; !slices.Equal(got, want) {
 		t.Fatalf("All %q, want %q", got, want)
 	}
+	newRatatuiTestTerminal(120, 30).drawPriority(dashboard, nil)
 	if dashboard.PriorityWaiting() != 0 {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
@@ -806,6 +808,7 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 		dashboard.state.Mut().Sessions.Insert(fixture.id, session)
 		serveAttention(dashboard, []string{fixture.id}, fixture.attention)
 	}
+	newRatatuiTestTerminal(120, 30).drawPriority(dashboard, nil)
 	waiting := dashboard.PriorityWaiting()
 	ids := entryIDs(dashboard)
 	if !slices.Contains(ids, "broken") || !slices.Contains(ids, "gone") || slices.Contains(ids, "muted") {
@@ -2898,6 +2901,7 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	if all != 8 || decisions != 3 {
 		t.Fatalf("counts %d and %d: %q", all, decisions, entryIDs(dashboard))
 	}
+	newRatatuiTestTerminal(120, 30).drawPriority(dashboard, nil)
 	if dashboard.PriorityWaiting() != 0 {
 		t.Fatal("live Activity has unseen events")
 	}

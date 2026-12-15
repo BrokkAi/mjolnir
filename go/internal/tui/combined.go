@@ -670,6 +670,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		contentArea.Dx(),
 		heights.transcript+heights.prompt,
 	)
+	if viewingPriority {
+		preparePriorityActivity(dashboard, conversationArea)
+	}
 	var sidebarTop, sidebarHeight int
 	switch {
 	case narrow:

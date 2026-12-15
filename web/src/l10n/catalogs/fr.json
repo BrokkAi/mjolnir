@@ -205,10 +205,6 @@
       "one": "%d manquante",
       "other": "%d manquantes"
     },
-    "%d needs you": {
-      "one": "%d vous attend",
-      "other": "%d vous attendent"
-    },
     "%d nested repository": {
       "one": "%d dépôt imbriqué",
       "other": "%d dépôts imbriqués"

@@ -530,12 +530,6 @@
       ],
       "other": "%d missing"
     },
-    "%d needs you": {
-      "in": [
-        "desktop/src/app/Chrome.tsx"
-      ],
-      "other": "%d need you"
-    },
     "%d nested repository": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1171,6 +1165,7 @@
     },
     "Activity (%d)": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
         "web/src/components/shell/MobileHeader.tsx",
         "web/src/components/shell/NavContent.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
