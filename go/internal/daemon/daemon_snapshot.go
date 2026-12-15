@@ -432,7 +432,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 			// be skipped without a trace (B-5).
 			var idleReplacementBlockers []string
 			if core.CanSubmit(&facts) && !upgradeQuiet {
-				idleReplacementBlockers = slices.Clone(verdict.Reasons)
+				idleReplacementBlockers = verdict.Reasons()
 			}
 			if len(idleReplacementBlockers) > 0 {
 				previous, known := owner.backgroundPolicies[sessionID]

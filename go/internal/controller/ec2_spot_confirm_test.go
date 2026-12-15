@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+
+	"github.com/aws/smithy-go"
 	"strings"
 	"testing"
 
@@ -16,38 +19,47 @@ type spotFixtureExecutor struct {
 	calls     []string
 }
 
-func (e *spotFixtureExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
-	for _, arg := range cmd.Args {
-		if response, ok := e.responses[arg]; ok {
-			e.calls = append(e.calls, arg)
-			if strings.HasPrefix(response, "ERROR:") {
-				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (" + strings.TrimPrefix(response, "ERROR:") + ") when calling Test: denied")}, nil
-			}
-			return core.CommandOutput{Stdout: []byte(response)}, nil
+func (e *spotFixtureExecutor) cloud(t *testing.T) *Ec2Cloud {
+	return ec2FixtureCloud(t, e, func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
 		}
-	}
-	return core.CommandOutput{}, fmt.Errorf("unexpected command %v", cmd.Args)
+		actions := map[string]string{"DescribeInstances": "describe-instances", "GetCallerIdentity": "get-caller-identity", "DescribeSpotInstanceRequests": "describe-spot-instance-requests", "DescribeAddresses": "describe-addresses", "ReleaseAddress": "release-address", "DescribeSecurityGroups": "describe-security-groups", "DescribeKeyPairs": "describe-key-pairs", "DescribeInstanceTypeOfferings": "describe-instance-type-offerings", "DescribeInstanceTypes": "describe-instance-types", "DescribeSubnets": "describe-subnets", "DescribeImages": "describe-images", "AuthorizeSecurityGroupIngress": "authorize-security-group-ingress", "RunInstances": "run-instances"}
+		op := actions[r.Form.Get("Action")]
+		if r.Header.Get("X-Amz-Target") == "AmazonSSM.GetParameter" {
+			op = "get-parameter"
+		}
+		response, ok := e.responses[op]
+		if !ok || op == "" {
+			t.Fatalf("unexpected action %s", r.Form.Get("Action"))
+		}
+		e.calls = append(e.calls, op)
+		if strings.HasPrefix(response, "ERROR:") {
+			return ec2FixtureResponse(r, 400, `<Response><Errors><Error><Code>`+strings.TrimPrefix(response, "ERROR:")+`</Code><Message>denied</Message></Error></Errors></Response>`), nil
+		}
+		return ec2FixtureResponse(r, 200, response), nil
+	})
 }
 func TestConfirmSpotInterruptionOnlyAcceptsDocumentedAwsSpotReasons(t *testing.T) {
 	id, request := "i-1", "sir-1"
 	record := &Ec2Record{InstanceID: &id, SpotRequestID: &request, Account: "123"}
 	for _, tc := range []struct{ name, instance, identity, spot, want string }{
-		{"running", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"running"}}]}]}`, "", "", "running"},
-		{"shutting", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"shutting-down"}}]}]}`, "", "", "shutting"},
-		{"reason", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`, "", "", "spot"},
-		{"user", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`, `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":"instance-terminated-by-user"}}]}`, "other"},
+		{"running", `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></Response>`, "", "", "running"},
+		{"shutting", `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>shutting-down</name></instanceState></item></instancesSet></item></reservationSet></Response>`, "", "", "shutting"},
+		{"reason", `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>terminated</name></instanceState><stateReason><code>Server.SpotInstanceTermination</code></stateReason></item></instancesSet></item></reservationSet></Response>`, "", "", "spot"},
+		{"user", `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>terminated</name></instanceState><stateReason><code>Client.UserInitiatedShutdown</code></stateReason></item></instancesSet></item></reservationSet></Response>`, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>closed</state><status><code>instance-terminated-by-user</code></status></item></spotInstanceRequestSet></Response>`, "other"},
 		{"expired", "ERROR:ExpiredToken", "", "", "auth"},
-		{"account", "ERROR:InvalidInstanceID.NotFound", `{"Account":"456"}`, "", "auth"},
-		{"capacity", "ERROR:InvalidInstanceID.NotFound", `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":"instance-terminated-no-capacity"}}]}`, "spot"},
-		{"unknown", "ERROR:InvalidInstanceID.NotFound", `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":"made-up"}}]}`, "other"},
-		{"price absent reason", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"}}]}]}`, `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"cancelled","Status":{"Code":"instance-terminated-by-price"}}]}`, "spot"},
-		{"user spot status", "ERROR:InvalidInstanceID.NotFound", `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":"instance-terminated-by-user"}}]}`, "other"},
-		{"wrong instance", "ERROR:InvalidInstanceID.NotFound", `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-other","State":"closed","Status":{"Code":"instance-terminated-no-capacity"}}]}`, "other"},
-		{"nonterminal request", "ERROR:InvalidInstanceID.NotFound", `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"active","Status":{"Code":"instance-terminated-no-capacity"}}]}`, "other"},
+		{"account", "ERROR:InvalidInstanceID.NotFound", `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>456</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, "", "auth"},
+		{"capacity", "ERROR:InvalidInstanceID.NotFound", `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>closed</state><status><code>instance-terminated-no-capacity</code></status></item></spotInstanceRequestSet></Response>`, "spot"},
+		{"unknown", "ERROR:InvalidInstanceID.NotFound", `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>closed</state><status><code>made-up</code></status></item></spotInstanceRequestSet></Response>`, "other"},
+		{"price absent reason", `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>terminated</name></instanceState></item></instancesSet></item></reservationSet></Response>`, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>cancelled</state><status><code>instance-terminated-by-price</code></status></item></spotInstanceRequestSet></Response>`, "spot"},
+		{"user spot status", "ERROR:InvalidInstanceID.NotFound", `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>closed</state><status><code>instance-terminated-by-user</code></status></item></spotInstanceRequestSet></Response>`, "other"},
+		{"wrong instance", "ERROR:InvalidInstanceID.NotFound", `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-other</instanceId><state>closed</state><status><code>instance-terminated-no-capacity</code></status></item></spotInstanceRequestSet></Response>`, "other"},
+		{"nonterminal request", "ERROR:InvalidInstanceID.NotFound", `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, `<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>active</state><status><code>instance-terminated-no-capacity</code></status></item></spotInstanceRequestSet></Response>`, "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.instance, "get-caller-identity": tc.identity, "describe-spot-instance-requests": tc.spot}}
-			v, err := ConfirmSpotInterruption(context.Background(), record, NewEc2Cloud(nil, nil, e))
+			v, err := ConfirmSpotInterruption(context.Background(), record, e.cloud(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,31 +90,35 @@ type eipReleaseExecutor struct {
 	unrelated bool
 }
 
-func (e *eipReleaseExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
-	for _, arg := range cmd.Args {
-		switch arg {
-		case "describe-addresses":
-			e.calls = append(e.calls, arg)
+func (e *eipReleaseExecutor) cloud(t *testing.T) *Ec2Cloud {
+	return ec2FixtureCloud(t, e, func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		op := r.Form.Get("Action")
+		e.calls = append(e.calls, op)
+		switch op {
+		case "DescribeAddresses":
 			e.describes++
 			instance := "i-1"
 			if e.unrelated || e.describes > 1 {
 				instance = "i-other"
 			}
-			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc-1","InstanceId":%q,"Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":"op"}]}]}`, instance))}, nil
-		case "disassociate-address":
-			e.calls = append(e.calls, arg)
-			return core.CommandOutput{}, nil
-		case "release-address":
-			e.calls = append(e.calls, arg)
-			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (InvalidIPAddress.InUse) when calling ReleaseAddress: busy")}, nil
+			return ec2FixtureResponse(r, 200, fmt.Sprintf(`<Response><addressesSet><item><allocationId>eipalloc-1</allocationId><associationId>assoc-1</associationId><instanceId>%s</instanceId><tagSet><item><key>mj:managed-by</key><value>mj-ec2</value></item><item><key>mj:operation</key><value>op</value></item></tagSet></item></addressesSet></Response>`, instance)), nil
+		case "DisassociateAddress":
+			return ec2FixtureResponse(r, 200, `<Response/>`), nil
+		case "ReleaseAddress":
+			return ec2FixtureResponse(r, 400, `<Response><Errors><Error><Code>InvalidIPAddress.InUse</Code><Message>busy</Message></Error></Errors></Response>`), nil
+		default:
+			t.Fatalf("unexpected action %s", op)
+			return nil, nil
 		}
-	}
-	return core.CommandOutput{}, fmt.Errorf("unexpected command %v", cmd.Args)
+	})
 }
 func TestReleaseEc2OperationEIPsHandlesInUseBackoffAndRefusesUnrelatedAssociation(t *testing.T) {
 	for _, unrelated := range []bool{true, false} {
 		e := &eipReleaseExecutor{unrelated: unrelated}
-		err := ReleaseEc2OperationEIPs(context.Background(), NewEc2Cloud(nil, nil, e), "op", "i-1")
+		err := ReleaseEc2OperationEIPs(context.Background(), e.cloud(t), "op", "i-1")
 		if err == nil {
 			t.Fatal("accepted unrelated association")
 		}
@@ -117,7 +133,7 @@ func TestReleaseEc2OperationEIPsHandlesInUseBackoffAndRefusesUnrelatedAssociatio
 
 func TestIsEc2AuthError(t *testing.T) {
 	for _, code := range []string{"ExpiredToken", "ExpiredTokenException", "AuthFailure", "AccessDenied", "AccessDeniedException", "UnauthorizedOperation"} {
-		err := &Ec2AwsFailure{code: &code}
+		err := &smithy.GenericAPIError{Code: code, Message: "denied"}
 		if got, ok := IsEc2AuthError(err); !ok || got != code {
 			t.Fatalf("%s: %q %v", code, got, ok)
 		}
@@ -131,7 +147,7 @@ func TestEc2SpotOperationsRespectCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	executor := &spotFixtureExecutor{responses: map[string]string{}}
-	cloud := NewEc2Cloud(nil, nil, executor)
+	cloud := executor.cloud(t)
 	id := "i-1"
 	if _, err := ConfirmSpotInterruption(ctx, &Ec2Record{InstanceID: &id}, cloud); !errors.Is(err, context.Canceled) {
 		t.Fatalf("confirmation: %v", err)
@@ -145,8 +161,8 @@ func TestEc2SpotOperationsRespectCancelledContext(t *testing.T) {
 }
 
 func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
-	const user = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`
-	const initiated = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.InstanceInitiatedShutdown"}}]}]}`
+	const user = `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>terminated</name></instanceState><stateReason><code>Client.UserInitiatedShutdown</code></stateReason></item></instancesSet></item></reservationSet></Response>`
+	const initiated = `<Response><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>terminated</name></instanceState><stateReason><code>Client.InstanceInitiatedShutdown</code></stateReason></item></instancesSet></item></reservationSet></Response>`
 	for _, tc := range []struct {
 		name, instance, requestState, requestStatus, wantReason string
 		noRequest, wantSpot, wantShuttingDown, noFurther        bool
@@ -176,10 +192,10 @@ func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
 				if state == "" {
 					state = "closed"
 				}
-				spot = fmt.Sprintf(`{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":%q,"Status":{"Code":%q}}]}`, state, spot)
+				spot = fmt.Sprintf(`<Response><spotInstanceRequestSet><item><spotInstanceRequestId>sir-1</spotInstanceRequestId><instanceId>i-1</instanceId><state>%s</state><status><code>%s</code></status></item></spotInstanceRequestSet></Response>`, state, spot)
 			}
-			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.instance, "get-caller-identity": `{"Account":"123"}`, "describe-spot-instance-requests": spot}}
-			verdict, err := ConfirmSpotInterruption(t.Context(), rec, NewEc2Cloud(nil, nil, exec))
+			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.instance, "get-caller-identity": `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, "describe-spot-instance-requests": spot}}
+			verdict, err := ConfirmSpotInterruption(t.Context(), rec, exec.cloud(t))
 			if err != nil {
 				t.Fatal(err)
 			}

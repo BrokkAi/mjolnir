@@ -420,10 +420,10 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
-func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
 	records := r.sessionRecords()
 	var live, active map[string]struct{}
-	var adopted map[store.NativeConversationKey]struct{}
+	var adopted map[core.NativeIdentity]struct{}
 	if tab != "" {
 		live, active = wikiSessionIDs(records)
 		if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {
@@ -439,7 +439,7 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 	}
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted)
+		return sessionwiki.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted, importable...)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err

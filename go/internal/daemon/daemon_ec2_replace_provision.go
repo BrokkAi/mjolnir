@@ -149,11 +149,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		return finish(core.Ec2ReplacementPhasePaused, msg)
 	}
 	account := func(cloud *controller.Ec2Cloud) error {
-		identity, err := cloud.Call("sts", []string{"get-caller-identity"}, controller.Ec2Object())
-		if err != nil {
-			return err
-		}
-		got, err := controller.RequiredString(controller.ValueMember(identity, "Account"), "missing AWS account")
+		got, err := cloud.Account(ctx)
 		if err != nil {
 			return err
 		}

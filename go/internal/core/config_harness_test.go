@@ -12,6 +12,18 @@ import (
 	"testing"
 )
 
+func TestNativeIdentityKey(t *testing.T) {
+	if NativeIdentityKey(HarnessKindMuseNative, "Case:ID") != NativeIdentityKey(HarnessKindMuse, "Case:ID") {
+		t.Fatal("Muse aliases differ")
+	}
+	if NativeIdentityKey(HarnessKindDsh, "Case:ID") == NativeIdentityKey(HarnessKindDsh, "case:ID") {
+		t.Fatal("native IDs folded case")
+	}
+	if NativeIdentityKey(HarnessKindDsh, "same") == NativeIdentityKey(HarnessKindMuse, "same") {
+		t.Fatal("harness identities collided")
+	}
+}
+
 // The provider keys are OpenCode's own list, so they must come from the
 // version Mjolnir runs.
 func TestOpencodeProviderEnvironmentWasGeneratedFromThePinnedOpencode(t *testing.T) {

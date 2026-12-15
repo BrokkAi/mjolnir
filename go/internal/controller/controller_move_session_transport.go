@@ -853,11 +853,15 @@ type directTransferCleanup[E core.CommandExecutor, S Ec2GrantStore, C Ec2Securit
 // Rust: `Drop::drop`. Callers defer it, so it runs on every exit path.
 func (d *directTransferCleanup[E, S, C]) Drop() {
 	if d.ec2Grants != nil && d.ec2Key != nil {
-		if err := d.ec2Grants.Release(d.ec2Key, d.operationID); err != nil {
-			slog.Warn("failed to release EC2 grant during direct transfer cleanup",
-				"operation_id", d.operationID,
-				"error", err)
-		}
+		releaseDone := make(chan error, 1)
+		go func() { releaseDone <- d.ec2Grants.Release(d.ec2Key, d.operationID) }()
+		defer func() {
+			if err := <-releaseDone; err != nil {
+				slog.Warn("failed to release EC2 grant during direct transfer cleanup",
+					"operation_id", d.operationID,
+					"error", err)
+			}
+		}()
 	}
 	if d.authorizedKeyInstalled {
 		removeSpec := core.LocatorCommand(core.SshTrafficClassControl, &d.receiverHost, []string{

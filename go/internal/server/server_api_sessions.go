@@ -956,7 +956,20 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if recent && tab == "" {
 		return nil, ApiFailureBadRequestf("recent order requires a search tab")
 	}
-	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent, tab)
+	var importable []client.WikiNativeKey
+	if r.Method == http.MethodPost {
+		body, err := ExtractJSON[struct {
+			Importable []client.WikiNativeKey `json:"importable,omitempty" serde:"default"`
+		}](r, true)
+		if err != nil {
+			return nil, err
+		}
+		importable = body.Importable
+		if importable == nil {
+			importable = []client.WikiNativeKey{}
+		}
+	}
+	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent, tab, importable)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)
 	}

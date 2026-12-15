@@ -17,6 +17,7 @@ import (
 
 // sharedStoreOptions is Rust's shared_store `Options`.
 type sharedStoreOptions struct {
+	missing    map[string]bool
 	since      *int64
 	outputMode ToolOutputMode
 	progress   bool
@@ -113,6 +114,11 @@ func syncAliased(
 	for _, src := range sources {
 		key, token := src.key, src.token
 		var parsed *Session
+		var nativeID *nativeIdentityRead
+		old, exists := aliases.observe(key)
+		if !src.parse && exists && options.missing[old.key] {
+			nativeID = definitiveNativeID(adapter, key)
+		}
 		if src.parse {
 			attempted++
 			if options.progress {
@@ -126,8 +132,9 @@ func syncAliased(
 				continue
 			}
 			parsed = session
+			nativeID = definitiveNativeID(adapter, key)
 		}
-		if err := claimAndIndex(conn, aliases, key, token, parsed, known, options); err != nil {
+		if err := claimAndIndex(conn, aliases, key, token, parsed, nativeID, known, options); err != nil {
 			return 0, err
 		}
 		if src.parse {
@@ -164,6 +171,7 @@ func claimAndIndex(
 	key string,
 	token int64,
 	parsed *Session,
+	nativeID *nativeIdentityRead,
 	known map[string]rowState,
 	options sharedStoreOptions,
 ) error {
@@ -177,6 +185,11 @@ func claimAndIndex(
 		return err
 	}
 	if hasCurrent && current.state.mtime == token && current.state.size == 0 {
+		if nativeID != nil && nativeID.definitive && options.missing[current.key] && aliases.unchangedSinceSnapshot(key, current) {
+			if err := updateNativeID(tx, current.key, token, 0, nativeID); err != nil {
+				return err
+			}
+		}
 		if current.state.archived {
 			if err := restoreUnchanged(tx, []string{current.key}); err != nil {
 				return err
@@ -189,7 +202,7 @@ func claimAndIndex(
 			parsed.Path = current.key
 			indexedKey = current.key
 		}
-		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil); err != nil {
+		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil, nativeID); err != nil {
 			return err
 		}
 		known[indexedKey] = rowState{mtime: token}
@@ -215,6 +228,12 @@ func syncStore(
 		var previous *rowState
 		if row, found := known[entry.Key]; found {
 			previous = &row
+		}
+		if previous != nil && previous.mtime == entry.Token && previous.size == 0 && options.missing[entry.Key] {
+			nativeID := definitiveNativeID(adapter, entry.Key)
+			if err := updateNativeID(conn, entry.Key, entry.Token, 0, nativeID); err != nil {
+				return 0, err
+			}
 		}
 		if previous != nil && *previous == (rowState{mtime: entry.Token, archived: true}) {
 			restore = append(restore, entry.Key)
@@ -288,7 +307,8 @@ func indexSharedPending(
 			onProgress(done, &total)
 			continue
 		}
-		err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+		nativeID := definitiveNativeID(adapter, item.key)
+		err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume, nativeID)
 		if errors.Is(err, errKeptRowsMissing) {
 			// The stored cursor disagrees with the stored rows. Index the
 			// session in full, which stores a fresh cursor, rather than
@@ -302,7 +322,7 @@ func indexSharedPending(
 				onProgress(done, &total)
 				continue
 			}
-			err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+			err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume, nativeID)
 		}
 		if err != nil {
 			return err

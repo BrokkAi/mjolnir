@@ -536,6 +536,19 @@ func TestAHelRecordReplacesTheNativeSessionItWasImportedFrom(t *testing.T) {
 	}
 }
 
+func TestResumeMuseNativeProfileJoinsIndexedMuseHit(t *testing.T) {
+	cfg := config()
+	state := resumeStateWith(nil)
+	history := resumeHistoryFrom(resumeCandidatesFor(&cfg, &state))
+	profile := resumeCodexProfile([]ImportSessionOption{resumeNative("Muse-Real", "Muse", 10)})
+	profile.HarnessKind = core.HarnessKindMuseNative
+	id := "Muse-Real"
+	rows := mergedResumeRows(&cfg, &state, HistoryLoadLoaded{Value: &history}, []ImportProfileOption{profile}, []client.WikiRow{{ID: "wiki-muse", Tool: "muse", NativeID: &id}}, ResumeTabImport, true, false)
+	if len(rows) != 1 || rows[0].key != resumeRowKeyNative(core.HarnessKindMuseNative, id) || rows[0].wikiMatch == nil || *rows[0].wikiMatch != "wiki-muse" {
+		t.Fatalf("Muse join: %+v", rows)
+	}
+}
+
 // The native session behind a live Hel session must not be offered as an
 // import: that would start a second Hel session on the same conversation.
 func TestALiveSessionHidesItsNativeCounterpartFromTheDialog(t *testing.T) {
@@ -653,6 +666,7 @@ func TestLostAndDestroyedRowsAreMarkedAndRefuseToResume(t *testing.T) {
 		// Sync completion must refresh the dialog even while its destroy
 		// confirmation temporarily covers it.
 		completed := resumeSyncProgressStatus()
+		completed.Running = nil
 		completed.Finished = 1
 		completed.Successful = 1
 		completed.Outcome = client.WikiSyncOutcomeSucceeded{}
@@ -2020,6 +2034,111 @@ func TestBatchedScanUpdatesKeepSelectionOnTheSameSession(t *testing.T) {
 	}
 	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Newest", "Newer", "Older"}) {
 		t.Fatalf("titles = %q", got)
+	}
+}
+
+func TestResumeMembershipReusesBuildAcrossSearches(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1)})})
+	_ = resumeTestRows(t, dashboard)
+	dialog := resumeOpenDialog(t, dashboard)
+	previous := dialog.importCache
+	if previous == nil || len(previous.keys) != 1 {
+		t.Fatalf("initial membership: %+v", previous)
+	}
+	dashboard.resumeBuildAuto = false
+	dashboard.SetResumeFilter("different query", nil)
+	build := dashboard.TakeResumeRowsBuild()
+	if build == nil {
+		t.Fatal("missing build")
+	}
+	answer := build.Build()
+	if answer.importable != previous {
+		t.Fatal("unchanged inputs rebuilt Import membership")
+	}
+	dashboard.ApplyResumeRowsBuild(build.generation, answer, nil)
+	progress := resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1)})
+	progress.Scan = ImportScanRunning{Scanned: 1, Total: 2}
+	dashboard.ApplyResumeProfile(1, progress)
+	build = dashboard.TakeResumeRowsBuild()
+	if build == nil {
+		t.Fatal("missing progress build")
+	}
+	answer = build.Build()
+	if answer.importable != previous {
+		t.Fatal("scan progress rebuilt Import membership")
+	}
+	dashboard.ApplyResumeRowsBuild(build.generation, answer, nil)
+	dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1), resumeNative("native-b", "B", 2)}))
+	build = dashboard.TakeResumeRowsBuild()
+	if build == nil {
+		t.Fatal("missing profile build")
+	}
+	answer = build.Build()
+	if answer.importable == previous || len(answer.importable.keys) != 2 {
+		t.Fatalf("changed membership: %+v", answer.importable)
+	}
+}
+
+func TestResumeMembershipRefreshOnlyOnImportAndArchived(t *testing.T) {
+	for _, tc := range []struct {
+		tab  ResumeTab
+		want bool
+	}{{ResumeTabLive, false}, {ResumeTabHel, false}, {ResumeTabImport, true}, {ResumeTabArchive, true}} {
+		t.Run(resumeTabDebug(tc.tab), func(t *testing.T) {
+			dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+			openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1)})})
+			resumeSwitchToTab(t, dashboard, tc.tab)
+			dashboard.SetResumeFilter("needle", nil)
+			_ = resumeTestRows(t, dashboard)
+			before := slices.Clone(dashboard.ResumeImportable())
+			prior, _ := dashboard.ResumeSearchRequestID()
+			dashboard.resumeBuildAuto = false
+			dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1), resumeNative("native-b", "B", 2)}))
+			build := dashboard.TakeResumeRowsBuild()
+			if build == nil {
+				t.Fatal("missing membership build")
+			}
+			dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+			id, _, _, _, refreshed := dashboard.RefreshWikiSearchForImportChange(before)
+			if refreshed != tc.want {
+				t.Fatalf("refreshed=%v want %v", refreshed, tc.want)
+			}
+			current, _ := dashboard.ResumeSearchRequestID()
+			if tc.want && (current != id || current == prior) || !tc.want && current != prior {
+				t.Fatalf("request ID %d -> %d (returned %d)", prior, current, id)
+			}
+			if _, _, _, _, refreshed := dashboard.RefreshWikiSearchForImportChange(dashboard.ResumeImportable()); refreshed {
+				t.Fatal("unchanged membership refreshed")
+			}
+		})
+	}
+}
+
+func TestResumeMembershipDeduplicatesProfileIdentities(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	codexA := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Codex A", 1)})
+	codexB := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Codex B", 2)})
+	codexB.ProfileID = "codex-2"
+	muse := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Muse", 3)})
+	muse.ProfileID, muse.HarnessKind = "muse", core.HarnessKindMuse
+	native := resumeCodexProfile([]ImportSessionOption{resumeNative("same-id", "Muse native", 4)})
+	native.ProfileID, native.HarnessKind = "muse-native", core.HarnessKindMuseNative
+	openResumeDialog(dashboard, 1, []ImportProfileOption{codexA, codexB, muse, native})
+	_ = resumeTestRows(t, dashboard)
+	got := dashboard.ResumeImportable()
+	if len(got) != 2 {
+		t.Fatalf("Import identities = %+v, want one per harness", got)
+	}
+	want := map[client.WikiNativeKey]bool{{Harness: core.HarnessKindCodex, NativeID: "same-id"}: true, {Harness: core.HarnessKindMuse, NativeID: "same-id"}: true}
+	for _, key := range got {
+		if !want[key] {
+			t.Fatalf("unexpected or repeated identity %+v", key)
+		}
+		delete(want, key)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing identities: %+v", want)
 	}
 }
 

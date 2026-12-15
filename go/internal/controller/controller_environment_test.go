@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -281,29 +283,39 @@ func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
 	}
 }
 
-// awsFake answers `aws` the way the test needs: `response` is the instance
-// state, "aged-out" and "wrong-account" report the instance not found, and
-// nil is an AWS failure. Every other command fails to reach its host.
-func awsFake(response *string) *ctlTestExecutor {
-	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Program != "aws" {
-			return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte{}}, nil
-		}
-		if slices.Contains(command.Args, "get-caller-identity") {
-			stdout := `{"Account":"123"}`
+// awsFake serves EC2 and STS Query protocol responses while SSH remains unreachable.
+func awsFake(t *testing.T, response *string) *ctlTestExecutor {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "text/xml")
+		if r.Form.Get("Action") == "GetCallerIdentity" {
+			account := "123"
 			if response != nil && *response == "wrong-account" {
-				stdout = `{"Account":"999"}`
+				account = "999"
 			}
-			return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+			_, _ = fmt.Fprintf(w, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>%s</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, account)
+			return
 		}
 		if response == nil {
-			return core.CommandOutput{}, errors.New("injected AWS failure")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `<Response><Errors><Error><Code>AccessDenied</Code></Error></Errors></Response>`)
+			return
 		}
-		state := *response
-		if state == "aged-out" || state == "wrong-account" {
-			return core.CommandOutput{Status: 254, Stdout: []byte{}, Stderr: []byte("An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation: not found")}, nil
+		if *response == "aged-out" || *response == "wrong-account" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>`)
+			return
 		}
-		return core.CommandOutput{Status: 0, Stdout: []byte(fmt.Sprintf(`{"Reservations":[{"Instances":[{"InstanceId":"i-test","State":{"Name":"%s"}}]}]}`, state)), Stderr: []byte{}}, nil
+		_, _ = fmt.Fprintf(w, `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-test</instanceId><instanceState><name>%s</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`, *response)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("AWS_ENDPOINT_URL", server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	return &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 255}, nil
 	}}
 }
 
@@ -328,7 +340,7 @@ func TestUnreachableEc2ResumeUsesAwsFinalStateAndPreservesUnknown(t *testing.T) 
 	}
 	ctx := context.Background()
 	for _, state := range []string{"terminated", "aged-out"} {
-		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(&state), lookup)
+		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(t, &state), lookup)
 		if unknown, ok := result.(resumeEnvironmentUnknown); ok {
 			t.Fatalf("%s: %v", state, unknown.value)
 		}
@@ -337,13 +349,13 @@ func TestUnreachableEc2ResumeUsesAwsFinalStateAndPreservesUnknown(t *testing.T) 
 		}
 	}
 	shuttingDown := "shutting-down"
-	result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(&shuttingDown), lookup)
+	result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(t, &shuttingDown), lookup)
 	if unknown, ok := result.(resumeEnvironmentUnknown); !ok || !strings.Contains(unknown.value.Error(), "still shutting down; retry shortly") {
 		t.Fatalf("%#v", result)
 	}
 	running, stopped, wrongAccount := "running", "stopped", "wrong-account"
 	for _, state := range []*string{nil, &running, &stopped, &wrongAccount} {
-		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(state), lookup)
+		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(t, state), lookup)
 		if _, unknown := result.(resumeEnvironmentUnknown); !unknown {
 			t.Fatalf("%v: %#v", state, result)
 		}
@@ -570,6 +582,7 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 		}
 		return record.State
 	}
+	awsFake(t, nil)
 	failing := &ec2Fake{terminated: false}
 	_, err = ClassifyTargetLoss(controller, session.ID, failing.executor())
 	if err == nil || !strings.Contains(err.Error(), "Fix AWS access") {
@@ -578,6 +591,8 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	if state := durableState(); state != core.SessionStateRunning {
 		t.Fatalf("%v", state)
 	}
+	state := "terminated"
+	awsFake(t, &state)
 	terminated := &ec2Fake{terminated: true}
 	classified, err := ClassifyTargetLoss(controller, session.ID, terminated.executor())
 	requireNoError(t, err)

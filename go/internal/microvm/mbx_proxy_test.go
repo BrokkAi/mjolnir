@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
 const (
@@ -50,6 +52,7 @@ func (f *microvmFakeS3) ServeHTTP(w http.ResponseWriter, request *http.Request) 
 	}
 	switch {
 	case request.Method == http.MethodPut && key == "/latest/api/token":
+		w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
 		_, _ = io.WriteString(w, "fixture-token")
 		return
 	case request.Method == http.MethodGet && key == "/latest/meta-data/iam/security-credentials/":
@@ -134,11 +137,7 @@ func microvmMbxTestProxy(t *testing.T, endpoint string, prefix string, namespace
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := "fixture-token"
-	store, err := microvmNewMbxS3(remote, "us-east-1", microvmNewInstanceRoleCredentials(endpointURL), microvmTemporaryCredentials{
-		Credentials: microvmS3Credentials{AccessKeyID: "fixture-id", SecretAccessKey: "fixture-secret", SessionToken: &token},
-		ExpiresAt:   time.Now().Add(time.Hour),
-	}, endpointURL)
+	store, err := microvmNewMbxS3(remote, "us-east-1", aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("fixture-id", "fixture-secret", "fixture-token")), endpointURL)
 	if err != nil {
 		t.Fatal(err)
 	}

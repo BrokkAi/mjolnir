@@ -55,8 +55,8 @@ func (e delegationExports) RemoveProject(ctx context.Context, id string) error {
 	return e.RuntimeState.RemoveProject2(ctx, id)
 }
 
-func (e delegationExports) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
-	return e.RuntimeState.WikiSearch2(ctx, query, limit, userOnly, recent, tab)
+func (e delegationExports) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
+	return e.RuntimeState.WikiSearch2(ctx, query, limit, userOnly, recent, tab, importable...)
 }
 
 func (e delegationExports) WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error) {

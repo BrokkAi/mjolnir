@@ -1894,6 +1894,26 @@ func TestAntigravityReserveSuspendPreservesTransientBusyDecision(t *testing.T) {
 		if check, _ := guard.reserveIdleAntigravityCheck("suspend-command", true, nil); check != reserveIdleRefreshFirst {
 			t.Fatalf("check %v", check)
 		}
+
+		// Unknown provider inventory must not hide work that a scan cannot
+		// clear; report that work without starting a scan.
+		barrier := "other-checkpoint"
+		guard.snapshot.CheckpointBarrier = &barrier
+		check, reason := guard.reserveIdleAntigravityCheck("suspend-command", true, nil)
+		if _, held := reason.(core.SuspendBusyReasonActiveCheckpointBarrier); check != reserveIdleRefuseSuspend || !held {
+			t.Fatalf("unknown inventory with checkpoint: check %v, reason %#v", check, reason)
+		}
+		guard.snapshot.CheckpointBarrier = nil
+
+		shells := guard.snapshot.ActiveUserShells
+		guard.snapshot.ActiveUserShells = map[string]core.ActiveUserShell{
+			"shell": {CommandID: "shell", Command: "work", CreatedAtMs: 1},
+		}
+		check, reason = guard.reserveIdleAntigravityCheck("suspend-command", true, nil)
+		if _, open := reason.(core.SuspendBusyReasonBackgroundTask); check != reserveIdleRefuseSuspend || !open {
+			t.Fatalf("unknown inventory with user shell: check %v, reason %#v", check, reason)
+		}
+		guard.snapshot.ActiveUserShells = shells
 	})
 	antigravityDispatchRefresh(t, monitor, relay)
 	relay.Write(func(guard *DurableRelay) {

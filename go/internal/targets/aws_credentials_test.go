@@ -4,7 +4,6 @@ package targets
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +22,8 @@ import (
 // awsCredentialsExecutor runs every command through execute.
 type awsCredentialsExecutor struct {
 	core.CommandExecutorDefaults
-	execute func(command *core.CommandSpec) (core.CommandOutput, error)
+	executeInput func(*core.CommandSpec, io.Reader) (core.CommandOutput, error)
+	execute      func(command *core.CommandSpec) (core.CommandOutput, error)
 }
 
 func (e awsCredentialsExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
@@ -49,21 +48,33 @@ func (e awsCredentialsExecutor) ExecuteCleanupWithTimeout(command *core.CommandS
 	return e.ExecuteCleanup(command)
 }
 
+func (e awsCredentialsExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if e.executeInput != nil {
+		return e.executeInput(command, input)
+	}
+	return e.Execute(command)
+}
+
 func (e awsCredentialsExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	return e.execute(command)
 }
 
-// isolatedAws runs the real command with only PATH from this process.
-var isolatedAws = awsCredentialsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+// isolatedAws runs the helper in a separate process with only the requested environment.
+var isolatedAws = awsCredentialsExecutor{executeInput: func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	isolated := *command
+	isolated.Args = []string{"-test.run=^TestAWSHelperProcess$"}
 	isolated.ClearEnv = true
-	isolated.Env = map[string]string{}
-	for name, value := range command.Env {
-		isolated.Env[name] = value
-	}
+	isolated.Env = maps.Clone(command.Env)
 	isolated.Env["PATH"] = os.Getenv("PATH")
-	return core.ProcessExecutor{}.Execute(&isolated)
+	isolated.Env["MJ_AWS_HELPER_TEST"] = "1"
+	return core.ProcessExecutor{}.ExecuteWithStdin(&isolated, input)
 }}
+
+func TestAWSHelperProcess(t *testing.T) {
+	if os.Getenv("MJ_AWS_HELPER_TEST") == "1" {
+		os.Exit(RunAWSHelper(os.Stdin, os.Stdout, os.Stderr))
+	}
+}
 
 func awsTestRole() *core.AwsRoleConfig {
 	return &core.AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
@@ -210,10 +221,7 @@ func TestARoleOnAProfileThatIsNotBedrockManagesItsSessionsWithoutMinting(t *test
 
 // Hard-won: #1385: copying profile selection left isolated Bedrock workers without credentials.
 // Hard-won: #1390: background installation omitted the native process-provider configuration.
-func TestAwsCliResolvesStagedCredentialsAndTheirRenewal(t *testing.T) {
-	if os.Getenv(IncludeIgnoredEnv) != "1" {
-		t.Skip("requires AWS CLI v2; uses isolated fixture credentials without network access")
-	}
+func TestAWSResolvesStagedCredentialsAndTheirRenewal(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "profile ' λ")
 	if err := os.Mkdir(home, 0o777); err != nil {
@@ -422,23 +430,4 @@ func cloneAwsCredentialSource(source *core.AwsCredentialSource) core.AwsCredenti
 	}
 	clone.Role = awsCloneRole(source.Role)
 	return clone
-}
-
-func TestExportAwsProcessCredentials(t *testing.T) {
-	profile := "sample"
-	exec := awsCredentialsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		if !cmd.SensitiveOutput || cmd.Env["AWS_CLI_AUTO_PROMPT"] != "off" || !slices.Contains(cmd.Args, profile) {
-			t.Fatalf("bad command: %+v", cmd)
-		}
-		return core.CommandOutput{Stdout: []byte(`{"AccessKeyId":"access","SecretAccessKey":"secret","SessionToken":"token","Expiration":"2030-01-01T00:00:00Z"}`)}, nil
-	}}
-	c, err := ExportAwsProcessCredentials(context.Background(), &profile, exec)
-	if err != nil || c.AccessKeyID != "access" || c.SecretAccessKey != "secret" || c.SessionToken != "token" || c.Expiration == nil {
-		t.Fatalf("credentials: %v error: %v", c, err)
-	}
-	exec.execute = func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, fmt.Errorf("secret") }
-	_, err = ExportAwsProcessCredentials(context.Background(), nil, exec)
-	if err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatalf("error leaked: %v", err)
-	}
 }

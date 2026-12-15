@@ -350,8 +350,10 @@ func (r *ResumeRow) wikiID() (string, bool) {
 
 // ResumeDialog is the open resume dialog.
 type ResumeDialog struct {
-	discoveryID uint64
-	sync        SyncEpisode
+	importRevision uint64
+	importCache    *resumeImportCache
+	discoveryID    uint64
+	sync           SyncEpisode
 	// profiles holds the native scan results, one entry per configured
 	// profile. Entries appear immediately as placeholders and fill in as
 	// background scans report.
@@ -451,12 +453,6 @@ func (HistoryLoadLoading) isHistoryLoad() {}
 func (HistoryLoadLoaded) isHistoryLoad()  {}
 func (HistoryLoadFailed) isHistoryLoad()  {}
 
-// nativeSessionKey is Rust's `(HarnessKind, String)` adopted-session pair.
-type nativeSessionKey struct {
-	harness         core.HarnessKind
-	nativeSessionID string
-}
-
 // ResumeHistory is the daemon's answer about stopped sessions, as the dialog
 // keeps it.
 type ResumeHistory struct {
@@ -464,7 +460,7 @@ type ResumeHistory struct {
 	candidates map[string]client.ResumeCandidate
 	// adopted are native sessions that a record held when the dialog opened,
 	// live or not.
-	adopted map[nativeSessionKey]struct{}
+	adopted map[core.NativeIdentity]struct{}
 	// localCheckoutRoots are local checkouts Mjolnir created for its
 	// sessions.
 	localCheckoutRoots []string
@@ -477,7 +473,7 @@ type ResumeHistory struct {
 func resumeHistoryFrom(answer client.ResumeCandidates) ResumeHistory {
 	history := ResumeHistory{
 		candidates:         make(map[string]client.ResumeCandidate, len(answer.Candidates)),
-		adopted:            make(map[nativeSessionKey]struct{}, len(answer.AdoptedNativeSessions)),
+		adopted:            make(map[core.NativeIdentity]struct{}, len(answer.AdoptedNativeSessions)),
 		localCheckoutRoots: answer.LocalCheckoutRoots,
 		moves:              make(map[string]core.MoveOperation, len(answer.Moves)),
 	}
@@ -485,7 +481,7 @@ func resumeHistoryFrom(answer client.ResumeCandidates) ResumeHistory {
 		history.candidates[candidate.SessionID] = candidate
 	}
 	for _, pair := range answer.AdoptedNativeSessions {
-		history.adopted[nativeSessionKey{harness: pair.First, nativeSessionID: pair.Second}] = struct{}{}
+		history.adopted[core.NativeIdentityKey(pair.First, pair.Second)] = struct{}{}
 	}
 	for _, operation := range answer.Moves {
 		history.moves[operation.Selection.SessionID] = operation
@@ -1037,7 +1033,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	if answer, ok := history.(HistoryLoadLoaded); ok {
 		loaded = answer.Value
 	}
-	adopted := map[nativeSessionKey]struct{}{}
+	adopted := map[core.NativeIdentity]struct{}{}
 	var ownCheckouts []string
 	if loaded != nil {
 		for key := range loaded.adopted {
@@ -1051,7 +1047,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 		// native file of a session Hel is running now must not be offered as
 		// a second import.
 		if session.NativeSessionID != nil {
-			adopted[nativeSessionKey{harness: session.HarnessKind, nativeSessionID: *session.NativeSessionID}] = struct{}{}
+			adopted[core.NativeIdentityKey(session.HarnessKind, *session.NativeSessionID)] = struct{}{}
 		}
 		// The record names one native thread, but a `/clear` starts another
 		// and the store records it only at the next checkpoint. Every thread
@@ -1096,7 +1092,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	}
 	for _, profile := range profiles {
 		for _, native := range profile.Sessions {
-			key := nativeSessionKey{harness: profile.HarnessKind, nativeSessionID: native.NativeSessionID}
+			key := core.NativeIdentityKey(profile.HarnessKind, native.NativeSessionID)
 			if _, held := adopted[key]; held {
 				continue
 			}
@@ -1125,7 +1121,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	// The first row of each Mjolnir session and of each native session, so a
 	// hit finds its row without scanning the list.
 	helIndices := map[string]int{}
-	nativeIndices := map[core.HarnessKind]map[string]int{}
+	nativeIndices := map[core.NativeIdentity]int{}
 	if len(wiki) > 0 {
 		for index := range rows {
 			switch key := rows[index].key; key.Kind {
@@ -1134,11 +1130,9 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 					helIndices[key.ID] = index
 				}
 			case ResumeRowKeyKindNative:
-				if nativeIndices[key.Harness] == nil {
-					nativeIndices[key.Harness] = map[string]int{}
-				}
-				if _, seen := nativeIndices[key.Harness][key.ID]; !seen {
-					nativeIndices[key.Harness][key.ID] = index
+				identity := core.NativeIdentityKey(key.Harness, key.ID)
+				if _, seen := nativeIndices[identity]; !seen {
+					nativeIndices[identity] = index
 				}
 			default:
 			}
@@ -1157,7 +1151,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			native := -1
 			if hit.NativeID != nil {
 				if harness, nativeID, ok := brokksessionwiki.ResolveWikiNative(hit.Tool, "", hit.NativeID, hit.Harness); ok {
-					if index, found := nativeIndices[harness][nativeID]; found {
+					if index, found := nativeIndices[core.NativeIdentityKey(harness, nativeID)]; found {
 						native = index
 					}
 				}
@@ -1405,28 +1399,37 @@ func (d *ResumeDialog) rowsAnswerCurrent() bool {
 // resumeRowsQuery is the dialog's side of a build: what was typed, the tab,
 // and the answers it holds. Every part is replaced rather than edited, so a
 // build can read its copy while the dashboard goes on.
+type resumeImportCache struct {
+	revision, stateRevision uint64
+	keys                    []client.WikiNativeKey
+}
+
 type resumeRowsQuery struct {
-	inputs     resumeRowsInputs
-	search     string
-	tab        ResumeTab
-	liveState  *SessionStateFilter
-	liveSearch LiveSearchState
-	history    HistoryLoad
-	profiles   []ImportProfileOption
-	wiki       []client.WikiRow
+	importRevision uint64
+	importCache    *resumeImportCache
+	inputs         resumeRowsInputs
+	search         string
+	tab            ResumeTab
+	liveState      *SessionStateFilter
+	liveSearch     LiveSearchState
+	history        HistoryLoad
+	profiles       []ImportProfileOption
+	wiki           []client.WikiRow
 }
 
 // newResumeRowsQuery is Rust's From<&ResumeDialog> for ResumeRowsQuery.
 func newResumeRowsQuery(dialog *ResumeDialog) resumeRowsQuery {
 	return resumeRowsQuery{
-		inputs:     newResumeRowsInputs(dialog),
-		search:     dialog.search.String(),
-		tab:        dialog.tab,
-		liveState:  dialog.liveState,
-		liveSearch: dialog.liveSearch,
-		history:    dialog.history,
-		profiles:   dialog.profiles,
-		wiki:       dialog.wiki,
+		importRevision: dialog.importRevision,
+		importCache:    dialog.importCache,
+		inputs:         newResumeRowsInputs(dialog),
+		search:         dialog.search.String(),
+		tab:            dialog.tab,
+		liveState:      dialog.liveState,
+		liveSearch:     dialog.liveSearch,
+		history:        dialog.history,
+		profiles:       dialog.profiles,
+		wiki:           dialog.wiki,
 	}
 }
 
@@ -1434,27 +1437,29 @@ func newResumeRowsQuery(dialog *ResumeDialog) resumeRowsQuery {
 // cheap to take: every input is a persistent map or a value the dashboard
 // replaces instead of editing.
 type ResumeRowsBuild struct {
-	generation uint64
-	config     core.Config
-	state      core.StateState
-	dialog     resumeRowsQuery
-	sizes      core.SharedSnapshot[map[string]*uint64]
-	operations core.SnapshotMap[string, SessionOperationDisplay]
-	moves      core.SnapshotMap[string, core.MoveOperation]
-	verdicts   core.SnapshotMap[string, wiretypes.SessionVerdict]
-	stopped    core.SnapshotMap[string, client.SessionRecordWithVerdict]
-	sources    core.SnapshotMap[string, core.ProjectSourceIdentity]
-	attention  map[string]AttentionLevel
-	activity   map[string]uint64
-	workspaces map[string]string
+	stateRevision uint64
+	generation    uint64
+	config        core.Config
+	state         core.StateState
+	dialog        resumeRowsQuery
+	sizes         core.SharedSnapshot[map[string]*uint64]
+	operations    core.SnapshotMap[string, SessionOperationDisplay]
+	moves         core.SnapshotMap[string, core.MoveOperation]
+	verdicts      core.SnapshotMap[string, wiretypes.SessionVerdict]
+	stopped       core.SnapshotMap[string, client.SessionRecordWithVerdict]
+	sources       core.SnapshotMap[string, core.ProjectSourceIdentity]
+	attention     map[string]AttentionLevel
+	activity      map[string]uint64
+	workspaces    map[string]string
 }
 
 // ResumeRowsAnswer is what a build computed from its inputs.
 type ResumeRowsAnswer struct {
-	inputs   resumeRowsInputs
-	rows     []ResumeRow
-	identity string
-	hits     [resumeTabCount]int
+	importable *resumeImportCache
+	inputs     resumeRowsInputs
+	rows       []ResumeRow
+	identity   string
+	hits       [resumeTabCount]int
 }
 
 func (b *ResumeRowsBuild) transition(id string) *core.SessionTransitionKind {
@@ -1628,7 +1633,26 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 		keys[index] = rows[index].key.GoString()
 	}
 	identity := "[" + strings.Join(keys, ", ") + "]"
-	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits}
+	membership := dialog.importCache
+	if membership == nil || membership.revision != dialog.importRevision || membership.stateRevision != b.stateRevision {
+		membership = &resumeImportCache{revision: dialog.importRevision, stateRevision: b.stateRevision}
+		all := mergedResumeRows(&b.config, &b.state, dialog.history, dialog.profiles, nil, ResumeTabImport, false, false)
+		seen := map[client.WikiNativeKey]struct{}{}
+		for _, row := range all {
+			if row.key.Kind != ResumeRowKeyKindNative {
+				continue
+			}
+			identity := core.NativeIdentityKey(row.key.Harness, row.key.ID)
+			key := client.WikiNativeKey{Harness: identity.Harness, NativeID: identity.NativeSessionID}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			membership.keys = append(membership.keys, key)
+		}
+	}
+
+	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits, importable: membership}
 }
 
 // RebuildResumeRows marks the current derived answer obsolete. Every
@@ -1673,19 +1697,20 @@ func (d *DashboardState) TakeResumeRowsBuild() *ResumeRowsBuild {
 	factsInputs := d.sessionFactsInputs()
 	d.resumeFactsInputs = &factsInputs
 	build := &ResumeRowsBuild{
-		generation: d.resumeBuildGeneration,
-		config:     *d.config.Get(),
-		state:      *d.state.Get(),
-		dialog:     newResumeRowsQuery(dialog),
-		sizes:      d.checkpointArchiveSizes,
-		operations: *d.sessionOperations.Get(),
-		moves:      d.moveOperations,
-		verdicts:   *d.sessionVerdicts.Get(),
-		stopped:    d.stoppedRecords,
-		sources:    *d.projectSources.Get(),
-		attention:  attention,
-		activity:   activity,
-		workspaces: maps.Clone(d.workspaceNames),
+		generation:    d.resumeBuildGeneration,
+		stateRevision: d.state.Revision(),
+		config:        *d.config.Get(),
+		state:         *d.state.Get(),
+		dialog:        newResumeRowsQuery(dialog),
+		sizes:         d.checkpointArchiveSizes,
+		operations:    *d.sessionOperations.Get(),
+		moves:         d.moveOperations,
+		verdicts:      *d.sessionVerdicts.Get(),
+		stopped:       d.stoppedRecords,
+		sources:       *d.projectSources.Get(),
+		attention:     attention,
+		activity:      activity,
+		workspaces:    maps.Clone(d.workspaceNames),
 	}
 	d.resumeBuildDirty = false
 	generation := build.generation
@@ -1716,6 +1741,12 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		}
 		retire(d.resumeRowsField)
 		d.resumeRowsField = answer.rows
+		if answer.importable != nil {
+			if dialog := resumeDialogMut(&d.mode); dialog != nil && dialog.importRevision == answer.importable.revision && d.state.Revision() == answer.importable.stateRevision {
+				dialog.importCache = answer.importable
+				d.resumeImportable = answer.importable.keys
+			}
+		}
 		d.resumeRowsIdentity = answer.identity
 		d.resumeHitCounts = answer.hits[:]
 		if dialog := resumeDialogMut(&d.mode); dialog != nil {
@@ -1838,6 +1869,7 @@ func (d *DashboardState) resumeCommandSessionID() (string, bool) {
 }
 
 func (d *DashboardState) ShowResumeDialog(discoveryID uint64, profiles []ImportProfileOption) {
+	d.resumeImportable = nil
 	d.wikiSearchGeneration++
 	d.mode = ModeResumeDialog{&ResumeDialog{
 		discoveryID: discoveryID,
@@ -1985,6 +2017,7 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 		history := resumeHistoryFrom(candidates)
 		dialog.history = HistoryLoadLoaded{Value: &history}
 	}
+	dialog.importRevision++
 	d.RebuildResumeRows()
 	d.resyncResumeSelection()
 	return true
@@ -2011,6 +2044,7 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 	// rather than changed in place (Rust's Arc::make_mut).
 	profiles := slices.Clone(dialog.profiles)
 	changed := false
+	membershipChanged := false
 	for _, profile := range updates {
 		index := slices.IndexFunc(profiles, func(candidate ImportProfileOption) bool {
 			return candidate.ProfileID == profile.ProfileID
@@ -2018,9 +2052,15 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 		switch {
 		case index >= 0 && importProfileOptionEqual(&profiles[index], &profile):
 		case index >= 0:
+			if !importProfileMembershipEqual(&profiles[index], &profile) {
+				membershipChanged = true
+			}
 			profiles[index] = profile
 			changed = true
 		default:
+			if len(profile.Sessions) > 0 {
+				membershipChanged = true
+			}
 			profiles = append(profiles, profile)
 			changed = true
 		}
@@ -2029,6 +2069,9 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 		return
 	}
 	dialog.profiles = profiles
+	if membershipChanged {
+		dialog.importRevision++
+	}
 	d.RebuildResumeRows()
 	d.resyncResumeSelection()
 }
@@ -2244,6 +2287,9 @@ func (d *DashboardState) wikiSearchAction() DashboardAction {
 	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly, MostRecent: mostRecent, Tab: d.ResumeWikiSearchTab()}
 }
 
+// ResumeImportable is the Import list from the most recent background build.
+func (d *DashboardState) ResumeImportable() []client.WikiNativeKey { return d.resumeImportable }
+
 // ResumeWikiSearchTab is the history tab the current search answers. An empty
 // query stays untabbed so the dialog still receives the index status and its
 // unfiltered archive listing; a Live search needs no history answer.
@@ -2279,6 +2325,15 @@ func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userO
 	requestID, query, userOnly, mostRecent = dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, dialog.mostRecent
 	d.RebuildResumeRows()
 	return requestID, query, userOnly, mostRecent, true
+}
+
+// RefreshWikiSearchForImportChange refreshes only tabs using Import membership.
+func (d *DashboardState) RefreshWikiSearchForImportChange(before []client.WikiNativeKey) (uint64, string, bool, bool, bool) {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil || (dialog.tab != ResumeTabImport && dialog.tab != ResumeTabArchive) || slices.Equal(before, d.resumeImportable) {
+		return 0, "", false, false, false
+	}
+	return d.RefreshWikiSearch()
 }
 
 // RefreshWikiSearch refreshes the same query without removing the results
@@ -3823,6 +3878,14 @@ func (d *DashboardState) resumeHitCount(tab ResumeTab) int {
 // importProfileOptionEqual is Rust's derived PartialEq for
 // ImportProfileOption, where an empty and an absent session list are the
 // same Vec.
+// Only identity and checkout determine whether a scanned row is on Import.
+func importProfileMembershipEqual(left, right *ImportProfileOption) bool {
+	if left.HarnessKind != right.HarnessKind {
+		return len(left.Sessions) == 0 && len(right.Sessions) == 0
+	}
+	return slices.EqualFunc(left.Sessions, right.Sessions, func(a, b ImportSessionOption) bool { return a.NativeSessionID == b.NativeSessionID && a.Cwd == b.Cwd })
+}
+
 func importProfileOptionEqual(left, right *ImportProfileOption) bool {
 	if left.ProfileID != right.ProfileID || left.HarnessKind != right.HarnessKind {
 		return false

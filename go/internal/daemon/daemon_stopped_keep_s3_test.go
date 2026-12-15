@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,20 +18,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-type stoppedKeepExecutor struct{ core.ProcessExecutor }
-
-func (stoppedKeepExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
-	return core.CommandOutput{Stdout: []byte(`{"AccessKeyId":"key","SecretAccessKey":"secret"}`)}, nil
-}
-
 type stoppedKeepTransport struct {
+	mu      sync.Mutex
 	key     string
 	fail    bool
 	deleted bool
 	calls   int
 }
 
-func (f *stoppedKeepTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (f *stoppedKeepTransport) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls++
 	status := http.StatusOK
 	body := ""
@@ -52,7 +51,8 @@ func (f *stoppedKeepTransport) RoundTrip(req *http.Request) (*http.Response, err
 		status = http.StatusBadRequest
 		body = "<Error><Code>Unexpected</Code></Error>"
 	}
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
 }
 
 func TestStoppedSuspendPurgesKeepS3(t *testing.T) {
@@ -83,9 +83,17 @@ func TestStoppedSuspendPurgesKeepS3(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake := &stoppedKeepTransport{key: session.ID + "/blobs/" + hash, fail: tc.fail}
-			old := http.DefaultTransport
-			http.DefaultTransport = fake
-			defer func() { http.DefaultTransport = old }()
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			t.Setenv("AWS_ENDPOINT_URL_S3", server.URL)
+			t.Setenv("AWS_PROFILE", "")
+			t.Setenv("AWS_ACCESS_KEY_ID", "test")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+			t.Setenv("AWS_SESSION_TOKEN", "")
+			t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+			t.Setenv("AWS_MAX_ATTEMPTS", "1")
+			t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
 			r := testRuntimeStateLoadingTheStore(t)
 			c, err := controller.ControllerLoad()
 			if err != nil {
@@ -109,7 +117,7 @@ func TestStoppedSuspendPurgesKeepS3(t *testing.T) {
 				v := NewLifecycleControl()
 				control = &v
 			}
-			_, err = r.suspendWithLoadedController(context.Background(), nil, session.ID, &c, stoppedKeepExecutor{}, nil, control, false)
+			_, err = r.suspendWithLoadedController(context.Background(), nil, session.ID, &c, core.ProcessExecutor{}, nil, control, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,25 +125,33 @@ func TestStoppedSuspendPurgesKeepS3(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			fake.mu.Lock()
+			calls := fake.calls
+			fake.mu.Unlock()
 			if tc.temporary {
-				if saved == nil || len(saved.Manifest.Files) != 1 || fake.calls != 0 {
-					t.Fatalf("temporary changed keep: %+v calls %d", saved, fake.calls)
+				if saved == nil || len(saved.Manifest.Files) != 1 || calls != 0 {
+					t.Fatalf("temporary changed keep: %+v calls %d", saved, calls)
 				}
 			} else {
-				if saved == nil || !saved.Manifest.Retired || len(saved.Manifest.Files) != 0 || !saved.Manifest.PrunePending || fake.calls != 0 {
-					t.Fatalf("retired record %+v calls=%d", saved, fake.calls)
+				if saved == nil || !saved.Manifest.Retired || len(saved.Manifest.Files) != 0 || !saved.Manifest.PrunePending || calls != 0 {
+					t.Fatalf("retired record %+v calls=%d", saved, calls)
 				}
-				_, err := controller.PurgeRetiredSessionKeepS3(t.Context(), session.ID, nil, stoppedKeepExecutor{})
+				_, err := controller.PurgeRetiredSessionKeepS3(t.Context(), session.ID, nil, core.ProcessExecutor{})
 				if (err != nil) != tc.fail {
 					t.Fatalf("purge error: %v", err)
 				}
+				fake.mu.Lock()
 				fake.fail = false
-				if _, err := controller.PurgeRetiredSessionKeepS3(t.Context(), session.ID, nil, stoppedKeepExecutor{}); err != nil {
+				fake.mu.Unlock()
+				if _, err := controller.PurgeRetiredSessionKeepS3(t.Context(), session.ID, nil, core.ProcessExecutor{}); err != nil {
 					t.Fatal(err)
 				}
 				saved, err = store.LoadSessionKeepS3(session.ID)
-				if err != nil || saved != nil || !fake.deleted {
-					t.Fatalf("cleanup %+v %v deleted=%v", saved, err, fake.deleted)
+				fake.mu.Lock()
+				deleted := fake.deleted
+				fake.mu.Unlock()
+				if err != nil || saved != nil || !deleted {
+					t.Fatalf("cleanup %+v %v deleted=%v", saved, err, deleted)
 				}
 			}
 		})
@@ -241,7 +257,7 @@ func TestStoppedSuspendReturnsBeforeKeepS3Cleanup(t *testing.T) {
 	}})
 	defer s.stop()
 	control := NewLifecycleControl()
-	if _, err := r.suspendWithLoadedController(t.Context(), nil, session.ID, &c, stoppedKeepExecutor{}, nil, &control, false); err != nil {
+	if _, err := r.suspendWithLoadedController(t.Context(), nil, session.ID, &c, core.ProcessExecutor{}, nil, &control, false); err != nil {
 		t.Fatal(err)
 	}
 	select {

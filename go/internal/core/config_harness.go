@@ -997,6 +997,20 @@ func (k HarnessKind) IsMuse() bool {
 	return k == HarnessKindMuse || k == HarnessKindMuseNative
 }
 
+// NativeIdentity identifies a conversation in its harness's native store.
+type NativeIdentity struct {
+	Harness         HarnessKind
+	NativeSessionID string
+}
+
+// NativeIdentityKey canonicalizes harness aliases without changing the ID.
+func NativeIdentityKey(harness HarnessKind, id string) NativeIdentity {
+	if harness == HarnessKindMuseNative {
+		harness = HarnessKindMuse
+	}
+	return NativeIdentity{Harness: harness, NativeSessionID: id}
+}
+
 // DiscoveredBySetup reports whether setup's automatic detection may add a
 // profile for this kind.
 //

@@ -706,6 +706,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		for index := range moveOperations {
 			moveSessions[moveOperations[index].Selection.SessionID] = struct{}{}
 		}
+		// Prune stale grants before admitting recovered Moves; reconciliation
+		// runs under the daemon lifetime, including idle shutdown.
+		controller.SpawnEC2GrantReconcileBackground(cancellation, map[string]struct{}{})
 		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, retiredIDs)
 		if err != nil {
 			return startupOwnership{}, err

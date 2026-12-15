@@ -59,7 +59,7 @@ func agySearch(t testing.TB, conn *store.Connection, query string, limit int, to
 
 func agyShow(t testing.TB, conn *store.Connection, sid string) *Session {
 	t.Helper()
-	rows, err := Resolve(conn, sid)
+	rows, err := ResolveOrdered(conn, sid)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("resolve %s: %v, %v", sid, rows, err)
 	}

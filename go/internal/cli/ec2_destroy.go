@@ -15,6 +15,9 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -135,7 +138,7 @@ func ec2Inventory(args ec2CommandList, root string) ([]jsonvalue.Object, bool, e
 		options := args.aws
 		options.region = region
 		cloud := newEc2Cloud(options)
-		instances, err := cloud.instances()
+		instances, err := cloud.Instances()
 		if err != nil {
 			// A region not opted in must not hide hosts in other regions.
 			// Other inventory errors remain visible and fail the command.
@@ -147,19 +150,19 @@ func ec2Inventory(args ec2CommandList, root string) ([]jsonvalue.Object, bool, e
 		}
 		for _, instance := range instances {
 			market := "on-demand"
-			if valueIs(valueMember(instance, "InstanceLifecycle"), "spot") {
+			if instance.InstanceLifecycle == types.InstanceLifecycleTypeSpot {
 				market = "spot"
 			}
-			target, hasTarget := ec2Tag(instance, "mj:target")
-			operation, hasOperation := ec2Tag(instance, "mj:operation")
+			target, hasTarget := ec2Tag(instance.Tags, "mj:target")
+			operation, hasOperation := ec2Tag(instance.Tags, "mj:operation")
 			rows = append(rows, ec2Object(
-				"instance_id", valueMember(instance, "InstanceId"),
+				"instance_id", ec2Optional(instance.InstanceId),
 				"target", ec2Optional(ec2Present(target, hasTarget)),
 				"operation", ec2Optional(ec2Present(operation, hasOperation)),
-				"state", valueMember(valueMember(instance, "State"), "Name"),
-				"instance_type", valueMember(instance, "InstanceType"),
-				"zone", valueMember(valueMember(instance, "Placement"), "AvailabilityZone"),
-				"public_ip", valueMember(instance, "PublicIpAddress"),
+				"state", ec2InstanceState(instance),
+				"instance_type", ec2Enum(string(instance.InstanceType)),
+				"zone", ec2InstanceZone(instance),
+				"public_ip", ec2Optional(instance.PublicIpAddress),
 				"region", ec2Optional(region),
 				"market", market,
 			))
@@ -357,7 +360,7 @@ type ec2HostLocation struct {
 	// instance is needed only for managed hosts without a local record.
 	// Local discovery retains no record snapshot across the wait for the
 	// target lock.
-	instance any
+	instance *types.Instance
 }
 
 func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error) {
@@ -393,17 +396,18 @@ func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error)
 		return ec2HostLocation{target: record.Target}, nil
 	}
 	cloud := newEc2Cloud(args.aws)
-	instances, err := cloud.instances()
+	instances, err := cloud.Instances()
 	if err != nil {
 		return ec2HostLocation{}, err
 	}
-	var candidates, live []any
-	for _, instance := range instances {
-		target, _ := ec2Tag(instance, "mj:target")
-		operation, _ := ec2Tag(instance, "mj:operation")
-		if valueIs(valueMember(instance, "InstanceId"), args.host) || target == args.host || operation == args.host {
+	var candidates, live []*types.Instance
+	for i := range instances {
+		instance := &instances[i]
+		target, _ := ec2Tag(instance.Tags, "mj:target")
+		operation, _ := ec2Tag(instance.Tags, "mj:operation")
+		if aws.ToString(instance.InstanceId) == args.host || target == args.host || operation == args.host {
 			candidates = append(candidates, instance)
-			if !valueIs(valueMember(valueMember(instance, "State"), "Name"), "terminated") {
+			if !ec2InstanceTerminated(*instance) {
 				live = append(live, instance)
 			}
 		}
@@ -417,7 +421,7 @@ func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error)
 	if len(candidates) == 0 {
 		return ec2HostLocation{}, l10n.Errorf("no mj-managed host or local provisioning operation matches %s", core.RustDebugString(args.host))
 	}
-	target, ok := ec2Tag(candidates[0], "mj:target")
+	target, ok := ec2Tag(candidates[0].Tags, "mj:target")
 	if !ok {
 		return ec2HostLocation{}, l10n.Errorf("managed instance has no target tag")
 	}
@@ -515,24 +519,21 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
 		return nil
 	}
-	cloud := newEc2Cloud(args.aws)
+	options := args.aws
 	if saved != nil {
-		if cloud.options.region == nil {
+		if options.region == nil {
 			region := saved.Region
-			cloud.options.region = &region
+			options.region = &region
 		}
-		if cloud.options.awsProfile == nil {
-			cloud.options.awsProfile = saved.AwsProfile
+		if options.awsProfile == nil {
+			options.awsProfile = saved.AwsProfile
 		}
-		if cloud.options.region == nil || *cloud.options.region != saved.Region || !ec2SameProfile(cloud.options.awsProfile, saved.AwsProfile) {
+		if options.region == nil || *options.region != saved.Region || !ec2SameProfile(options.awsProfile, saved.AwsProfile) {
 			return l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
 		}
 	}
-	identity, err := cloud.call("sts", []string{"get-caller-identity"}, ec2Object())
-	if err != nil {
-		return err
-	}
-	account, err := requiredString(valueMember(identity, "Account"), "AWS identity has no account ID")
+	cloud := newEc2Cloud(options)
+	account, err := cloud.Account(ctx)
 	if err != nil {
 		return err
 	}
@@ -551,29 +552,25 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 			return l10n.Errorf("managed host disappeared before teardown")
 		}
 		instance := location.instance
-		operation, ok := ec2Tag(instance, "mj:operation")
+		operation, ok := ec2Tag(instance.Tags, "mj:operation")
 		if !ok {
 			return l10n.Errorf("managed instance has no operation tag")
 		}
-		if cloud.options.region == nil {
+		if options.region == nil {
 			return l10n.Errorf("pass --region when destroying a host with no local record")
 		}
 		record = ec2Record{
 			Account:    account,
 			Operation:  operation,
 			Target:     location.target,
-			Region:     *cloud.options.region,
-			AwsProfile: cloud.options.awsProfile,
-			Spot:       valueIs(valueMember(instance, "InstanceLifecycle"), "spot"),
+			Region:     *options.region,
+			AwsProfile: options.awsProfile,
+			Spot:       instance.InstanceLifecycle == types.InstanceLifecycleTypeSpot,
 			State:      ec2RecordStateActive,
 			Attempts:   []ec2Attempt{},
 		}
-		if instanceID, ok := valueString(valueMember(instance, "InstanceId")); ok {
-			record.InstanceID = &instanceID
-		}
-		if requestID, ok := valueString(valueMember(instance, "SpotInstanceRequestId")); ok {
-			record.SpotRequestID = &requestID
-		}
+		record.InstanceID = instance.InstanceId
+		record.SpotRequestID = instance.SpotInstanceRequestId
 	}
 	if err := ec2CleanupRecordContext(ctx, cloud, &record, root); err != nil {
 		return err
@@ -600,43 +597,27 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 	}
 	region := record.Region
 	cloud := newEc2Cloud(ec2AwsArgs{region: &region, awsProfile: record.AwsProfile})
-	identity, err := cloud.call("sts", []string{"get-caller-identity"}, ec2Object())
-	if err != nil {
-		return err
-	}
-	account, err := requiredString(valueMember(identity, "Account"), "AWS identity has no account ID")
+	account, err := cloud.Account(context.Background())
 	if err != nil {
 		return err
 	}
 	if account != record.Account {
 		return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, record.Account)
 	}
-	response, err := cloud.ec2("describe-instances", ec2Object("Filters", []any{
-		ec2Object("Name", "instance-id", "Values", []any{id}),
-	}))
+	instances, err := cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{{Name: aws.String("instance-id"), Values: []string{id}}}})
 	if err != nil {
 		return err
 	}
-	reservations, err := requiredArray(valueMember(response, "Reservations"), "AWS returned no Reservations")
-	if err != nil {
-		return err
-	}
-	for _, reservation := range reservations {
-		instances, err := requiredArray(valueMember(reservation, "Instances"), "AWS returned no Instances")
-		if err != nil {
-			return err
-		}
-		for _, instance := range instances {
-			if !valueIs(valueMember(valueMember(instance, "State"), "Name"), "terminated") {
-				return l10n.Errorf("EC2 still lists instance %s; run destroy without --forget-uncertain", id)
-			}
+	for _, instance := range instances {
+		if !ec2InstanceTerminated(instance) {
+			return l10n.Errorf("EC2 still lists instance %s; run destroy without --forget-uncertain", id)
 		}
 	}
 	return nil
 }
 
-func ec2CleanupRecordContext(ctx context.Context, cloud *ec2Cloud, record *ec2Record, root string) error {
-	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud.cloud(), record, record.ReplacementTombstone)
+func ec2CleanupRecordContext(ctx context.Context, cloud *controller.Ec2Cloud, record *ec2Record, root string) error {
+	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud, record, record.ReplacementTombstone)
 }
 
 var ec2RemoveLocalKeys = controller.Ec2RemoveLocalKeys
@@ -676,4 +657,26 @@ func ec2Tune(args ec2CommandTune) error {
 	fmt.Fprintln(os.Stderr, l10n.F("%s now allows %s inotify instances and %s kernel keys per user.",
 		args.host, value("fs.inotify.max_user_instances="), value("kernel.keys.maxkeys=")))
 	return nil
+}
+
+func ec2Enum(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+func ec2InstanceState(instance types.Instance) any {
+	if instance.State == nil {
+		return nil
+	}
+	return ec2Enum(string(instance.State.Name))
+}
+func ec2InstanceZone(instance types.Instance) any {
+	if instance.Placement == nil {
+		return nil
+	}
+	return ec2Optional(instance.Placement.AvailabilityZone)
+}
+func ec2InstanceTerminated(instance types.Instance) bool {
+	return instance.State != nil && instance.State.Name == types.InstanceStateNameTerminated
 }

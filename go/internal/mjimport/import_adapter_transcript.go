@@ -144,6 +144,10 @@ func (a sessionwikiBrokk) NativeID(key string) (string, bool) {
 	return a.inner.NativeID(key)
 }
 
+func (a sessionwikiBrokk) NativeIDDefinitive(key string) (string, bool, bool) {
+	return brokksessionwiki.NativeIDDefinitive(a.inner, key)
+}
+
 // Parse is the adapter's `parse`.
 func (a sessionwikiBrokk) Parse(path string) (sessionwikiSession, error) {
 	return sessionwikiSessionOf(a.inner.Parse(path))

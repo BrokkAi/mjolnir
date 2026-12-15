@@ -101,7 +101,7 @@ type awsStoredScope struct {
 	SecretFingerprint string             `json:"secret_fingerprint"`
 }
 
-// AwsCredentialSource is the controller environment used by the AWS CLI to
+// AwsCredentialSource is the controller environment used by the AWS SDK to
 // resolve one profile. Its String form names the environment's variables
 // but never their values.
 type AwsCredentialSource struct {
@@ -139,7 +139,7 @@ func (s AwsCredentialSource) String() string { //l10n:ignore debug form for logs
 // GoString keeps %#v from printing the environment's values.
 func (s AwsCredentialSource) GoString() string { return s.String() }
 
-// AwsCredentials is an AWS CLI `process` export plus the selected profile
+// AwsCredentials is an AWS `credential_process` response plus the selected profile
 // name. All but the profile are secrets: String and GoString never print
 // them (Rust gives the type no Debug at all).
 type AwsCredentials struct {
@@ -265,14 +265,12 @@ func AwsCredentialsFromExport(profile string, bytes []byte) (AwsCredentials, err
 	return credentials, nil
 }
 
-// AwsCredentialsFromAssumeRole reads credentials from `aws sts assume-role
-// --output json`, whose output nests the same four fields under
-// `Credentials`.
+// AwsCredentialsFromAssumeRole reads the credential helper’s nested STS result.
 func AwsCredentialsFromAssumeRole(profile string, bytes []byte) (AwsCredentials, error) {
 	if len(bytes) > MaxCredentialBytes {
 		return AwsCredentials{}, errors.New("AWS assume-role output is too large")
 	}
-	// Serde's detailed errors can include an offending secret value.
+	// Detailed parse errors can include an offending secret value.
 	invalid := errors.New("AWS assume-role output is not the expected JSON")
 	output, err := jsonvalue.Parse(bytes)
 	if err != nil {
@@ -511,7 +509,7 @@ func removeIfPresent(path string) error {
 // an AWS configuration (`[profile <name>]`). The one rule: launch validates
 // the credentials it stages with it, and the name read back from a worker is
 // held to it too, so staging and reading accept the same names. (It allows
-// spaces and `@`; it does not say whether the AWS CLI trims a name with
+// spaces and `@`; it does not say whether the AWS SDK trims a name with
 // leading or trailing whitespace.)
 func AwsCredentialsValidProfileName(name string) bool {
 	// Rust's char::is_control is the Cc category: C0, DEL and C1.

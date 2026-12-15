@@ -8,32 +8,12 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
-
-// ec2DescribeListed is the instances a describe-instances call with the
-// filters lists, or an error when its answer lacks a list.
-func ec2DescribeListed(cloud *Ec2Cloud, filters []any) ([]any, error) {
-	response, err := cloud.Ec2("describe-instances", Ec2Object("Filters", filters))
-	if err != nil {
-		return nil, err
-	}
-	reservations, err := RequiredArray(ValueMember(response, "Reservations"), "AWS returned no Reservations")
-	if err != nil {
-		return nil, err
-	}
-	var listed []any
-	for _, reservation := range reservations {
-		instances, err := RequiredArray(ValueMember(reservation, "Instances"), "AWS returned no Instances")
-		if err != nil {
-			return nil, err
-		}
-		listed = append(listed, instances...)
-	}
-	return listed, nil
-}
 
 // ec2CleanupRecord deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
@@ -49,36 +29,32 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	if err != nil {
 		return err
 	}
+	clients, err := cloud.clients(cloud.ctx)
+	if err != nil {
+		return err
+	}
 	spotRequestResolved := record.SpotRequestResolved
 	if record.Spot && record.SpotRequestID == nil {
-		answer, err := cloud.Ec2("describe-spot-instance-requests", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
+		requests, err := cloud.SpotRequests(&ec2.DescribeSpotInstanceRequestsInput{Filters: Ec2ManagedFilters(&record.Operation)})
 		if err != nil {
 			return err
 		}
-		requests, err := RequiredArray(ValueMember(answer, "SpotInstanceRequests"), "AWS returned no SpotInstanceRequests")
-		if err != nil {
-			return err
-		}
+		var ids []string
 		for _, request := range requests {
-			state, _ := ValueString(ValueMember(request, "State"))
-			switch state {
-			case "open", "active", "closed", "cancelled", "failed":
+			switch request.State {
+			case types.SpotInstanceStateOpen, types.SpotInstanceStateActive:
+				id := aws.ToString(request.SpotInstanceRequestId)
+				if id == "" {
+					return errors.New("spot request has no ID")
+				}
+				ids = append(ids, id)
+			case types.SpotInstanceStateClosed, types.SpotInstanceStateCancelled, types.SpotInstanceStateFailed:
 			default:
 				return l10n.Errorf("spot request has an unknown state; retain the operation for inspection")
 			}
 		}
-		var ids []any
-		for _, request := range requests {
-			if ValueIs(ValueMember(request, "State"), "open") || ValueIs(ValueMember(request, "State"), "active") {
-				id, err := RequiredString(ValueMember(request, "SpotInstanceRequestId"), "spot request has no ID")
-				if err != nil {
-					return err
-				}
-				ids = append(ids, id)
-			}
-		}
 		if len(ids) > 0 {
-			if _, err := cloud.Ec2("cancel-spot-instance-requests", Ec2Object("SpotInstanceRequestIds", ids)); err != nil {
+			if _, err := clients.ec2.CancelSpotInstanceRequests(ctx, &ec2.CancelSpotInstanceRequestsInput{SpotInstanceRequestIds: ids}); err != nil {
 				return err
 			}
 		}
@@ -96,22 +72,22 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		return err
 	}
 	if record.LaunchUncertain {
-		listed, err := ec2DescribeListed(cloud, []any{Ec2Object("Name", "client-token", "Values", []any{record.Operation})})
+		listed, err := cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{{Name: aws.String("client-token"), Values: []string{record.Operation}}}})
 		if err != nil {
 			return err
 		}
 		for _, instance := range listed {
-			if !slices.ContainsFunc(instances, func(known any) bool {
-				return jsonvalue.Equal(ValueMember(known, "InstanceId"), ValueMember(instance, "InstanceId"))
+			if !slices.ContainsFunc(instances, func(known types.Instance) bool {
+				return known.InstanceId != nil && instance.InstanceId != nil && *known.InstanceId == *instance.InstanceId
 			}) {
 				instances = append(instances, instance)
 			}
 		}
 	}
-	var matches []any
+	var matches []types.Instance
 	for _, instance := range instances {
-		if operation, ok := Ec2Tag(instance, "mj:operation"); ok && operation == record.Operation ||
-			record.LaunchUncertain && ValueIs(ValueMember(instance, "ClientToken"), record.Operation) {
+		if operation, ok := Ec2Tag(instance.Tags, "mj:operation"); ok && operation == record.Operation ||
+			record.LaunchUncertain && aws.ToString(instance.ClientToken) == record.Operation {
 			matches = append(matches, instance)
 		}
 	}
@@ -123,7 +99,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	// resolves the request even when request tags are missing or not visible.
 	progress := *record
 	if record.LaunchUncertain && record.Spot && !spotRequestResolved && len(matches) > 0 {
-		if id, ok := ValueString(ValueMember(matches[0], "SpotInstanceRequestId")); ok {
+		if id := aws.ToString(matches[0].SpotInstanceRequestId); id != "" {
 			progress.SpotRequestID = &id
 			progress.SpotRequestResolved = true
 			if err := progress.Save(root); err != nil {
@@ -143,8 +119,8 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	}
 	if len(matches) > 0 {
 		instance := matches[0]
-		if operation, ok := Ec2Tag(instance, "mj:operation"); !(ok && operation == record.Operation ||
-			record.LaunchUncertain && ValueIs(ValueMember(instance, "ClientToken"), record.Operation)) {
+		if operation, ok := Ec2Tag(instance.Tags, "mj:operation"); !(ok && operation == record.Operation ||
+			record.LaunchUncertain && aws.ToString(instance.ClientToken) == record.Operation) {
 			return l10n.Errorf("instance ownership does not match provisioning record")
 		}
 		if err := ec2TerminateRecord(cloud, record, &progress, instance, spotRequestResolved, root); err != nil {
@@ -155,7 +131,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		// A saved ID disappearing from tagged inventory does not authorize
 		// deleting its key or config while an untagged VM might still run.
 		// A terminated VM cannot run, so it does not block cleanup.
-		listed, err := ec2DescribeListed(cloud, []any{Ec2Object("Name", "instance-id", "Values", []any{id})})
+		listed, err := cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{{Name: aws.String("instance-id"), Values: []string{id}}}})
 		if err != nil {
 			return err
 		}
@@ -187,7 +163,10 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 				return l10n.Errorf("saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it", id)
 			}
 			instance := listed[0]
-			if operation, ok := Ec2Tag(instance, "mj:operation"); !ok || operation != record.Operation {
+			if aws.ToString(instance.InstanceId) != id {
+				return l10n.Errorf("EC2 returned an unexpected instance for saved instance %s", id)
+			}
+			if operation, ok := Ec2Tag(instance.Tags, "mj:operation"); !ok || operation != record.Operation {
 				return l10n.Errorf("saved instance %s exists without expected ownership tags; restore its tags before destroying it", id)
 			}
 			if err := ec2TerminateRecord(cloud, record, &progress, instance, spotRequestResolved, root); err != nil {
@@ -196,7 +175,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		}
 	}
 	if progress.SpotRequestID != nil {
-		_, err := cloud.Ec2("cancel-spot-instance-requests", Ec2Object("SpotInstanceRequestIds", []any{*progress.SpotRequestID}))
+		_, err := clients.ec2.CancelSpotInstanceRequests(ctx, &ec2.CancelSpotInstanceRequestsInput{SpotInstanceRequestIds: []string{*progress.SpotRequestID}})
 		if err != nil && !Ec2AwsErrorCode(err, "InvalidSpotInstanceRequestID.NotFound") && !Ec2AwsErrorCode(err, "IncorrectState") {
 			return err
 		}
@@ -218,29 +197,27 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	if err := ReleaseEc2OperationEIPsForAllocation(ctx, cloud, record.Operation, instanceID, progress.EipAllocationID); err != nil {
 		return err
 	}
-	groups, err := cloud.Ec2("describe-security-groups", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
+	groups, err := cloud.SecurityGroups(&ec2.DescribeSecurityGroupsInput{Filters: Ec2ManagedFilters(&record.Operation)})
 	if err != nil {
 		return err
 	}
-	listedGroups, err := RequiredArray(ValueMember(groups, "SecurityGroups"), "AWS returned no SecurityGroups")
-	if err != nil {
-		return err
-	}
-	for _, group := range listedGroups {
-		if _, err := cloud.Ec2("delete-security-group", Ec2Object("GroupId", ValueMember(group, "GroupId"))); err != nil {
+	for _, group := range groups {
+		if aws.ToString(group.GroupId) == "" {
+			return errors.New("EC2 security group missing ID")
+		}
+		if _, err := clients.ec2.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{GroupId: group.GroupId}); err != nil {
 			return err
 		}
 	}
-	keys, err := cloud.Ec2("describe-key-pairs", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
+	keys, err := ec2OperationKeyPairs(ctx, clients.ec2, record.Operation)
 	if err != nil {
 		return err
 	}
-	listedKeys, err := RequiredArray(ValueMember(keys, "KeyPairs"), "AWS returned no KeyPairs")
-	if err != nil {
-		return err
-	}
-	for _, key := range listedKeys {
-		if _, err := cloud.Ec2("delete-key-pair", Ec2Object("KeyPairId", ValueMember(key, "KeyPairId"))); err != nil {
+	for _, key := range keys {
+		if aws.ToString(key.KeyPairId) == "" {
+			return errors.New("EC2 key pair missing ID")
+		}
+		if _, err := clients.ec2.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{KeyPairId: key.KeyPairId}); err != nil {
 			return err
 		}
 	}
@@ -276,23 +253,27 @@ func Ec2RemoveLocalKeys(directory string) error {
 // termination is saved so a retry never depends on EC2 still listing a
 // terminated VM, and a stale missing-inventory observation cannot authorize
 // --forget-uncertain.
-func ec2TerminateRecord(cloud *Ec2Cloud, record, progress *Ec2Record, instance any, spotRequestResolved bool, root string) error {
-	if !ValueIs(ValueMember(ValueMember(instance, "State"), "Name"), "terminated") {
-		instanceIDs := []any{ValueMember(instance, "InstanceId")}
-		if _, err := cloud.Ec2("terminate-instances", Ec2Object("InstanceIds", instanceIDs)); err != nil {
+func ec2TerminateRecord(cloud *Ec2Cloud, record, progress *Ec2Record, instance types.Instance, spotRequestResolved bool, root string) error {
+	id := aws.ToString(instance.InstanceId)
+	if id == "" {
+		return errors.New("EC2 instance missing ID")
+	}
+	if instance.State == nil || instance.State.Name != types.InstanceStateNameTerminated {
+		clients, err := cloud.clients(cloud.ctx)
+		if err != nil {
 			return err
 		}
-		if _, err := cloud.Call("ec2", []string{"wait", "instance-terminated"}, Ec2Object("InstanceIds", instanceIDs)); err != nil {
+		if _, err := clients.ec2.TerminateInstances(cloud.ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{id}}); err != nil {
+			return err
+		}
+		if err := cloud.WaitTerminated([]string{id}); err != nil {
 			return err
 		}
 	}
 	if record.LaunchUncertain || !record.InstanceTerminated || record.InstanceMissing {
 		progress.LaunchUncertain = false
 		progress.SpotRequestResolved = spotRequestResolved
-		progress.InstanceID = nil
-		if id, ok := ValueString(ValueMember(instance, "InstanceId")); ok {
-			progress.InstanceID = &id
-		}
+		progress.InstanceID = &id
 		progress.InstanceTerminated = true
 		progress.InstanceMissing = false
 		return progress.Save(root)
@@ -369,11 +350,10 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 	if !found || current.Target != record.Target {
 		return fmt.Errorf("EC2 operation %s changed while waiting for its lock", operation)
 	}
-	cloudCopy := *cloud
-	if cloudCopy.Region != nil && *cloudCopy.Region != current.Region {
+	if cloud.Region != nil && *cloud.Region != current.Region {
 		return fmt.Errorf("AWS region differs from recorded EC2 host")
 	}
-	if cloudCopy.AwsProfile != nil && (current.AwsProfile == nil || *cloudCopy.AwsProfile != *current.AwsProfile) {
+	if cloud.AwsProfile != nil && (current.AwsProfile == nil || *cloud.AwsProfile != *current.AwsProfile) {
 		return fmt.Errorf("AWS profile differs from recorded EC2 host")
 	}
 	if current.State != Ec2RecordStateActive {
@@ -390,15 +370,10 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 		}
 		return os.RemoveAll(directory)
 	}
-	cloudCopy.Region = &current.Region
-	cloudCopy.AwsProfile = current.AwsProfile
-	cloud = &cloudCopy
-	cloud = cloud.withContext(ctx)
-	identity, err := cloud.Call("sts", []string{"get-caller-identity"}, Ec2Object())
-	if err != nil {
-		return err
-	}
-	account, err := RequiredString(ValueMember(identity, "Account"), "AWS identity has no account ID")
+	resolved := NewEc2Cloud(&current.Region, current.AwsProfile, cloud.Executor)
+	resolved.loadConfig = cloud.loadConfig
+	cloud = resolved.withContext(ctx)
+	account, err := cloud.Account(ctx)
 	if err != nil {
 		return err
 	}

@@ -161,6 +161,9 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		checks = append(checks, doctorCheckReady(checkID, title, detail))
 		return checks
 	}
+	if errors.Is(err, targets.ErrAWSProfileMFA) {
+		return append(checks, awsProfileMFACheck(checkID, title))
+	}
 	awsProfile, ok := source.Environment["AWS_PROFILE"]
 	if !ok {
 		awsProfile = "default"
@@ -296,45 +299,36 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 }
 
 // Probe the same AWS environment the harness uses, without requiring a native
-// Claude or Codex login. The CLI is optional for SDK credential chains.
+// Claude or Codex login.
 func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
 	checkID := fmt.Sprintf("harness.%s", id)
 	title := l10n.F("Harness profile %s", id)
 	if token, ok := profile.Environment.Get("AWS_BEARER_TOKEN_BEDROCK"); ok && strings.TrimSpace(token) != "" {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
-	command := core.NewCommandSpec("aws", []string{"sts", "get-caller-identity", "--output", "json"}).
-		WithPurpose("check harness AWS credentials")
-	command.Env = maps.Clone(profile.Environment.Resolved())
-	output, err := executor.Execute(&command)
-	switch {
-	case err != nil:
-		return doctorCheckWarning(
-			checkID,
-			title,
-			l10n.F(
-				"The profile uses the AWS credential chain, but doctor could not probe it: %s",
-				strings.Join(core.ErrorChain(err), ": "),
-			),
-			l10n.T("Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required."),
-		)
-	case output.Status == 0:
-		return doctorCheckReady(
-			checkID,
-			title,
-			l10n.T("The AWS credential chain is available; model access is checked by the harness."),
-		)
-	default:
+	if err := targets.ProbeAWSIdentity(profile.Environment.Resolved(), executor); err != nil {
+		if errors.Is(err, targets.ErrAWSProfileMFA) {
+			return awsProfileMFACheck(checkID, title)
+		}
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			l10n.F(
-				"The AWS credential chain failed (exit %d): %s",
-				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)),
-			),
+			l10n.T("The AWS credential chain could not be verified."),
 			l10n.T("Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required."),
 		)
 	}
+	return doctorCheckReady(
+		checkID,
+		title,
+		l10n.T("The AWS credential chain is available; model access is checked by the harness."),
+	)
+}
+
+func awsProfileMFACheck(checkID, title string) DoctorCheck {
+	return DoctorCheckFixable(checkID, title,
+		l10n.T("The AWS credential chain could not be verified."),
+		l10n.Current().Reason(targets.ErrAWSProfileMFA),
+	)
 }
 
 // One sentence saying what a profile is: its harness, where its quota comes

@@ -27,6 +27,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 type AdoptionControl struct {
@@ -1082,7 +1085,7 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 	return !intent, nil
 }
 
-func scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) ([]core.RecoveryCandidate, error) {
+func scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
 	var candidates []core.RecoveryCandidate
 	managedFilter := "label=" + core.ManagedLabel + "=true"
 	psArguments := func(engine ...string) []string {
@@ -1095,7 +1098,6 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 		}
 		return candidatesFromContainerJSON(targetID, template, output.Stdout)
 	}
-	var err error
 	switch template := template.(type) {
 	case core.TargetTemplateLocalBare:
 		// Local bare sessions persist their locator in the controller database.
@@ -1123,19 +1125,16 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 		if template.AWSProfile != nil {
 			profile = *template.AWSProfile
 		}
-		var output core.CommandOutput
-		output, err = executeScan(executor,
-			core.NewCommandSpec("aws", []string{
-				"--profile", profile,
-				"--region", template.Region,
-				"ec2", "describe-instances",
-				"--filters", "Name=tag:" + core.ManagedTag + ",Values=true",
-				"Name=instance-state-name,Values=pending,running,stopping,stopped",
-				"--output", "json",
-			}).WithPurpose("scan managed EC2 workers"),
-			"scan managed EC2 workers")
+		ctx, finish := core.CommandExecutorContext(context.Background(), executor, "EC2 recovery scan")
+		defer finish(&err)
+		cloud := NewEc2Cloud(&template.Region, &profile, executor).withContext(ctx)
+		var instances []types.Instance
+		instances, err = cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{
+			{Name: aws.String("tag:" + core.ManagedTag), Values: []string{"true"}},
+			{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
+		}})
 		if err == nil {
-			candidates, err = candidatesFromAwsJSON(targetID, template.AddressSource, output.Stdout)
+			candidates, err = candidatesFromAwsInstances(targetID, template.AddressSource, instances)
 		}
 	case core.TargetTemplateSshBare:
 		if template.SSH.Os.IsWindows() {
@@ -1334,81 +1333,49 @@ func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, 
 	return candidates, nil
 }
 
-func candidatesFromAwsJSON(targetID string, addressSource core.AwsAddressSource, stdout []byte) ([]core.RecoveryCandidate, error) {
-	var value any
-	if err := json.Unmarshal(stdout, &value); err != nil {
-		return nil, fmt.Errorf("parse AWS instance JSON: %w", err)
-	}
-	object := func(value any, key string) (any, bool) {
-		fields, ok := value.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		member, ok := fields[key]
-		return member, ok
-	}
-	array := func(value any, key string) []any {
-		member, _ := object(value, key)
-		items, _ := member.([]any)
-		return items
-	}
-	text := func(value any, key string) (string, bool) {
-		member, _ := object(value, key)
-		content, ok := member.(string)
-		return content, ok
-	}
+func candidatesFromAwsInstances(targetID string, addressSource core.AwsAddressSource, instances []types.Instance) ([]core.RecoveryCandidate, error) {
 	var result []core.RecoveryCandidate
-	for _, reservation := range array(value, "Reservations") {
-		for _, instance := range array(reservation, "Instances") {
-			tags := array(instance, "Tags")
-			tag := func(key string) (string, bool) {
-				for _, candidate := range tags {
-					if name, _ := text(candidate, "Key"); name == key {
-						return text(candidate, "Value")
-					}
+	for _, instance := range instances {
+		tag := func(key string) (string, bool) {
+			for _, candidate := range instance.Tags {
+				if aws.ToString(candidate.Key) == key && candidate.Value != nil {
+					return *candidate.Value, true
 				}
-				return "", false
 			}
-			if managed, ok := tag(core.ManagedTag); !ok || managed != "true" {
-				continue
-			}
-			sessionID, ok := tag(core.SessionTag)
-			if !ok {
-				continue
-			}
-			if _, err := core.ResourceName(sessionID); err != nil {
-				return nil, err
-			}
-			instanceID, ok := text(instance, "InstanceId")
-			if !ok {
-				return nil, errors.New("managed EC2 instance omitted InstanceId")
-			}
-			field := "PrivateIpAddress"
-			switch addressSource {
-			case core.AwsAddressSourcePublicDNS:
-				field = "PublicDnsName"
-			case core.AwsAddressSourcePublicIP:
-				field = "PublicIpAddress"
-			case core.AwsAddressSourcePrivateDNS:
-				field = "PrivateDnsName"
-			case core.AwsAddressSourcePrivateIP:
-				field = "PrivateIpAddress"
-			}
-			var address *string
-			if found, ok := text(instance, field); ok && found != "" {
-				address = &found
-			}
-			var createdBy *string
-			if instance, ok := tag(core.InstanceTag); ok {
-				createdBy = &instance
-			}
-			result = append(result, core.RecoveryCandidate{
-				SessionID:        sessionID,
-				TargetTemplateID: targetID,
-				Locator:          core.TargetLocatorAwsEc2{InstanceID: instanceID, Address: address},
-				InstanceID:       createdBy,
-			})
+			return "", false
 		}
+		if managed, ok := tag(core.ManagedTag); !ok || managed != "true" {
+			continue
+		}
+		sessionID, ok := tag(core.SessionTag)
+		if !ok {
+			continue
+		}
+		if _, err := core.ResourceName(sessionID); err != nil {
+			return nil, err
+		}
+		if instance.InstanceId == nil {
+			return nil, errors.New("managed EC2 instance omitted InstanceId")
+		}
+		var address *string
+		switch addressSource {
+		case core.AwsAddressSourcePublicDNS:
+			address = instance.PublicDnsName
+		case core.AwsAddressSourcePublicIP:
+			address = instance.PublicIpAddress
+		case core.AwsAddressSourcePrivateDNS:
+			address = instance.PrivateDnsName
+		default:
+			address = instance.PrivateIpAddress
+		}
+		if address != nil && *address == "" {
+			address = nil
+		}
+		var createdBy *string
+		if value, ok := tag(core.InstanceTag); ok {
+			createdBy = &value
+		}
+		result = append(result, core.RecoveryCandidate{SessionID: sessionID, TargetTemplateID: targetID, Locator: core.TargetLocatorAwsEc2{InstanceID: *instance.InstanceId, Address: address}, InstanceID: createdBy})
 	}
 	return result, nil
 }
@@ -1490,7 +1457,7 @@ func readRecoveryOwnership(template core.TargetTemplate, candidate *core.Recover
 // succeed in two cases the shared conversion rejects or cannot answer:
 //
 //   - The AWS arm substitutes `unavailable.invalid` for a missing address on
-//     purpose. AWS cleanup terminates the instance through the `aws` CLI
+//     purpose. AWS cleanup terminates the instance through the EC2 API
 //     (`targets/cleanup.rs`), so an instance with no address must still be
 //     destroyable, whereas the shared conversion errors on the missing address.
 //   - `worker_id: None` for `SshBare` is correct here. The scan takes the

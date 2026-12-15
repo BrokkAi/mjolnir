@@ -889,17 +889,38 @@ func rtPromptOutcome(stopReason string) core.RelayCommandOutcomePrompt {
 	return core.RelayCommandOutcomePrompt{StopReason: stopReason, Diagnostic: nil, Usage: nil, WorkFacts: nil}
 }
 
+// Hard-won: eea01fbdb: worker stop reservations must agree on mailbox work.
 func TestIdleReservationWaitsForAcceptedWakingMail(t *testing.T) {
-	for _, wake := range []bool{false, true} {
-		t.Run(fmt.Sprintf("wake=%t", wake), func(t *testing.T) {
-			relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
-			setVerdictHarness(t, relay, core.HarnessKindClaude)
-			rtMust(relay.RecordObservation(rtSessionConfigured()))
-			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", wake)})
+	for _, row := range []struct {
+		name  string
+		wake  bool
+		lease bool
+		idle  bool
+	}{
+		{"quiet", false, false, true},
+		{"wake", true, false, false},
+		{"quiet hook delivery", false, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relay := readySuspendRelay(t, t.TempDir())
+			defer relay.Shutdown()
+			if row.wake {
+				// Keep the wake pending instead of dispatching it immediately.
+				relay.activeHookLease = &core.MailboxHookLease{LeaseID: "hold", ExpiresAtMs: math.MaxInt64}
+			}
+			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", row.wake)})
+			if row.wake {
+				relay.activeHookLease = nil
+			}
+			if row.lease {
+				if _, count, lease := requestMailboxDrainForTest(t, relay, "drain"); count != 1 || lease == nil {
+					t.Fatal("quiet event was not leased for hook delivery")
+				}
+			}
 			response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveIdle{CommandID: "reservation"}))
 			reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
-			if !ok || (reservation.Ordinal == nil) != wake {
-				t.Fatalf("reservation for wake=%t: %#v", wake, response.Body)
+			if !ok || (reservation.Ordinal != nil) != row.idle {
+				t.Fatalf("idle reservation: %#v", response.Body)
 			}
 		})
 	}
@@ -9616,10 +9637,19 @@ func TestReserveSuspendCheckpointOnlyAcceptsIdleAndRefusesQueuedWork(t *testing.
 }
 
 // Hard-won: #1765: an idle suspend reservation must be idempotent and hold the barrier.
+// Hard-won: 03233bc96: suspend preserves quiet mailbox events while allowing an idle worker to stop.
 func TestReserveSuspendIdleIsIdempotent(t *testing.T) {
 	temp := t.TempDir()
 	relay := readySuspendRelay(t, temp)
 	defer relay.Shutdown()
+	event := core.MailboxEvent{
+		Key:         "project-memory:session:before:after:nonce",
+		Source:      "project-memory",
+		Wake:        false,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyPlainText{Text: "Project memory changed. Reread MEMORY.md and the affected notes."},
+	}
+	submitRelay(relay, "project-memory-notice", core.RelayCommandDeliverMailboxEvent{Event: event})
 	if !relay.OperationalState().ClearContext {
 		t.Fatal("the harness does not clear context")
 	}
@@ -9647,8 +9677,15 @@ func TestReserveSuspendIdleIsIdempotent(t *testing.T) {
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCheckpointReady("suspend-command"))
 	rtEqual(t, *reservationOf(relay.Handle(relayRequest("third", request))).Ordinal, first)
+	cut := relay.OperationalState().CheckpointReady
+	mailbox, refusal, err := relay.checkpointMailbox("suspend-command", cut)
+	rtNoErr(err)
+	if refusal != "" {
+		t.Fatalf("checkpoint mailbox refused: %s", refusal)
+	}
+	rtEqual(t, mailbox.PendingEvents, []core.MailboxEvent{event})
 	rtEqual(t, relay.snapshot.CheckpointBarrier, rtString("suspend-command"))
-	_, _, err := relay.CancelCheckpointBarrierOnDisconnect("suspend-command")
+	_, _, err = relay.CancelCheckpointBarrierOnDisconnect("suspend-command")
 	rtNoErr(err)
 	if relay.snapshot.CheckpointBarrier != nil {
 		t.Fatal("the barrier survived its controller")
@@ -9791,7 +9828,11 @@ func TestReserveSuspendRefusesEachBusyStateWithoutMutation(t *testing.T) {
 		case 3:
 			relay.snapshot.QueuedPrompts = append(relay.snapshot.QueuedPrompts, core.QueuedRelayPrompt{CommandID: "prompt-command", CreatedAtMs: 1})
 		case 4:
-			submitRelay(relay, "mailbox-event-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("pending-key", false)})
+			// Hold dispatch so the wake remains pending alongside quiet events.
+			relay.activeHookLease = &core.MailboxHookLease{LeaseID: "hold", ExpiresAtMs: math.MaxInt64}
+			submitRelay(relay, "quiet-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("quiet-key", false)})
+			submitRelay(relay, "mailbox-event-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("pending-key", true)})
+			relay.activeHookLease = nil
 		case 5:
 			relay.reviewerAdmissions[1] = "review"
 		case 6:
@@ -9799,11 +9840,9 @@ func TestReserveSuspendRefusesEachBusyStateWithoutMutation(t *testing.T) {
 		case 7:
 			relay.snapshot.ReviewOpen = true
 		case 8:
-			relay.activeHookLease = &core.MailboxHookLease{
-				LeaseID:     "lease",
-				Events:      []core.MailboxEvent{mailboxFixtureEvent("leased-key", true)},
-				HookEvent:   "test",
-				ExpiresAtMs: math.MaxInt64,
+			submitRelay(relay, "leased-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("leased-key", false)})
+			if _, count, lease := requestMailboxDrainForTest(t, relay, "lease-quiet"); count != 1 || lease == nil {
+				t.Fatal("quiet event was not leased for hook delivery")
 			}
 		case 9:
 			now := core.EpochMillis()
@@ -9839,11 +9878,9 @@ func TestReserveSuspendRefusesEachBusyStateWithoutMutation(t *testing.T) {
 			matches = matches && unknown.Detail != nil
 		case 3:
 			_, matches = reservation.Refused.(core.SuspendBusyReasonQueuedPrompts)
-		case 4:
-			_, matches = reservation.Refused.(core.SuspendBusyReasonUndeliveredMailbox)
 		case 5, 7:
 			_, matches = reservation.Refused.(core.SuspendBusyReasonReviewInProgress)
-		case 8:
+		case 4, 8:
 			var mailbox core.SuspendBusyReasonUndeliveredMailbox
 			mailbox, matches = reservation.Refused.(core.SuspendBusyReasonUndeliveredMailbox)
 			matches = matches && mailbox.Count == 1

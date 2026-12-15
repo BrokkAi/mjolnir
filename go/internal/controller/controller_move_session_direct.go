@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
@@ -42,7 +43,9 @@ func (e *emptyMoveSections[E]) Drop() {
 // (`SameHost` -> `DirectPush` -> `DirectPull` -> `DaemonStream`), persisting
 // `operation.transfer_route`, reporting the chosen route (plus keep bytes on
 // `DaemonStream`), and cleaning up ephemeral key files on every exit path.
-func transferMoveSnapshotToDestination(operation *core.MoveOperation, source *core.TargetsTargetLocator, sourceWorkerRoot string, destination *core.TargetsTargetLocator, destinationWorkerRoot string, destinationArchive string, sourceKeepDir *string, destinationKeepDir *string, executor core.CommandExecutor) (TransferReceipt, error) {
+func transferMoveSnapshotToDestination(ctx context.Context, operation *core.MoveOperation, source *core.TargetsTargetLocator, sourceWorkerRoot string, destination *core.TargetsTargetLocator, destinationWorkerRoot string, destinationArchive string, sourceKeepDir *string, destinationKeepDir *string, executor core.CommandExecutor) (_ TransferReceipt, resultErr error) {
+	ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "move ingress")
+	defer finish(&resultErr)
 	var emptySections *emptyMoveSections[core.CommandExecutor]
 	// Rust drops `empty_sections` on every exit and, explicitly, before the
 	// receipt is recorded; the guard runs once.
@@ -120,7 +123,7 @@ func transferMoveSnapshotToDestination(operation *core.MoveOperation, source *co
 
 	var directPeer *DirectPeerConfig
 	if !TargetsShareHost(source, destination) {
-		ec2Client := DefaultAwsCliEc2Client()
+		ec2Client := NewAwsEc2Client(ctx)
 		if peer, ok := tryBuildDirectPeerConfig(
 			operation.OperationID,
 			source,
@@ -181,7 +184,7 @@ func transferMoveSnapshotToDestination(operation *core.MoveOperation, source *co
 		// Rust: `daemon_instance_id().ok()`; without an instance id no grants
 		// are managed.
 		if instanceID, err := store.DaemonInstanceID(); err == nil {
-			client := DefaultAwsCliEc2Client()
+			client := newMoveGrantClient(ctx, executor)
 			manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](
 				&SqliteEc2GrantStore{},
 				&client,

@@ -652,7 +652,10 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
             -- An adapter's opaque cursor for resuming a parse of this session.
             -- It describes the leading message rows written in the same
             -- transaction as this row, and is NULL on every other write path.
-            resume     BLOB
+            resume     BLOB,
+            native_id TEXT,
+            -- The mtime:size token of the last definitive native-ID read.
+            native_id_token TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_files_session ON files(session_id);
         -- Plain transcript rows + external-content FTS. Deleting a session is
@@ -738,6 +741,17 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
 			return err
 		}
 	}
+	for _, column := range []string{"native_id", "native_id_token"} {
+		has, err := filesHasColumn(conn, column)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := conn.Exec("ALTER TABLE files ADD COLUMN " + column + " TEXT"); err != nil {
+				return err
+			}
+		}
+	}
 	if err := createMsgsTable(conn, tokenizer); err != nil {
 		return err
 	}
@@ -787,7 +801,38 @@ func cacheSchemaNeedsWork(conn store.Queryer) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return !hasResume, nil
+	if !hasResume {
+		return true, nil
+	}
+	for _, column := range []string{"native_id", "native_id_token"} {
+		has, err := filesHasColumn(conn, column)
+		if err != nil || !has {
+			return !has, err
+		}
+	}
+	return false, nil
+}
+
+func filesHasColumn(conn store.Queryer, column string) (bool, error) {
+	return queryBool(conn, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = ?1)", column)
+}
+
+// FilesIdentityColumns chooses NULL expressions for an older read-only index
+// until the indexer's same-version repair has added the new columns.
+func FilesIdentityColumns(conn store.Queryer, prefix string) (string, error) {
+	columns := make([]string, 0, 2)
+	for _, column := range []string{"native_id"} {
+		has, err := filesHasColumn(conn, column)
+		if err != nil {
+			return "", err
+		}
+		if has {
+			columns = append(columns, prefix+column)
+		} else {
+			columns = append(columns, "NULL")
+		}
+	}
+	return strings.Join(columns, ", "), nil
 }
 
 func filesHasResume(conn store.Queryer) (bool, error) {

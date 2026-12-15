@@ -1,32 +1,17 @@
-// Port of the fixtures of mj-cli/src/ec2.rs's `tests` module: a fake AWS CLI,
+// Fixtures for an isolated AWS HTTP endpoint,
 // Podman, ssh and scp that let the whole of `mj ec2` run against a directory
 // instead of AWS, in a child process that carries their environment.
 
 package cli
 
-// ec2AWSFixture checks the AWS CLI's actual argv/JSON boundary and failure
-// ordering. It never reads real credentials or contacts AWS.
-const ec2AWSFixture = `import json, pathlib, sys
-root = pathlib.Path(__file__).parent
-args = sys.argv[1:]
-service = next(a for a in args if a in ('ec2', 'ssm', 'sts', 'iam'))
-pos = args.index(service)
-op = args[pos+1]
-if op == 'wait': op += ' ' + args[pos+2]
-request = json.loads(args[args.index('--cli-input-json')+1])
-with (root/'calls').open('a') as out: out.write(json.dumps({'operation':op,'request':request,'args':args})+'\n')
-region = args[args.index('--region')+1]
-resources = root/region if (root/'multi-region').exists() else root
-resources.mkdir(exist_ok=True)
-if not (root/'multi-region').exists(): assert region == 'us-east-1'
-if (root/'errors.json').exists():
+// ec2AWSFixture handles normalized AWS requests and checks resource behavior.
+const ec2AWSFixture = `if (root/'errors.json').exists():
     for error in json.loads((root/'errors.json').read_text()):
-        if error['operation'] != op: continue
+        if error['operation'] != op and not (error['operation'] == 'wait instance-running' and op == 'describe-instances' and 'InstanceIds' in request): continue
         if error.get('region', region) != region: continue
         if error.get('instance_type', request.get('InstanceType')) != request.get('InstanceType'): continue
         if error.get('zone', request.get('Placement',{}).get('AvailabilityZone')) != request.get('Placement',{}).get('AvailabilityZone'): continue
         sys.exit('An error occurred ('+error['code']+') when calling the '+op+' operation: '+error['message'])
-assert args[args.index('--cli-binary-format')+1] == 'base64'
 response = {}
 state = resources/'instance.json'
 if op == 'get-caller-identity':
@@ -62,7 +47,7 @@ elif service == 'iam':
         sys.exit('unexpected IAM operation: '+op)
 elif op == 'describe-instances':
     instance = json.loads(state.read_text()) if state.exists() else None
-    by_id = any(f['Name']=='instance-id' for f in request.get('Filters', []))
+    by_id = 'InstanceIds' in request or any(f['Name']=='instance-id' for f in request.get('Filters', []))
     by_token = any(f['Name']=='client-token' for f in request.get('Filters', []))
     instances = [instance] if instance and not (root/'hide-instances').exists() and (by_token or by_id or not (root/'hide-tagged').exists()) else []
     if instances and ((by_token and (root/'hide-tagged').exists()) or (root/'untag-instance').exists()):
@@ -282,4 +267,115 @@ elif args and args[0] == 'pull':
     print('sha256:downloaded-image')
 else:
     sys.exit('unexpected Podman command: '+repr(args))
+`
+
+// ec2AWSHTTPFixture handles one AWS query or JSON request for the loopback server.
+const ec2AWSHTTPFixture = `import contextlib, io, json, pathlib, re, sys
+from urllib.parse import parse_qs
+from xml.etree.ElementTree import Element, SubElement, tostring
+root = pathlib.Path(sys.argv[1])
+logic = compile((root/'aws-behavior.py').read_text(), 'aws-behavior.py', 'exec')
+list_names = {'Filter':'Filters', 'Value':'Values', 'InstanceId':'InstanceIds', 'Owner':'Owners', 'TagSpecification':'TagSpecifications', 'Tag':'Tags', 'BlockDeviceMapping':'BlockDeviceMappings', 'SecurityGroupId':'SecurityGroupIds', 'SpotInstanceRequestId':'SpotInstanceRequestIds', 'AllocationId':'AllocationIds'}
+xml_names = {'PublicIpAddress':'ipAddress', 'Reservations':'reservationSet', 'Instances':'instancesSet', 'State':'instanceState', 'Tags':'tagSet', 'AvailabilityZones':'availabilityZoneInfo', 'InstanceTypeOfferings':'instanceTypeOfferingSet', 'InstanceTypes':'instanceTypeSet', 'Subnets':'subnetSet', 'Images':'imagesSet', 'SpotInstanceRequests':'spotInstanceRequestSet', 'Addresses':'addressesSet', 'SecurityGroups':'securityGroupInfo', 'KeyPairs':'keySet', 'Roles':'Roles'}
+number_names = {'MinCount', 'MaxCount', 'VolumeSize', 'Throughput', 'Iops', 'FromPort', 'ToPort', 'HttpPutResponseHopLimit'}
+bool_names = {'Encrypted', 'DeleteOnTermination', 'Enabled'}
+def decode_query(data):
+    result = {}
+    for key, values in parse_qs(data, keep_blank_values=True).items():
+        if key in ('Action', 'Version'): continue
+        parts = key.split('.')
+        current = result
+        for index, part in enumerate(parts):
+            if part == 'member': continue
+            last = index == len(parts)-1
+            if part.isdigit():
+                n = int(part)-1
+                while len(current) <= n: current.append(None)
+                if last: current[n] = values[0]
+                else:
+                    if current[n] is None: current[n] = {}
+                    current = current[n]
+                continue
+            nextpart = parts[index+1] if not last else ''
+            islist = nextpart.isdigit() or nextpart == 'member'
+            name = list_names.get(part, part) if islist else part
+            if last:
+                value = values[0]
+                if name in number_names: value = int(value)
+                if name in bool_names: value = value == 'true'
+                current[name] = value
+            else:
+                if name not in current: current[name] = [] if islist else {}
+                current = current[name]
+    return result
+def xml_value(parent, key, value, iam=False):
+    name = key if iam else ('state' if key == 'State' and isinstance(value, str) else xml_names.get(key, key[0].lower()+key[1:]))
+    node = SubElement(parent, name)
+    if isinstance(value, dict):
+        for k, v in value.items(): xml_value(node, k, v, iam)
+    elif isinstance(value, list):
+        for item in value:
+            child = SubElement(node, 'member' if iam else 'item')
+            if isinstance(item, dict):
+                for k, v in item.items(): xml_value(child, k, v, iam)
+            else: child.text = str(item)
+    else: node.text = str(value).lower() if isinstance(value, bool) else str(value)
+def handle_request(payload, headers):
+        target = headers.get('X-Amz-Target', '')
+        authorization = headers.get('Authorization', '')
+        match = re.search(r'Credential=[^/]+/[^/]+/([^/]+)/([^/]+)/aws4_request', authorization)
+        assert match and 'Credential=fixture/' in authorization, authorization
+        region, service = match.groups()
+        assert service in ('ec2', 'iam', 'sts', 'ssm'), service
+        if target:
+            action = target.split('.')[-1]
+            request = json.loads(payload)
+        else:
+            action = parse_qs(payload)['Action'][0]
+            request = decode_query(payload)
+        op = re.sub(r'(?<!^)(?=[A-Z])', '-', action).lower()
+        args = [service, op, '--region', region]
+        with (root/'calls').open('a') as out:
+            out.write(json.dumps({'operation':op,'request':request,'args':args})+'\n')
+        resources = root/region if (root/'multi-region').exists() else root
+        resources.mkdir(exist_ok=True)
+        if not (root/'multi-region').exists(): assert region == 'us-east-1'
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(output):
+                exec(logic, {'root':root, 'resources':resources, 'region':region, 'service':service, 'op':op, 'request':request, 'json':json, 'sys':sys})
+            response = json.loads(output.getvalue())
+        except SystemExit as error:
+            message = str(error)
+            m = re.search(r'An error occurred \(([^)]+)\).*?: (.*)', message)
+            code, message = m.groups() if m else ('InternalError', message)
+            if 'connection lost after launch' in message:
+                return {'close':True}
+            status = 400
+            if target:
+                body = json.dumps({'__type':code, 'message':message}).encode()
+                content_type = 'application/x-amz-json-1.1'
+            else:
+                error_node = Element('Response' if service in ('iam','sts') else 'Response')
+                errors = SubElement(error_node, 'Errors')
+                item = SubElement(errors, 'Error')
+                SubElement(item, 'Code').text = code
+                SubElement(item, 'Message').text = message
+                body = tostring(error_node)
+                content_type = 'text/xml'
+            return {'status':status, 'content_type':content_type, 'body':body.decode()}
+        status = 200
+        if target:
+            body = json.dumps(response).encode()
+            content_type = 'application/x-amz-json-1.1'
+        else:
+            outer = Element(action+'Response')
+            parent = SubElement(outer, action+'Result') if service in ('iam','sts') else outer
+            for key, value in response.items():
+                if key != 'Padding': xml_value(parent, key, value, service in ('iam','sts'))
+            body = tostring(outer)
+            content_type = 'text/xml'
+        return {'status':status, 'content_type':content_type, 'body':body.decode()}
+input_data = json.load(sys.stdin)
+print(json.dumps(handle_request(input_data['body'], input_data['headers'])))
 `

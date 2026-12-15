@@ -2104,6 +2104,7 @@ func spawnWikiSearch(
 	userOnly bool,
 	mostRecent bool,
 	tab client.WikiSearchTab,
+	importable []client.WikiNativeKey,
 	delay time.Duration,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) context.CancelFunc {
@@ -2136,6 +2137,9 @@ func spawnWikiSearch(
 			var scope *client.WikiSearchScope
 			if tab != "" {
 				scope = &client.WikiSearchScope{Tab: tab, Recent: mostRecent}
+				if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {
+					scope.Importable = importable
+				}
 			}
 			result, err := supervisedWikiTask(ctx, "searching the session archive", func(ctx context.Context) (client.WikiSearchPage, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.WikiSearchPage, error) {

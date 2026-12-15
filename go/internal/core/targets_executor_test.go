@@ -1275,3 +1275,59 @@ func TestAbortableStdinUnblocksOnEarlyChildExitAndCancellation(t *testing.T) {
 		t.Fatal("cancellation must return error promptly")
 	}
 }
+
+func TestCommandExecutorContextUsesOperationBounds(t *testing.T) {
+	const bound = 80 * time.Millisecond
+	for _, tc := range []struct {
+		name     string
+		executor CommandExecutor
+		bounded  bool
+	}{
+		{"plain", ProcessExecutor{}, false},
+		{"plain cleanup", NewCleanupTimeout(ProcessExecutor{}, bound), true},
+		{"bounded", NewBoundedProcessExecutor(bound), true},
+		{"bounded cleanup", NewCleanupTimeout(NewBoundedProcessExecutor(bound), bound), true},
+		{"cancellable cleanup", NewCleanupTimeout(NewCancellableProcessExecutor(&atomic.Bool{}), bound), true},
+		{"shutdown cleanup", NewCleanupTimeout(NewShutdownOnly(NewCancellableProcessExecutor(&atomic.Bool{})), bound), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, finish := CommandExecutorContext(context.Background(), tc.executor, "test")
+			var err error
+			defer finish(&err)
+			deadline, ok := ctx.Deadline()
+			if ok != tc.bounded {
+				t.Fatalf("deadline present = %v", ok)
+			}
+			if ok && (time.Until(deadline) <= 0 || time.Until(deadline) > bound) {
+				t.Fatalf("unexpected deadline %v", deadline)
+			}
+		})
+	}
+}
+
+func TestCommandExecutorContextShutdownOnly(t *testing.T) {
+	flag := &atomic.Bool{}
+	shutdown, stop := context.WithCancel(context.Background())
+	defer stop()
+	executor := NewCleanupTimeout(NewShutdownOnly(NewCancellableProcessExecutor(flag).WithShutdownCancellation(shutdown)), time.Second)
+	ctx, finish := CommandExecutorContext(context.Background(), executor, "cleanup")
+	var err error
+	defer finish(&err)
+	flag.Store(true)
+	select {
+	case <-ctx.Done():
+		t.Fatal("user cancellation stopped shutdown-only cleanup")
+	case <-time.After(120 * time.Millisecond):
+	}
+	stop()
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not stop cleanup")
+	}
+	finish(&err)
+	if !errors.Is(err, ErrOperationCancelled) {
+		t.Fatalf("shutdown error: %v", err)
+	}
+}
