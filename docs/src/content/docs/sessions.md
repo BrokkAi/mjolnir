@@ -676,18 +676,20 @@ count toward totals with `partial` coverage as long as the session is
 visible. If a damaged header prevents Mjolnir from ruling out a child
 session, history hides the session until it can verify that again.
 
-On a first import, Mjolnir can index the readable records of a partially
-damaged JSONL transcript with `partial` coverage. Once a snapshot exists,
-a malformed record can delay newer messages and actions until the file
-is repaired. This also applies when Codex moves a conversation into its
-archive directory. Incremental sync retries changed indexed sources
-regardless of age. A successful refresh or a verified return of the
-original source clears the refresh warning.
+On a first import, Mjolnir can index the readable records of a damaged
+JSONL transcript or Codex history database with `partial` coverage.
+Once a snapshot exists, a malformed record can delay newer messages and
+actions until the source is repaired. This also applies when Codex moves
+a conversation into its archive directory or history database. Incremental
+sync retries changed indexed sources regardless of age. A successful
+refresh or a verified return of the original source clears the warning.
 
 For very large native transcripts, Mjolnir may read tool calls only from
 the beginning and end of the file. Dialogue from the middle can still
-appear in search results. Action coverage stays `partial` after archiving
-because the totals can omit calls and failures from the middle.
+appear in search results. For a Codex history database, Mjolnir reads
+the first 200,000 items per conversation. If either limit leaves out
+records, action coverage stays `partial` after archiving because totals
+can omit calls and failures.
 
 If another SessionWiki writer replaces an archived transcript, Mjolnir
 checks the saved source path, modification time, size and message count

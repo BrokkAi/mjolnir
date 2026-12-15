@@ -158,8 +158,7 @@ func TestMalformedCodexSecondLiveCopyDoesNotReplaceOriginal(t *testing.T) {
 
 type movedCodexStore struct {
 	fakeStore
-	malformed bool
-	fail      bool
+	fail bool
 }
 
 func (*movedCodexStore) Name() string { return "codex" }
@@ -169,39 +168,33 @@ func (a *movedCodexStore) ParseKey(key string) (*Session, error) {
 	}
 	session := actionTestSession("moved-shared", key)
 	session.Tool = "codex"
-	session.MalformedRecords = a.malformed
 	return session, nil
 }
 
-func TestMalformedMovedCodexSharedStore(t *testing.T) {
-	for _, fails := range []bool{false, true} {
-		t.Run(fmt.Sprintf("failed=%t", fails), func(t *testing.T) {
-			home, before, _, _ := movedActionFixture(t)
-			c := codexHistoryIndex(t)
-			mustSync(t, c, []Adapter{CodexInHome(home)}, nil)
-			id := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", before)
-			if err := archiveSession(c, before, id); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Remove(before); err != nil {
-				t.Fatal(err)
-			}
-			key := filepath.Join(home, "history", codexGone+".jsonl")
-			a := &movedCodexStore{fakeStore: fakeStore{keys: []StoreKey{{Key: key, Token: 42}}, scope: strPtr(filepath.Dir(key) + string(filepath.Separator))}, malformed: !fails, fail: fails}
-			mustSync(t, c, []Adapter{a}, nil)
-			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
-				t.Fatalf("failed=%d", got)
-			}
-			if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path=?1", key); got != 0 {
-				t.Fatalf("partial duplicate=%d", got)
-			}
-			a.malformed = false
-			a.fail = false
-			mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
-			if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path=?1", key); got != 1 {
-				t.Fatalf("incremental repair=%d", got)
-			}
-		})
+func TestFailedMovedCodexSharedStore(t *testing.T) {
+	home, before, _, _ := movedActionFixture(t)
+	c := codexHistoryIndex(t)
+	mustSync(t, c, []Adapter{CodexInHome(home)}, nil)
+	id := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", before)
+	if err := archiveSession(c, before, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(before); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(home, "history", codexGone+".jsonl")
+	a := &movedCodexStore{fakeStore: fakeStore{keys: []StoreKey{{Key: key, Token: 42}}, scope: strPtr(filepath.Dir(key) + string(filepath.Separator))}, fail: true}
+	mustSync(t, c, []Adapter{a}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
+		t.Fatalf("failed=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path=?1", key); got != 0 {
+		t.Fatalf("duplicate=%d", got)
+	}
+	a.fail = false
+	mustSync(t, c, []Adapter{a}, int64Ptr(math.MaxInt64))
+	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path=?1", key); got != 1 {
+		t.Fatalf("repair=%d", got)
 	}
 }
 

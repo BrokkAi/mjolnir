@@ -349,42 +349,45 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		return nil, fmt.Errorf("open %s: %w", db, err)
 	}
 	defer conn.Close()
-	// LIMIT caps memory on a hostile db; a real thread is far below it.
+	// Read one row beyond the existing limit to report a windowed result.
+	const itemLimit = 200000
 	rows, err := conn.Query(`SELECT created_at_ms, item_json FROM thread_items
-         WHERE thread_id = ?1 ORDER BY rollout_ordinal LIMIT 200000`, thread)
+         WHERE thread_id = ?1 ORDER BY rollout_ordinal LIMIT ?2`, thread, itemLimit+1)
 	if err != nil {
 		return nil, err
 	}
-	type threadItem struct {
-		ms  int64
-		raw string
-	}
-	var items []threadItem
-	for rows.Next() {
-		var ms, raw any
-		if err := rows.Scan(&ms, &raw); err != nil {
-			continue
-		}
-		number, numberOK := ms.(int64)
-		text, textOK := raw.(string)
-		if numberOK && textOK {
-			items = append(items, threadItem{ms: number, raw: text})
-		}
-	}
-	// A row that fails to convert, or the end of a failed read, only drops
-	// what follows, as Rust's `filter_map(Result::ok)` does.
-	_ = rows.Close()
-
+	var seen, valid, malformed bool
 	var messages []Message
 	var touched []string
 	var firstCwd *string
 	var started, ended *time.Time
-	for _, item := range items {
-		value, ok := jsParse(item.raw)
-		if !ok {
+	var count int
+	var windowed bool
+	for rows.Next() {
+		count++
+		if count > itemLimit {
+			windowed = true
+			break
+		}
+		seen = true
+		var ms, raw any
+		if err := rows.Scan(&ms, &raw); err != nil {
+			malformed = true
 			continue
 		}
-		ts, hasTS := codexTimestampMillis(item.ms)
+		number, numberOK := ms.(int64)
+		text, textOK := raw.(string)
+		if !numberOK || !textOK {
+			malformed = true
+			continue
+		}
+		value, ok := jsParse(text)
+		if !ok {
+			malformed = true
+			continue
+		}
+		valid = true
+		ts, hasTS := codexTimestampMillis(number)
 		var tsPtr *time.Time
 		if hasTS {
 			tsPtr = &ts
@@ -399,6 +402,12 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 			}
 		}
 		messages = codexReadItem(value, tsPtr, messages, &touched)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if seen && !valid {
+		return nil, errors.New("Codex history has no valid JSON records")
 	}
 
 	var cwd *string
@@ -425,6 +434,8 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		Title:                  titleFromMessages(messages),
 		Subagent:               subagent,
 		Messages:               messages,
+		ActionsPartial:         windowed,
+		MalformedRecords:       malformed,
 		RawCwd:                 rawCwd,
 		OperationalEditedPaths: dedupRawPaths(append([]string(nil), touched...)),
 	}, nil
