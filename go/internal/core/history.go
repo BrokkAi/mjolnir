@@ -252,7 +252,7 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 			err = json.Unmarshal(outer.Arguments, &members)
 			_, v.limitExplicit = members["limit"]
 			v.modernRead = true
-			for _, key := range []string{"start", "tail", "before", "limit"} {
+			for _, key := range []string{"start", "before", "limit"} {
 				if _, present := members[key]; present {
 					v.modernRead = false
 				}

@@ -32,7 +32,7 @@ func TestAPIHistoryQueryUsesNoCallerSessionAndMapsFailures(t *testing.T) {
 		status  int
 	}{
 		{"action not found or not authorized", http.StatusNotFound},
-		{"invalid or stale actions cursor", http.StatusBadRequest},
+		{"invalid or mismatched actions cursor", http.StatusBadRequest},
 		{"malformed search_history cursor", http.StatusBadRequest},
 		{"malformed search_history cursor mode", http.StatusBadRequest},
 		{"search_history cursor query/scope/role/order/caller changed", http.StatusBadRequest},

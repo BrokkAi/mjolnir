@@ -315,9 +315,11 @@ func TestHistoryReadDefaultSliceAndLegacyPaging(t *testing.T) {
 	}{
 		{"default", jsonvalue.Object{{Key: "session_id", Value: "s"}}, true},
 		{"offset", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "offset", Value: 3}}, true},
+		{"tail true modern", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "tail", Value: true}}, true},
+		{"tail false modern", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "tail", Value: false}}, true},
 		{"legacy start zero", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "start", Value: 0}}, false},
 		{"legacy limit", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "limit", Value: 5}}, false},
-		{"legacy tail", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "tail", Value: true}}, false},
+		{"legacy tail with limit", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "tail", Value: true}, {Key: "limit", Value: 5}}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			forwarded := forwardedQuery(t, test.arguments, "read_session")

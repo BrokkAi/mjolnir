@@ -418,13 +418,18 @@ func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
 		name, arguments        string
 		version                uint32
 		wantSlice, wantFailure bool
+		wantTail               bool
 	}{
-		{"modern old", `{"session_id":"s"}`, 119, false, false},
-		{"modern current", `{"session_id":"s","role":"assistant"}`, 120, true, false},
-		{"legacy current", `{"session_id":"s","start":0}`, 120, false, false},
-		{"legacy limit current", `{"session_id":"s","limit":20}`, 120, false, false},
-		{"explicit slice old", `{"session_id":"s","slice_begin":0}`, 119, false, true},
-		{"explicit slice current", `{"session_id":"s","slice_begin":4}`, 120, true, false},
+		{"modern old", `{"session_id":"s"}`, 119, false, false, false},
+		{"modern current", `{"session_id":"s","role":"assistant"}`, 120, true, false, false},
+		{"tail true old", `{"session_id":"s","tail":true}`, 119, false, false, true},
+		{"tail true current", `{"session_id":"s","tail":true}`, 120, true, false, true},
+		{"tail false old", `{"session_id":"s","tail":false}`, 119, false, false, false},
+		{"tail false current", `{"session_id":"s","tail":false}`, 120, true, false, false},
+		{"legacy current", `{"session_id":"s","start":0}`, 120, false, false, false},
+		{"legacy limit current", `{"session_id":"s","limit":20}`, 120, false, false, false},
+		{"explicit slice old", `{"session_id":"s","slice_begin":0}`, 119, false, true, false},
+		{"explicit slice current", `{"session_id":"s","slice_begin":4}`, 120, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			query, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":` + tc.arguments + `}`))
@@ -455,6 +460,9 @@ func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
 			read := listed[0].Query.(core.HistoryQueryReadSession)
 			if (read.SliceBegin != nil) != tc.wantSlice {
 				t.Fatalf("query %#v", read)
+			}
+			if read.Tail != tc.wantTail {
+				t.Fatalf("tail = %t, want %t: %#v", read.Tail, tc.wantTail, read)
 			}
 			if tc.name == "modern current" && (read.Role == nil || *read.Role != "assistant" || *read.SliceBegin != 0) {
 				t.Fatalf("query %#v", read)

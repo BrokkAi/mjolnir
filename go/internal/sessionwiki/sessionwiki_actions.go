@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -80,17 +81,21 @@ func historyActionMatches(a historyAction, q *core.HistoryQueryQueryActions, sin
 
 // historyActionCompare gives the stable order used by both paging and cursors.
 func historyActionCompare(a, b historyAction) int {
+	return historyActionKeyCompare(historyActionKeyOf(a), historyActionKeyOf(b))
+}
+
+func historyActionKeyCompare(a, b historyActionKey) int {
 	switch {
-	case a.startedAtMs == nil && b.startedAtMs != nil:
+	case a.Start == nil && b.Start != nil:
 		return 1
-	case a.startedAtMs != nil && b.startedAtMs == nil:
+	case a.Start != nil && b.Start == nil:
 		return -1
-	case a.startedAtMs != nil && b.startedAtMs != nil:
-		if c := cmp.Compare(*b.startedAtMs, *a.startedAtMs); c != 0 {
+	case a.Start != nil && b.Start != nil:
+		if c := cmp.Compare(*b.Start, *a.Start); c != 0 {
 			return c
 		}
 	}
-	return cmp.Or(strings.Compare(a.source, b.source), strings.Compare(a.ownerSessionID, b.ownerSessionID), strings.Compare(a.sessionID, b.sessionID), strings.Compare(a.stableID, b.stableID), cmp.Compare(a.msgIndex, b.msgIndex))
+	return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Owner, b.Owner), strings.Compare(a.Session, b.Session), strings.Compare(a.Stable, b.Stable), cmp.Compare(a.Index, b.Index))
 }
 
 type historyActionToolSummary struct {
@@ -348,16 +353,9 @@ func historyQueryActions(ctx context.Context, conn store.Queryer, deps *HistoryD
 		if e != nil || json.Unmarshal(raw, &c) != nil || c.Version != 1 || c.Fingerprint != fingerprint || c.Checksum != historyActionsCursorChecksum(c) {
 			return nil, errors.New("invalid or mismatched actions cursor")
 		}
-		start = -1
-		for i, a := range matched {
-			if historyActionKeyEqual(c.Key, historyActionKeyOf(a)) {
-				start = i + 1
-				break
-			}
-		}
-		if start < 0 {
-			return nil, errors.New("invalid or stale actions cursor")
-		}
+		start = sort.Search(len(matched), func(i int) bool {
+			return historyActionKeyCompare(historyActionKeyOf(matched[i]), c.Key) > 0
+		})
 	}
 	result := jsonvalue.Object{{Key: "total_matched", Value: len(matched)}, {Key: "actions_coverage", Value: coverage}, {Key: "summary", Value: summary}}
 	if len(omitted) > 0 {
@@ -432,7 +430,6 @@ func historyActionsCursorChecksum(c historyActionsCursor) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Pointer equality is not value equality; serialize the optional start in a comparable key.
 func historyActionKeyOf(a historyAction) historyActionKey {
 	return historyActionKey{Start: a.startedAtMs, Source: a.source, Owner: a.ownerSessionID, Session: a.sessionID, Stable: a.stableID, Index: a.msgIndex}
 }
@@ -745,18 +742,6 @@ func historyActionFromTool(source, owner, session, child, stable string, created
 	}
 	a.actionID, err = encodeHistoryActionID(id)
 	return a, err
-}
-
-func historyActionKeyEqual(a, b historyActionKey) bool {
-	if (a.Start == nil) != (b.Start == nil) {
-		return false
-	}
-	if a.Start != nil && *a.Start != *b.Start {
-		return false
-	}
-	a.Start = nil
-	b.Start = nil
-	return a == b
 }
 
 // Only the qualified name, never descriptive title text, leaves a protected call.

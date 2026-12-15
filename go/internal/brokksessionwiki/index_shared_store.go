@@ -61,15 +61,19 @@ func syncForced(adapter Adapter) bool {
 	return ok && forced.ForceSync()
 }
 
-func needsParse(conn store.Queryer, adapter Adapter, key string, token int64, previous *rowState, since *int64) (bool, error) {
+func needsParse(conn store.Queryer, adapter Adapter, key string, token int64, previous *existingKey, since *int64) (bool, error) {
 	if syncForced(adapter) {
 		return true, nil
 	}
-	if previous != nil && previous.mtime == token && previous.size == 0 {
-		current, err := liveMjToolActionsWitnessCurrent(conn, key)
+	if previous != nil && previous.state.mtime == token && previous.state.size == 0 {
+		if previous.state.archived {
+			current, err := archivedMjToolActionsWitnessCurrent(conn, previous.key)
+			return !current, err
+		}
+		current, err := liveMjToolActionsWitnessCurrent(conn, previous.key)
 		return !current, err
 	}
-	if previous != nil && (previous.archived || previous.mtime < 0 || previous.size < 0) {
+	if previous != nil && (previous.state.archived || previous.state.mtime < 0 || previous.state.size < 0) {
 		return true, nil
 	}
 	if since == nil {
@@ -106,10 +110,9 @@ func syncAliased(
 	sources := make([]source, 0, len(shared.Keys))
 	total := 0
 	for _, entry := range shared.Keys {
-		var previous *rowState
+		var previous *existingKey
 		if row, found := aliases.observe(entry.Key); found {
-			state := row.state
-			previous = &state
+			previous = &row
 		}
 		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
 		if err != nil {
@@ -249,28 +252,18 @@ func syncStore(
 	var pending []sharedKey
 	var restore []string
 	for _, entry := range shared.Keys {
-		var previous *rowState
+		var previous *existingKey
 		if row, found := known[entry.Key]; found {
-			previous = &row
+			previous = &existingKey{key: entry.Key, state: row}
 		}
-		restoreHere := !syncForced(adapter) && previous != nil && *previous == (rowState{mtime: entry.Token, archived: true})
-		if restoreHere {
-			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(conn, entry.Key)
-			if err != nil {
-				return 0, err
-			}
-			restoreHere = witnessCurrent
+		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
+		if err != nil {
+			return 0, err
 		}
-		if restoreHere {
+		if parse {
+			pending = append(pending, sharedKey{entry.Key, entry.Token})
+		} else if previous != nil && previous.state.archived {
 			restore = append(restore, entry.Key)
-		} else {
-			parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
-			if err != nil {
-				return 0, err
-			}
-			if parse {
-				pending = append(pending, sharedKey{entry.Key, entry.Token})
-			}
 		}
 		seen = append(seen, entry.Key)
 	}

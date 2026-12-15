@@ -134,12 +134,15 @@ func TestHistoryReadModernAndLegacyPaging(t *testing.T) {
 	for _, test := range []struct {
 		body      string
 		wantSlice bool
+		wantTail  bool
 	}{
-		{`{"session_id":"s"}`, true},
-		{`{"session_id":"s","offset":3}`, true},
-		{`{"session_id":"s","start":0}`, false},
-		{`{"session_id":"s","before":4}`, false},
-		{`{"session_id":"s","limit":5}`, false},
+		{`{"session_id":"s"}`, true, false},
+		{`{"session_id":"s","offset":3}`, true, false},
+		{`{"session_id":"s","tail":true}`, true, true},
+		{`{"session_id":"s","tail":false}`, true, false},
+		{`{"session_id":"s","start":0}`, false, false},
+		{`{"session_id":"s","before":4}`, false, false},
+		{`{"session_id":"s","limit":5}`, false, false},
 	} {
 		response := postJSON(app, "/api/v1/history/read", jsonAPIHeaders, test.body)
 		if response.Code != http.StatusOK {
@@ -147,7 +150,7 @@ func TestHistoryReadModernAndLegacyPaging(t *testing.T) {
 		}
 		queries := backend.historyQueries.All()
 		read := queries[len(queries)-1].(core.HistoryQueryReadSession)
-		if (read.SliceBegin != nil) != test.wantSlice || (read.SliceBegin != nil && *read.SliceBegin != 0) {
+		if (read.SliceBegin != nil) != test.wantSlice || (read.SliceBegin != nil && *read.SliceBegin != 0) || read.Tail != test.wantTail {
 			t.Fatalf("%s: %#v", test.body, read)
 		}
 	}

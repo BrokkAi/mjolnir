@@ -38,6 +38,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-15 01:28Z) Round 8 shared the container path ambiguity check across usage, history search and action queries. Malformed search cursors now return HTTP 400. A negative end kept backward reads adjacent for static transcripts, but moved after an append.
 - [x] (2026-12-15 01:38Z) Round 9 separated the position of a slice from the direction of paging. The Python-style API proposed in session `5216bc8ff9596be2ba1de36e98f51367`, message 129, was planned upstream in `791d0b427` and implemented here in `e5bdb2086`. Earlier pages use the existing `tail` direction with absolute filtered bounds. Appending a message cannot move those bounds. Rewriting older messages may still change which messages occupy those positions.
 - [x] (2026-12-15 01:48Z) Verified backward CLI replay after a matching append and reindex. Round 10 aligned global action cursors with search by binding the query and caller without binding the list of all indexed sessions. History summaries use the same coverage rules as usage rollups to distinguish missing prices, zero costs and lower bounds.
+- [x] (2026-12-15 02:00Z) Round 11 uses the saved action sort key as an exclusive boundary even if the action disappears. Direct action reads still verify identity. Shared-store sync checks the witness under the stored path and reads the source through its discovered path. Unbounded `tail` requests follow the same negotiated paging rules as plain reads.
 
 ## Surprises & Discoveries
 

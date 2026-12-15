@@ -181,11 +181,54 @@ func TestHistoryActionsWikiListAndCursor(t *testing.T) {
 	if testJSONAt(value, "total_matched") != int64(1) {
 		t.Fatalf("self exclusion: %#v", value)
 	}
-	// Even with a matching query, the cursor's stable action must still exist.
+	// Continue at the key's position even after that action disappears.
 	historyExec(t, db, `DELETE FROM mj_tool_actions WHERE session_id='one' AND stable_id='a'`)
 	q = core.HistoryQueryQueryActions{Limit: 1, Cursor: &cursor}
-	if _, err = run(q, nil); err == nil || !strings.Contains(err.Error(), "stale") {
-		t.Fatalf("missing stable action accepted: %v", err)
+	v, err = run(q, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value = testJSONOf(t, v)
+	actions = testJSONArray(t, testJSONAt(value, "actions"))
+	if len(actions) != 1 || testJSONAt(actions[0], "stable_id") != "b" {
+		t.Fatalf("continuation after removal: %#v", actions)
+	}
+	cursor = testJSONString(t, testJSONAt(value, "next_cursor"))
+	q.Cursor = &cursor
+	// Add another missing-time action to exercise its tie-break order.
+	historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='new-session'`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview) VALUES ('new-session',1,'z','bash','later')`)
+	// new-session sorts before two when timestamps are absent; the next page
+	// is z, followed by c.
+	v, err = run(q, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value = testJSONOf(t, v)
+	actions = testJSONArray(t, testJSONAt(value, "actions"))
+	if len(actions) != 1 || testJSONAt(actions[0], "stable_id") != "z" {
+		t.Fatalf("nil timestamp order: %#v", actions)
+	}
+	cursor = testJSONString(t, testJSONAt(value, "next_cursor"))
+	q.Cursor = &cursor
+	historyExec(t, db, `DELETE FROM mj_tool_actions WHERE stable_id='z'`)
+	v, err = run(q, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value = testJSONOf(t, v)
+	actions = testJSONArray(t, testJSONAt(value, "actions"))
+	if len(actions) != 1 || testJSONAt(actions[0], "stable_id") != "c" {
+		t.Fatalf("nil timestamp continuation: %#v", actions)
+	}
+	historyExec(t, db, `DELETE FROM mj_tool_actions WHERE stable_id='c'`)
+	v, err = run(q, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value = testJSONOf(t, v)
+	if actions = testJSONArray(t, testJSONAt(value, "actions")); len(actions) != 0 || testJSONAt(value, "next_cursor") != nil {
+		t.Fatalf("expected empty suffix: %#v", value)
 	}
 }
 

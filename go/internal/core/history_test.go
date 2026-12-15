@@ -170,6 +170,45 @@ func TestReadSessionWireOmitsNewFieldsUnlessUsedAndLegacyShapesParse(t *testing.
 	}
 }
 
+func TestReadSessionExplicitTailKeepsModernWireAndDefaultSlice(t *testing.T) {
+	for _, tail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tail=%t", tail), func(t *testing.T) {
+			wire := []byte(fmt.Sprintf(`{"tool":"read_session","arguments":{"session_id":"s","tail":%t}}`, tail))
+			query, err := DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := query.(HistoryQueryReadSession)
+			if !read.modernRead || read.Tail != tail {
+				t.Fatalf("decoded query %#v", read)
+			}
+			marshaled, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope struct {
+				Arguments map[string]json.RawMessage `json:"arguments"`
+			}
+			if err := json.Unmarshal(marshaled, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"start", "limit"} {
+				if _, present := envelope.Arguments[key]; present {
+					t.Fatalf("modern tail added legacy %s: %s", key, marshaled)
+				}
+			}
+			query, err = DecodeHistoryQuery(marshaled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaulted := DefaultHistoryReadSlice(query).(HistoryQueryReadSession)
+			if defaulted.SliceBegin == nil || *defaulted.SliceBegin != 0 || defaulted.SliceEnd != nil || defaulted.Tail != tail {
+				t.Fatalf("defaulted query %#v", defaulted)
+			}
+		})
+	}
+}
+
 func TestReadSessionValidationRejectsForwardCursorsWithBackwardPagingAndAcceptsZeroCap(t *testing.T) {
 	read := func(arguments string) error {
 		t.Helper()

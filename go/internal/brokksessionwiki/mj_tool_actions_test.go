@@ -403,7 +403,7 @@ func TestSubagentWitnessIsCurrentWithoutActions(t *testing.T) {
 	session := actionTestSession("sub", "/sub")
 	session.Subagent = true
 	indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
-	previous := &rowState{mtime: 10, size: 0}
+	previous := &existingKey{key: session.Path, state: rowState{mtime: 10, size: 0}}
 	cutoff := int64(100)
 	parse, err := needsParse(conn, nil, session.Path, 10, previous, &cutoff)
 	if err != nil || parse {

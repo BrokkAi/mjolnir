@@ -808,3 +808,96 @@ func TestStaleAliasInventoryPreservesConcurrentInsertsAndUpdates(t *testing.T) {
 		t.Fatalf("%d hits for the fresh update", got)
 	}
 }
+
+type countingSharedAdapter struct {
+	Adapter
+	parsed []string
+}
+
+func (a *countingSharedAdapter) ParseKey(key string) (*Session, error) {
+	a.parsed = append(a.parsed, key)
+	return a.Adapter.ParseKey(key)
+}
+
+func TestSharedAliasSyncUsesStoredWitnessAndRepairsMissing(t *testing.T) {
+	for _, tool := range []string{"grok-build", "muse"} {
+		t.Run(tool, func(t *testing.T) {
+			directory := t.TempDir()
+			home := filepath.Join(directory, "home")
+			nativeAgeFixtures(t, home, tool)
+			alias := filepath.Join(directory, "alias")
+			if err := core.InstallDirectoryLink(home, alias); err != nil {
+				t.Fatal(err)
+			}
+			conn := nativeAgeMemory(t)
+			if err := SyncWith(conn, []Adapter{nativeAgeAliasReader(tool, home, true)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			reader := &countingSharedAdapter{Adapter: nativeAgeAliasReader(tool, alias, true)}
+			for range 2 {
+				if err := SyncWith(conn, []Adapter{reader}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if len(reader.parsed) != 0 {
+					t.Fatalf("unchanged alias parsed: %v", reader.parsed)
+				}
+			}
+			var storedPath, id string
+			if err := conn.QueryRow("SELECT path,session_id FROM files WHERE path LIKE '%recent%' LIMIT 1").Scan(&storedPath, &id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Exec("DELETE FROM mj_tool_actions_sessions WHERE session_id=?1", id); err != nil {
+				t.Fatal(err)
+			}
+			if err := SyncWith(conn, []Adapter{reader}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(reader.parsed) != 1 || !strings.HasPrefix(reader.parsed[0], alias+string(filepath.Separator)) {
+				t.Fatalf("repair parse keys: %v", reader.parsed)
+			}
+			current, err := liveMjToolActionsWitnessCurrent(conn, storedPath)
+			if err != nil || !current {
+				t.Fatalf("stored witness current=%v, err=%v", current, err)
+			}
+			reader.parsed = nil
+			if err := SyncWith(conn, []Adapter{reader}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(reader.parsed) != 0 {
+				t.Fatalf("repaired alias parsed again: %v", reader.parsed)
+			}
+			if _, err := conn.Exec("UPDATE files SET archived_at='now' WHERE path=?1", storedPath); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Exec("UPDATE mj_tool_actions_sessions SET archived=1 WHERE session_id=?1", id); err != nil {
+				t.Fatal(err)
+			}
+			if err := SyncWith(conn, []Adapter{reader}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(reader.parsed) != 0 {
+				t.Fatalf("unchanged archive parsed: %v", reader.parsed)
+			}
+			current, err = liveMjToolActionsWitnessCurrent(conn, storedPath)
+			if err != nil || !current {
+				t.Fatalf("restored witness current=%v, err=%v", current, err)
+			}
+			if _, err := conn.Exec("UPDATE files SET archived_at='now' WHERE path=?1", storedPath); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Exec("DELETE FROM mj_tool_actions_sessions WHERE session_id=?1", id); err != nil {
+				t.Fatal(err)
+			}
+			if err := SyncWith(conn, []Adapter{reader}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(reader.parsed) != 1 {
+				t.Fatalf("missing archived witness parse: %v", reader.parsed)
+			}
+			current, err = liveMjToolActionsWitnessCurrent(conn, storedPath)
+			if err != nil || !current {
+				t.Fatalf("repaired archive witness current=%v, err=%v", current, err)
+			}
+		})
+	}
+}
