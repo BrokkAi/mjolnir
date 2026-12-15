@@ -412,11 +412,26 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
-func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
-	hasSession := r.sessionRecords().ContainsKey
+func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
+	records := r.sessionRecords()
+	var live, active map[string]struct{}
+	var adopted map[store.NativeConversationKey]struct{}
+	if tab != "" {
+		live, active = wikiSessionIDs(records)
+		if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {
+			projected := withOwner(r, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
+				return owner.projectedRecords()
+			})
+			var err error
+			adopted, err = adoptedNativeSessions(ctx, projected)
+			if err != nil {
+				return client.WikiSearchPage{}, err
+			}
+		}
+	}
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, hasSession, false, userOnly)
+		return sessionwiki.QueryRows(query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
@@ -424,11 +439,25 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 	return client.WikiSearchPage{Rows: rows, Status: status}, nil
 }
 
+func wikiSessionIDs(records core.SnapshotMap[string, core.SessionRecord]) (map[string]struct{}, map[string]struct{}) {
+	live, active := map[string]struct{}{}, map[string]struct{}{}
+	for id, record := range records.All() {
+		live[id] = struct{}{}
+		if record.State.IsActive() {
+			active[id] = struct{}{}
+		}
+	}
+	return live, active
+}
+
 // Search the live sessions from the index as it stands.
 func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly bool) (client.SessionTextSearchPage, error) {
-	hasSession := r.sessionRecords().ContainsKey
+	live := map[string]struct{}{}
+	for id := range r.sessionRecords().Keys() {
+		live[id] = struct{}{}
+	}
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
-		return sessionwiki.SessionTextMatches(query, hasSession, userOnly)
+		return sessionwiki.SessionTextMatches(query, live, userOnly)
 	})
 	if err != nil {
 		return client.SessionTextSearchPage{}, err

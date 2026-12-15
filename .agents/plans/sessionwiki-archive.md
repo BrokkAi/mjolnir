@@ -203,6 +203,9 @@ Success is visible from a terminal: close a session, run `sessionwiki list --too
 - Decision: Title and project matching scans the 2000 most recent indexed sessions through `index::recent` rather than adding SQL of its own.
   Rationale: Neither column is indexed, so any form of this is a scan. Going through the public function keeps one reader of SessionWiki's row shape, and the cap keeps a keystroke's cost bounded. Full-text hits still come first and a name match never displaces one.
   Date/Author: 2026-09-17, Fable.
+- Decision: Title and project matching reads every indexed session's metadata, most recently active first, with no cap; it is superseded above.
+  Rationale: The Sessions dialog's "Most recent" sort orders title matches with message matches by last activity, and a cap counted sessions that did not match, so a title match behind 2,000 newer sessions vanished. The scan reads metadata only and takes about 4 ms warm (47 ms cold) for 6,502 sessions on the owner's index, so the cap bounded nothing measurable.
+  Date/Author: 2026-12-14, Claude, after review findings on the sort toggle.
 - Decision: A session's change token is the later of its conversation's token and its record's `updated_at`.
   Rationale: Renaming a session changes nothing the conversation token can see, so without this the index keeps the old title. `updated_at` moves on a rename and on every other record change, and taking the later of the two never loses a conversation change.
   Date/Author: 2026-09-17, Fable.

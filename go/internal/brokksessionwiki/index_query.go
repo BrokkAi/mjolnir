@@ -27,6 +27,7 @@ type SessionRow struct {
 	Project string
 	Title   string
 	Started *string
+	Ended   *string
 	// LastActive is when the session last had a message; nil where it was
 	// not read (and then left out of JSON).
 	LastActive *string
@@ -202,10 +203,10 @@ func scanListRow(r rowScanner) (SessionRow, error) {
 }
 
 // scanResolveRow reads an id-resolution row (Rust's `map_resolve_row`): the
-// RESOLVE_COLS followed by summary, tags and archived.
+// resolve columns followed by summary, tags and archived.
 func scanResolveRow(r rowScanner) (SessionRow, error) {
 	var row SessionRow
-	err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
+	err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended,
 		&row.MsgCount, &row.Kind, &row.Summary, &row.Tags, &row.Archived)
 	return row, err
 }
@@ -233,7 +234,7 @@ func queryRows[T any](conn store.Queryer, query string, args []any, scan func(ro
 
 // Recent is the most recently active indexed sessions.
 func Recent(conn store.Queryer, limit int, tool, project, tag *string, includeSubagents bool) ([]SessionRow, error) {
-	query := fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, msg_count, kind, %s, %s, %s, (archived_at IS NOT NULL), COALESCE(ended, started)
+	query := fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, %s, %s, %s, (archived_at IS NOT NULL), COALESCE(ended, started)
          FROM files f WHERE 1=1`, previewSQL, summarySQL, tagsSQL)
 	var args []any
 	// A tag filter is an explicit ask for *those* sessions; don't hide
@@ -262,7 +263,7 @@ func Recent(conn store.Queryer, limit int, tool, project, tag *string, includeSu
 
 	out, err := queryRows(conn, query, args, func(r rowScanner) (SessionRow, error) {
 		var row SessionRow
-		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started,
+		err := r.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended,
 			&row.MsgCount, &row.Kind, &row.Preview, &row.Summary, &row.Tags, &row.Archived, &row.LastActive)
 		return row, err
 	})
@@ -697,7 +698,7 @@ func escapeLike(s string) string {
 
 // resolveCols is the SELECT column list every id-resolution query shares, in
 // the order scanResolveRow reads.
-const resolveCols = "session_id, tool, path, project, title, started, msg_count, kind"
+const resolveCols = "session_id, tool, path, project, title, started, ended, msg_count, kind"
 
 // Resolve is the indexed sessions whose short id, or native id, starts with
 // idPrefix. It resolves a (possibly abbreviated) session id to its file

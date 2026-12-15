@@ -41,12 +41,12 @@ preview billing:
 === query "usd before credits" ===
 [
   {
-    "session_id": "billing",
-    "kind": "agent"
-  },
-  {
     "session_id": "scattered",
     "kind": "user"
+  },
+  {
+    "session_id": "billing",
+    "kind": "agent"
   }
 ]
 preview billing:

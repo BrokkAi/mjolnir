@@ -943,7 +943,20 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if query.Q != nil {
 		text = *query.Q
 	}
-	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly)
+	recent := query.Order != nil && *query.Order == "recent"
+	var tab client.WikiSearchTab
+	if query.Tab != nil {
+		tab = client.WikiSearchTab(*query.Tab)
+		switch tab {
+		case client.WikiSearchTabSuspended, client.WikiSearchTabImport, client.WikiSearchTabArchived:
+		default:
+			return nil, ApiFailureBadRequestf("unknown wiki search tab %q", *query.Tab)
+		}
+	}
+	if recent && tab == "" {
+		return nil, ApiFailureBadRequestf("recent order requires a search tab")
+	}
+	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent, tab)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -35,7 +36,7 @@ var (
 // daemon has answered with the stopped sessions in it.
 func resumeMergedRows(config *core.Config, state *core.StateState, profiles []ImportProfileOption, wiki []client.WikiRow) []ResumeRow {
 	history := resumeHistoryFrom(resumeCandidatesFor(config, state))
-	return mergedResumeRows(config, state, HistoryLoadLoaded{Value: &history}, profiles, wiki)
+	return mergedResumeRows(config, state, HistoryLoadLoaded{Value: &history}, profiles, wiki, ResumeTabLive, false, false)
 }
 
 // resumeNewerThanTheCheckpoint is later than stoppedSession's checkpoint, so
@@ -105,7 +106,7 @@ func resumeDebug(value any) string {
 			strconv.Quote(value.ProfileID), strconv.Quote(value.NativeSessionID), strconv.Quote(value.DisplayTitle),
 		)
 	case DashboardActionSearchArchivedSessions:
-		return fmt.Sprintf("SearchArchivedSessions { request_id: %d, query: %s, user_only: %t }", value.RequestID, strconv.Quote(value.Query), value.UserOnly)
+		return fmt.Sprintf("SearchArchivedSessions { request_id: %d, query: %s, user_only: %t, most_recent: %t, tab: %s }", value.RequestID, strconv.Quote(value.Query), value.UserOnly, value.MostRecent, strconv.Quote(string(value.Tab)))
 	case DashboardActionLoadArchivedHits:
 		return fmt.Sprintf("LoadArchivedHits { wiki_id: %s, query: %s, user_only: %t }", strconv.Quote(value.WikiID), strconv.Quote(value.Query), value.UserOnly)
 	case DashboardActionLoadArchivedBrief:
@@ -416,7 +417,7 @@ func resumeReplaceSearch(t *testing.T, dashboard *DashboardState, search string)
 // resumeFocusControl tabs forward until control has keyboard focus.
 func resumeFocusControl(t *testing.T, dashboard *DashboardState, control ResumeFocus) {
 	t.Helper()
-	for range 8 {
+	for range 9 {
 		if resumeOpenDialog(t, dashboard).focused() == control {
 			return
 		}
@@ -658,7 +659,7 @@ func TestLostAndDestroyedRowsAreMarkedAndRefuseToResume(t *testing.T) {
 		if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 			t.Fatal("the sync completion applies")
 		}
-		refresh, _, _, ok := dashboard.RefreshWikiSearch()
+		refresh, _, _, _, ok := dashboard.RefreshWikiSearch()
 		if !ok {
 			t.Fatal("refresh under confirmation")
 		}
@@ -936,7 +937,7 @@ func resumeSelectTheArchivedRow(t *testing.T, dashboard *DashboardState) {
 func TestAnUnknownIndexedProfileLeavesTheRestoreWizardOnItsFirstChoice(t *testing.T) {
 	dashboard := resumeNewDashboard(resumeConfigWithBareTarget(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})
-	requestID, _, _, ok := dashboard.NextWikiSearch()
+	requestID, _, _, _, ok := dashboard.NextWikiSearch()
 	if !ok {
 		t.Fatal("a search is asked for")
 	}
@@ -985,6 +986,51 @@ func TestTypingAsksForASearchAndStaleAnswersAreDropped(t *testing.T) {
 	dialog := resumeOpenDialog(t, dashboard)
 	if len(dialog.wiki) != 1 || dialog.wiki[0].ID != "fresh" {
 		t.Fatalf("wiki = %#v", dialog.wiki)
+	}
+}
+
+func TestTabSwitchSearchesOnlyTheOpenHistoryTab(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{
+		resumeNative("native-2", "First", 1),
+		resumeNative("native-3", "Second", 2),
+	})})
+	resumeSwitchToHel(t, dashboard)
+	resumeReplaceSearch(t, dashboard, "needle")
+	previous, _, _, _, ok := dashboard.NextWikiSearch()
+	if !ok {
+		t.Fatal("a search is asked for")
+	}
+	action, ok := dashboard.switchResumeTab(ResumeTabImport).(DashboardActionSearchArchivedSessions)
+	if !ok || action.Tab != client.WikiSearchTabImport || action.RequestID <= previous {
+		t.Fatalf("tab switch action = %#v, want a new Import search", action)
+	}
+	for _, tab := range []ResumeTab{ResumeTabHel, ResumeTabArchive} {
+		if label := resumeTabLabels(dashboard, resumeOpenDialog(t, dashboard))[tab.index()]; strings.Contains(label, "·") {
+			t.Fatalf("hidden tab %s shows a count: %q", resumeTabDebug(tab), label)
+		}
+	}
+	hit := func(id, native string) client.WikiRow {
+		row := resumeWikiRow(id, false)
+		row.Tool = "codex"
+		row.NativeID = &native
+		return row
+	}
+	dashboard.ApplyResumeTextSearchResult(action.RequestID, nil, nil)
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{hit("second-hit", "native-3"), hit("first-hit", "native-2")})
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Second", "First"}) {
+		t.Fatalf("titles = %q, want the daemon's order", got)
+	}
+
+	action, ok = dashboard.switchResumeTab(ResumeTabArchive).(DashboardActionSearchArchivedSessions)
+	if !ok || action.Tab != client.WikiSearchTabArchived || action.RequestID <= previous {
+		t.Fatalf("archive switch action = %#v, want a new Archived search", action)
+	}
+	archived := hit("archived-native", "native-1")
+	archived.Archived = true
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{archived})
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"archived archived-native"}) {
+		t.Fatalf("archived titles = %q, want an Archived row rather than its native scan twin", got)
 	}
 }
 
@@ -1135,6 +1181,7 @@ func resumeWithCheckpointCreated(session core.SessionRecord, at string) core.Ses
 // The Live tab lists the running sessions of every workspace, and its search
 // box narrows them by name while the index is still building.
 func TestGoldenResumeDialogTable(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
 	var output strings.Builder
 
 	local := stoppedSession()
@@ -1359,6 +1406,50 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 	dashboard.SetResumeFilter("mast", &blocked)
 	resumeAppendGolden(&output, "Live search with state filter", 120, 40, dashboard)
 
+	var liveSessions []core.SessionRecord
+	for _, fixture := range []struct{ id, title, updatedAt string }{
+		{"live-best", "Needle best", "2026-08-09T01:00:00Z"},
+		{"live-new", "Needle newest", "2026-08-09T03:00:00Z"},
+		{"live-metadata", "Needle metadata", "2026-08-09T02:00:00Z"},
+	} {
+		session := runningSession()
+		session.ID = fixture.id
+		session.SessionTitleOverride = &fixture.title
+		session.UpdatedAt = fixture.updatedAt
+		session.NativeSessionID = nil
+		liveSessions = append(liveSessions, session)
+	}
+	dashboard = resumeNewDashboard(config(), resumeStateWith(liveSessions))
+	publishFixtureVerdicts(dashboard)
+	openResumeDialog(dashboard, 1, nil)
+	request = resumeTypeQuery(t, dashboard, "needle")
+	resumeApplyReadyRows(t, dashboard, nil)
+	dashboard.ApplyResumeTextSearchResult(request, []client.SessionTextMatch{
+		resumeLiveTextHit("live-best"),
+		resumeLiveTextHit("live-new"),
+	}, nil)
+	resumeAppendGolden(&output, "Live search best match", 120, 40, dashboard)
+	resumeFocusControl(t, dashboard, ResumeFocusSort)
+	sortAction := dashboard.HandleKey(key(' '))
+	resumeAppendGoldenValue(&output, "Live sort action", sortAction)
+	currentRequest, ok := dashboard.ResumeSearchRequestID()
+	resumeAppendGoldenValue(&output, "Live sort started a new search", ok && currentRequest > request)
+	resumeApplyReadyRows(t, dashboard, nil)
+	dashboard.ApplyResumeTextSearchResult(currentRequest, []client.SessionTextMatch{
+		resumeLiveTextHit("live-best"),
+		resumeLiveTextHit("live-new"),
+	}, nil)
+	resumeAppendGolden(&output, "Live search most recent", 120, 40, dashboard)
+	translated := *dashboard.config.Get()
+	translated.Language = "pt-BR"
+	*dashboard.config.Mut() = translated
+	dashboard.FocusSessions()
+	resumeAppendGolden(&output, "Live search most recent narrow Portuguese", 60, 30, dashboard)
+	translated.Language = core.LanguageChoiceAuto
+	*dashboard.config.Mut() = translated
+	dashboard.FocusSessions()
+	drawn(dashboard, 120, 40)
+
 	progress := resumeNewDashboard(config(), resumeStateWith(nil))
 	publishFixtureVerdicts(dashboard)
 	openResumeDialog(progress, 900, nil)
@@ -1386,7 +1477,7 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 		completed.Finished = 1
 		completed.Successful = 1
 		progress.ApplyWikiSync(true, 900, completed, nil)
-		if _, _, _, ok := progress.RefreshWikiSearch(); !ok {
+		if _, _, _, _, ok := progress.RefreshWikiSearch(); !ok {
 			t.Fatal("the dialog refreshes its search")
 		}
 		resumeDialogMut(&progress.mode).history = HistoryLoadLoading{}
@@ -1411,25 +1502,39 @@ func TestGoldenResumeDialogPreview(t *testing.T) {
 		row := resumeWikiRow(id, false)
 		row.Tool = "codex"
 		row.NativeID = &native
+		ended := "2026-09-02T00:00:00Z"
+		if native == "native-3" {
+			ended = "2026-09-03T00:00:00Z"
+		}
+		row.Ended = &ended
 		return row
 	}
 	recordHit := resumeWikiRow("record-hit", false)
 	record := "session-1"
 	recordHit.HelSessionID = &record
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{recordHit})
+	resumeAppendGolden(&output, "suspended search hit", 120, 40, dashboard)
+	resumeAppendGoldenValue(&output, "tab hit counts", slices.Clone(dashboard.resumeHitCounts))
+	resumeSwitchToImport(t, dashboard)
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{codexHit("alpha-hit", "native-2")})
+	resumeAppendGolden(&output, "import search hit", 120, 40, dashboard)
+	resumeAppendGoldenValue(&output, "tab hit counts after refresh", slices.Clone(dashboard.resumeHitCounts))
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{
+		codexHit("beta-hit", "native-3"),
+		codexHit("alpha-hit", "native-2"),
+	})
+	resumeAppendGolden(&output, "history search best match", 120, 40, dashboard)
+	searchRequest, requestOK := dashboard.ResumeSearchRequestID()
+	resumeFocusControl(t, dashboard, ResumeFocusSort)
+	resumeAppendGoldenValue(&output, "history sort action", dashboard.HandleKey(key(tea.KeyEnter)))
+	currentRequest, stillOK := dashboard.ResumeSearchRequestID()
+	resumeAppendGoldenValue(&output, "history sort started a new search", requestOK && stillOK && currentRequest > searchRequest)
+	dashboard.ApplyResumeTextSearchResult(currentRequest, nil, nil)
 	resumeApplyReadyRows(t, dashboard, []client.WikiRow{
 		codexHit("alpha-hit", "native-2"),
 		codexHit("beta-hit", "native-3"),
-		recordHit,
-		resumeWikiRow("gone", true),
 	})
-	resumeAppendGolden(&output, "search hits on each tab", 120, 40, dashboard)
-	resumeAppendGoldenValue(&output, "tab hit counts", slices.Clone(dashboard.resumeHitCounts))
-	resumeApplyReadyRows(t, dashboard, []client.WikiRow{codexHit("alpha-hit", "native-2")})
-	resumeAppendGolden(&output, "search result on another tab", 120, 40, dashboard)
-	resumeAppendGoldenValue(&output, "tab hit counts after refresh", slices.Clone(dashboard.resumeHitCounts))
-	if mode, ok := dashboard.mode.(ModeResumeDialog); ok {
-		resumeAppendGoldenValue(&output, "empty tab message", emptySearchMessage(dashboard, mode.ResumeDialog))
-	}
+	resumeAppendGolden(&output, "history search most recent", 120, 40, dashboard)
 
 	dashboard = resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})
@@ -1600,6 +1705,7 @@ func TestFailedLiveSearchKeepsMetadataMatchesAndReportsTheFailure(t *testing.T) 
 		t.Fatal(rendered)
 	}
 	resumeSwitchToArchive(t, dashboard)
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{resumeWikiRow("old-session", true)})
 	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"archived old-session"}) {
 		t.Fatalf("titles = %q", got)
 	}
@@ -1682,6 +1788,31 @@ func TestTheLiveTabShowsEachSessionsLastActivity(t *testing.T) {
 	}
 	if rows[index].lastActivityMs != later {
 		t.Fatalf("updated last activity = %d, want %d", rows[index].lastActivityMs, later)
+	}
+}
+
+func TestArchivedRowsUseConversationEndForRecency(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	openResumeDialog(dashboard, 1, nil)
+	newerEnded := resumeWikiRow("newer-ended", true)
+	olderStart := "2025-01-01T00:00:00Z"
+	newerEnd := "2026-10-01T00:00:00Z"
+	newerEnded.Started = &olderStart
+	newerEnded.Ended = &newerEnd
+	newerStarted := resumeWikiRow("newer-started", true)
+	recentStart := "2026-09-01T00:00:00Z"
+	olderEnd := "2026-08-01T00:00:00Z"
+	newerStarted.Started = &recentStart
+	newerStarted.Ended = &olderEnd
+	startedFallback := resumeWikiRow("started-fallback", true)
+	fallbackStart := "2026-07-01T00:00:00Z"
+	startedFallback.Started = &fallbackStart
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{startedFallback, newerStarted, newerEnded})
+	resumeSwitchToArchive(t, dashboard)
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{
+		"archived newer-ended", "archived newer-started", "archived started-fallback",
+	}) {
+		t.Fatalf("titles = %q", got)
 	}
 }
 
@@ -1946,9 +2077,13 @@ func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
 
 	resumeReplaceSearch(t, dashboard, "Newer")
 	dialog = resumeOpenDialog(t, dashboard)
-	for _, label := range resumeTabLabels(dashboard, dialog) {
-		if !strings.Contains(label, "· …") {
-			t.Fatalf("tab label %q does not show a pending count", label)
+	for tab, label := range resumeTabLabels(dashboard, dialog) {
+		if tab == ResumeTabLive.index() || tab == ResumeTabImport.index() {
+			if !strings.Contains(label, "· …") {
+				t.Fatalf("searched tab label %q does not show a pending count", label)
+			}
+		} else if strings.Contains(label, "·") {
+			t.Fatalf("hidden history tab label %q shows a count", label)
 		}
 	}
 	if title := resumeListTitle(dashboard, dialog, len(dashboard.resumeRowsField), 120).String(); !strings.Contains(title, "Updating…") {
@@ -1967,8 +2102,8 @@ func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
 	}
 	dashboard.switchResumeTab(ResumeTabLive)
 	dialog = resumeOpenDialog(t, dashboard)
-	if label := resumeTabLabels(dashboard, dialog)[ResumeTabImport.index()]; !strings.Contains(label, "· 1") {
-		t.Fatalf("import label after a tab switch %q", label)
+	if label := resumeTabLabels(dashboard, dialog)[ResumeTabImport.index()]; strings.Contains(label, "·") {
+		t.Fatalf("hidden import label after a tab switch %q shows a count", label)
 	}
 	build = dashboard.TakeResumeRowsBuild()
 	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
@@ -2119,7 +2254,7 @@ func TestASyncRefreshPreservesResultsAndSelectionUntilBothAnswersArrive(t *testi
 	if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 		t.Fatal("the sync completion applies")
 	}
-	refresh, _, _, ok := dashboard.RefreshWikiSearch()
+	refresh, _, _, _, ok := dashboard.RefreshWikiSearch()
 	if !ok {
 		t.Fatal("the dialog refreshes its search")
 	}
@@ -2158,7 +2293,7 @@ func TestAnEmptyTabKeepsItsAnswerWhileTheIndexSyncs(t *testing.T) {
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})
 	resumeReplaceSearch(t, dashboard, "quokka")
 	resumeSwitchToHel(t, dashboard)
-	requestID, _, _, ok := dashboard.NextWikiSearch()
+	requestID, _, _, _, ok := dashboard.NextWikiSearch()
 	if !ok {
 		t.Fatal("a search is asked for")
 	}
@@ -2203,8 +2338,8 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 	openResumeDialog(dashboard, 1, nil)
 	resumeSwitchToArchive(t, dashboard)
 	resumeReplaceSearch(t, dashboard, "quokka")
-	old, _, _, _ := dashboard.NextWikiSearch()
-	current, _, _, _ := dashboard.NextWikiSearch()
+	old, _, _, _, _ := dashboard.NextWikiSearch()
+	current, _, _, _, _ := dashboard.NextWikiSearch()
 	if dashboard.ApplyWikiSearchResult(old, client.WikiSearchPage{}, errors.New("stale failure")) {
 		t.Fatal("a stale failure is dropped")
 	}
@@ -2227,11 +2362,11 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 	if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 		t.Fatal("the sync completion applies")
 	}
-	refresh, _, _, _ := dashboard.RefreshWikiSearch()
+	refresh, _, _, _, _ := dashboard.RefreshWikiSearch()
 	dashboard.ApplyWikiSearch(refresh, resumeReadyPage(nil))
 	dashboard.ApplyResumeTextSearchResult(refresh, nil, nil)
 	// Hard-won: 7d06e3b: a later typed query's failure stuck as a sync failure.
-	typed, _, _, _ := dashboard.NextWikiSearch()
+	typed, _, _, _, _ := dashboard.NextWikiSearch()
 	dashboard.ApplyWikiSearchResult(typed, client.WikiSearchPage{}, errors.New("ordinary search failed"))
 	dashboard.ApplyResumeTextSearchResult(typed, nil, errors.New("ordinary conversation search failed"))
 	if label, ok := resumeDialog(dashboard.mode).sync.Label(); ok {
@@ -2239,7 +2374,7 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 	}
 	dashboard.ApplyWikiSearch(typed, resumeReadyPage(nil))
 	dashboard.ApplyResumeTextSearchResult(typed, nil, nil)
-	refresh, _, _, _ = dashboard.RefreshWikiSearch()
+	refresh, _, _, _, _ = dashboard.RefreshWikiSearch()
 	if !dashboard.ApplyWikiSearchResult(refresh, client.WikiSearchPage{}, errors.New("final read failed")) {
 		t.Fatal("the refresh failure applies")
 	}
@@ -2252,13 +2387,13 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 func TestReopeningTheDialogCannotAcceptThePreviousQuerysAnswer(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, nil)
-	old, _, _, _ := dashboard.NextWikiSearch()
+	old, _, _, _, _ := dashboard.NextWikiSearch()
 	dashboard.mode = ModeDashboard{}
 	if _, ok := dashboard.ResumeSearchRequestID(); ok {
 		t.Fatal("no dialog, no request")
 	}
 	openResumeDialog(dashboard, 2, nil)
-	current, _, _, _ := dashboard.NextWikiSearch()
+	current, _, _, _, _ := dashboard.NextWikiSearch()
 	if old == current {
 		t.Fatalf("request ids repeat: %d", old)
 	}
@@ -2561,8 +2696,9 @@ func TestSearchReplyClearsPendingForMatchingRequestOnly(t *testing.T) {
 		Successful: 1,
 		Outcome:    client.WikiSyncOutcomeSucceeded{},
 	}, nil)
+	resumeSwitchToHel(t, dashboard)
 	resumeReplaceSearch(t, dashboard, "the phrase")
-	requestID, _, _, ok := dashboard.NextWikiSearch()
+	requestID, _, _, _, ok := dashboard.NextWikiSearch()
 	if !ok {
 		t.Fatal("a search is asked for")
 	}
@@ -2586,8 +2722,8 @@ func TestSearchReplyClearsPendingForMatchingRequestOnly(t *testing.T) {
 	if pending() {
 		t.Fatal("the answer ends the wait")
 	}
-	if !dashboard.NeedsFastTick() {
-		t.Fatal("Live is still awaiting its independent answer")
+	if dashboard.NeedsFastTick() {
+		t.Fatal("the hidden Live search does not animate a history tab")
 	}
 	dashboard.ApplyResumeTextSearchResult(requestID, nil, nil)
 	if dashboard.NeedsFastTick() {
@@ -2809,5 +2945,23 @@ func resumeSyncProgressStatus() client.WikiSyncStatus {
 			Done:     1204,
 			Total:    &total,
 		},
+	}
+}
+
+func TestImportHistoryJoinsOpenCodeNativeRow(t *testing.T) {
+	profile := resumeCodexProfile([]ImportSessionOption{resumeNative("ses_test", "OpenCode", 10)})
+	profile.HarnessKind = core.HarnessKindOpenCode
+	cfg, state := config(), resumeStateWith(nil)
+	history := resumeHistoryFrom(resumeCandidatesFor(&cfg, &state))
+	id := "ses_test"
+	hit := resumeWikiRow("indexed-opencode", false)
+	hit.Tool = "opencode"
+	hit.NativeID = &id
+	for _, archived := range []bool{false, true} {
+		hit.Archived = archived
+		rows := mergedResumeRows(&cfg, &state, HistoryLoadLoaded{Value: &history}, []ImportProfileOption{profile}, []client.WikiRow{hit}, ResumeTabImport, true, false)
+		if len(rows) != 1 || rows[0].wikiMatch == nil || *rows[0].wikiMatch != hit.ID {
+			t.Fatalf("OpenCode join archived=%v: %+v", archived, rows)
+		}
 	}
 }

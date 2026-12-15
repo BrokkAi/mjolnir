@@ -96,7 +96,7 @@ func (b *dashboardRecorder) GoStartupSession(ctx context.Context, workspaceID st
 }
 
 func (b *dashboardRecorder) SessionTextSearch(ctx context.Context, q string, userOnly bool) (client.SessionTextSearchPage, error) {
-	b.note("session_text_search(%s)", q)
+	b.note("session_text_search(%s,%v)", q, userOnly)
 	return client.SessionTextSearchPage{}, nil
 }
 
@@ -191,7 +191,8 @@ func TestDashboardRoutesDecodeTheirArgumentsAndAnswerWhatTheBackendAnswered(t *t
 		{"GET", "/sessions/session-1/record", "", 404, `{"error":"session record not found"}`, "session_record_with_verdict(session-1)"},
 		{"GET", "/workspaces/default/go-startup?last_session_id=session-1", "", 200, "null", "go_startup_session(default,session-1)"},
 		{"GET", "/workspaces/default/go-startup", "", 200, "null", "go_startup_session(default,<none>)"},
-		{"GET", "/sessions/text-search?q=text+x%26y", "", 200, "", "session_text_search(text x&y)"},
+		{"GET", "/sessions/text-search?q=text+x%26y", "", 200, "", "session_text_search(text x&y,false)"},
+		{"GET", "/sessions/text-search?q=text&user_only=true", "", 200, "", "session_text_search(text,true)"},
 		{"POST", "/sessions/session-1/notifications/dismiss", `{"target":{"read_through":12}}`, 200, "7", "dismiss_notification(session-1,core.NotificationDismissalReadThrough,12)"},
 		{"POST", "/operator/activity", "", 204, "", "record_operator_activity"},
 		{"PUT", "/operator/away", `{"away":true}`, 204, "", "set_operator_away(true)"},

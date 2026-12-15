@@ -608,7 +608,6 @@
       "one": "%d activada",
       "other": "%d activadas"
     },
-    "%d on %s": "%d en %s",
     "%d queued": {
       "one": "%d en cola",
       "other": "%d en cola"
@@ -2634,7 +2633,6 @@
     "No local-docker target is configured.": "No hay ningún destino local-docker configurado.",
     "No local-podman target is configured.": "No hay ningún destino local-podman configurado.",
     "No matches": "Sin coincidencias",
-    "No matches here · %s": "No hay coincidencias aquí · %s",
     "No matching command": "Ningún comando coincide",
     "No matching live sessions": "No hay sesiones activas que coincidan",
     "No matching passages": "No hay pasajes coincidentes",
@@ -3580,6 +3578,8 @@
     "Some queued work may already have been accepted; only retry on this exact destination.": "Puede que parte del trabajo en cola ya se haya aceptado; reintenta solo en este mismo destino.",
     "Some untracked files could not be read to verify their contents.": "No se pudieron leer algunos archivos sin seguimiento para verificar su contenido.",
     "Some untracked files could not be read, so their contents cannot be verified before discarding.": "No se pudieron leer algunos archivos sin seguimiento, así que no se puede verificar su contenido antes de descartarlos.",
+    "Sort: Best match": "Orden: mejor coincidencia",
+    "Sort: Most recent": "Orden: más reciente",
     "Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.": "Se conservaron el origen y los datos de recuperación. La limpieza automática de EC2 está pendiente para %s; los cargos pueden continuar hasta que se confirme la terminación.",
     "Source and recovery data retained. Automatic EC2 cleanup is pending for the recorded launch token; charges may continue until termination is confirmed.": "Se conservaron el origen y los datos de recuperación. La limpieza automática de EC2 está pendiente para el token de lanzamiento registrado; los cargos pueden continuar hasta que se confirme la terminación.",
     "Source file, or - for stdin": "Archivo de origen, o - para la entrada estándar",
@@ -5152,6 +5152,7 @@
     "read the suspend preflight answer: %w": "leer la respuesta de la comprobación previa de la suspensión: %w",
     "read the terminal size: %w": "leer el tamaño del terminal: %w",
     "reading workspace draft": "lectura del borrador del espacio de trabajo",
+    "recent order requires a search tab": "el orden reciente requiere una pestaña de búsqueda",
     "record operator activity: %w": "registro de la actividad del operador: %w",
     "recover the failed transition first": "recupera primero la transición fallida",
     "recovery required": "recuperación necesaria",
@@ -5609,6 +5610,7 @@
     "unknown variant `%s`, expected %s or %s": "variante desconocida `%s`, se esperaba %s o %s",
     "unknown variant `%s`, expected one of %s": "variante desconocida `%s`, se esperaba uno de %s",
     "unknown variant `%s`, there are no variants": "variante desconocida `%s`, no hay ninguna variante",
+    "unknown wiki search tab %q": "pestaña de búsqueda wiki desconocida %q",
     "unknown workspace": "espacio de trabajo desconocido",
     "unknown workspace %s": "espacio de trabajo %s desconocido",
     "unknown workspace %s. Workspaces:": "espacio de trabajo %s desconocido. Espacios de trabajo:",
