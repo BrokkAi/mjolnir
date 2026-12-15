@@ -1,15 +1,16 @@
 ---
 title: Cibles conteneur
 description: Configurer une cible conteneur jetable pour Mjolnir et démarrer votre première session isolée.
-sourceHash: "712c3a0d6979"
+sourceHash: "665e81e745a0"
 ---
 
 ## Ce qu'apportent les cibles conteneur
 
 Chaque session sur une cible conteneur s'exécute dans son propre conteneur
 jetable et étiqueté, avec l'un de ces environnements d'exécution : Podman sous
-Linux ou WSL2, Docker avec un démon Linux joignable (y compris une VM sous
-macOS), ou l'environnement d'exécution `container` d'Apple sous macOS 26 ou une
+Linux, WSL2 ou Windows natif avec une machine Podman, Docker avec un démon Linux
+joignable (y compris une VM sous macOS ou Docker Desktop sous Windows natif), ou
+l'environnement d'exécution `container` d'Apple sous macOS 26 ou une
 version plus récente sur Apple silicon. Ces environnements d'exécution peuvent
 fonctionner sur l'hôte contrôleur ou sur un hôte pris en charge via SSH.
 L'isolation par conteneur choisit toujours la politique d'exécution
@@ -89,8 +90,12 @@ Installez chaque environnement d'exécution que vous voulez utiliser comme cible
 
 - **Podman sans root 4.0 ou plus récent** sous Linux ou WSL2. Consultez
   [Podman pour Mjolnir](/fr/podman/) pour les étapes d'installation et de vérification.
-- **Docker avec un démon Linux joignable**, y compris Colima sous macOS. Consultez
-  [Docker pour Mjolnir](/fr/docker/) pour son contrat OverlayFS et de cycle de vie.
+- **Une machine Podman** sous Windows natif, par exemple depuis Podman Desktop. Consultez
+  [Windows natif](/fr/podman/#windows-natif).
+- **Docker avec un démon Linux joignable**, y compris Colima sous macOS et
+  Docker Desktop sous Windows natif. Consultez [Docker pour Mjolnir](/fr/docker/)
+  pour son contrat OverlayFS et de cycle de vie, ainsi que
+  [Windows natif](/fr/docker/#windows-natif).
 - **La CLI `container` d'Apple** sous macOS 26 ou plus récent sur Apple silicon.
 
 Les versions du contrôleur pour Linux exigent glibc 2.28 ou une version plus

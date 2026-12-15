@@ -1,7 +1,7 @@
 ---
 title: "Podman para Mjolnir"
 description: "Instalación de Podman sin root, condiciones de verificación y soluciones para los destinos de contenedor de Mjolnir."
-sourceHash: "802f3ad2012e"
+sourceHash: "49c9b93b066c"
 ---
 
 Este es el contrato operativo para un host que ejecuta destinos Podman de
@@ -19,7 +19,8 @@ con Mjolnir.
 ## Plataformas
 
 Mjolnir ejecuta Podman sin root en hosts Linux, incluidos WSL2 y los hosts Linux remotos
-a los que se llega por SSH. Usa un entorno de ejecución Podman en una máquina SSH para ejecutar su
+a los que se llega por SSH, y en Windows nativo mediante una máquina Podman (consulta Windows
+nativo más abajo). Usa un entorno de ejecución Podman en una máquina SSH para ejecutar su
 motor directamente ([SSH y SSH Podman](/es/ssh/)). En macOS, usa Docker o Apple
 container.
 
@@ -43,6 +44,31 @@ Su configuración de Git heredada permanece en la configuración global de Git d
 La configuración de su worker incluye `/home/hel/.gitconfig` por ruta absoluta,
 así que el shell de inicio de sesión de root de Claude puede seguir leyendo esa configuración. Solo los contenedores nuevos
 usan la identidad root de la asignación predeterminada.
+
+## Windows nativo
+
+En Windows nativo, Podman ejecuta los contenedores en una máquina virtual, llamada
+máquina Podman, que usa WSL2. El destino `podman` integrado funciona con ella. No
+necesitas ninguna máquina SSH ni una distribución de Linux propia.
+
+1. Instala [Podman Desktop](https://podman-desktop.io/) o Podman para Windows.
+2. Crea e inicia una máquina, en Podman Desktop o con `podman machine init`
+   y `podman machine start`.
+3. Ejecuta `mj doctor` y luego `mj doctor --smoke`. El segundo comando descarga la
+   imagen de sesión en la máquina y ejecuta un contenedor de prueba.
+
+Mjolnir usa la conexión sin root de la máquina, como
+`podman-machine-default`, incluso cuando la máquina se creó con root y su
+conexión predeterminada es `podman-machine-default-root`. Define
+`CONTAINER_CONNECTION` en los comandos de Podman que ejecuta y no cambia ninguno de
+tus ajustes de Podman. Para usar otra máquina, define `CONTAINER_CONNECTION` con
+la conexión sin root de esa máquina. Deja `CONTAINER_HOST` sin definir: Mjolnir
+rechaza un motor que no pueda asociar a una máquina Podman de este equipo.
+
+Un directorio que adjuntas a una sesión se comparte con la máquina y se monta
+con copia en escritura, de modo que los cambios hechos en el contenedor no llegan
+a la carpeta de Windows. La caché de clones de Git (descrita más abajo) se conserva
+en Windows, en `.cache\mjolnir\git` dentro de tu perfil de usuario.
 
 ## Cómo usa Mjolnir Podman
 
