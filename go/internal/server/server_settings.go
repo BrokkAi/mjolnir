@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -137,6 +138,49 @@ type settingsSaveRequest struct {
 	Page []string `json:"page" serde:"default"`
 	// Language is the language the browser shows (settingsPageRequest).
 	Language l10n.Language `json:"language,omitempty"`
+}
+
+// managedProfileRequest is the body of Set up managed: the settings draft it
+// runs from, the harness, and the API key a key-only agent needs when the
+// daemon's environment does not export one. Rust: deny_unknown_fields.
+type managedProfileRequest struct {
+	Original json.RawMessage `json:"original"`
+	Draft    json.RawMessage `json:"draft"`
+	Harness  string          `json:"harness"`
+	Key      *string         `json:"key,omitempty"`
+	// Language is the language the browser shows (settingsPageRequest).
+	Language l10n.Language `json:"language,omitempty"`
+}
+
+func (r *managedProfileRequest) UnmarshalJSON(data []byte) error {
+	members, err := settingsRequestMembers(data, "managedProfileRequest",
+		[]string{"original", "draft", "harness", "key", "language"},
+		[]string{"original", "draft", "harness"})
+	if err != nil {
+		return err
+	}
+	r.Original = members["original"]
+	r.Draft = members["draft"]
+	if err := json.Unmarshal(members["harness"], &r.Harness); err != nil {
+		return fmt.Errorf("harness: %w", err)
+	}
+	if rawKey, ok := members["key"]; ok {
+		if err := json.Unmarshal(rawKey, &r.Key); err != nil {
+			return fmt.Errorf("key: %w", err)
+		}
+	}
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
+		return err
+	}
+	return nil
+}
+
+// managedProfileResponse is the saved settings document and the new profile
+// the viewer should open (and sign in to when SignIn is set).
+type managedProfileResponse struct {
+	settingsDocument
+	ProfileID string `json:"profile_id"`
+	SignIn    bool   `json:"sign_in"`
 }
 
 func (r *settingsSaveRequest) UnmarshalJSON(data []byte) error {
@@ -507,6 +551,16 @@ func renderSettingsDraft(settings client.SettingsText, draft any, path []string,
 	if err != nil {
 		return client.SettingsPage{}, err
 	}
+	if slices.Equal(path, []string{"profiles"}) {
+		page.ManagedSetup = client.ManagedSetupOptions(settings.Localizer())
+	}
+	if len(path) == 2 && path[0] == "profiles" {
+		if index := slices.IndexFunc(page.Actions, func(action client.SettingsAction) bool {
+			return action.ID == client.ProfileLoginAction
+		}); index >= 0 {
+			page.Actions[index].DisabledReason = profileLoginDisabledReason(settings, draft, path[1])
+		}
+	}
 	reviewPage := slices.Equal(path, []string{"review"})
 	if reviewPage && len(page.Actions) != 0 {
 		var reason *string
@@ -540,6 +594,62 @@ func renderSettingsDraft(settings client.SettingsText, draft any, path []string,
 		}
 	}
 	return page, nil
+}
+
+// profileLoginDisabledReason says why Sign in is not offered for a saved
+// profile, or nil when the profile on disk is enabled and matches the draft.
+// Sign-in runs `mj login --profile <id>` against the saved file.
+func profileLoginDisabledReason(settings client.SettingsText, draft any, profileID string) *string {
+	loc := settings.Localizer()
+	config, err := core.ConfigLoad()
+	if err != nil {
+		reason := loc.T("Could not read the saved configuration.")
+		return &reason
+	}
+	profile, ok := config.Profiles[profileID]
+	if !ok {
+		reason := loc.T("Save the profile before signing in.")
+		return &reason
+	}
+	if !profile.Enabled {
+		reason := loc.T("Enable the profile before signing in.")
+		return &reason
+	}
+	_, savedDraft := client.DraftOpen(&config)
+	client.Hide(&savedDraft)
+	draftProfile := valueMember(valueMember(draft, "profiles"), profileID)
+	savedProfile := valueMember(valueMember(savedDraft, "profiles"), profileID)
+	if !wiretypes.SettingsEqual(draftProfile, savedProfile) {
+		reason := loc.T("Save changes to the profile before signing in.")
+		return &reason
+	}
+	if client.ObviousNoInteractiveLogin(&profile) {
+		reason := loc.T("This profile needs no interactive sign-in.")
+		return &reason
+	}
+	return nil
+}
+
+// openProfileLoginTerminal is the viewer's sign-in terminal route: the same
+// daemon-owned login terminal the terminal dashboard opens, restricted to a
+// saved and enabled profile and to the signed-in viewer cookie.
+func openProfileLoginTerminal(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[client.LoginTerminalRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicIDField("profile_id", request.ProfileID); err != nil {
+		return nil, err
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return nil, unreadable(requestLocalizer(ctx).Language(), err)
+	}
+	profile, ok := config.Profiles[request.ProfileID]
+	if !ok || !profile.Enabled {
+		return nil, apiErrorBadRequest(requestLocalizer(ctx).T("Save and enable the profile before signing in."))
+	}
+	return openLoginTerminalRequest(ctx, state, request)
 }
 
 func capabilities(state *serverState) core.ProfileCapabilitiesSnapshot {
@@ -604,6 +714,8 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 			response, err = testMachineSettings(ctx, state, settings, incoming, request.Page, &capabilities)
 		case action.ID == client.DetectRuntimesAction && slices.Equal(request.Page, []string{"targets"}):
 			response, err = detectRuntimesSettings(ctx, state, settings, incoming, &capabilities)
+		case action.ID == client.DetectProfilesAction && slices.Equal(request.Page, []string{"profiles"}):
+			response, err = detectProfilesSettings(ctx, state, settings, incoming, &capabilities)
 		default:
 			return nil, apiErrorBadRequest(settings.Localizer().T("This action is unavailable here."))
 		}
@@ -792,6 +904,49 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 		response.Notice = &text
 	}
 	return response, nil
+}
+
+// detectProfilesSettings is Agent Profiles' Detect profiles, as the terminal's:
+// it asks this computer which coding agents are installed and adds their
+// profiles to the draft without saving. The notice names what was added and
+// each profile's missing setup from the daemon's readiness probe.
+func detectProfilesSettings(ctx context.Context, state *serverState, settings client.SettingsText, incoming any, capabilities *core.ProfileCapabilitiesSnapshot) (settingsEditResponse, error) {
+	restored := cloneValue(incoming)
+	if stored, ok := storedConfigValue(); ok {
+		if _, err := settings.Restore(&restored, stored); err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
+		}
+	}
+	current, err := client.ConfigFromDraft(restored)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().F("Review the settings draft before detecting profiles: %s", settings.Localizer().Reason(err)))
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	detection, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.SetupDetection, error) {
+		return backend.MachineDiscoverSetup(ctx, client.DiscoverSetupRequest{Scope: client.DetectScopeProfiles})
+	})
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	draft := cloneValue(incoming)
+	merge, err := settings.MergeDetection(&draft, current, detection, nil)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
+	}
+	text := settings.DetectionNotice(client.DetectScopeProfiles, merge, detection.ProfileReadiness, "")
+	unreachable := discover(settings, &draft, capabilities, nil)
+	rendered, err := renderSettingsDraft(settings, draft, []string{"profiles"}, unreachable)
+	if err != nil {
+		return settingsEditResponse{}, settingsRenderError(err)
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	return settingsEditResponse{Draft: draftRaw, Page: rendered, Notice: &text}, nil
 }
 
 func autoconfigureSettings(ctx context.Context, state *serverState, settings client.SettingsText, incomingDraft any) (settingsEditResponse, error) {
@@ -1002,10 +1157,40 @@ func saveSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
+	reloadConfigAfterSettingsSave(ctx, state)
 	return JSONResponse(http.StatusOK, document), nil
 }
 
+// settingsConfigReloader is implemented by a backend that can install an
+// edited configuration file into its live runtime before the next request.
+// Without it, the daemon's file poller would catch up later, and a sign-in
+// started right after saving a new profile could not find it.
+type settingsConfigReloader interface {
+	ReloadConfig(context.Context) error
+}
+
+func reloadConfigAfterSettingsSave(ctx context.Context, state *serverState) {
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return
+	}
+	reloader, ok := backend.(settingsConfigReloader)
+	if !ok {
+		return
+	}
+	if err := reloader.ReloadConfig(ctx); err != nil {
+		slog.Warn("could not reload configuration after settings save", "error", err)
+	}
+}
+
 func saveDraftSettings(settings client.SettingsText, original, draft any, page []string, capabilities *core.ProfileCapabilitiesSnapshot) (settingsDocument, error) {
+	return saveDraftSettingsWithExtraSecrets(settings, original, draft, page, capabilities, nil)
+}
+
+// saveDraftSettingsWithExtraSecrets saves original to draft, writing
+// extraSecrets to the secrets file before the configuration that references
+// them is validated. Values in extraSecrets are also scrubbed from failures.
+func saveDraftSettingsWithExtraSecrets(settings client.SettingsText, original, draft any, page []string, capabilities *core.ProfileCapabilitiesSnapshot, extraSecrets map[string]string) (settingsDocument, error) {
 	loc := settings.Localizer()
 	current, err := core.ConfigLoad()
 	if err != nil {
@@ -1024,6 +1209,11 @@ func saveDraftSettings(settings client.SettingsText, original, draft any, page [
 		return settingsDocument{}, apiErrorBadRequest(loc.Reason(err))
 	}
 	secrets = append(secrets, draftSecrets...)
+	for _, value := range extraSecrets {
+		if value != "" {
+			secrets = append(secrets, value)
+		}
+	}
 	refused := func(err error) *apiError {
 		status, message := http.StatusBadRequest, loc.Reason(err)
 		var conflict *client.EditConflict
@@ -1035,6 +1225,14 @@ func saveDraftSettings(settings client.SettingsText, original, draft any, page [
 	updatedConfig, err := client.ConfigFromDraft(draft)
 	if err != nil {
 		return settingsDocument{}, refused(err)
+	}
+	if len(extraSecrets) > 0 {
+		if err := updatedConfig.Validate(); err != nil {
+			return settingsDocument{}, refused(err)
+		}
+		if err := core.SaveSecrets(core.SecretsPathBeside(core.ConfigPath()), extraSecrets); err != nil {
+			return settingsDocument{}, refused(err)
+		}
 	}
 	updatedBytes, err := core.SerdeJSON(updatedConfig)
 	if err != nil {
@@ -1061,6 +1259,64 @@ func saveDraftSettings(settings client.SettingsText, original, draft any, page [
 		document.Warnings = []string{loc.T(client.ReviewWithoutOracleWarning)}
 	}
 	return document, nil
+}
+
+// managedProfileSettings is Set up managed: add a managed profile to the
+// browser's draft, store a key-only agent's API key in secrets.toml, save
+// through the normal settings path, and tell the viewer which profile to sign
+// in to when the harness needs an interactive login.
+func managedProfileSettings(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[managedProfileRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	original, err := settingsValue(request.Original)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	draftIn, err := settingsValue(request.Draft)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	if err := checkDraft(original); err != nil {
+		return nil, err
+	}
+	if err := checkDraft(draftIn); err != nil {
+		return nil, err
+	}
+	settings := settingsIn(request.Language)
+	loc := settings.Localizer()
+	var kind core.HarnessKind
+	if err := kind.UnmarshalText([]byte(request.Harness)); err != nil || !client.IsManagedSetupHarness(kind) {
+		return nil, apiErrorBadRequest(loc.T("That agent is not available for managed setup."))
+	}
+	admission, err := state.upgradeGate.EnterUnlessDraining("settings managed profile")
+	if err != nil {
+		return upgradePendingResponse(), nil
+	}
+	defer admission.Release()
+	draft := cloneValue(draftIn)
+	result, err := client.AddManagedProfile(&draft, kind, request.Key)
+	if err != nil {
+		var keyRequired *client.ManagedKeyRequiredError
+		if errors.As(err, &keyRequired) {
+			return nil, apiErrorBadRequest(loc.F("Enter %s to save it.", keyRequired.Variable))
+		}
+		return nil, apiErrorBadRequest(loc.Reason(err))
+	}
+	document, err := saveDraftSettingsWithExtraSecrets(
+		settings, original, draft, []string{"profiles", result.ProfileID},
+		ptr(capabilities(state)), result.Secrets,
+	)
+	if err != nil {
+		return nil, err
+	}
+	reloadConfigAfterSettingsSave(ctx, state)
+	return JSONResponse(http.StatusOK, managedProfileResponse{
+		settingsDocument: document,
+		ProfileID:        result.ProfileID,
+		SignIn:           result.SignIn,
+	}), nil
 }
 
 // pushKey is the VAPID public material only; the private key never leaves the

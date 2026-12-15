@@ -1,0 +1,29 @@
+/* The sign-in terminal frame is its own document so xterm.js, which writes
+   inline styles, does not loosen the content policy of the settings page
+   around it. */
+@import '@xterm/xterm/css/xterm.css';
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/jetbrains-mono.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+html,
+body,
+#terminal {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--terminal-bg, #0b0d12);
+}
+
+#terminal {
+  box-sizing: border-box;
+  padding: 10px 12px;
+}
