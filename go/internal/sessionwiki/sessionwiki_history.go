@@ -38,6 +38,7 @@ import (
 
 // HistoryDeps are daemon-owned services used by history queries.
 type HistoryDeps struct {
+	WaitForIndex     func(context.Context) error
 	ToolDetailLoader func(context.Context, string, string) (core.ToolCallDetailResult, error)
 	ProjectMatcher   func(string) (func(string, string) bool, error)
 	UsagePricing     func() (store.UsagePricingContext, error)
@@ -51,6 +52,14 @@ func NewHistoryExecutor(holder *HistoryDepsHolder) func(context.Context, core.Hi
 		var deps *HistoryDeps
 		if holder != nil {
 			deps = holder.value.Load()
+		}
+		if deps != nil && deps.WaitForIndex != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, core.QueryTimeout)
+			defer cancel()
+			if err := deps.WaitForIndex(ctx); err != nil {
+				return core.HistoryResultFailed(request.RequestID, err)
+			}
 		}
 		return historyExecuteWith(ctx, historyPermits, request, caller, func(req *core.HistoryRequest, budget *historyQueryBudget, caller *string) (any, error) {
 			budget.deps = deps
@@ -1068,6 +1077,35 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 	}
 	page := []any{}
 	var next, earlier any
+	// Account for the header and JSON escaping as well as message text. Leave
+	// the same envelope allowance used by action responses for cursors and
+	// the outer index-state wrapper. Marshal each message only once.
+	result := historySessionResponse(ownership, row, len(messages), nil, nil, nil).(jsonvalue.Object)
+	if query.Role != nil {
+		result = append(result, jsonvalue.Member{Key: "filtered_messages", Value: len(matching)})
+	}
+	result = append(result, jsonvalue.Member{Key: "slice", Value: jsonvalue.Object{{Key: "begin", Value: lo}, {Key: "end", Value: hi}}})
+	encoded, err := jsonvalue.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	bytesLeft := core.MaxResponseBytes - 4096 - len(encoded)
+	add := func(value any) (bool, error) {
+		encoded, err := jsonvalue.Marshal(value)
+		if err != nil {
+			return false, err
+		}
+		// One extra byte covers the comma between array elements.
+		if len(encoded)+1 > bytesLeft {
+			if len(page) == 0 {
+				return false, errors.New("history response exceeds its byte budget; narrow the query")
+			}
+			return false, nil
+		}
+		bytesLeft -= len(encoded) + 1
+		page = append(page, value)
+		return true, nil
+	}
 	cursor := func(start, end int) jsonvalue.Object {
 		return jsonvalue.Object{{Key: "slice_begin", Value: start}, {Key: "slice_end", Value: end}}
 	}
@@ -1087,7 +1125,13 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 			}
 			take := min(wanted, remaining)
 			value, part := historyTakeMessage(matching[i], skip, take)
-			page = append(page, value)
+			added, err := add(value)
+			if err != nil {
+				return nil, err
+			}
+			if !added {
+				break
+			}
 			first = i
 			remaining -= utf8.RuneCountInString(part.text)
 			if part.nextOffset != nil && cap == nil {
@@ -1118,7 +1162,14 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 				}
 			}
 			value, part := historyTakeMessage(matching[i], skip, min(wanted, remaining))
-			page = append(page, value)
+			added, err := add(value)
+			if err != nil {
+				return nil, err
+			}
+			if !added {
+				next = cursor(i, hi)
+				break
+			}
 			remaining -= utf8.RuneCountInString(part.text)
 			if part.nextOffset != nil && cap == nil {
 				next = append(cursor(i, hi), jsonvalue.Member{Key: "offset", Value: *part.nextOffset})
@@ -1126,10 +1177,8 @@ func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.Session
 			}
 		}
 	}
-	result := historySessionResponse(ownership, row, len(messages), page, next, earlier).(jsonvalue.Object)
-	if query.Role != nil {
-		result = append(result, jsonvalue.Member{Key: "filtered_messages", Value: len(matching)})
-	}
-	result = append(result, jsonvalue.Member{Key: "slice", Value: jsonvalue.Object{{Key: "begin", Value: lo}, {Key: "end", Value: hi}}})
+	result.Set("messages", page)
+	result.Set("next", next)
+	result.Set("earlier", earlier)
 	return result, nil
 }

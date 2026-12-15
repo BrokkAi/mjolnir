@@ -1334,6 +1334,8 @@ type WikiIndexer struct {
 type WikiSyncState = client.WikiSyncStatus
 
 type indexer struct {
+	ready     chan struct{}
+	readyOnce sync.Once
 	// mu guards state (Rust's Mutex<SyncState>).
 	mu      sync.Mutex
 	state   syncState
@@ -1389,6 +1391,7 @@ func newIndexer() *indexer {
 	}
 	view := WikiSyncState{Epoch: epoch}
 	return &indexer{
+		ready:           make(chan struct{}),
 		state:           syncState{view: view, counts: map[syncCountKey]int{}},
 		updates:         async.NewWatchCell(view),
 		notify:          make(chan struct{}, 1),
@@ -1417,6 +1420,31 @@ func (w WikiIndexer) RequestSync(full bool) uint64 {
 	default:
 	}
 	return target
+}
+
+// WaitForIndex waits only for the first writer to initialize a cold index.
+// Existing indexes remain readable while a new scan runs.
+func (w WikiIndexer) WaitForIndex(ctx context.Context) error {
+	select {
+	case <-w.inner.ready:
+		return nil
+	default:
+	}
+	if stamp, ok := onDiskStamp(); ok && stamp.schema != 0 {
+		return nil
+	}
+	select {
+	case <-w.inner.ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (i *indexer) indexReady() {
+	if i != nil {
+		i.readyOnce.Do(func() { close(i.ready) })
+	}
 }
 
 // InertWikiIndexer is Rust's WikiIndexer::inert: an indexer whose sync loop
@@ -1570,6 +1598,7 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	_, err := runAbandonable(func() (struct{}, error) {
 		return struct{}{}, syncBlocking(since, cache, i)
 	})
+	i.indexReady()
 	state := i.lock()
 	defer i.mu.Unlock()
 	outcome := state.finishPass(generation, full, startedEpoch, err)
@@ -1746,6 +1775,7 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 	if err := migrateTokenizer(connection); err != nil {
 		return err
 	}
+	owner.indexReady()
 	// An incremental pass skips sessions older than `since` that the cache
 	// does not hold, so it is only sound on the cache the last full pass
 	// filled. Opening may itself have rebuilt the cache, and so may another

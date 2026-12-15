@@ -56,6 +56,89 @@ func TestHistorySliceTailOverflow(t *testing.T) {
 	}
 }
 
+func TestHistorySliceByteBudgetContinuation(t *testing.T) {
+	const count = 50000
+	messages := make([]indexedMessage, count)
+	for i := range messages {
+		role, text := "user", ""
+		if i%2 != 0 {
+			role = "tool"
+		} else if i%4 == 0 {
+			text = "\x00"
+		}
+		messages[i] = indexedMessage{i: i, role: role, text: text}
+	}
+	role := "dialogue"
+	for _, tail := range []bool{false, true} {
+		name := "default-forward"
+		if tail {
+			name = "right-packed"
+		}
+		t.Run(name, func(t *testing.T) {
+			begin := int64(0)
+			if tail {
+				begin = -count / 2
+			}
+			query := core.HistoryQueryReadSession{Role: &role, MaxChars: 64000, SliceBegin: &begin}
+			seen := make([]bool, count/2)
+			pages := 0
+			for {
+				result, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{SessionID: "large"}, messages, &query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := jsonvalue.Marshal(jsonvalue.Object{{Key: "data", Value: result}, {Key: "index_state", Value: "ready"}})
+				if err != nil || len(encoded) > core.MaxResponseBytes {
+					t.Fatalf("response bytes %d: %v", len(encoded), err)
+				}
+				type bounds struct {
+					Begin int64 `json:"slice_begin"`
+					End   int64 `json:"slice_end"`
+				}
+				var response struct {
+					Data struct {
+						Messages      []struct{ I int }
+						Next, Earlier *bounds
+					}
+				}
+				if err := json.Unmarshal(encoded, &response); err != nil {
+					t.Fatal(err)
+				}
+				page := response.Data
+				if len(page.Messages) == 0 {
+					t.Fatal("empty page")
+				}
+				if tail && pages == 0 && page.Messages[len(page.Messages)-1].I != count-2 {
+					t.Fatal("tail did not pack from the right")
+				}
+				for _, message := range page.Messages {
+					if message.I%2 != 0 || message.I < 0 || message.I >= count || seen[message.I/2] {
+						t.Fatalf("duplicate or unexpected index %d", message.I)
+					}
+					seen[message.I/2] = true
+				}
+				pages++
+				cursor := page.Next
+				if tail && page.Earlier != nil {
+					cursor = page.Earlier
+				}
+				if cursor == nil {
+					break
+				}
+				query.SliceBegin, query.SliceEnd = &cursor.Begin, &cursor.End
+			}
+			if pages < 2 {
+				t.Fatal("fixture did not exercise byte pagination")
+			}
+			for i, found := range seen {
+				if !found {
+					t.Fatalf("missing index %d", i*2)
+				}
+			}
+		})
+	}
+}
+
 func TestHistoryV3SearchListAndFilters(t *testing.T) {
 	TagsTestingLock(t)
 	db := TagsTestingIsolatedIndex(t)

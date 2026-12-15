@@ -873,3 +873,59 @@ func TestHistoryHeadersCarryIndexedAtAndActive(t *testing.T) {
 		t.Errorf("an other-tool search session carries active")
 	}
 }
+
+func TestColdHistoryWaitsForIndexerSchema(t *testing.T) {
+	TagsTestingLock(t)
+	t.Setenv("SESSIONWIKI_DATA", filepath.Join(t.TempDir(), "index"))
+	wiki := InertWikiIndexer()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := wiki.WaitForIndex(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cold index did not wait: %v", err)
+	}
+	conn, err := openForSync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := migrateTokenizer(conn); err != nil {
+		t.Fatal(err)
+	}
+	wiki.inner.indexReady()
+	if err := wiki.WaitForIndex(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	read, err := readableIndex()
+	if err != nil || read == nil {
+		t.Fatalf("initialized index unreadable: %v", err)
+	}
+	read.Close()
+	// A new indexer must not wait for a scan of an existing index.
+	existing := InertWikiIndexer()
+	if err := existing.WaitForIndex(cancelled); err != nil {
+		t.Fatalf("existing index waited for sync: %v", err)
+	}
+}
+
+func TestColdHistoryReleasesOnFailedPass(t *testing.T) {
+	TagsTestingLock(t)
+	t.Setenv("SESSIONWIKI_DATA", filepath.Join(t.TempDir(), "missing"))
+	wiki := InertWikiIndexer()
+	wiki.inner.indexReady()
+	if err := wiki.WaitForIndex(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readableIndex(); err == nil {
+		t.Fatal("missing index must retain the real open error")
+	}
+	conn, err := openForSync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	read, err := readableIndex()
+	if err != nil || read == nil {
+		t.Fatalf("later successful initialization remained blocked: %v", err)
+	}
+	read.Close()
+}

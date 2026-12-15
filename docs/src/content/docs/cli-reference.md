@@ -542,6 +542,9 @@ mj new --workspace eval --bundle product --target builder \
   signed indices, so negative values count from the end (`--begin -1` selects
   the final message). `--role` filters the message sequence before slicing.
   `--offset`, `--max-chars`, and `--max-message-chars` bound the text returned.
+  A page can end sooner if the encoded response reaches its byte limit.
+  Append the flags shown after `Next` or `Earlier` to `mj history read <session-id>`
+  to continue.
   `--aggregate` summarizes the selected messages instead. `mj history summary`
   returns that structural summary directly, with optional slice and role
   filters.
