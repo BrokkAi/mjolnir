@@ -931,29 +931,35 @@ func windowsClaudeMailboxHandler(handler any, root string) bool {
 	return strings.EqualFold(filepath.Clean(text), filepath.Clean(workerRootExecutable(root))) || strings.EqualFold(filepath.Clean(text), staged)
 }
 
-// configureClaudeSubagentSettings turns off Claude Code behavior that costs a
-// managed child inference, tools or network work while doing nothing for a
-// headless coding task (audited against Claude Code 2.1.326 with
-// claude-agent-acp 0.108.0). The bridge asks for predicted next prompts,
+// configureClaudeSettings disables Remote Control for staged sessions.
+// Claude Code 2.1.347 reports availability and automatic startup separately.
+// claude-agent-acp 0.117.1 sends the connection notice as agent text after
+// setup, opening an autonomous turn with no model result to close it.
+//
+// Managed children also skip work that costs inference or network traffic
+// (audited against Claude Code 2.1.326 with claude-agent-acp 0.108.0).
+// The bridge asks for predicted next prompts,
 // which can spend an extra model request on a turn; claude.ai connectors are
 // enumerated, connected and listed at startup on an eligible login. The
 // built-in Concise output style replaces the default prompt's opening
 // narration and closing recaps, and any inherited Explanatory or Learning
 // style, while keeping outcomes and decisions in the child's reports.
 // Project instructions, skills, plugins and configured MCP servers do not
-// depend on either. A child overrides the inherited user settings, which
-// still apply to top-level sessions; an explicitly exported
-// `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` is a deliberate choice and still
-// wins.
-func configureClaudeSubagentSettings(root string, sessionID string, home string) error {
+// depend on either. A child overrides the inherited user settings; an
+// explicitly exported `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` still wins.
+func configureClaudeSettings(root string, sessionID string, home string, managedSubagent bool) error {
 	path := filepath.Join(home, "settings.json")
 	if !(privateStagedHome(root, sessionID, home) && regularFileOrAbsent(path)) {
 		return nil
 	}
 	return editProfileJSON(path, "staged Claude settings", func(settings *jsonvalue.Object) error {
-		settings.Set("promptSuggestionEnabled", false)
-		settings.Set("disableClaudeAiConnectors", true)
-		settings.Set("outputStyle", "Concise")
+		settings.Set("remoteControlAtStartup", false)
+		settings.Set("disableRemoteControl", true)
+		if managedSubagent {
+			settings.Set("promptSuggestionEnabled", false)
+			settings.Set("disableClaudeAiConnectors", true)
+			settings.Set("outputStyle", "Concise")
+		}
 		return nil
 	})
 }

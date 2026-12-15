@@ -62,7 +62,7 @@ test.beforeEach(() => {
   server.log.length = 0;
 });
 
-test('inbox sorts newest-first, expands the full message, offers Open, Dismiss and Mute and toggles AFK', async ({ browser }) => {
+test('Activity orders notifications, expands the full message, offers Open, Dismiss and Mute and toggles AFK', async ({ browser }) => {
   server.setSnapshot(
     snapshot({
       sessions: [
@@ -88,16 +88,17 @@ test('inbox sorts newest-first, expands the full message, offers Open, Dismiss a
     await signIn(page, server);
     // With attention outstanding, the implicit route lands on the inbox.
     await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
-    await expect(page.getByText('2 awaiting you')).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Activity (0)' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: 'Decisions (0)' })).toBeVisible();
 
-    // The newer notification appears first.
+    // Existing notifications appear in chronological order.
     const cards = page.locator('article[data-testid^="notification-"]');
-    await expect(cards.nth(0)).toHaveAttribute('data-testid', 'notification-n1');
-    await expect(cards.nth(1)).toHaveAttribute('data-testid', 'notification-n2');
+    await expect(cards.nth(0)).toHaveAttribute('data-testid', 'notification-n2');
+    await expect(cards.nth(1)).toHaveAttribute('data-testid', 'notification-n1');
 
     // The full message loads lazily and renders Markdown.
-    await cards.nth(0).getByRole('button', { name: 'Show full message' }).click();
-    await expect(cards.nth(0).locator('strong', { hasText: 'Full' })).toBeVisible();
+    await cards.nth(1).getByRole('button', { name: 'Show full message' }).click();
+    await expect(cards.nth(1).locator('strong', { hasText: 'Full' })).toBeVisible();
     expect(server.requests('GET', '/api/v1/sessions/n1/notification-message')).toHaveLength(1);
     expect(server.requests('GET', '/api/v1/sessions/n1/notification-message')[0].query.message_id).toBe('msg-n1');
 
@@ -105,6 +106,7 @@ test('inbox sorts newest-first, expands the full message, offers Open, Dismiss a
     // the conversation, and Dismiss and Mute for the notification itself. None
     // of them acts until it is pressed.
     for (const card of [cards.nth(0), cards.nth(1)]) {
+      await card.getByText('Actions', { exact: true }).click();
       await expect(card.getByRole('button', { name: 'Open conversation' })).toBeVisible();
       await expect(card.getByRole('button', { name: 'Dismiss' })).toBeVisible();
       await expect(card.getByRole('button', { name: /^(Mute|Unmute)$/ })).toBeVisible();
@@ -160,19 +162,20 @@ test('Priority interleaves decisions and notifications, groups decisions by sess
     await signIn(page, server);
     await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
 
-    // Newest first across both kinds: the check-in, the middle decision, the
-    // notification raised 60 s ago, then the oldest decision.
+    // Existing entries are interleaved in chronological order.
     const items = page.locator('main ul[role="list"]').first().locator('> li');
     await expect(items).toHaveCount(4);
     const texts = await items.allTextContents();
     const at = needle => texts.findIndex(text => text.includes(needle));
-    expect([at('Decide newest'), at('Decide middle'), at('Question session'), at('Decide oldest')]).toEqual([0, 1, 2, 3]);
+    expect([at('Decide oldest'), at('Question session'), at('Decide middle'), at('Decide newest')]).toEqual([0, 1, 2, 3]);
 
     // A review check-in is badged and cannot be dismissed; other cards can.
-    const checkin = items.nth(0);
+    const checkin = items.nth(3);
+    await checkin.locator('summary').click();
     await expect(checkin).toContainText('Review check-in · Round 2 · feature-x');
     await expect(checkin.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
-    await expect(items.nth(1).getByRole('button', { name: 'Dismiss' })).toBeVisible();
+    await items.nth(2).locator('summary').click();
+    await expect(items.nth(2).getByRole('button', { name: 'Dismiss' })).toBeVisible();
 
     // Decisions groups the cards by session and drops the notification;
     // Previous and Next step through them in order.
@@ -188,7 +191,7 @@ test('Priority interleaves decisions and notifications, groups decisions by sess
     await expect(page.locator('[data-decision-id="middle"] article')).toBeFocused();
 
     // Activity brings the notification back.
-    await page.getByRole('tab', { name: 'Activity (4)' }).click();
+    await page.getByRole('tab', { name: 'Activity (0)' }).click();
     await expect(page.locator('article[data-testid^="notification-"]')).toHaveCount(1);
     await guards.assertClean();
   } finally {
@@ -210,18 +213,27 @@ test('Priority keeps its scroll position across Open Session and Back', async ({
   try {
     await signIn(page, server);
     await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
-    // The oldest item is last; scroll to it and open its session.
-    const open = page.getByRole('button', { name: 'Open Session ↗' });
-    await open.scrollIntoViewIfNeeded();
+    // Read a notification in the middle of the feed, away from either end.
     const main = page.locator('main');
-    const before = await main.evaluate(element => element.scrollTop);
-    expect(before).toBeGreaterThan(0);
-    await open.click();
+    const target = page.getByTestId('notification-n07');
+    await expect(target).toBeAttached();
+    await main.evaluate(element => {
+      const row = element.querySelector('[data-testid="notification-n07"]');
+      element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top - 160;
+    });
+    const position = () => target.evaluate(element =>
+      element.getBoundingClientRect().top - element.closest('main').getBoundingClientRect().top,
+    );
+    const before = await position();
+    const scroll = await main.evaluate(element => ({ top: element.scrollTop, gap: element.scrollHeight - element.clientHeight - element.scrollTop }));
+    expect(scroll.top).toBeGreaterThan(0);
+    expect(scroll.gap).toBeGreaterThan(0);
+    await target.getByRole('button', { name: 'Update 7', exact: true }).click();
     await expect(page.getByTestId('conversation-view')).toBeVisible();
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(page).toHaveURL(/#priority$/);
-    await expect(page.getByRole('button', { name: 'Open Session ↗' })).toBeVisible();
-    await expect.poll(() => main.evaluate(element => element.scrollTop)).toBeGreaterThan(before - 4);
+    await expect(target).toBeVisible();
+    await expect.poll(async () => Math.abs(await position() - before)).toBeLessThanOrEqual(3);
     await guards.assertClean();
   } finally {
     await context.close();

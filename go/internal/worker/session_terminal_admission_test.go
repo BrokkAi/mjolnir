@@ -31,7 +31,7 @@ func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderARese
 	cell := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 	defer cell.Close()
 	admit := sessionTerminalAdmission(cell)
-	release, err := admit()
+	release, err := admit(core.RelaySessionTerminalEnsure)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,12 @@ func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderARese
 	if ordinal := reserve(cell, "automatic", true); ordinal == nil {
 		t.Fatal("an automatic upgrade was refused after the shell had exited")
 	}
-	if _, err := admit(); err == nil {
+	if _, err := admit(core.RelaySessionTerminalEnsure); err == nil {
 		t.Fatal("a shell was admitted under the upgrade's reservation")
+	}
+
+	if _, err := admit(core.RelaySessionTerminalWrite); err == nil {
+		t.Fatal("input was admitted under a reservation")
 	}
 
 	// A suspend is refused for a command running in the terminal, as it is
@@ -68,10 +72,38 @@ func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderARese
 	// else; it does not wait for it.
 	asked := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 	defer asked.Close()
-	if _, err := sessionTerminalAdmission(asked)(); err != nil {
+	if _, err := sessionTerminalAdmission(asked)(core.RelaySessionTerminalEnsure); err != nil {
 		t.Fatal(err)
 	}
 	if ordinal := reserve(asked, "asked-replacement", false); ordinal == nil {
 		t.Fatal("a replacement the person asked for was refused for an open shell")
+	}
+}
+
+func TestIdleSuspendAndTerminalInputShareAdmission(t *testing.T) {
+	cell := NewRelayCell(readySuspendRelay(t, t.TempDir()))
+	defer cell.Close()
+	cell.hostSessionTerminals(t.TempDir())
+	defer cell.terminals.Close()
+	admit := cell.terminals.admit
+	release, err := admit(core.RelaySessionTerminalWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(id string) core.RelayResponsePayloadSuspendReservation {
+		response := RelayWriteValue(cell, func(owner *DurableRelay) core.RelayResponseEnvelope {
+			return owner.Handle(relayRequest(id, core.RelayRequestReserveSuspendIdle{CommandID: id}))
+		})
+		return rtOkPayload(t, response).(core.RelayResponsePayloadSuspendReservation)
+	}
+	if reserve("during-write").Refused == nil {
+		t.Fatal("idle suspend admitted while terminal input was in flight")
+	}
+	release()
+	if reply := reserve("after-write"); reply.Ordinal == nil {
+		t.Fatalf("released input blocked idle suspend: %#v", reply)
+	}
+	if _, err := admit(core.RelaySessionTerminalWrite); err == nil {
+		t.Fatal("input admitted after idle suspend reservation")
 	}
 }

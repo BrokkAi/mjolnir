@@ -906,6 +906,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	zero := uint64(0)
 	(*inline.sessionDetails.Mut())["session-1"].lastActivityAtMs = &zero
 	inline.ShowPriority()
+	inline.notifications.priority.current().reveal = true
 	inline.focus = FocusNotifications
 	for _, check := range []struct {
 		label string

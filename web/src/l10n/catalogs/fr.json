@@ -165,10 +165,6 @@
       "one": "%d disponible",
       "other": "%d disponibles"
     },
-    "%d awaiting you": {
-      "one": "%d vous attend",
-      "other": "%d vous attendent"
-    },
     "%d banked reset": {
       "one": "%d réinitialisation en réserve",
       "other": "%d réinitialisations en réserve"
@@ -209,14 +205,6 @@
       "one": "%d manquante",
       "other": "%d manquantes"
     },
-    "%d needs attention": {
-      "one": "%d demande votre attention",
-      "other": "%d demandent votre attention"
-    },
-    "%d needs you": {
-      "one": "%d vous attend",
-      "other": "%d vous attendent"
-    },
     "%d nested repository": {
       "one": "%d dépôt imbriqué",
       "other": "%d dépôts imbriqués"
@@ -225,10 +213,6 @@
     "%d of %d bundle": {
       "one": "%d sur %d bundle",
       "other": "%d sur %d bundles"
-    },
-    "%d other item needs you.": {
-      "one": "%d autre élément vous attend.",
-      "other": "%d autres éléments vous attendent."
     },
     "%d pending question": {
       "one": "%d question en attente",
@@ -439,6 +423,7 @@
     "Access": "Accès",
     "Acknowledge every repository with uncommitted changes.": "Confirmez chaque dépôt qui a des modifications non commitées.",
     "Acknowledge the checkout conversion to resume.": "Confirmez la conversion de la copie de travail pour reprendre.",
+    "Actions": "Actions",
     "Actions for %s": "Actions pour %s",
     "Actions for the session on screen": "Actions de la session à l'écran",
     "Activity": "Activité",
@@ -802,7 +787,6 @@
     "Forecast / Models": "Prévision / modèles",
     "Forecast: ": "Prévision : ",
     "Forecast: none": "Prévision : aucune",
-    "Form waiting": "Formulaire en attente",
     "From %s / %s to %s / %s.": "De %s / %s vers %s / %s.",
     "Full detail": "Détail complet",
     "Full output is unavailable": "La sortie complète est indisponible",
@@ -1059,7 +1043,6 @@
     "Not reported": "Non signalées",
     "Nothing is waiting for you. Start a new session or check on a workspace.": "Rien ne vous attend. Démarrez une nouvelle session ou jetez un œil à un espace de travail.",
     "Nothing matches.": "Aucun résultat.",
-    "Nothing needs you right now.": "Rien ne vous attend pour l'instant.",
     "Notices": "Avis",
     "Notification delivery: %s": "Envoi des notifications : %s",
     "Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.": "L’autorisation de notification n’a pas été accordée. Autorisez-la dans les paramètres du site de ce navigateur pour activer les notifications.",
@@ -1132,10 +1115,6 @@
     "Priority": "Priorité",
     "Priority (%s)": "Priorité (%s)",
     "Priority views": "Vues de Priorité",
-    "Priority, %d needs attention": {
-      "one": "Priorité, %d demande votre attention",
-      "other": "Priorité, %d demandent votre attention"
-    },
     "Probe failed": "Échec de la sonde",
     "Profile": "Profil",
     "Profile (subscription)": "Profil (abonnement)",
@@ -1181,6 +1160,7 @@
     "Reading the Git identity…": "Lecture de l'identité Git…",
     "Reason: %s (exit code %d).": "Raison : %s (code de sortie %d).",
     "Recent directories": "Répertoires récents",
+    "Recommendation": "Recommandation",
     "Reconnected.": "Reconnecté.",
     "Reconnecting to the daemon…": "Reconnexion au démon…",
     "Reconnecting…": "Reconnexion…",
@@ -1255,7 +1235,6 @@
     "Review and opt-outs": "Relecture et exclusions",
     "Review check-in": "Point d'étape de relecture",
     "Review check-in · Round %d": "Point d'étape de relecture · cycle %d",
-    "Review findings": "Constats de relecture",
     "Review mode": "Mode de relecture",
     "Review on push": "Relecture au push",
     "Review: %s": "Relecture : %s",
@@ -1594,7 +1573,6 @@
     "Up": "Remonter",
     "Update Mjolnir": "Mettre à jour Mjolnir",
     "Updated": "Mise à jour",
-    "Updated %s": "Mis à jour %s",
     "Updating…": "Mise à jour…",
     "Upgrade container": "Mettre à niveau le conteneur",
     "Uploading": "Téléversement en cours",
@@ -1607,7 +1585,6 @@
     "Use the launch default": "Utiliser la valeur par défaut du lancement",
     "Version %s installs when you restart or quit Mjolnir.": "La version %s s'installera quand vous redémarrerez ou quitterez Mjolnir.",
     "Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.": "La version %s de cette application est téléchargée. Un redémarrage l'installe. Vos sessions continuent de s'exécuter.",
-    "View Activity (%d)": "Voir l'activité (%d)",
     "Virtual machines": "Machines virtuelles",
     "Wait for every attachment to finish uploading.": "Attendez la fin du téléversement de toutes les pièces jointes.",
     "Waiting for the destination check.": "En attente de la vérification de la destination.",

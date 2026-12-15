@@ -208,8 +208,8 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		return core.SubagentRecord{}, fmt.Errorf("unknown parent session %s", request.ParentSessionID)
 	}
 	parent := *parentRecord
-	// Every top-level session has the message-only server that carries
-	// ask_oracle, so the oracle does not depend on delegation.
+	// The daemon admits oracle questions before registration. Registration
+	// must also finish accepted questions after the parent's policy changes.
 	if !(reviewer || oracle || parent.HarnessKind.SupportsDelegationTools()) {
 		return core.SubagentRecord{}, fmt.Errorf("%s sessions cannot spawn Mjolnir sub-agents", parent.HarnessKind.DisplayName())
 	}

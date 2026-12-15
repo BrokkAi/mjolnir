@@ -1401,7 +1401,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				})
 			case <-backgroundPolicyTick:
 				progress.phase(servingPhaseBackgroundPolicy)
-				state.refreshBackgroundPolicies()
+				state.refreshBackgroundPolicies(ctx, clientTasks)
 				state.resumeStartupCleanups(ctx, cancellation, false)
 			case <-interruptedClose.Ready():
 				progress.phase(servingPhaseSuspensionRecovery)

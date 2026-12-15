@@ -149,7 +149,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	}
 	project := t.TempDir()
 	config := core.DefaultConfig()
-	for name, kind := range map[string]core.HarnessKind{"codex": core.HarnessKindCodex, "codex-second": core.HarnessKindCodex, "codex-proxy": core.HarnessKindCodex, "dsh": core.HarnessKindDsh, "kimi": core.HarnessKindKimi} {
+	for name, kind := range map[string]core.HarnessKind{"codex": core.HarnessKindCodex, "codex-second": core.HarnessKindCodex, "codex-proxy": core.HarnessKindCodex, "dsh": core.HarnessKindDsh, "kimi": core.HarnessKindKimi, "antigravity": core.HarnessKindAntigravity} {
 		config.Profiles[name] = core.NewHarnessProfile(kind, filepath.Join(core.CurrentDataLayout().Root(), name))
 	}
 	proxyHome := config.Profiles["codex-proxy"].Home
@@ -189,6 +189,20 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	mjolnir := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	native := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "available-model"}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	{
+		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+		invalidOracle := request("codex", &mjolnir, false)
+		invalidOracle.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
+		_, _, _, err = state.startCreateSessionInner(t.Context(), invalidOracle, NewLifecycleControl(), publication, createDefaultsInteractive, false, nil)
+		publisher.Drop()
+		if err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
+			t.Fatalf("unavailable oracle accepted: %v", err)
+		}
+	}
 	cases := []struct {
 		profile, model   string
 		supplied         *core.SubagentPolicy
@@ -196,8 +210,8 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		fallback, reason string
 		remembered       *core.SubagentPolicy
 	}{
-		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil},
-		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &none, none, "", "", &none}, {"codex-second", "available-model", nil, none, "", "", &none}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir},
+		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil}, {"antigravity", "", nil, none, "none", "ask_oracle", nil},
+		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &none, none, "", "", &none}, {"codex-second", "available-model", nil, none, "", "", &none}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &native, native, "", "", &native}, {"codex-second", "available-model", nil, native, "", "", &native},
 	}
 	for _, c := range cases {
 		config.Subagents.Straightforward = []core.SubagentChoice{}
@@ -210,6 +224,10 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
+		explicitOracle := c.fallback == "" && !c.effective.UsesMjolnir()
+		if explicitOracle {
+			launch.OracleChoice = &core.SubagentChoice{Model: "available-model"}
+		}
 		registered, _, notice, err := state.startCreateSessionInner(t.Context(), launch, control, publication, createDefaultsInteractive, c.profile == "kimi" && c.supplied != nil, nil)
 		if err != nil {
 			publisher.Drop()
@@ -237,6 +255,13 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		if c.fallback != "" {
 			if notice == nil || !strings.Contains(*notice, "mode "+c.fallback) || !strings.Contains(*notice, c.reason) {
 				t.Fatalf("%s notice: %v", c.profile, notice)
+			}
+			if !strings.Contains(*notice, "oracle (ask_oracle) requires Mjolnir delegation") {
+				t.Fatalf("fallback did not report disabled oracle: %s", *notice)
+			}
+		} else if explicitOracle {
+			if notice == nil || !strings.Contains(*notice, "oracle (ask_oracle) requires Mjolnir delegation") || !reflect.DeepEqual(persisted.OracleChoice, launch.OracleChoice) {
+				t.Fatalf("%s dormant oracle: notice=%v choice=%v", c.profile, notice, persisted.OracleChoice)
 			}
 		} else if notice != nil {
 			t.Fatalf("unexpected notice: %s", *notice)
@@ -318,6 +343,7 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(core.CurrentDataLayout().Root(), "antigravity"))
 	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(core.CurrentDataLayout().Root(), "kimi"))
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Subagents.Oracle = []core.SubagentChoice{{Model: "available-model"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -344,10 +370,12 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		profile, source     string
 		requested, expected core.SubagentPolicyMode
 		notice, extraNotice string
+		oracle              bool
 	}{
-		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", ""},
-		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", ""},
-		{"antigravity", "antigravity", core.SubagentPolicyMjolnir, core.SubagentPolicyNone, "Mjolnir delegation is unavailable", ""},
+		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", "oracle (ask_oracle) requires Mjolnir delegation", false},
+		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", "", false},
+		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", "oracle (ask_oracle) requires Mjolnir delegation", true},
+		{"antigravity", "antigravity", core.SubagentPolicyMjolnir, core.SubagentPolicyNone, "Mjolnir delegation is unavailable", "oracle (ask_oracle) requires Mjolnir delegation", false},
 	} {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -376,11 +404,15 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		state.installReportBackend(&backend)
 		no := false
 		policy := core.SubagentPolicy{Mode: tc.requested}
-		registered, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{
+		request := client.CreateSessionRequest{
 			ProviderOfProfile: &tc.source, Subagents: &policy, RememberLaunchChoices: false,
 			CreateManagedWorktree: &no, WorkspaceID: workspace.ID, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project,
 			TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "copied placement",
-		})
+		}
+		if tc.oracle {
+			request.OracleChoice = &core.SubagentChoice{Model: "available-model"}
+		}
+		registered, err := state.startCreateSession(t.Context(), request)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.profile, err)
 		}
@@ -397,6 +429,12 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		}
 		if len(pushed) != 1 || !strings.Contains(pushed[0], tc.notice) || (tc.extraNotice != "" && !strings.Contains(pushed[0], tc.extraNotice)) {
 			t.Fatalf("%s: notices = %q, expected one with %q and %q", tc.source, pushed, tc.notice, tc.extraNotice)
+		}
+		if tc.extraNotice == "" && strings.Contains(pushed[0], "oracle (ask_oracle)") {
+			t.Fatalf("unexpected oracle notice: %q", pushed)
+		}
+		if tc.oracle && !reflect.DeepEqual(registered.Session.OracleChoice, request.OracleChoice) {
+			t.Fatalf("copied oracle choice = %+v", registered.Session.OracleChoice)
 		}
 		if tc.profile == "kimi" || tc.source == "antigravity" {
 			after, err := store.LoadState()

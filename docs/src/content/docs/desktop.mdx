@@ -212,7 +212,11 @@ through the inbox from the sidebar; it also opens the session beside the
 current one, shows its changes, and resumes it when it is suspended. Each
 action appears only when the daemon says the session can take it.
 
-**Everything else.** New session, Resume, Notifications, Targets, Quota, Usage
+**Priority.** The title bar shows how many events arrived since you last viewed
+[Activity](/notifications/). Open it to follow updates across sessions, newest
+at the bottom. Switch to **Decisions** for open questions grouped by session.
+
+**Everything else.** New session, Resume, Targets, Quota, Usage
 and Settings are the Web UI's screens, opened from the title bar or the command
 palette. Settings → **Agent Profiles** connects coding agents from the app:
 it shows each profile's sign-in status, runs **Detect profiles** and **Set up
@@ -268,10 +272,13 @@ as activity for auto-AFK.
 
 ## Notifications
 
-When a session starts needing you while the window is in the background, the
-app shows a system notification; clicking it opens that session. On macOS and
-on Linux desktops that support it, the dock badge counts the sessions that need
-you. Sessions set to **Ignore notifications** are left out of both.
+When a session starts needing you or a decision arrives while the window is in
+the background, the app shows a system notification. Clicking it opens the
+session or decision. The status bar's **Activity** button and, on macOS and
+supported Linux desktops, the dock badge count Activity events since you last
+viewed Activity. The count is zero while Activity is visible. Sessions set to
+**Ignore notifications** do not produce ordinary notifications or Activity
+events. Mandatory review check-ins remain visible.
 
 ## What it does not do yet
 

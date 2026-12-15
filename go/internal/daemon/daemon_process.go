@@ -481,13 +481,28 @@ func logStartupPhase(phase string, started time.Time) {
 	}
 }
 
-// Sessions whose record is nothing but a tombstone: they ended without a
-// target and without a checkpoint, so the record offers no action but its own
-// removal. `DestroyedWithDataLoss` only ever comes from an older build.
+// DestroyedWithDataLoss only ever comes from an older build.
+func isTombstone(session *core.SessionRecord) bool {
+	if session == nil {
+		return false
+	}
+	if session.State != core.SessionStateLost {
+		return session.State == core.SessionStateDestroyedWithDataLoss
+	}
+	// A removed machine name can be reused. Require positive evidence
+	// before discarding a remote placement, including after restart.
+	return !controller.RecordedPlacementIsRemote(session.Target) || session.FailureKind() == core.SessionFailureTargetMissing
+}
+
+// Only leaves are eligible. Removing the last child schedules its parent.
 func tombstoneSessionIDs(controllerArg *controller.Controller) []string {
+	parents := make(map[string]bool)
+	for relation := range controllerArg.State.Subagents.Values() {
+		parents[relation.ParentSessionID] = true
+	}
 	var ids []string
 	for session := range controllerArg.State.Sessions.Values() {
-		if session.State == core.SessionStateLost || session.State == core.SessionStateDestroyedWithDataLoss {
+		if isTombstone(session) && !parents[session.ID] {
 			ids = append(ids, session.ID)
 		}
 	}

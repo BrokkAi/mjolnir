@@ -79,8 +79,8 @@ type decisionPaneState struct {
 	errors   map[string]string
 	// replies are per-card draft editors, keyed decisionReplyKeyPrefix+id.
 	replies map[string]*QuickReply
-	// qaArmed means the next digit opens a context item.
-	qaArmed bool
+	// qaArmed names the decision whose next digit opens a context item.
+	qaArmed string
 	// bodyCache is each card's laid-out body, keyed by decision id: a
 	// redraw that changes neither the card, the width, the chosen option,
 	// the opened context nor the blocked state reuses it untouched.
@@ -116,7 +116,6 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	if decisionCardsEqual(*d.decisionCards.Get(), cards) {
 		return
 	}
-	before := d.notificationEntries()
 	state := &d.notifications.decisions
 	state.ensure()
 	present := make(map[string]struct{}, len(cards))
@@ -160,14 +159,11 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 		decision, ok := card.(SkippedCardDecision)
 		return ok && prune(decision.Value)
 	})
+	if state.qaArmed != "" && prune(state.qaArmed) {
+		state.qaArmed = ""
+	}
 	d.decisionSessions = sessions
 	d.decisionCards.Set(slices.Clone(cards))
-	after := d.notificationEntries()
-	if len(before) == 0 || len(after) == 0 {
-		state.qaArmed = false
-	} else if identity := after[0].identity(); !before[0].matches(&identity) {
-		state.qaArmed = false
-	}
 }
 
 func decisionCardsEqual(a, b []core.DecisionCard) bool {
@@ -215,8 +211,8 @@ func (d *DashboardState) decisionReplyMut(decisionID, sessionID string) *QuickRe
 // replyMut is the editor of the card identity names: the card's own draft
 // for a Decision Card, else the session's quick reply.
 func (d *DashboardState) replyMut(identity CardIdentity, sessionID string) *QuickReply {
-	if identity.decisionID != "" {
-		return d.decisionReplyMut(identity.decisionID, sessionID)
+	if identity.key.decisionID != "" {
+		return d.decisionReplyMut(identity.key.decisionID, sessionID)
 	}
 	return d.quickReplyMut(sessionID)
 }
@@ -258,8 +254,11 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 	state := &d.notifications.decisions
 	state.ensure()
 	digit, isDigit := decisionKeyDigit(key)
-	if state.qaArmed {
-		state.qaArmed = false
+	if state.qaArmed != "" && state.qaArmed != card.DecisionID {
+		state.qaArmed = ""
+	}
+	if state.qaArmed == card.DecisionID {
+		state.qaArmed = ""
 		if key.Code == tea.KeyEscape {
 			return true
 		}
@@ -277,7 +276,7 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 		return true
 	}
 	if key.Mod == tea.ModAlt && (key.Code == 'q' || key.Code == 'Q') && len(card.ContextQA) > 0 {
-		state.qaArmed = true
+		state.qaArmed = card.DecisionID
 		return true
 	}
 	return false
@@ -347,7 +346,7 @@ func (d *DashboardState) selectedDecisionOption(card *core.DecisionCard) (core.D
 // Decision Card. It reports false for those the generic card code handles
 // (Go to Session, Skip, and Enter on an empty draft with nothing chosen).
 func (d *DashboardState) activateDecision(gesture NotificationGesture, blank bool) (DashboardAction, bool) {
-	card := d.decisionCard(gesture.identity.decisionID)
+	card := d.decisionCard(gesture.identity.key.decisionID)
 	if card == nil {
 		return DashboardActionNone{}, true
 	}
@@ -389,11 +388,8 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		}
 		return d.submitDecision(card, core.DecisionResponseKindDismiss, "", ""), true
 	case CommandIdNotificationIgnoreSession,
-		CommandIdNotificationRestore,
-		CommandIdNotificationPreviousMessage,
-		CommandIdNotificationNextMessage:
-		// Restoring a draft already happened; a card has no other items
-		// to move between, and muting a session is not part of a decision.
+		CommandIdNotificationRestore:
+		// Restoring a draft already happened; muting is not part of a decision.
 		return DashboardActionNone{}, true
 	default:
 		// Every other command (Go to Session, Skip, scrolling and the
@@ -890,7 +886,7 @@ func decisionStatusText(
 			return l10n.T("Unsent reply kept; Alt+Enter restores it."), chat.Muted()
 		}
 	}
-	if active && state.qaArmed {
+	if active && state.qaArmed == card.DecisionID {
 		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
 	if hasChoice {

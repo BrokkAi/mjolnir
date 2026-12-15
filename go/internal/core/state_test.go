@@ -2083,7 +2083,9 @@ func TestCloseKindStateReadsExistingJSONAndSharesSnapshotOnClone(t *testing.T) {
 }
 
 func TestOracleStateDiscardsLegacySessionAndPreferenceFields(t *testing.T) {
-	encoded, _ := json.Marshal(stateSampleSession())
+	session := stateSampleSession()
+	session.Subagents = &SubagentPolicy{Mode: SubagentPolicyMjolnir}
+	encoded, _ := json.Marshal(session)
 	var object map[string]json.RawMessage
 	_ = json.Unmarshal(encoded, &object)
 	object["oracle"] = json.RawMessage(`false`)

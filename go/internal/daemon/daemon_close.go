@@ -507,16 +507,14 @@ func (r *RuntimeState) startSuspendSessionControlled(ctx context.Context, sessio
 	return r.startSuspendSessionOrigin(ctx, sessionID, consent, control, suspendInvocationStandalone)
 }
 
+// A direct child close can stop a busy child. A user Suspend of a child
+// also settles as a permanent close, but has its own saved consent.
+func permanentChildCloseConsent() core.SuspendConsent {
+	return core.SuspendConsent{Interrupt: true}
+}
+
 func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) error {
-	loaded, err := blocking(ctx, func() (*core.SuspendConsent, error) { return store.LoadClosingConsent(sessionID) })
-	if err != nil {
-		return err
-	}
-	var consent core.SuspendConsent
-	if loaded != nil {
-		consent = *loaded
-	}
-	started, err := r.startSuspendSessionOrigin(ctx, sessionID, consent, NewLifecycleControl(), suspendInvocationRecovery)
+	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationRecovery)
 	if err != nil {
 		if isUpgradeHandoffRefusal(err) {
 			return err
@@ -591,6 +589,9 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	if err != nil {
 		return startedLifecycle{}, err
 	}
+	if invocation == suspendInvocationIdleParked && !idleParkedPlacementEligible(loaded.State.Sessions.GetShared(sessionID), &loaded.Config) {
+		return startedLifecycle{}, store.ErrIdleParkedNotEligible
+	}
 	recoveryPermanent := false
 	recoveryAutoSuspended := false
 	if invocation == suspendInvocationRecovery {
@@ -601,6 +602,16 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		}
 		_, recoveryPermanent = core.RecoverySubagentCloseKind(snapshot.CloseKind, snapshot.IsSubagent, snapshot.ResumeWithParent, snapshot.AutoSuspended)
 		recoveryAutoSuspended = snapshot.AutoSuspended
+		saved, err := blocking(ctx, func() (*core.SuspendConsent, error) { return store.LoadClosingConsent(id) })
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		if saved != nil {
+			consent = *saved
+		} else if recoveryPermanent && snapshot.IsSubagent {
+			// RecordPermanentChildCloseIntent stores no Suspend consent.
+			consent = permanentChildCloseConsent()
+		}
 	}
 	if invocation == suspendInvocationRecovery && recoveryAutoSuspended {
 		if record := loaded.State.Sessions.GetShared(sessionID); record != nil {
@@ -764,7 +775,11 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if err != nil {
 		return nil, err
 	}
-	if loaded.State.Sessions.GetShared(sessionID) == nil {
+	record := loaded.State.Sessions.GetShared(sessionID)
+	if invocation == suspendInvocationIdleParked && !idleParkedPlacementEligible(record, &loaded.Config) {
+		return nil, store.ErrIdleParkedNotEligible
+	}
+	if record == nil {
 		return nil, errors.New("unknown session")
 	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
@@ -776,7 +791,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	}
 	// Recheck the support decision against the admitted session snapshot.
 	if invocation == suspendInvocationIdleParked || (invocation == suspendInvocationRecovery && recoveryAutoSuspended) {
-		if err := idleParkedSupportRefusal(&loaded, loaded.State.Sessions.GetShared(sessionID)); err != nil {
+		if err := idleParkedSupportRefusal(&loaded, record); err != nil {
 			return nil, err
 		}
 	} else if suspendNeedsPreparation(&loaded, sessionID) {
@@ -793,9 +808,8 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	}
 	isSubagent := loaded.State.Subagents.ContainsKey(sessionID)
 	if invocation == suspendInvocationIdleParked {
-		record := loaded.State.Sessions.GetShared(sessionID)
 		meta := loaded.State.Subagents.GetShared(sessionID)
-		if !ownsEnvironment || !isSubagent || record == nil || meta == nil || record.State != core.SessionStateParked || record.Target == nil {
+		if !ownsEnvironment || meta == nil {
 			return nil, store.ErrIdleParkedNotEligible
 		}
 		_, currentEpisode, ok := core.ParkedSince(record, meta.ParkedAt)
@@ -818,7 +832,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		accepted.SendReplace(&async.Result[struct{}]{})
 		return daemonLifecycleResultDone{}, nil
 	}
-	if current := loaded.State.Sessions.GetShared(sessionID); current != nil && current.State == core.SessionStateError {
+	if record.State == core.SessionStateError {
 		operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
 		if err != nil {
 			return nil, err
@@ -839,11 +853,12 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			if preflight != nil {
 				return nil, preflight
 			}
+			// Settlement can replace the destination with a stopped source.
+			record = loaded.State.Sessions.GetShared(sessionID)
+			if record == nil {
+				return nil, errors.New("unknown session")
+			}
 		}
-	}
-	record := loaded.State.Sessions.GetShared(sessionID)
-	if record == nil {
-		return nil, errors.New("unknown session")
 	}
 	// Closing durably records admission; recovery finishes teardown without
 	// re-running fresh idle admission.
@@ -1001,21 +1016,31 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			if sessionruntime.MoveHasPendingQueue(sessionID) {
 				return intentResult{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before suspending")
 			}
+			commit := func() error { return runtimeStateCommitClose(&control) }
+			if invocation == suspendInvocationIdleParked {
+				// Serialize the last eligibility check and intent with host removal.
+				config, guard, e := core.ConfigLoadLocked()
+				if e != nil {
+					return intentResult{}, e
+				}
+				defer releasePlacementConfig(guard, sessionID)
+				rec, e := store.LoadSessionRecord(sessionID)
+				if e != nil {
+					return intentResult{}, e
+				}
+				if !idleParkedPlacementEligible(rec, &config) {
+					return intentResult{}, store.ErrIdleParkedNotEligible
+				}
+				previous, e := store.SaveIdleParkedSuspensionIntentWithCommit(rec, &consent, acceptedOrigins, episode, commit)
+				return intentResult{previous: previous}, e
+			}
 			current, e := controller.ControllerLoad()
 			if e != nil {
 				return intentResult{}, e
 			}
 			rec := current.State.Sessions.GetMut(sessionID)
 			if rec == nil {
-				if invocation == suspendInvocationIdleParked {
-					return intentResult{}, store.ErrIdleParkedNotEligible
-				}
 				return intentResult{}, fmt.Errorf("unknown session %s", sessionID)
-			}
-			commit := func() error { return runtimeStateCommitClose(&control) }
-			if invocation == suspendInvocationIdleParked {
-				previous, e := store.SaveIdleParkedSuspensionIntentWithCommit(rec, &consent, acceptedOrigins, episode, commit)
-				return intentResult{previous: previous}, e
 			}
 			move, hasMove, e := controller.MoveDestinationBeforeClose(rec)
 			if e != nil {
@@ -1656,7 +1681,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 				if previous.State == core.SessionStateParked {
 					acceptedRecord = &previous
 				}
-				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, core.SuspendConsent{}, acceptedRecord, false, nil, core.CloseKindClose)
+				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, permanentChildCloseConsent(), acceptedRecord, false, nil, core.CloseKindClose)
 			})
 		if err != nil {
 			return err

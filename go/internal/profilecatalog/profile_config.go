@@ -90,12 +90,11 @@ func DiscoverFor(ctx context.Context, config core.Config, id string, model *stri
 // requires a configured straightforward choice. Only pinned session
 // overrides are validated against enabled profiles at launch or move
 // admission. Unpinned global `[subagents.*]` choices are resolved at child
-// spawn time; subtle remains optional.
-func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, targetID string) error {
+// spawn time; subtle and oracle remain optional.
+func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, oracle *core.SubagentChoice) error {
 	refuse := func(format l10n.Text, args ...any) error {
 		return core.RefusalUnusablef(format, args...).WithCode(core.ChoiceUnavailableCode)
 	}
-	_ = targetID
 	profile, err := config.NamedProfile(profileID)
 	if err != nil {
 		return err
@@ -128,6 +127,9 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 		if choice := policy.OverrideChoice(taskType); choice != nil {
 			pinned = append(pinned, pinnedChoice{taskType: taskType, choice: choice})
 		}
+	}
+	if oracle != nil {
+		pinned = append(pinned, pinnedChoice{taskType: core.SubagentTaskTypeOracle, choice: oracle})
 	}
 	if len(pinned) == 0 {
 		return nil

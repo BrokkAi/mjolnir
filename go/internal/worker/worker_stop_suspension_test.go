@@ -139,7 +139,11 @@ func TestSuspensionCompletedReceiptRequiresTheAcceptedScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := func(checkout string, children []string, required bool) (*core.SuspendRequest, error) {
-		return requestWithGate(root, "op", checkout, children, required, false, func(bool) {
+		delivery := hostSuspend
+		if required {
+			delivery = checkedMove
+		}
+		return requestWithGate(root, "op", checkout, children, delivery, func(bool) {
 			t.Error("receipt must not fence")
 		})
 	}
@@ -181,7 +185,7 @@ func TestQuiescencePreconditionFailureDoesNotFenceEvents(t *testing.T) {
 	gate := receiver.gate
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
-	if _, err := requestWithGate(root, "operation", root, []string{}, false, true, func(closed bool) {
+	if _, err := requestWithGate(root, "operation", root, []string{}, hostSuspend, func(closed bool) {
 		gate.quiesced = closed
 	}); err == nil {
 		t.Fatal("a request without an acceptance succeeded")
@@ -319,31 +323,34 @@ func TestRequestChecksScopeBeforeReusingAReceipt(t *testing.T) {
 	}
 }
 
-// spawnMarkedChild starts a shell that carries the session marker and waits
-// on its input, once it has said it is ready.
+// Darwin can hide the environment of /bin/sh from KERN_PROCARGS2.
+// Use the test binary's fake harness so the marker is observable.
 func spawnMarkedChild(t *testing.T, sessionID string) *exec.Cmd {
 	t.Helper()
-	child := exec.Command("sh", "-c", "printf x; read x")
-	child.Env = append(os.Environ(), "MJ_SESSION_ID="+sessionID)
-	stdin, err := child.StdinPipe()
+	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, err := child.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ready := filepath.Join(t.TempDir(), "harness.pid")
+	child := exec.Command(executable)
+	child.Env = append(os.Environ(), fakeHarnessPidFile+"="+ready, "MJ_SESSION_ID="+sessionID)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = stdin.Close()
 		_ = child.Process.Kill()
 		_ = child.Wait()
 	})
-	ready := make([]byte, 1)
-	if _, err := stdout.Read(ready); err != nil || ready[0] != 'x' {
-		t.Fatalf("the marked child is not ready: %v", err)
+	testSupportWaitFor("the marked harness to start", func() struct{} {
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				return struct{}{}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	if !markedProcess(uint32(child.Process.Pid), sessionID) {
+		t.Fatal("test child must carry its session marker")
 	}
 	return child
 }
@@ -363,14 +370,10 @@ func TestMismatchedCaptureRefusalKeepsUnrelatedMarkedProcessAlive(t *testing.T) 
 		t.Fatal(err)
 	}
 	child := spawnMarkedChild(t, unrelated)
-	marked := markedProcess(uint32(child.Process.Pid), unrelated)
 	wrong := accepted
 	wrong.ChildSessions = []string{unrelated}
-	result := terminateSessionProcesses(root, "test-parent", &wrong, false)
+	result := terminateSessionProcesses(root, "test-parent", &wrong, drainCheckpoint)
 	alive := processAlive(child)
-	if !marked {
-		t.Fatal("test child must carry its session marker")
-	}
 	if result == nil {
 		t.Fatal("a mismatched capture was not refused")
 	}
@@ -407,7 +410,6 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := spawnMarkedChild(t, unrelated)
-	marked := markedProcess(uint32(child.Process.Pid), unrelated)
 	request := core.SuspendRequest{
 		Operation:     "operation",
 		Worker:        core.WorkerIdentity{Pid: uint32(os.Getpid()), Start: 1},
@@ -427,10 +429,96 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		t.Fatal("the receipt carries no error")
 	}
 	message := *receipt.Error
-	if !marked || !alive {
+	if !alive {
 		t.Fatal("scope refusal must preserve the marked child")
 	}
 	if !strings.Contains(message, "flush failed") || !strings.Contains(message, "suspend scope does not match acceptance") {
 		t.Fatalf("receipt error = %s", message)
+	}
+}
+
+func TestSuspendAttachedCheckpointDrainsOnlyMarkedWriters(t *testing.T) {
+	root := t.TempDir()
+	id, err := core.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := core.SuspendCapture{Operation: "op", Checkout: root, SkipCheckoutHolders: true}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root) // The checkpoint launcher's own cwd would block a strict capture.
+	child := spawnMarkedChild(t, id)
+	if err := quiesceCheckpointCheckout(root, id, &capture); err != nil {
+		t.Fatal(err)
+	}
+	if entry, found, err := processTableLookup(uint32(child.Process.Pid)); err != nil || found && !entry.zombie {
+		t.Fatal("marked writer survived checkpoint capture")
+	}
+}
+
+// The borrowed worker is a sibling of the parent worker. Stopping the
+// parent must leave it for the daemon, and the checkpoint worker must
+// still drain it and refuse an unrelated holder of the managed checkout.
+func TestIdleSuspendDrainsBorrowersOnlyAtCheckpoint(t *testing.T) {
+	const marker = "MJ_TEST_IDLE_SUSPEND_PARENT_ROOT"
+	if root := os.Getenv(marker); root != "" {
+		relayTestsOwnOrphans(t)
+		request, found, err := core.WorkerSuspendRead[core.SuspendRequest](root, core.WorkerSuspendRequest)
+		if err != nil || !found {
+			t.Fatalf("read idle request: %v", err)
+		}
+		if err := finishSuspend(t.Context(), root, "test-parent", request, nil); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	root := t.TempDir()
+	checkout := t.TempDir()
+	t.Chdir(checkout)
+	id, err := core.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrower := spawnMarkedChild(t, id)
+	capture := core.SuspendCapture{Operation: "op", Checkout: checkout, ChildSessions: []string{id}}
+	request := core.SuspendRequest{Operation: capture.Operation, Checkout: checkout, ChildSessions: capture.ChildSessions, IdleSuspend: true}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, request); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := exec.Command(executable, "-test.run=^"+t.Name()+"$")
+	parent.Env = append(os.Environ(), marker+"="+root)
+	if output, err := parent.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendReceipt)
+	if err != nil || !found {
+		t.Fatalf("missing parent receipt: %v", err)
+	}
+	if receipt.Error != nil {
+		t.Fatal(*receipt.Error)
+	}
+	alive := func() bool {
+		entry, found, err := processTableLookup(uint32(borrower.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && !entry.zombie
+	}
+	if !alive() {
+		t.Fatal("parent stopped the borrower")
+	}
+	if err := quiesceCheckpointCheckout(root, "test-parent", &capture); err == nil || !strings.Contains(err.Error(), "cannot prove") {
+		t.Fatalf("checkpoint ignored outside holder: %v", err)
+	}
+	if alive() {
+		t.Fatal("checkpoint did not drain the borrower")
 	}
 }

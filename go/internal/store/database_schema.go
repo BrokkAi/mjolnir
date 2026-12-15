@@ -6292,7 +6292,7 @@ PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
 			defer tx.Rollback()
 			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_work_complete (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
-    state TEXT NOT NULL CHECK(state IN ('armed', 'open', 'dismissed')),
+    state TEXT NOT NULL,
     episode_id TEXT NOT NULL,
     completed_ordinal INTEGER NOT NULL,
     completed_at_ms INTEGER NOT NULL,

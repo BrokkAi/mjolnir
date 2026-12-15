@@ -241,9 +241,45 @@ func readCloseRecoveryRelay(ctx context.Context, manager *sessionruntime.Session
 	return relay, snapshot.Operational.Get().Execution, nil
 }
 
+func suspendReservationOn(relay controllerRelayLease) *SuspendRelayReservation {
+	managed, ok := relay.(controllerRelayLeaseManaged)
+	if !ok || managed.lease == nil || managed.lease.BarrierCommandID == "" {
+		return nil
+	}
+	return &SuspendRelayReservation{lease: relay, barrierCommandID: managed.lease.BarrierCommandID}
+}
+
+// An idle Suspend's barrier belongs to the old worker. Retire it before
+// staging an upgrade so the actor can use the connection during downloads.
+func releaseForSuspendUpgrade(ctx context.Context, relay controllerRelayLease) error {
+	if relay == nil {
+		return nil
+	}
+	if reservation := suspendReservationOn(relay); reservation != nil {
+		_, closed, err := closeCheckpointBarrier(ctx, controllerRelayLeaseConnectionMut(&relay), &reservation.barrierCommandID)
+		if err != nil || !closed {
+			reservation.Close()
+			if err == nil {
+				err = errors.New("worker did not release the suspend barrier before upgrade")
+			}
+			return err
+		}
+	}
+	controllerRelayLeaseRelease(relay)
+	return nil
+}
+
+func deferBusySuspend(err error) error {
+	if refusal, busy := core.RefusalOf(err); busy {
+		deferred := CheckpointDeferredHarnessBusy()
+		return refusal.Wrap(&deferred)
+	}
+	return err
+}
+
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -316,22 +352,33 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
 			}
 		}
+		// A refused idle cut must leave borrowers running. The live parent
+		// drains only its own processes when it has borrowers. Once it has
+		// stopped, the scoped checkpoint worker can check the whole tree.
+		idleOnly := owningSuspend && !interrupt
+		stopBorrowers := func() error {
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			children := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+			if err := executor.EndResumableWork("continue managed clone quiescence"); err != nil {
+				return err
+			}
+			if children == nil {
+				return nil
+			}
+			if idleOnly || attempt.alreadyQuiescent() {
+				dropHeldRelay(heldRelay)
+				return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, children)
+			}
+			record := c.State.Sessions.GetMut(sessionID)
+			applyCloseCheckpointFailure(record, previous, children, now(), harnessFailure)
+			return c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
+		}
 		if !attempt.requestRecorded() && restart == nil {
-			if hasBeforeClose {
-				if err := executor.BeginResumableWork(); err != nil {
+			if hasBeforeClose && !idleOnly {
+				if err := stopBorrowers(); err != nil {
 					return false, false, err
-				}
-				children := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
-				if err := executor.EndResumableWork("start managed clone quiescence"); err != nil {
-					return false, false, err
-				}
-				if children != nil {
-					if attempt.alreadyQuiescent() {
-						return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, children)
-					}
-					record := c.State.Sessions.GetMut(sessionID)
-					applyCloseCheckpointFailure(record, previous, children, now(), harnessFailure)
-					return false, false, c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
 				}
 			}
 			liveStop := func() error {
@@ -355,8 +402,13 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					return nil
 				}
 				quotaMove := exclusivity == latchExclusivityQuota
+				// Handoff restores consent, but a reservation cannot survive
+				// loss of the old daemon connection or worker replacement.
 				stopped := func() error {
-					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend)
+					if (idleOnly || attempt.skipCheckoutHolders) && manager == nil {
+						return errors.New("suspend requires a session manager to verify worker protocol")
+					}
+					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, idleOnly, attempt.skipCheckoutHolders)
 					capable, err := attempt.workerCapable(executor)
 					if err != nil {
 						return err
@@ -377,11 +429,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						needsUpgrade = controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol
 					}
 					if needsUpgrade {
+						if err := releaseForSuspendUpgrade(ctx, takeHeldRelay(heldRelay)); err != nil {
+							return err
+						}
 						upgrade := func() error {
-							// Compatibility upgrades only operate on live harness workers.
-							if relay := takeHeldRelay(heldRelay); relay != nil {
-								controllerRelayLeaseRelease(relay)
-							}
 							if manager == nil {
 								return errors.New("older worker cannot be upgraded for origin-delta suspend without a session manager")
 							}
@@ -411,7 +462,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove, func() {})(ctx); err != nil {
+								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove && !idleOnly, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)
@@ -431,6 +482,27 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend)
 						}
 					}
+					reservation := suspendReservationOn(*heldRelay)
+					if idleOnly && reservation == nil {
+						// Return a plain protocol probe lease before asking the
+						// actor for atomic admission on the current worker.
+						if probe := takeHeldRelay(heldRelay); probe != nil {
+							controllerRelayLeaseRelease(probe)
+						}
+						// Reconnect schedules a project-memory transfer that
+						// would invalidate the barrier while we confirm it.
+						guard, err := manager.HoldLiveSync(ctx, sessionID)
+						if err != nil {
+							return err
+						}
+						defer guard.Release()
+						renewed, err := ReserveSuspendIdle(ctx, admission, manager, sessionID, false)
+						if err != nil {
+							return deferBusySuspend(err)
+						}
+						reservation = &renewed
+						*heldRelay = renewed.lease
+					}
 					// Move already holds the source lease. Keep it through stop.
 					if *heldRelay == nil && manager != nil {
 						handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
@@ -446,16 +518,29 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					if hasRequired && *heldRelay != nil &&
 						controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 						message := "upgraded worker does not support final live sync"
-						if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
+						if requiredProtocol == core.RelaySkipCheckoutHoldersProtocol {
+							message = "upgraded worker does not support the required suspend protocol"
+						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
 						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend)
 					}
-					if quotaMove && *heldRelay == nil {
-						return errors.New("quota Move requires a relay for cut-checked quiescence")
-					}
-					if *heldRelay != nil {
-						if quotaMove {
+					if idleOnly || quotaMove {
+						if *heldRelay == nil {
+							return errors.New("cut-checked quiescence requires a relay")
+						}
+						request := core.RelayRequestRequestQuiesce{IdleSuspend: idleOnly}
+						if idleOnly {
+							// The actor waited for this exact barrier before
+							// handing over the lease. The worker checks it again
+							// while closing admission to new work.
+							state := controllerRelayLeaseConnectionMut(heldRelay).Operational.Get()
+							if !sessionruntime.CheckpointBarrierReadyOn(state, reservation.barrierCommandID) {
+								return core.RefusalPrecondition("the idle suspend reservation is no longer held")
+							}
+							request.BarrierCommandID = reservation.barrierCommandID
+							request.Expected = *state.CheckpointReady
+						} else {
 							snapshot, barrierCommandID, err := beginCloseBarrier(
 								ctx, admission, heldRelay, sessionID, previous.HarnessKind, exclusivity,
 								checkpointBarrierTimeout, nil,
@@ -463,14 +548,17 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if err != nil {
 								return err
 							}
-							expected := core.RelayCursor{
+							request.BarrierCommandID = barrierCommandID
+							request.Expected = core.RelayCursor{
 								Ordinal: snapshot.Operational.Get().LatestOrdinal,
 								Digest:  snapshot.Operational.Get().LatestDigest,
 							}
-							if err := attempt.requestCutCheckedStop(ctx, admission, heldRelay, barrierCommandID, expected, executor); err != nil {
-								return err
-							}
-						} else {
+						}
+						if err := attempt.requestCutCheckedStop(ctx, admission, heldRelay, request, executor); err != nil {
+							return err
+						}
+					} else {
+						if *heldRelay != nil {
 							snapshot, err := controllerRelayLeaseSyncSnapshot(ctx, heldRelay)
 							if err != nil {
 								return err
@@ -485,8 +573,6 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								}
 							}
 						}
-					}
-					if !quotaMove {
 						if err := attempt.requestStop(executor); err != nil {
 							return err
 						}
@@ -610,6 +696,11 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return false, false, err
 			}
 			observeOriginal = present && mode == core.WorkerRunModeHarness
+		}
+		if idleOnly && hasBeforeClose && !observeOriginal {
+			if err := stopBorrowers(); err != nil {
+				return false, false, err
+			}
 		}
 		if !observeOriginal || *heldRelay == nil {
 			dropHeldRelay(heldRelay)
@@ -760,6 +851,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		beforeClose != nil,
 		harnessFailure,
 		owningSuspend,
+		consent.Interrupt,
 		settlement,
 		true,
 		exclusivity,
@@ -1736,7 +1828,7 @@ func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, execut
 	if err != nil {
 		return err
 	}
-	return attempt.accept(executor, parked)
+	return attempt.accept(executor, parked, true)
 }
 
 func (c *Controller) ClearOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {
@@ -2000,7 +2092,7 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 	)
 }
 
-func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, preparation *core.MovePreparation, disposition SourceTargetDisposition, sourceRelay MoveSourceRelay) (bool, error) {
+func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, disposition SourceTargetDisposition, sourceRelay MoveSourceRelay) (bool, error) {
 	// The relay is this function's to release: the checkpoint takes only its
 	// connection, and the permit and session admission that came with it
 	// would otherwise keep every later lifecycle of the session waiting.
@@ -2011,11 +2103,6 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 		retained = sourceRelay.v1.Clone()
 	}
 	return store.RunWithOwner(ctx, admission, sessionID, "suspend session for move", executor, retained, func(ctx context.Context) (bool, error) {
-		if c.State.Sessions.Index(sessionID).State != core.SessionStateParked {
-			if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, operation, &sourceRelay); err != nil {
-				return false, err
-			}
-		}
 		var exportPolicy checkpointExportPolicy
 		switch {
 		case operation.InPlace && disposition == SourceTargetDispositionRetainForInPlaceSwap:
@@ -2043,15 +2130,12 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 			sessionID,
 			executor,
 			manager,
-			&struct {
-				V0 *core.MoveOperation
-				V1 *core.MovePreparation
-			}{operation, preparation},
+			&moveSourceCapture{operation: operation, relay: &sourceRelay},
 			disposition,
 			exportPolicy,
 			&consent,
 			nil,
-			sourceRelay.take(),
+			nil,
 			exclusivity,
 			nil,
 			SuspendSettlementTemporaryStop,
@@ -2059,14 +2143,19 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 	})
 }
 
-func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *struct {
-	V0 *core.MoveOperation
-	V1 *core.MovePreparation
-}, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
-	// The relay slot this close owns: whatever is still in it when the close
-	// returns is dropped, as Rust drops its `mut held_relay` parameter.
-	heldRelay := heldRelayArg
-	defer func() { dropHeldRelay(&heldRelay) }()
+type moveSourceCapture struct {
+	operation *core.MoveOperation
+	relay     *MoveSourceRelay
+}
+
+func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *moveSourceCapture, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
+	// Move can acquire or replace its source connection after preflight.
+	// Keep one slot so refusal recovery also releases an existing lease.
+	heldRelay := &heldRelayArg
+	if moveIntent != nil && moveIntent.relay != nil {
+		heldRelay = &moveIntent.relay.v0
+	}
+	defer dropHeldRelay(heldRelay)
 	owningSuspend := settlement.IsSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy
 	plainDirectory := false
 	if owningSuspend {
@@ -2106,10 +2195,13 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		} else {
 			loaded, loadErr = originDeltaSuspendLoad(c, sessionID, executor)
 		}
+		if loadErr == nil {
+			loadErr = loaded.reconcileAcceptancePolicy(executor, previous.State, owningSuspend)
+		}
 		preflight := func() (core.CaptureConsent, error) {
 			captureConsent := consent.CaptureConsent()
-			if moveIntent != nil && !moveIntent.V0.InPlace {
-				keep, err := c.moveKeepSelection(&previous, &moveIntent.V0.Selection, executor)
+			if moveIntent != nil && !moveIntent.operation.InPlace {
+				keep, err := c.moveKeepSelection(&previous, &moveIntent.operation.Selection, executor)
 				if err != nil {
 					return captureConsent, err
 				}
@@ -2118,7 +2210,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			if loadErr == nil && (!loaded.accepted() || (beforeClose == nil && !loaded.requestRecorded())) {
 				var accepted map[string]core.AcceptedOrigin
 				if moveIntent != nil {
-					accepted = maps.Clone(moveCaptureAuthorization(moveIntent.V0).Origins)
+					accepted = maps.Clone(moveCaptureAuthorization(moveIntent.operation).Origins)
 				} else {
 					accepted, err = store.LoadClosingAcceptedOrigins(sessionID)
 					if err != nil {
@@ -2165,7 +2257,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 						return false, fmt.Errorf("wait for accepted suspend: %s: %w", alternateErrorText(waitErr), preflightErr)
 					}
 				}
-				dropHeldRelay(&heldRelay)
+				dropHeldRelay(heldRelay)
 				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, preflightErr)
 			}
 			failure := preflightErr
@@ -2182,14 +2274,28 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			return false, failure
 		}
 		if !originDelta.accepted() {
-			if err := originDelta.accept(executor, previous.State == core.SessionStateParked); err != nil {
+			if err := originDelta.accept(executor, previous.State == core.SessionStateParked, owningSuspend); err != nil {
 				return false, err
 			}
 		}
 		var relaySealed bool
 		var acceptedOrigins map[string]core.AcceptedOrigin
 		if moveIntent != nil {
-			acceptedOrigins = maps.Clone(moveCaptureAuthorization(moveIntent.V0).Origins)
+			// Reconcile any old Suspend before Move can start a recovery
+			// worker. The new worker must quiesce under this Move's scope.
+			if source := moveIntent.relay; source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
+				capture := originDelta.captureScope()
+				if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, moveIntent.operation, source, &capture); err != nil {
+					// The old harness has already stopped if its replacement
+					// refused checkout quiescence before sealing the relay.
+					var unsealed sessionruntime.UnsealedSuspendRefusal
+					if errors.As(err, &unsealed) {
+						return false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, originDelta, &previous, heldRelay, err)
+					}
+					return false, err
+				}
+			}
+			acceptedOrigins = maps.Clone(moveCaptureAuthorization(moveIntent.operation).Origins)
 		} else {
 			acceptedOrigins, err = store.LoadClosingAcceptedOrigins(sessionID)
 			if err != nil {
@@ -2220,7 +2326,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				manager,
 				originDelta,
 				&previous,
-				&heldRelay,
+				heldRelay,
 				beforeClose,
 				harnessFailure,
 				owningSuspend,
@@ -2240,7 +2346,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			defer checkpoint.syncExclusion.Release()
 			if moveIntent != nil {
-				operation := moveIntent.V0
+				operation := moveIntent.operation
 				sealed := previous
 				if previous.State != core.SessionStateParked {
 					sealed.State = core.SessionStateClosing
@@ -3335,7 +3441,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 		return errors.New("Move generation intent is missing")
 	}
 	generation := intent.Generation
-	attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
+	attempt, err := loadMoveSuspend(c, sessionID, executor)
 	if err != nil {
 		return err
 	}

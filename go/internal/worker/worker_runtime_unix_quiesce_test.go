@@ -135,7 +135,7 @@ func TestQuiescenceCompletedReceiptValidatesTheAcceptedScope(t *testing.T) {
 		}
 	}
 	accepted := func(request core.RelayRequest) bool {
-		body := quiescePrecheck(relay, request)
+		body := quiescePrecheck(relay, request, nil)
 		if body == nil {
 			return false
 		}
@@ -147,7 +147,7 @@ func TestQuiescenceCompletedReceiptValidatesTheAcceptedScope(t *testing.T) {
 		return quiesced
 	}
 	rejected := func(request core.RelayRequest) bool {
-		body := quiescePrecheck(relay, request)
+		body := quiescePrecheck(relay, request, nil)
 		if body == nil {
 			return false
 		}
@@ -165,6 +165,16 @@ func TestQuiescenceCompletedReceiptValidatesTheAcceptedScope(t *testing.T) {
 	}
 	if !rejected(request(root, []string{"wrong"})) {
 		t.Fatal("wrong child sessions were accepted")
+	}
+	scope.SkipCheckoutHolders = true
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, scope); err != nil {
+		t.Fatal(err)
+	}
+	if !rejected(request(root, scope.ChildSessions)) {
+		t.Fatal("cut-checked quiescence reused an attached suspend receipt")
+	}
+	if _, err := requestQuiescenceOnHost(root, core.RelayRequestRequestQuiesce{Operation: scope.Operation, Checkout: root, ChildSessions: scope.ChildSessions}, func(bool) { t.Fatal("unexpected fence") }); err == nil {
+		t.Fatal("publication accepted an attached suspend receipt")
 	}
 	if err := os.Remove(filepath.Join(root, core.WorkerSuspendAccepted)); err != nil {
 		t.Fatal(err)
@@ -247,4 +257,44 @@ func TestQuiescenceNativeAgentSpawnSpoilsTheCutForClose(t *testing.T) {
 	if !quiesceInvalidState(response.Body) {
 		t.Fatalf("close at the spoiled cut: %#v", response.Body)
 	}
+}
+
+// acceptQuiesce validates and accepts a request_quiesce, calling setQuiesced
+// to close admission around the stop.
+func acceptQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool)) (core.RelayResponseBody, *core.SuspendRequest) {
+	if answer := quiescePrecheck(relay, request, nil); answer != nil {
+		return *answer, nil
+	}
+	return acceptCheckedQuiesce(relay, request, setQuiesced, requestQuiescenceOnHost)
+}
+
+func TestQuiescenceIdleSuspendRechecksWorkAtPublication(t *testing.T) {
+	root := t.TempDir()
+	relay := readySuspendRelay(t, root)
+	defer relay.Shutdown()
+	const id = "idle-suspend"
+	relay.Handle(relayRequest("reserve", core.RelayRequestReserveSuspendIdle{CommandID: id}))
+	rtMust(relay.ClaimPendingCommands(true))
+	rtMust(relay.RecordCheckpointReady(id))
+	request := quiesceTestRequest(root, id, *relay.OperationalState().CheckpointReady)
+	request.IdleSuspend = true
+	if answer := quiescePrecheck(relay, request, nil); answer != nil {
+		t.Fatalf("idle reservation rejected: %#v", *answer)
+	}
+	// This change does not advance the journal, so matching the cursor
+	// alone would allow a stop after the user started a terminal command.
+	relay.sessionTerminalJobs = func() int { return 1 }
+	_, receiver := newRuntimeEventChannel(1)
+	check := func() {
+		t.Helper()
+		decision := tryAcceptQuiesce(relay, receiver.gate, &quiesceMutationGate{}, request)
+		if decision.drainMore || decision.accepted != nil || !quiesceInvalidState(decision.answer) || relay.isQuiesced() {
+			t.Fatalf("idle stop ignored new work: %#v", decision)
+		}
+		quiesceNoSuspendRequest(t, root)
+	}
+	check()
+	relay.sessionTerminalJobs = nil
+	rtNoErr(relay.spoilCheckpointCut())
+	check()
 }

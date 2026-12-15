@@ -5,6 +5,7 @@ import { AppShell } from './components/shell/AppShell';
 import { RouteOutlet } from './components/shell/RouteOutlet';
 import { LoginView } from './features/auth/LoginView';
 import { AUTO, configureLanguage, t, tf, useLanguage } from './l10n';
+import { installActivitySinceViewed } from './stores/activitySinceViewed';
 import { useSessionStore } from './stores/useSessionStore';
 import { startTranscriptSync } from './stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from './stores/useUiStore';
@@ -51,6 +52,7 @@ function useConfiguredLanguage() {
 }
 
 export function App() {
+  useEffect(() => installActivitySinceViewed(), []);
   const auth = useSessionStore(state => state.auth);
   const language = useLanguage();
   useConfiguredLanguage();

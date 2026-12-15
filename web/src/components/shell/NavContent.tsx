@@ -1,6 +1,7 @@
+import { useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { BarChart3, Bell, LayoutGrid, LogOut, Gauge, Monitor, Moon, Server, Settings, Sun } from 'lucide-react';
 import type { ComponentType } from 'react';
-import { t, tc, tn } from '../../l10n';
+import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
@@ -23,12 +24,18 @@ export const NAV_ITEMS: NavItem[] = [
   { name: 'settings', label: () => t('Settings'), route: { name: 'settings', path: [] }, icon: Settings },
 ];
 
+export function navigateNavItem(item: NavItem, remembered: string | null | undefined, activityCount: number): void {
+  const ui = useUiStore.getState();
+  if (item.name === 'priority' && activityCount > 0) ui.setPriorityTab('activity');
+  ui.navigate(item.name === 'workspace' && remembered ? { name: 'workspace', workspaceId: remembered } : item.route);
+}
+
 export function AttentionBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
     <span
       className="ml-auto min-w-5 rounded-full bg-danger px-1.5 text-center text-[11px] font-semibold leading-5 text-white"
-      aria-label={tn(count, '%d needs attention', '%d need attention', count)}
+      aria-label={tf('Activity (%d)', count)}
     >
       {count > 99 ? '99+' : count}
     </span>
@@ -72,10 +79,10 @@ export function NavContent() {
   const remembered = useUiStore(state => state.selectedWorkspaceId);
   const workspaces = useSessionStore(state => state.meta?.workspaces);
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
-  const navigate = useUiStore(state => state.navigate);
   const signOut = useSessionStore(state => state.signOut);
   const version = useSessionStore(state => state.meta?.server_version);
   const attention = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   // An implicit route is the default screen; highlight whichever the shell shows.
   const active = effectiveRoute(route, implicit, attention > 0, validRemembered).name;
 
@@ -94,14 +101,14 @@ export function NavContent() {
               key={item.name}
               type="button"
               aria-current={current ? 'page' : undefined}
-              onClick={() => navigate(item.name === 'workspace' && validRemembered ? { name: 'workspace', workspaceId: validRemembered } : item.route)}
+              onClick={() => navigateNavItem(item, validRemembered, activityCount)}
               className={`flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium ${
                 current ? 'bg-raised text-fg' : 'text-muted hover:bg-raised/60 hover:text-fg'
               }`}
             >
               <Icon className="size-[18px]" aria-hidden />
               {item.label()}
-              {item.name === 'priority' && <AttentionBadge count={attention} />}
+              {item.name === 'priority' && <AttentionBadge count={activityCount} />}
             </button>
           );
         })}

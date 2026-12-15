@@ -20,15 +20,15 @@ func TestQuiescencePartialPublicationFencesPreparation(t *testing.T) {
 	root, relay := quiesceTestOpen(t)
 	cut := readyCheckpoint(relay, "barrier-1")
 	request := quiesceTestRequest(root, "barrier-1", cut)
-	if quiescePrecheck(relay, request) != nil {
+	if quiescePrecheck(relay, request, nil) != nil {
 		t.Fatal("the precheck answered a cut that needs a stop")
 	}
 	fenced := false
 	answer, stop := acceptCheckedQuiesce(relay, request, func(closed bool) { fenced = closed },
-		func(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error) {
+		func(root string, q core.RelayRequestRequestQuiesce, setQuiesced func(bool)) (*core.SuspendRequest, error) {
 			suspend := core.SuspendRequest{
-				Operation: operation, Worker: core.WorkerIdentity{Pid: 42, Start: 1},
-				Checkout: checkout, ChildSessions: childSessions,
+				Operation: q.Operation, Worker: core.WorkerIdentity{Pid: 42, Start: 1},
+				Checkout: q.Checkout, ChildSessions: q.ChildSessions,
 			}
 			err := publishAndWake(root, &suspend, setQuiesced, func(root string, request *core.SuspendRequest) error {
 				if err := core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, *request); err != nil {
@@ -57,10 +57,10 @@ func TestQuiescenceUnreadablePublicationFencesWithoutInventingAStop(t *testing.T
 	cut := readyCheckpoint(relay, "barrier-1")
 	fenced, woke := false, false
 	answer, stop := acceptCheckedQuiesce(relay, quiesceTestRequest(root, "barrier-1", cut), func(closed bool) { fenced = closed },
-		func(root, operation, checkout string, children []string, set func(bool)) (*core.SuspendRequest, error) {
+		func(root string, q core.RelayRequestRequestQuiesce, set func(bool)) (*core.SuspendRequest, error) {
 			suspend := core.SuspendRequest{
-				Operation: operation, Worker: core.WorkerIdentity{Pid: 42, Start: 1},
-				Checkout: checkout, ChildSessions: children,
+				Operation: q.Operation, Worker: core.WorkerIdentity{Pid: 42, Start: 1},
+				Checkout: q.Checkout, ChildSessions: q.ChildSessions,
 			}
 			err := publishAndWake(root, &suspend, set, func(root string, _ *core.SuspendRequest) error {
 				if err := os.WriteFile(filepath.Join(root, core.WorkerSuspendRequest), []byte("not json"), 0o666); err != nil {
@@ -91,10 +91,10 @@ func TestQuiescenceUnpublishedFailureKeepsRelayAdmissionOpen(t *testing.T) {
 	mutationGate.mu.Lock()
 	_, stopped := acceptCheckedQuiesce(relay, quiesceTestRequest(root, "barrier-1", cut),
 		func(closed bool) { mutationGate.quiesced = closed },
-		func(root, operation, checkout string, children []string, set func(bool)) (*core.SuspendRequest, error) {
+		func(root string, q core.RelayRequestRequestQuiesce, set func(bool)) (*core.SuspendRequest, error) {
 			suspend := core.SuspendRequest{
-				Operation: operation, Worker: core.WorkerIdentity{Pid: 42, Start: 1},
-				Checkout: checkout, ChildSessions: children,
+				Operation: q.Operation, Worker: core.WorkerIdentity{Pid: 42, Start: 1},
+				Checkout: q.Checkout, ChildSessions: q.ChildSessions,
 			}
 			err := publishAndWake(root, &suspend, set, func(string, *core.SuspendRequest) error {
 				return os.ErrInvalid

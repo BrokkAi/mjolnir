@@ -6,10 +6,7 @@
 package worker
 
 import (
-	"errors"
-	"fmt"
 	"os/exec"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -56,21 +53,8 @@ func checkoutHolders(checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if output.Status.ExitCode() == 1 && len(output.Stdout) == 0 && len(output.Stderr) == 0 {
-		return nil, nil
-	}
-	if !output.Status.Success() {
-		return nil, fmt.Errorf("cannot check open files in %s: %s", checkout,
-			strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")))
-	}
-	text := string(output.Stdout)
-	if !utf8Valid(text) {
-		return nil, errors.New("lsof output is not UTF-8")
-	}
-	return relayRustLines(text), nil
+	return classifyDarwinLsofHolders(checkout, output.Status.ExitCode(), output.Stdout, output.Stderr)
 }
-
-func utf8Valid(text string) bool { return strings.ToValidUTF8(text, "") == text }
 
 func markedProcess(pid uint32, sessionID string) bool {
 	return darwinHasMarker(pid, []byte("MJ_SESSION_ID="+sessionID))

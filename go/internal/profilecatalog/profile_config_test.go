@@ -399,7 +399,7 @@ func TestUnpinnedSessionSubagentsSkipCatalogProbesForUnavailableGlobalChoices(t 
 		panic("unpinned admission must not probe the catalog")
 	})
 	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent",
-		configMjolnirPolicy(nil, nil), "localhost"); err != nil {
+		configMjolnirPolicy(nil, nil), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -453,7 +453,7 @@ func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testi
 		{"chosen", configStringPointer("adaptive"), false},
 	} {
 		policy := configMjolnirPolicy(nil, &core.SubagentChoice{Model: test.model, Effort: test.effort})
-		err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved", policy, "localhost")
+		err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved", policy, nil)
 		if test.available {
 			if err != nil {
 				t.Fatalf("%s %v: %v", test.model, test.effort, err)
@@ -468,16 +468,16 @@ func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testi
 		}
 	}
 	if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
-		configMjolnirPolicy(nil, &core.SubagentChoice{Model: "chosen", Effort: nil}), "localhost"); err != nil {
+		configMjolnirPolicy(nil, &core.SubagentChoice{Model: "chosen", Effort: nil}), nil); err != nil {
 		t.Fatal(err)
 	}
 	// Subtle is optional: the straightforward choice alone is enough.
 	if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
-		configMjolnirPolicy(nil, nil), "localhost"); err != nil {
+		configMjolnirPolicy(nil, nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	pinnedUnavailable := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
-		configMjolnirPolicy(&core.SubagentChoice{Model: "unavailable-model", Effort: nil}, nil), "localhost")
+		configMjolnirPolicy(&core.SubagentChoice{Model: "unavailable-model", Effort: nil}, nil), nil)
 	if pinnedUnavailable == nil {
 		t.Fatal("a pinned unavailable straightforward choice was accepted")
 	}
@@ -493,7 +493,7 @@ func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testi
 	}
 	draft.Subagents.Straightforward = nil
 	missing := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
-		configMjolnirPolicy(nil, &core.SubagentChoice{Model: "chosen", Effort: nil}), "localhost")
+		configMjolnirPolicy(nil, &core.SubagentChoice{Model: "chosen", Effort: nil}), nil)
 	if missing == nil {
 		t.Fatal("subtle alone was accepted")
 	}
@@ -1076,7 +1076,7 @@ func TestCreateAndMoveMjolnirPolicyRefuseUnconfiguredAndUnsupportedParents(t *te
 		config := core.DefaultConfig()
 		config.Profiles["parent"] = configProfile(kind, "/fixture")
 		err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
-			configMjolnirPolicy(nil, nil), "localhost")
+			configMjolnirPolicy(nil, nil), nil)
 		if err == nil {
 			t.Fatalf("%s: an unconfigured Mjolnir policy was accepted", kind)
 		}
@@ -1097,13 +1097,13 @@ func TestCreateAndMoveMjolnirPolicyRefuseUnconfiguredAndUnsupportedParents(t *te
 		// None asks for no Mjolnir sub-agents at all; every harness
 		// accepts it, including one without delegation tools (#1284).
 		if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
-			&core.SubagentPolicy{Mode: core.SubagentPolicyNone}, "localhost"); err != nil {
+			&core.SubagentPolicy{Mode: core.SubagentPolicyNone}, nil); err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}
 		// Native keeps a harness's own sub-agents; Antigravity has none,
 		// so an explicit Native is refused with the two choices it offers.
 		native := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
-			&core.SubagentPolicy{Mode: core.SubagentPolicyNative}, "localhost")
+			&core.SubagentPolicy{Mode: core.SubagentPolicyNative}, nil)
 		if kind.HasNativeSubagents() {
 			if native != nil {
 				t.Fatalf("%s: %v", kind, native)
@@ -1123,7 +1123,7 @@ func TestCreateAndMoveMjolnirPolicyRefuseUnconfiguredAndUnsupportedParents(t *te
 		// The default for an omitted policy is accepted.
 		defaultPolicy := core.SubagentPolicyDefaultFor(kind)
 		if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
-			&defaultPolicy, "localhost"); err != nil {
+			&defaultPolicy, nil); err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}
 	}
@@ -1264,13 +1264,40 @@ func TestAdmissionOptionsScopeIdenticalModelsAndIgnoreUnrelatedFailures(t *testi
 		t.Fatal("Claude options fell back to an Antigravity model")
 	}
 	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent",
-		configMjolnirPolicy(&straightforward, &subtle), "localhost"); err != nil {
+		configMjolnirPolicy(&straightforward, &subtle), nil); err != nil {
 		t.Fatal(err)
 	}
 	subtle.Effort = &high
 	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent",
-		configMjolnirPolicy(&straightforward, &subtle), "localhost"); err == nil {
+		configMjolnirPolicy(&straightforward, &subtle), nil); err == nil {
 		t.Fatal("Antigravity accepted Claude's effort")
+	}
+	missingHarness := core.HarnessKindKimi
+	for _, tc := range []struct {
+		name   string
+		choice core.SubagentChoice
+		valid  bool
+	}{
+		{"valid", core.SubagentChoice{Harness: &antigravity, Model: "shared", Effort: &max}, true},
+		{"model", core.SubagentChoice{Harness: &antigravity, Model: "missing"}, false},
+		{"harness", core.SubagentChoice{Harness: &missingHarness, Model: "shared"}, false},
+		{"effort", core.SubagentChoice{Harness: &antigravity, Model: "shared", Effort: &high}, false},
+	} {
+		t.Run("oracle_"+tc.name, func(t *testing.T) {
+			err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", configMjolnirPolicy(&straightforward, nil), &tc.choice)
+			if tc.valid && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.valid && (err == nil || !strings.Contains(err.Error(), "[subagents.oracle]")) {
+				t.Fatalf("invalid oracle: %v", err)
+			}
+		})
+	}
+	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyNone} {
+		dormant := core.SubagentChoice{Model: "missing"}
+		if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", &core.SubagentPolicy{Mode: mode}, &dormant); err != nil {
+			t.Fatalf("dormant oracle under %s: %v", mode, err)
+		}
 	}
 }
 

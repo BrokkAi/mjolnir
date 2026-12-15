@@ -88,7 +88,7 @@ func decisionFixtureDashboard() *DashboardState {
 
 func entryIDs(dashboard *DashboardState) []string {
 	var ids []string
-	for _, entry := range dashboard.notificationEntries() {
+	for _, entry := range dashboard.priorityDeck() {
 		if entry.decision != nil {
 			ids = append(ids, entry.decision.DecisionID)
 		} else {
@@ -108,7 +108,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
 	got := entryIDs(dashboard)
-	want := []string{"dec_1", "f1", "i1", "q1", "dec_2"}
+	want := []string{"f1", "i1", "q1", "q1", "dec_2", "dec_1"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
 	}
@@ -123,7 +123,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	dashboard.HandleKey(altKey('s'))
 	// q1's published elicitation sits on Decisions too, in its own session
 	// group; the skipped dec_1 falls behind every unskipped group.
-	if got, want := entryIDs(dashboard), []string{"dec_2", "dec_1", "q1"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_1", "q1", "dec_2"}; !slices.Equal(got, want) {
 		t.Fatalf("after Skip on Decisions %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabActivity)
@@ -133,7 +133,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	muted := decisionFixtureCard("dec_2", "d2")
 	muted.HiddenInPriority = true
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), muted})
-	if got := entryIDs(dashboard); !slices.Equal(got, []string{"dec_1", "f1", "i1", "q1"}) {
+	if got := entryIDs(dashboard); !slices.Equal(got, []string{"f1", "i1", "q1", "q1", "dec_1"}) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}
 }
@@ -142,6 +142,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	dashboard.ShowPriority()
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_1"})
 	dashboard.focus = FocusNotifications
 
 	// Typing a note first: digits belong to the editor, not the choice.
@@ -404,7 +405,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 		if got := d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != input {
 			t.Fatalf("draft %q", got)
 		}
-		if d.notifications.decisions.qaArmed || len(d.notifications.decisions.expanded) != 0 {
+		if d.notifications.decisions.qaArmed != "" || len(d.notifications.decisions.expanded) != 0 {
 			t.Fatal("context changed")
 		}
 		if _, _, chosen := d.selectedDecisionOption(d.decisionCard("dec_1")); chosen {
@@ -432,7 +433,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	}
 	d.HandleKey(altKey('q'))
 	d.HandleKey(key(tea.KeyEscape))
-	if d.notifications.decisions.qaArmed || d.focus != FocusNotifications {
+	if d.notifications.decisions.qaArmed != "" || d.focus != FocusNotifications {
 		t.Fatal("escape did not cancel")
 	}
 	d.HandleKey(altKey('2'))
@@ -639,5 +640,46 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	enter, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
 	if !ok || enter.Kind != core.DecisionResponseKindOption || enter.OptionID != "redis" {
 		t.Fatalf("Enter: %#v", enter)
+	}
+}
+
+func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
+	d := decisionFixtureDashboard()
+	first := decisionFixtureCard("first", "d1")
+	second := decisionFixtureCard("second", "d2")
+	d.SetDecisionCards([]core.DecisionCard{first})
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	if !d.focusPriorityCard(priorityCardKey{sessionID: first.SessionID, decisionID: first.DecisionID}) {
+		t.Fatal("missing first decision")
+	}
+	drawn(d, 120, 50)
+	d.HandleKey(altKey('q'))
+	if got := d.notifications.decisions.qaArmed; got != first.DecisionID {
+		t.Fatalf("armed %q", got)
+	}
+	// Keep the shortcut when the same decision is republished.
+	first.Summary += " updated"
+	d.SetDecisionCards([]core.DecisionCard{first})
+	if got := d.notifications.decisions.qaArmed; got != first.DecisionID {
+		t.Fatalf("republish disarmed %q", got)
+	}
+	// A batched publication still exposes its old deck while setters run.
+	d.BeginPriorityPublication()
+	d.SetDecisionCards([]core.DecisionCard{second})
+	if got := d.notifications.decisions.qaArmed; got != "" {
+		t.Fatalf("removed decision left %q armed", got)
+	}
+	d.EndPriorityPublication()
+	if !d.focusPriorityCard(priorityCardKey{sessionID: second.SessionID, decisionID: second.DecisionID}) {
+		t.Fatal("missing replacement")
+	}
+	drawn(d, 120, 50)
+	d.HandleKey(altKey('1'))
+	if _, _, chosen := d.selectedDecisionOption(d.decisionCard(second.DecisionID)); !chosen {
+		t.Fatal("digit was consumed as the removed card's context shortcut")
+	}
+	if len(d.notifications.decisions.expanded[second.DecisionID]) != 0 {
+		t.Fatal("replacement context expanded")
 	}
 }

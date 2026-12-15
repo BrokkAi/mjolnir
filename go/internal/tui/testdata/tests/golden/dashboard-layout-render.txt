@@ -1,18 +1,18 @@
 === older important card with full-width actions above the conversation (80x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (2)   Decisions (1)         │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)         │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · a 1 of 1 │
+╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · age unkn │
 │ Create   Open   Filter: _____________│││ Important update                    │
 │                                      ││                                      │
-│› Priority  1 decision · 1 update     ││┃ ? Newest que 2 of 2 Previous  Next  │
-│  <age>       Which approach should w…││┃ Loading form…                       │
-│                                      ││┃ Which approach should we take?      │
-│hel ──────────────────────────────────││┃ The question stays here until you   │
-│  ! Important update                ⋯ ││┃ answer or clear it.                 │
-│  Idle  podman [1]  codex-1           ││┃  Go to Session                      │
-│  │ No messages yet                   ││                                      │
-│  │                                   ││                                      │
+│› Priority  1 decision                │││ ! Newest question · hel · age unkno │
+│  <age>       Which approach should w…│││ message not available               │
+│                                      │││                                     │
+│hel ──────────────────────────────────││┃ ? Loading form…                     │
+│  ! Important update                ⋯ ││┃ Which approach should we take?      │
+│  Idle  podman [1]  codex-1           ││┃ The question stays here until you   │
+│  │ No messages yet                   ││┃ answer or clear it.                 │
+│  │                                   ││┃  Go to Session                      │
 │                                      ││                                      │
 │  ? Newest question                 ⋯ ││                                      │
 │  Question  podman [2]  codex-1       ││                                      │
@@ -45,18 +45,18 @@
 Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? palette
 === multi-entry question notification card (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (2)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                               1 of 1 │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
 │                                      ││                                                                              │
-│› Priority  1 decision · 1 update     ││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│  <age>       Which approach should w…││┃ Loading form…                                                               │
-│                                      ││┃ Which approach should we take?                                              │
-│hel ──────────────────────────────────││┃ The question stays here until you answer or clear it.                       │
-│  ! Important update                ⋯ ││┃  Go to Session                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
+│› Priority  1 decision                │││ ! Newest question · hel · age unknown                                       │
+│  <age>       Which approach should w…│││ message not available                                                       │
+│                                      │││                                                                             │
+│hel ──────────────────────────────────││┃ ? Loading form…                                                             │
+│  ! Important update                ⋯ ││┃ Which approach should we take?                                              │
+│  Idle  podman [1]  codex-1           ││┃ The question stays here until you answer or clear it.                       │
+│  │ No messages yet                   ││┃  Go to Session                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │  ? Newest question                 ⋯ ││                                                                              │

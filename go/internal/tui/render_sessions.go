@@ -1795,9 +1795,8 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		x += width
 	}
 	draw(name, nameStyle)
-	all, decisions := dashboard.priorityCounts()
-	updates := max(all-decisions, 0)
-	if all == 0 {
+	counts := dashboard.priorityTotals()
+	if counts.activity == 0 && counts.decisions == 0 {
 		draw(" — "+l10n.T("nothing needs you"), bandStyle.Foreground(chat.ThemePalette().Muted))
 		return &area
 	}
@@ -1807,11 +1806,11 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		style chat.Style
 	}
 	parts := []countPart{}
-	if decisions > 0 {
-		parts = append(parts, countPart{PriorityTabDecisions, []string{l10n.Count(decisions, "%d decision", "%d decisions", decisions), fmt.Sprintf("%d", decisions)}, bandStyle.Foreground(attentionColor(AttentionLevelWaiting)).Bold()})
+	if counts.decisions > 0 {
+		parts = append(parts, countPart{PriorityTabDecisions, []string{l10n.Count(counts.decisions, "%d decision", "%d decisions", counts.decisions), fmt.Sprintf("%d", counts.decisions)}, bandStyle.Foreground(attentionColor(AttentionLevelWaiting)).Bold()})
 	}
-	if updates > 0 {
-		parts = append(parts, countPart{PriorityTabActivity, []string{l10n.Count(updates, "%d update", "%d updates", updates), fmt.Sprintf("%d", updates)}, bandStyle.Foreground(chat.ThemePalette().Muted)})
+	if counts.unseen > 0 || (counts.decisions == 0 && counts.activity > 0) {
+		parts = append(parts, countPart{PriorityTabActivity, []string{l10n.Count(counts.unseen, "%d update", "%d updates", counts.unseen), fmt.Sprintf("%d", counts.unseen)}, bandStyle.Foreground(chat.ThemePalette().Muted)})
 	}
 	form := 0
 	needed := func(index int) int {
@@ -1848,10 +1847,12 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(part.tab)}, chat.ControlKindButton{}, uv.Rect(start, textY, x-start, 1), true)
 		}
 	}
-	if textY+1 < area.Max.Y && decisions > 0 {
+	if textY+1 < area.Max.Y && counts.decisions > 0 {
 		if title, recencyMs, ok := dashboard.newestDecisionPreview(); ok {
 			text := decisionAge(dashboard.now().UnixMilli(), recencyMs) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, max(area.Dx()-2, 0), TruncatePlain))).WithStyle(bandStyle), uv.Rect(min(area.Min.X+2, area.Max.X), textY+1, max(area.Dx()-2, 0), 1))
+			previewArea := uv.Rect(min(area.Min.X+2, area.Max.X), textY+1, max(area.Dx()-2, 0), 1)
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, previewArea.Dx(), TruncatePlain))).WithStyle(bandStyle), previewArea)
+			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(PriorityTabDecisions)}, chat.ControlKindButton{}, previewArea, true)
 		}
 	}
 	return &area

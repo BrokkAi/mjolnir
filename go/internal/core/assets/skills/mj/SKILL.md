@@ -148,7 +148,8 @@ child sessions in the same target and filesystem:
   marked as an error when some or all recipients fail, so check every entry and
   resend only to recipients whose entry has `accepted: false`.
 - `close` — stop a child and keep its conversation.
-- `ask_oracle` — listed when the user configured an oracle model. Consult a
+- `ask_oracle` — available to workspace owners with Mjolnir delegation and a
+  configured oracle. Both `native` and `none` disable it. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,
   options and evidence. The oracle keeps its context between questions, and its
   answer arrives later as a message from Mjolnir. It is also consulted for a

@@ -7,8 +7,8 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 
-export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void;
+export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, showSession = true, showHeadline = true }: {
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -49,14 +49,16 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       {checkin && <ActionCardBadge tone="warn">
         {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
       </ActionCardBadge>}
-      {workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span>
+      {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{decisionSessionStatusLabel(row, card.suspended, t('Suspended — resume to answer'))}</span>
       {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>{t('Resume')}</button>}
     </div>
-    <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>
-    {card.recommendation && <div className="mt-2"><MarkdownContent text={card.recommendation} compact /></div>}
+    {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>}
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}
+    {card.recommendation && <section className="mt-2"><h3 className="font-semibold text-fg">{t('Recommendation')}</h3><MarkdownContent text={card.recommendation} compact /></section>}
+    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
+    {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     {card.evidence?.map((block, i) => <section key={i} className="mt-3 min-w-0">
       {block.title && <h3 className="font-semibold text-fg">{block.title}</h3>}
       {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : <>
@@ -64,8 +66,6 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
         {block.note && <p className="text-sm text-muted">{block.note}</p>}
       </>}
     </section>)}
-    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
-    {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
       <input aria-label={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />

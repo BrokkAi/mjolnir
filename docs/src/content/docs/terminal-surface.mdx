@@ -216,7 +216,9 @@ Between 60 and 79 columns, such as a phone over SSH, there is no room for a side
 
 ## Priority and the session viewport
 
-**Priority** is pinned at row 0 of Sessions across workspaces, with a live waiting count. Its full-height **Activity** tab is a chronological scrolling stream of fully expanded notifications, questions, failures, and Decision Cards. **Decisions** is a scrolling stream of fully expanded Decision Cards grouped under their session headers. Both show options and inline Quick Reply. Use `Alt+a` to switch tabs and `Alt+[` / `Alt+]` (Previous / Next, `‹` / `›`) to step between decisions. Use `Alt+1`–`Alt+9` to highlight an option and `Alt+q` then `1`–`9` to toggle context Q&A. Send a Quick Reply or choose **Go to Session**, **Dismiss**, or **Skip** where available.
+**Priority** is pinned at the top of Sessions across workspaces. Its update count includes decisions and other events since you last viewed **Activity**. Click the count to open Activity. It stays at zero while you watch. Click the decision preview to open **Decisions**. Activity shows up to 1,000 summaries, newest at the bottom. Consecutive updates from one session share a heading. When that heading scrolls out of view, the panel border shows the session name. Select a summary to expand it. New updates stay visible while you follow the bottom of the feed. Scroll up to read at your own pace.
+
+**Decisions** groups open Decision Cards and questions by session. Both tabs offer options and inline Quick Reply. Use `Alt+a` to switch tabs and `Alt+[` / `Alt+]` (Previous / Next, `‹` / `›`) to step between events on the current tab. After scrolling through collapsed summaries, keyboard navigation starts with an event on screen. Use `Alt+1`–`Alt+9` to highlight an option and `Alt+q` then `1`–`9` to toggle context Q&A. Send a Quick Reply or choose **Go to Session**, **Dismiss**, or **Skip** where available.
 
 Select a session to view its conversation in the same main viewport. Its border has a clickable **N waiting** chip; `prefix+shift+p` also returns directly to Priority, preserving selection, scroll, filter, and unsent drafts. Sessions keep working while you decide. See [Priority and Decision Cards](/notifications/).
 
@@ -345,7 +347,7 @@ Use `↑` / `↓` or `Ctrl+P` / `Ctrl+N` to select a command, `Enter` to run it,
 
 Press **Create**, `n`, `N`, or `prefix+c` to open the full session
 creation wizard. It asks for the profile, then the target, then the project,
-and ends on a review step with launch options, including sub-agents, oracle,
+and ends on a review step with launch options, including sub-agents,
 orchestrators, effort, and isolated checkout where available. The target step is skipped
 when only one target is available and it has no size to set. The wizard then
 provisions the session in the selected workspace. The new row appears

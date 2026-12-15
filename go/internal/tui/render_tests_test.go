@@ -3825,6 +3825,7 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 func TestGoldenDashboardLayoutRender(t *testing.T) {
 	var output strings.Builder
 	notifications := publishedDashboard()
+	notifications.notifications.priority.current().reveal = true
 	renderAppendDashboardGolden(&output, "older important card with full-width actions above the conversation", 80, 44, notifications)
 	notifications.notificationSkip()
 	for _, character := range "I'll investigate." {
@@ -3834,11 +3835,11 @@ func TestGoldenDashboardLayoutRender(t *testing.T) {
 	terminal := newRenderTerminal(120, 44)
 	terminal.draw(func(frame *chat.Frame) { renderRender(frame, notifications) })
 	lines := chat.BufferLines(terminal.buffer)
-	headerRow := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "? Newest question ·") })
+	headerRow := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "! Newest question ·") })
 	if headerRow < 0 {
-		t.Fatal("notification header")
+		t.Fatalf("notification header:\n%s", strings.Join(lines, "\n"))
 	}
-	headerColumn := cellColumn(lines[headerRow], "? Newest question ·")
+	headerColumn := cellColumn(lines[headerRow], "! Newest question ·")
 	renderAppendGoldenValue(&output, "notification header color", renderCellStyle(terminal.buffer, headerColumn, headerRow).Fg)
 
 	dashboard := dashboardWithSession(runningSession())

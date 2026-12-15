@@ -5,7 +5,7 @@
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -48,7 +48,7 @@ attention levels: asks=Waiting, remote=Waiting, done=Unread, quiet=Idle, missing
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││ resume failed: target unavailable                                                          │
 │                                            ││                                                                                            │
-│  Priority  2 decisions · 1 update          ││                                                                                            │
+│  Priority  2 decisions · 3 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -134,7 +134,7 @@ rank relation: Failed>Unreachable=true, Unreachable>Waiting=true
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 decisions               ││                                                                              │
+│  Priority  2 decisions · 2 updates   ││                                                                              │
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
@@ -178,7 +178,7 @@ workspace badge cells: ?1; marker fg=Rgb(240, 205, 145); failure color=false
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 decisions · 1 update    ││                                                                              │
+│  Priority  2 decisions · 3 updates   ││                                                                              │
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
@@ -222,7 +222,7 @@ workspace badge cells: ×1; marker fg=Rgb(244, 154, 165); failure color=true
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 decisions · 2 updates   ││                                                                              │
+│  Priority  2 decisions · 4 updates   ││                                                                              │
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
@@ -309,7 +309,7 @@ workspace summary: None; badge: absent
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -352,7 +352,7 @@ action: Open { session_id: "asks" }; selected: Some("asks"); prompt focused: tru
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -395,7 +395,7 @@ action: SelectWorkspace { workspace_id: "other" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
@@ -438,7 +438,7 @@ selected: Some("remote")
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
@@ -481,7 +481,7 @@ action: SelectWorkspace { workspace_id: "default" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -524,7 +524,7 @@ selected: Some("asks")
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -567,7 +567,7 @@ action: Open { session_id: "asks" }; selected: Some("asks")
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  3 decisions                     ││                                                                                            │
+│  Priority  3 decisions · 3 updates         ││                                                                                            │
 │  <age>       Choose a path                 ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -619,7 +619,7 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -661,7 +661,7 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ?1 ────────────────────────────────││                                                                                            │
@@ -703,7 +703,7 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
@@ -789,7 +789,7 @@ action: None; notice: Some("Nothing is waiting for you.")
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
-│  Priority  2 decisions                                         ││                                                                                                                                    │
+│  Priority  2 decisions · 2 updates                             ││                                                                                                                                    │
 │  <age>     Choose a path                                       ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[1] asks ───────────────────────────────────────────────────────││                                                                                                                                    │
@@ -875,7 +875,7 @@ footer: Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ c
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 decisions               ││                                                                              │
+│  Priority  2 decisions · 2 updates   ││                                                                              │
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
@@ -918,7 +918,7 @@ workspace tabs: │ Default ?1  Other ?1               ≡ ││               
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority  2 decisions               ││                                                                              │
+│  Priority  2 decisions · 2 updates   ││                                                                              │
 │  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
@@ -1046,7 +1046,7 @@ attention dropdown action: SelectWorkspace { workspace_id: "other" }
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -1089,7 +1089,7 @@ priority session ids: ["asks", "done", "quiet"]; project headings: true
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  2 decisions                     ││                                                                                            │
+│  Priority  2 decisions · 2 updates         ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -1132,7 +1132,7 @@ notice: Some("Projects are not grouped in priority order; see Settings → Advan
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │                                            ││                                                                                            │
-│  Priority  1 decision                      ││                                                                                            │
+│  Priority  1 decision · 1 update           ││                                                                                            │
 │  <age>     Choose a path                   ││                                                                                            │
 │                                            ││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │

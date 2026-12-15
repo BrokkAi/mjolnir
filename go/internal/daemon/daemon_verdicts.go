@@ -342,7 +342,7 @@ func turnInterruptCommand(live *core.RelayOperationalState) (core.RelayCommand, 
 	return core.RelayCommandCancelTurn{}, nil
 }
 
-func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, live *core.RelayOperationalState) bool {
+func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, live *core.RelayOperationalState, nowMs int64) bool {
 	subagent := runtimeArg.Subagents.GetShared(id)
 	if subagent == nil || !subagent.HandbackTool || committed == nil || live == nil {
 		return false
@@ -362,7 +362,7 @@ func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, commi
 		inFlight = append(inFlight, active.CommandID)
 	}
 	liveness := core.Liveness{Known: true, Liveness: live.WorkLiveness}
-	state := core.ReportStateOf(subagent.HandbackTool, report, last, &liveness, inFlight, core.EpochMillis())
+	state := core.ReportStateOf(subagent.HandbackTool, report, last, &liveness, inFlight, nowMs)
 	_, held := state.(core.ReportStateHeld)
 	return held
 }
@@ -408,7 +408,7 @@ func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record
 	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 }
 
-func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult) wiretypes.SessionVerdict {
+func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
 	var transition *core.SessionTransitionKind
 	if kind, ok := transitionKind(record, lifecycle, moveOp); ok {
@@ -452,7 +452,6 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.Commit
 		}
 	}
 	connectedWorker := state == core.SessionStateRunning && view != nil && view.Connected
-	held := connectedWorker && subagentWaitingForBackground(runtimeArg, committed, id, live)
 	launching := state == core.SessionStateCheckpointing
 	if transition != nil {
 		switch *transition {
@@ -700,8 +699,8 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			if view != nil && view.Operational != nil {
 				live = view.Operational.Get()
 			}
-			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live)
-			entry = ownEntry{verdict: ownVerdict(runtimeArg, committed, id, record, lifecycle, dashboard), dashboard: dashboard, held: held, present: true}
+			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live, nowMs)
+			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held), dashboard: dashboard, held: held, present: true}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning
 			state := core.DashboardIdleIdle

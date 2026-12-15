@@ -490,7 +490,7 @@ func TestQuiescenceReplyGuardsHoldPollingShutdownAndDoNotSignalSelf(t *testing.T
 	if guard == nil {
 		t.Fatal("a fresh shutdown refused a reply")
 	}
-	request, err := requestWithGate(root, "op", root, []string{}, true, false, func(bool) {})
+	request, err := requestWithGate(root, "op", root, []string{}, checkedMove, func(bool) {})
 	if err != nil || request == nil {
 		t.Fatalf("request: %v, %v", request, err)
 	}
@@ -643,7 +643,7 @@ func TestQuiescenceAcceptsALiveCutAndWakesItsWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 		fenced := false
-		if _, err := requestWithGate(root, "operation", root, []string{}, true, false, func(value bool) { fenced = value }); err == nil {
+		if _, err := requestWithGate(root, "operation", root, []string{}, checkedMove, func(value bool) { fenced = value }); err == nil {
 			t.Fatal("a stale request was accepted")
 		}
 		if fenced {

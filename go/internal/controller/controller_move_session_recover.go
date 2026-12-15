@@ -661,7 +661,6 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 							executor,
 							manager,
 							operation,
-							nil,
 							SourceTargetDispositionDestroy,
 							MoveSourceRelay{},
 						); err != nil {
@@ -701,6 +700,7 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 				manager,
 				operation,
 				&sourceRelay,
+				nil,
 			); err != nil {
 				return err
 			}
@@ -750,7 +750,6 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 						executor,
 						manager,
 						operation,
-						nil,
 						SourceTargetDispositionDestroy,
 						MoveSourceRelay{},
 					); err != nil {
@@ -792,7 +791,7 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 	if !applies {
 		return nil, nil
 	}
-	attempt, err := originDeltaSuspendLoad(c, id, executor)
+	attempt, err := loadMoveSuspend(c, id, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -868,7 +867,7 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 	if executor.ShutdownInterrupted() {
 		return nil, errMoveSourceStopHandedOff
 	}
-	attempt, err = originDeltaSuspendLoad(c, id, executor)
+	attempt, err = loadMoveSuspend(c, id, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -895,7 +894,7 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 		if reread {
 			// A stop may have been published immediately before
 			// the worker disconnected or exited.
-			attempt, err = originDeltaSuspendLoad(c, id, executor)
+			attempt, err = loadMoveSuspend(c, id, executor)
 			if err != nil {
 				return nil, err
 			}

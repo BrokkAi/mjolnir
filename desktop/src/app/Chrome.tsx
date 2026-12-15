@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { quotaRemainingPercent } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
+import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
+import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
@@ -102,6 +103,18 @@ function UpdateButton() {
   );
 }
 
+function useDecisionCount(): number {
+  const rows = useSessionStore(state => state.sessionsById);
+  const cards = useSessionStore(state => state.decisionCards);
+  const accepted = useSessionStore(state => state.acceptedDismissals);
+  const acceptedWork = useSessionStore(state => state.acceptedWorkCompleteDismissals);
+  return useMemo(() => {
+    const all = Object.values(rows);
+    const byId = new Map(all.map(row => [row.id, row]));
+    return flattenDecisionGroups(decisionSessionGroups(visibleDecisionCards(cards, byId), byId, all.filter(hasLiveElicitation), accepted, acceptedWork)).length;
+  }, [rows, cards, accepted, acceptedWork]);
+}
+
 export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
@@ -111,7 +124,9 @@ export function TitleBar() {
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
-  const attention = useAttentionCount();
+  const unseen = useActivitySinceViewed();
+  const decisions = useDecisionCount();
+  const attention = Math.max(decisions, unseen);
   const navigate = (next: Route) => useUiStore.getState().navigate(next);
   const ThemeIcon = THEME_ICON[theme];
   return (
@@ -130,7 +145,7 @@ export function TitleBar() {
       <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
-        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority()}><Bell size={15} /></IconButton>
+        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority(decisions > 0 ? { tab: 'decisions' } : unseen > 0 ? { tab: 'activity' } : undefined)}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title={t('Targets')} active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
@@ -163,7 +178,8 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
   const totalSessions = meta?.total_sessions ?? all.length;
-  const you = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
+  const decisionCount = useDecisionCount();
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
@@ -180,13 +196,17 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
         </span>
       </button>
       <span className="flex items-center gap-1.5">
+        <button type="button" onClick={() => openPriority({ tab: 'decisions' })} className={decisionCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}>
+          {tn(decisionCount, '%d decision', '%d decisions', decisionCount)}
+        </button>
+        <span aria-hidden>·</span>
         <button
           type="button"
-          onClick={() => openPriority()}
+          onClick={() => openPriority({ tab: 'activity' })}
           title={tf('Priority (%s)', shortcutKeys('priority'))}
-          className={you ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
+          className={activityCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
         >
-          {tn(you, '%d needs you', '%d need you', you)}
+          {tf('Activity (%d)', activityCount)}
         </button>
         <span aria-hidden>·</span>
         <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">

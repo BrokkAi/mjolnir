@@ -64,7 +64,6 @@ function baseSelection(): MoveSelection {
     clear_resource_allocation: false,
     additional_mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
     resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
-    subagents: { mode: 'native' },
     skip_keep_paths: [],
   };
 }
@@ -136,6 +135,37 @@ afterEach(() => {
 });
 
 describe('move session', () => {
+  it('inherits an unchanged saved policy and sends an explicitly changed mode', async () => {
+    const row = liveRow('s1', { ...SESSION, subagents: {
+      mode: 'mjolnir', straightforward: { model: 'pinned' }, orchestrators: true,
+    } });
+    useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+    }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body)) as MoveSelection;
+        selections.push(selection);
+        return jsonResponse(preparation(selection.skip_keep_paths ?? []));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0]).not.toHaveProperty('subagents');
+
+    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'native' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(2));
+    expect(selections[1].subagents).toEqual({ mode: 'native' });
+
+    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'mjolnir' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(3));
+    expect(selections[2]).not.toHaveProperty('subagents');
+  });
+
   it('offers only eligible accounts in provider groups and defaults to an eligible profile', async () => {
     const targets = [viewerTarget('t1'), viewerTarget('t2')];
     const profiles = [
@@ -791,6 +821,7 @@ describe('move session', () => {
     expect(prepareBodies).toHaveLength(1);
     expect(prepareBodies[0]).not.toHaveProperty('oracle');
     expect(prepareBodies[0]).not.toHaveProperty('oracle_choice');
+    expect(prepareBodies[0]).not.toHaveProperty('subagents');
     expect(prepareBodies[0]).toMatchObject({
       session_id: 's1',
       profile_id: 'p1',

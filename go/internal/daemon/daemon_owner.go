@@ -276,6 +276,7 @@ type runtimeStateOwner struct {
 	// these hold a live view: a retired actor publishes no final view.
 	relaySessions      map[string]struct{}
 	backgroundPolicies map[string]backgroundPolicyState
+	pendingDiscards    members
 	completed          []struct {
 		V0 string
 		V1 string
@@ -748,10 +749,23 @@ func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
 			r.reviewerEnded(id, reason)
 		}
 		if record == nil {
+			// A lost parent was kept while it had children. Reconsider it
+			// once, when the last one disappears, whatever removed it.
+			if child := before.Subagents.GetShared(id); child != nil {
+				r.queueLeafDiscard(child.ParentSessionID)
+			}
 			r.sessions.Remove(id)
 			r.transcripts.Remove(id)
 			delete(r.backgroundPolicies, id)
 		}
+	}
+}
+
+// Physical loss and last-child deletion can arrive together. Schedule
+// just one discard for this tombstone on the next background tick.
+func (r *runtimeStateOwner) queueLeafDiscard(id string) {
+	if !r.indexes.children.ContainsKey(id) && isTombstone(r.controllerField.State.Sessions.GetShared(id)) {
+		r.pendingDiscards.Insert(id, struct{}{})
 	}
 }
 
