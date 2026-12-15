@@ -334,13 +334,18 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 		return nil, errors.New("invalid session id")
 	}
 	ownership := visibility.ownershipSnapshot()
-	if pointer, ok := ownership.exactChildPointer(id); ok {
-		return historyChildNotIndexed(id, pointer), nil
+	if pointer, ok := ownership.childPointers[id]; ok {
+		return historyChildNotIndexed(id, &pointer), nil
 	}
-	candidates, err := brokksessionwiki.Resolve(conn, id)
+	candidates, err := brokksessionwiki.ResolveExactNativeID(conn, id)
 	if err != nil {
 		return nil, err
 	}
+	matches, err := brokksessionwiki.Resolve(conn, id)
+	if err != nil {
+		return nil, err
+	}
+	candidates = append(candidates, matches...)
 	for _, sessionID := range ownership.nativeSessionIDs(id) {
 		rows, err := brokksessionwiki.Resolve(conn, sessionID)
 		if err != nil {

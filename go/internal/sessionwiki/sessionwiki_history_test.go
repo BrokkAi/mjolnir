@@ -12,6 +12,7 @@ package sessionwiki
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -486,6 +487,17 @@ func TestNativeUuidInTheIndexedPathResolvesItsSession(t *testing.T) {
 		testJSONExpect(t, input+` page["session_id"]`, testJSONAt(page, "session_id"), `"ffff0001"`)
 		testJSONExpect(t, input+` page["messages"][0]["text"]`, testJSONAt(page, "messages", 0, "text"), `"hello native"`)
 	}
+	// Literal IDs need not look like UUIDs or appear in the indexed path.
+	for i, nativeID := range []string{"sample", "0123456789abcdef"} {
+		sessionID := fmt.Sprintf("dsh-%d", i)
+		TagsTestingIndexRow(t, connection, sessionID, "dsh")
+		historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id=?2", nativeID, sessionID)
+		historyAddMessages(t, connection, sessionID, "literalfilterword")
+		historyExec(t, connection, "INSERT INTO msgs(msgs) VALUES ('rebuild')")
+		answer := historyAnswer(t, connection, historyTestRequest(core.HistoryQuerySearchHistory{Query: "literalfilterword", SessionIDs: &[]string{nativeID}, Limit: 20}))
+		testJSONExpect(t, nativeID+` result["sessions"][0]["session_id"]`, testJSONAt(answer, "sessions", 0, "session_id"), fmt.Sprintf("%q", sessionID))
+	}
+
 }
 
 func TestNativePrefixCombinesOwnedAndIndependentlyIndexedSessions(t *testing.T) {
@@ -572,6 +584,22 @@ func TestLookupsPointChildrenToParentsAndNameEveryAmbiguousCandidate(t *testing.
 	if message := failure(&unindexed, "bbbb"); !strings.Contains(message, "not in the index") {
 		t.Errorf("%s", message)
 	}
+	// A Claude child's native ID cannot mask a visible Codex conversation.
+	TagsTestingIndexRow(t, connection, "codex-shared", "codex")
+	historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id='codex-shared'", native)
+	historyAddMessages(t, connection, "codex-shared", "visible conversation")
+	shared := testSnapshotChild("claude-child", "aaaa0001")
+	shared.nativeChildPointers = map[core.NativeIdentity]childPointer{core.NativeIdentityKey(core.HarnessKindClaude, native): {childSessionID: "claude-child", parentSessionID: "aaaa0001"}}
+	shared.childNativeIDs = map[core.NativeIdentity]struct{}{core.NativeIdentityKey(core.HarnessKindClaude, native): {}}
+	value, err = historyQueryInWith(connection, historyReadRequest(native), &shared, cache)
+	if err != nil {
+		t.Fatalf("visible Codex with child UUID: %v", err)
+	}
+	testJSONExpect(t, `shared["session_id"]`, testJSONAt(testJSONOf(t, value), "session_id"), `"codex-shared"`)
+	if message := failure(&shared, "claude-child"); !strings.Contains(message, "sub-agent claude-child") {
+		t.Errorf("child Mjolnir ID: %s", message)
+	}
+
 }
 
 // Hard-won: live-audit: leading context rows used up `limit` before any matching message was returned.
