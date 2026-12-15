@@ -189,14 +189,15 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 		case core.DashboardIdleIdle:
 			attention := p.Metadata.SessionAttention.GetShared(id)
 			disqualified := record.NotificationsIgnored || (attention != nil && (*attention == core.SessionAttentionNeedsInput || *attention == core.SessionAttentionFailed || *attention == core.SessionAttentionUnreachable))
-			if outcome != nil && outcome.CompletedOrdinal >= row.CompletedOrdinal {
+			newCompletion := !exists || ordinal > row.CompletedOrdinal
+			if newCompletion && outcome != nil {
 				switch outcome.Outcome.(type) {
 				case core.TurnOutcomeKindCompleted:
 				case core.TurnOutcomeKindRejected, core.TurnOutcomeKindInterrupted:
 					disqualified = true
 				}
 			}
-			if live != nil && live.Assessment != nil && live.Assessment.CompletedOrdinal == ordinal && live.Assessment.Reason == "explicit_handoff_or_cancellation" {
+			if newCompletion && live != nil && live.Assessment != nil && live.Assessment.CompletedOrdinal == ordinal && live.Assessment.Reason == "explicit_handoff_or_cancellation" {
 				disqualified = true
 			}
 			if disqualified {

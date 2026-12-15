@@ -323,9 +323,17 @@ type SkippedCardElicitation struct {
 }
 
 type SkippedCardGlide struct {
-	SessionID string
-	Target    core.NotificationDismissal
-	SinceMs   int64
+	SessionID        string
+	Target           core.NotificationDismissal
+	SinceMs          int64
+	CompletedOrdinal uint64
+}
+
+func publishedCardLatestOrdinal(card *wiretypes.NotificationCard) uint64 {
+	if card == nil || len(card.Entries) == 0 {
+		return 0
+	}
+	return card.Entries[len(card.Entries)-1].CompletedOrdinal
 }
 
 func (SkippedCardGlide) isSkippedCard() {}
@@ -359,7 +367,12 @@ func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
 		if c.published != nil {
 			since = c.published.SinceMs
 		}
-		return SkippedCardGlide{SessionID: c.action.SessionID, Target: c.action.Target, SinceMs: since}
+		return SkippedCardGlide{
+			SessionID:        c.action.SessionID,
+			Target:           c.action.Target,
+			SinceMs:          since,
+			CompletedOrdinal: publishedCardLatestOrdinal(c.published),
+		}
 	}
 	if c.published != nil {
 		return SkippedCardPublished{Value: c.action.SessionID}
@@ -380,7 +393,9 @@ func (d *DashboardState) pruneSkippedCards() {
 				return (!ok && skipped.Target != nil) || !notificationDismissalEqual(target, skipped.Target)
 			}
 			card := published.GetShared(skipped.SessionID)
-			return card == nil || card.Badge != core.NotificationKindNeedsInput || card.DecisionForm() != nil || card.SinceMs != skipped.SinceMs || !notificationDismissalEqual(card.Dismissal, skipped.Target)
+			return card == nil || card.Badge != core.NotificationKindNeedsInput || card.DecisionForm() != nil ||
+				card.SinceMs != skipped.SinceMs || publishedCardLatestOrdinal(card) != skipped.CompletedOrdinal ||
+				!notificationDismissalEqual(card.Dismissal, skipped.Target)
 		case SkippedCardWorkComplete:
 			notice := d.verdict(skipped.SessionID).WorkComplete
 			return notice == nil || notice.EpisodeID != skipped.EpisodeID
@@ -460,9 +475,9 @@ func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped Skip
 			return false
 		}
 		if entry.published == nil {
-			return skipped.SinceMs == 0
+			return skipped.SinceMs == 0 && skipped.CompletedOrdinal == 0
 		}
-		return entry.published.SinceMs == skipped.SinceMs
+		return entry.published.SinceMs == skipped.SinceMs && publishedCardLatestOrdinal(entry.published) == skipped.CompletedOrdinal
 	case SkippedCardWorkComplete:
 		return entry.sessionID == skipped.SessionID && entry.workComplete != nil && entry.workComplete.EpisodeID == skipped.EpisodeID
 	case SkippedCardPublished:

@@ -268,3 +268,88 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 		t.Fatalf("after resume completion: %+v", m)
 	}
 }
+
+func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(p *wiretypes.RuntimeProjection)
+	}{
+		{
+			name: "interrupted_turn_outcome",
+			setup: func(p *wiretypes.RuntimeProjection) {
+				var tail wiretypes.SessionTail
+				tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{
+					CompletedOrdinal: 10,
+					CompletedAtMs:    100,
+					Outcome:          core.TurnOutcomeKindInterrupted{},
+				}
+				p.Transcripts.Insert("s", tail)
+			},
+		},
+		{
+			name: "explicit_handoff_or_cancellation",
+			setup: func(p *wiretypes.RuntimeProjection) {
+				live := core.RelayOperationalState{
+					Assessment: &core.TurnAssessment{
+						CompletedOrdinal: 10,
+						CompletedAtMs:    100,
+						Status:           core.StatusSuperseded,
+						Reason:           "explicit_handoff_or_cancellation",
+					},
+				}
+				p.Sessions.Insert("s", operationalView("s", live))
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var p wiretypes.RuntimeProjection
+			verdInsertRunningSession(&p, "s")
+			tc.setup(&p)
+			rows := map[string]store.WorkCompleteRow{}
+
+			// Parent's initial cancelled turn baselines at ordinal 10 without opening.
+			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			m, _ := workCompleteTransitions(&p, rows, 200)
+			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.CompletedOrdinal != 10 {
+				t.Fatalf("initial cancellation baseline: %+v", m)
+			}
+			rows["s"] = m[0].Row
+
+			// A child becomes busy without changing the parent's completed ordinal.
+			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+			m, _ = workCompleteTransitions(&p, rows, 201)
+			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateArmed || m[0].Row.CompletedOrdinal != 10 {
+				t.Fatalf("child busy arm: %+v", m)
+			}
+			rows["s"] = m[0].Row
+
+			// When the child finishes, the older parent cancellation at ordinal 10 must not suppress the card.
+			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			m, _ = workCompleteTransitions(&p, rows, 202)
+			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen || m[0].Row.EpisodeID == "" {
+				t.Fatalf("child completion after older cancellation: %+v", m)
+			}
+			rows["s"] = m[0].Row
+
+			// A follow-up idle tick keeps the open episode intact.
+			m, _ = workCompleteTransitions(&p, rows, 203)
+			if len(m) != 0 {
+				t.Fatalf("open episode mutated on steady idle: %+v", m)
+			}
+
+			// A brand-new parent interruption at ordinal 11 still disqualifies and clears it.
+			var interruptedTail wiretypes.SessionTail
+			interruptedTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{
+				CompletedOrdinal: 11,
+				CompletedAtMs:    204,
+				Outcome:          core.TurnOutcomeKindInterrupted{},
+			}
+			p.Transcripts.Insert("s", interruptedTail)
+			m, _ = workCompleteTransitions(&p, rows, 205)
+			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 11 {
+				t.Fatalf("new interruption did not disqualify: %+v", m)
+			}
+		})
+	}
+}

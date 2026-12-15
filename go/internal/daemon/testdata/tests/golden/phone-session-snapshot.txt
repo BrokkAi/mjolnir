@@ -462,7 +462,7 @@
 === idle with a pending assessment (1 session row and intern table) ===
 {
   "control_retry_assessment_pending": true,
-  "activity": "",
+  "activity": "Checking response",
   "session": {
     "row": {
       "attention": "unknown",
@@ -529,12 +529,17 @@
         "unfinished_children": 0
       },
       "latest_event_ordinal": 0,
+      "activity_details": {
+        "kind": "idle",
+        "idle_since_ms": 1000
+      },
       "chat_phase": "idle",
       "is_idle": false,
       "activity_state": {
         "state": "idle",
         "since_ms": 1000
       },
+      "activity": "<relative activity clock>",
       "available_commands_ref": "20ccb1ff18326783",
       "compatible_resume_targets_ref": "be0135ab881b9218"
     },

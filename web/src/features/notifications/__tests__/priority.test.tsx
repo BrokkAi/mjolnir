@@ -2462,3 +2462,109 @@ it('shows every message in a mixed question stack and labels dismissal as all', 
   expect(screen.getByText('Important update')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeInTheDocument();
 });
+
+it('gives successive older-worker questions without dismissal targets distinct keys, skip state, and drafts', () => {
+  const first = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'First question?',
+    notification_card: notification({
+      dismissal: null,
+      since_ms: NOW - 10_000,
+      entries: [{ kind: 'needs_input', completed_ordinal: 3, completed_at_ms: NOW - 10_000, message: 'none' }],
+    }),
+    notification_dismissal: null,
+  });
+  const second = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'Second question?',
+    notification_card: notification({
+      dismissal: null,
+      since_ms: NOW - 2_000,
+      entries: [{ kind: 'needs_input', completed_ordinal: 4, completed_at_ms: NOW - 2_000, message: 'none' }],
+    }),
+    notification_dismissal: null,
+  });
+  const firstKey = flattenDecisionGroups(decisionSessionGroups([], new Map([[first.id, first]])))[0].key;
+  const secondKey = flattenDecisionGroups(decisionSessionGroups([], new Map([[second.id, second]])))[0].key;
+  expect(firstKey).not.toBe(secondKey);
+
+  // Even synthetic cards with no entries or timestamps stay distinct by message.
+  const msgA = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'Alpha?',
+    notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null },
+  });
+  const msgB = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'Beta?',
+    notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null },
+  });
+  expect(flattenDecisionGroups(decisionSessionGroups([], new Map([[msgA.id, msgA]])))[0].key).not.toBe(
+    flattenDecisionGroups(decisionSessionGroups([], new Map([[msgB.id, msgB]])))[0].key,
+  );
+
+  // Replacing the card in one update clears Skip inheritance and Quick Reply draft.
+  hydrate([first, liveRow('other')], [decision('other-card', 'other', NOW - 5_000)]);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  mockFetch({});
+  const { container } = render(<NotificationsView />);
+  const questionArticle = container.querySelector<HTMLElement>('section[data-decision-session-group="q"] article')!;
+  fireEvent.change(within(questionArticle).getByLabelText('Quick Reply'), { target: { value: 'draft for first' } });
+  fireEvent.click(within(questionArticle).getByRole('button', { name: 'Skip' }));
+  expect(useUiStore.getState().skippedDecisionKeys).toContain(firstKey);
+
+  act(() => {
+    useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, q: second } }));
+  });
+  const updatedArticle = container.querySelector<HTMLElement>('section[data-decision-session-group="q"] article')!;
+  expect((within(updatedArticle).getByLabelText('Quick Reply') as HTMLInputElement).value).toBe('');
+  expect(useUiStore.getState().skippedDecisionKeys).not.toContain(secondKey);
+});
+
+it('keeps an open elicitation mounted and preserves focus and secret input when another decision arrives or is skipped', () => {
+  const secretFields = [{ id: 'token', title: 'API Token', kind: 'text' as const, required: true, secret: true }];
+  const row = liveRow('s1', {
+    title: 'Session One',
+    attention: 'needs_input',
+    notification_card: {
+      since_ms: NOW - 5_000,
+      badge: 'needs_input',
+      entries: [],
+      dismissal: null,
+      holder: null,
+      has_decision_form: true,
+      form: { source: 'elicitation', request_id: 'req-secret', message: 'Provide token', raised_at_ms: NOW - 5_000 },
+    },
+    pending_elicitations: [{ id: 'req-secret', message: 'Provide token', fields: secretFields }],
+    last_message_at_ms: NOW - 5_000,
+  });
+  hydrate([row], []);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  const { container } = render(<NotificationsView />);
+
+  const sectionBefore = container.querySelector('section[data-decision-session-group="s1"]');
+  const inputBefore = screen.getByLabelText(/API Token/) as HTMLInputElement;
+  inputBefore.focus();
+  fireEvent.change(inputBefore, { target: { value: 'top-secret-42' } });
+  expect(document.activeElement).toBe(inputBefore);
+  expect(inputBefore.value).toBe('top-secret-42');
+
+  // A newer Decision Card arrives ahead of the elicitation in the same session group.
+  const newerCard = decision('d-new', 's1', NOW);
+  act(() => {
+    useSessionStore.setState({ decisionCards: [newerCard] });
+  });
+  const sectionAfterArrival = container.querySelector('section[data-decision-session-group="s1"]');
+  const inputAfterArrival = screen.getByLabelText(/API Token/) as HTMLInputElement;
+  expect(sectionAfterArrival).toBe(sectionBefore);
+  expect(inputAfterArrival).toBe(inputBefore);
+  expect(inputAfterArrival.value).toBe('top-secret-42');
+  expect(document.activeElement).toBe(inputBefore);
+
+  // Skipping the newer card moves it to a deferred section without remounting the ready group.
+  const cardArticle = screen.getByText('Decide d-new').closest('article')!;
+  fireEvent.click(within(cardArticle).getByRole('button', { name: 'Skip' }));
+  const inputAfterSkip = screen.getByLabelText(/API Token/) as HTMLInputElement;
+  expect(inputAfterSkip).toBe(inputBefore);
+  expect(inputAfterSkip.value).toBe('top-secret-42');
+});

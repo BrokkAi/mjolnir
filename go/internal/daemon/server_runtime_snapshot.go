@@ -781,27 +781,9 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		session.RetryAssessmentPending = activity != nil && activity.CheckingResponse
 		suppressIdleActivity := false
-		if connected != nil && activity != nil && !session.Verdict.Idle && activity.ReportedState != nil && activity.ReportedState.IsIdle() {
-			if len(connected.BackgroundCommands) != 0 || len(connected.ActiveAgentTerminals) != 0 || len(connected.ActiveUserShells) != 0 {
-				var oldest *int64
-				consider := func(started int64) {
-					if started >= 0 && (oldest == nil || started < *oldest) {
-						value := started
-						oldest = &value
-					}
-				}
-				for _, command := range connected.BackgroundCommands {
-					consider(command.StartedAtMs)
-				}
-				for _, terminal := range connected.ActiveAgentTerminals {
-					consider(terminal.StartedAtMs)
-				}
-				for _, shell := range connected.ActiveUserShells {
-					if shell.StartedAtMs != nil {
-						consider(*shell.StartedAtMs)
-					}
-				}
-				activity.ReportedState = &core.ActivityState{Kind: core.ActivityStateBackground, StartedAtMs: oldest}
+		if connected != nil && activity != nil {
+			if adjusted, ok := activity.WithDaemonIdle(session.Verdict.Idle); ok {
+				activity = &adjusted
 			} else {
 				suppressIdleActivity = true
 			}

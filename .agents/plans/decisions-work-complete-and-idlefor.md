@@ -18,7 +18,8 @@ After this change, a single daemon-owned `IdleFor`-based subtree-idle decision d
 - [x] (2026-12-15 19:50Z) Milestone 2: SQLite `session_work_complete` migration (revision 205), atomic `ReconcileWorkComplete`, supervised work-complete tracker, `false-idle` logging, and GLiDE `?` `question-dismissed` logging.
 - [x] (2026-12-15 19:52Z) Milestone 3: Go TUI Decisions inbox parity (work-complete + GLiDE `?` with Quick Reply, Dismiss, Suspend on work-complete, Skip), removal of local-`?` overlay, and `IdleFor`-driven rendering.
 - [x] (2026-12-15 20:00Z) Milestone 4: Web & Electron Desktop Decisions inbox parity (work-complete + GLiDE `?`, Quick Reply, Dismiss, Suspend on work-complete, ephemeral Skip, `?` summaries, and rebuilt `go/internal/server/data/web/dist`).
-- [ ] Milestone 5: Final `golangci-lint`, unsandboxed Go validation suites, before-push review, and push to `origin/master`.
+- [x] (2026-12-15 20:29Z) Addressed Review Round 1 & Round 2 findings: coalesced/downtime completion baselines, older parent cancellation isolation, shared `SessionActivity.WithDaemonIdle` for TUI & Web non-idle labels, older-worker question dismissal hiding and distinct keys, mixed stack rendering, and stable Decision session-group React keys.
+- [ ] Milestone 5: Final Round 3 review, unsandboxed validation suites + lint + build, and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -83,8 +84,9 @@ Lessons learned during implementation:
 - Testing whether `ActiveUserShells` is the sole blocker by re-evaluating `IdleFor` / `Classify` with `ActiveUserShells = 0` avoids fragile blocker-string matching and catches coexisting needed background work or `Expecting` states.
 - `TurnImminent` uses inclusive `<=`, so the feed wake deadline must be `settled + ImminentTurnWindowMs + 1`.
 - Exported `core.DecisionLog.Record` allows single-line deterministic-ID diagnostic records (eliminating noisy `pending` + `finished` pairs and giving clean last-line-wins retry deduplication in `core.JevRead`).
+- Sharing `client.SessionActivity.WithDaemonIdle` between the daemon viewer projection and TUI `SessionRowFacts.clock` guarantees both surfaces suppress misleading raw `"Idle"` labels when `IdleFor` sees live monitors, agent terminals, or non-idle blockers, while preserving specific labels (`Checking response`, `Quota limit`, `Provider unavailable`).
 
-Updated 2026-12-15 after completing Milestones 1 through 4 and resolving exhaustive switch lint checks before final validation and review.
+Updated 2026-12-15 after addressing Review Round 1 and Round 2 findings prior to Round 3 review and final validation.
 
 ## Context and Orientation
 

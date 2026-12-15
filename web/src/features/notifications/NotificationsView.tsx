@@ -426,7 +426,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   group.cards.some(card => card.suspended) ||
                   (group.elicitation !== null && openRouteFor(row) === 'resume');
                 return (
-                  <section key={`${group.sessionId}:${group.entries[0].key}`} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
+                  <section key={group.groupKey} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
                     <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                       <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
                       {workspaceName && <span className="text-muted">{workspaceName}</span>}
@@ -479,7 +479,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                             <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} />
                           </li>
                         ) : (
-                          <li key={entry.id} data-priority-entry={entry.key} data-decision-id={entry.id} onClickCapture={() => claimActive(entry.id)} onFocusCapture={() => claimActive(entry.id)}><FollowUpCard row={entry.row} entryKey={entry.key} kind={entry.kind} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} /></li>
+                          <li key={entry.id} role="listitem" data-priority-entry={entry.key} data-decision-id={entry.id} onClickCapture={() => claimActive(entry.id)} onFocusCapture={() => claimActive(entry.id)}><FollowUpCard row={entry.row} entryKey={entry.key} kind={entry.kind} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} /></li>
                         ),
                       )}
                     </ul>

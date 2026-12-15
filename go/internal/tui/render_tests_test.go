@@ -69,6 +69,7 @@ func renderCellSymbol(buffer *uv.Buffer, x, y int) string {
 
 func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, operation *SessionOperationDisplay, renderNowEpochSeconds uint64, config *core.Config) string {
 	state := core.NewStateState()
+	idle := detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt)
 	return sessionActivityLine(
 		"",
 		session,
@@ -86,8 +87,8 @@ func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, ope
 		nil,
 		120,
 		false,
-		detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt),
-		detail != nil && detail.activity.IsIdle(detail.currentTurnStartedAt),
+		wiretypes.SessionVerdict{Idle: idle, SubtreeIdle: detail != nil && idle},
+		detail != nil,
 	).String()
 }
 
@@ -4479,5 +4480,68 @@ func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
 	}
 	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionActivity {
 		t.Fatalf("busy band = %v", got)
+	}
+}
+
+func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	idleState := core.ActivityState{Kind: core.ActivityStateIdle}
+
+	// Raw GLiDE activity says Idle, but IdleFor keeps the session non-idle for a live monitor.
+	monitorDetail := &SessionDetail{
+		activity: client.SessionActivity{
+			ReportedState:      &idleState,
+			BackgroundCommands: []core.BackgroundCommand{{ID: "monitor:1", StartedAtMs: 90_000}},
+		},
+	}
+	(*d.sessionDetails.Mut())[session.ID] = monitorDetail
+	v := d.verdict(session.ID)
+	v.Idle, v.SubtreeIdle, v.Working = false, false, true
+	d.setSessionVerdict(session.ID, v)
+
+	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(compact, "Idle") || !strings.Contains(compact, "1 task 10s") {
+		t.Fatalf("monitor compact status = %q, want background task clock", compact)
+	}
+	detailed := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, true, v, true).String()
+	if strings.Contains(detailed, "Idle") || !strings.Contains(detailed, "BG 10s") {
+		t.Fatalf("monitor detailed status = %q, want BG clock", detailed)
+	}
+	if clock, ok := sessionDisplayClock(d, &session, monitorDetail, nil, false, nil, 100); !ok || clock != "1 task 10s" {
+		t.Fatalf("monitor display clock = (%q, %v), want (1 task 10s, true)", clock, ok)
+	}
+
+	// Active agent terminals hidden by GLiDE inference render as a task clock too.
+	terminalDetail := &SessionDetail{
+		activity: client.SessionActivity{
+			ReportedState:        &idleState,
+			ActiveAgentTerminals: []core.ActiveAgentTerminal{{TerminalID: "term-1", StartedAtMs: 80_000}},
+		},
+	}
+	termLine := sessionActivityLine("  ", &session, terminalDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(termLine, "Idle") || !strings.Contains(termLine, "1 task 20s") {
+		t.Fatalf("agent terminal status = %q, want 1 task 20s", termLine)
+	}
+
+	// Non-idle working verdict without background commands falls back to Working, never Idle.
+	bareDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState}}
+	workingLine := sessionActivityLine("  ", &session, bareDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(workingLine, "Idle") || !strings.Contains(workingLine, "Working") {
+		t.Fatalf("working fallback status = %q, want Working", workingLine)
+	}
+
+	// Non-idle non-working verdict with real reported idle falls back to Running, never Idle.
+	v.Working = false
+	runningLine := sessionActivityLine("  ", &session, bareDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(runningLine, "Idle") || !strings.Contains(runningLine, "Running") {
+		t.Fatalf("non-idle non-working status = %q, want Running", runningLine)
+	}
+
+	// CheckingResponse preserves its specific label even when daemon Idle is false.
+	checkingDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState, CheckingResponse: true}}
+	checkingLine := sessionActivityLine("  ", &session, checkingDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if !strings.Contains(checkingLine, "Checking response") {
+		t.Fatalf("checking response status = %q, want Checking response", checkingLine)
 	}
 }

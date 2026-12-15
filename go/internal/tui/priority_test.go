@@ -5109,3 +5109,33 @@ func TestSkippedWorkCompleteExpiresWithEpisode(t *testing.T) {
 		t.Fatal("old episode stayed skipped")
 	}
 }
+
+func TestSkippedGlideQuestionWithoutDismissalExpiresOnNextOrdinal(t *testing.T) {
+	d := priorityDashboard()
+	first := wiretypes.NotificationCard{
+		SinceMs: 1000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 3, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageNone{}}},
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("d1", first)
+	d.publishedCards = &cards
+	id := CardIdentity{action: NotificationCard{SessionID: "d1"}, published: &first}
+	d.notifications.skipped = []SkippedCard{d.skipIdentity(&id)}
+	d.pruneSkippedCards()
+	if len(d.notifications.skipped) != 1 {
+		t.Fatal("current older-worker question was pruned")
+	}
+	second := wiretypes.NotificationCard{
+		SinceMs: 1000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 4, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageNone{}}},
+	}
+	nextCards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	nextCards.Insert("d1", second)
+	d.publishedCards = &nextCards
+	d.pruneSkippedCards()
+	if len(d.notifications.skipped) != 0 {
+		t.Fatal("next older-worker question inherited prior skip")
+	}
+}

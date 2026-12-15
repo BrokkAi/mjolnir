@@ -253,6 +253,8 @@ export type DecisionEntry =
 
 export interface DecisionSessionGroup {
   sessionId: string;
+  /** Stable React key: sessionId for the unskipped group, unique per deferred card. */
+  groupKey: string;
   row: SessionRow;
   /** Open Decision Cards for the session, newest first. */
   cards: DecisionCard[];
@@ -287,6 +289,7 @@ export function decisionSessionGroups(
     if (existing) return existing;
     const group: DecisionSessionGroup = {
       sessionId,
+      groupKey: sessionId,
       row,
       cards: [],
       elicitation: null,
@@ -338,7 +341,16 @@ export function decisionSessionGroups(
     const row = group.row;
     const notification = row.notification_card;
     if (!notificationsIgnored(row) && notification?.badge === 'needs_input' && !notification.has_decision_form && !acceptedMatches(row, accepted)) {
-      const key = `question:${row.id}:${JSON.stringify(notification.dismissal)}`;
+      const latest = notification.entries[notification.entries.length - 1];
+      const latestOrdinal = latest?.completed_ordinal ?? 0;
+      const latestCompletedAt = latest?.completed_at_ms ?? 0;
+      const identity =
+        notification.dismissal != null
+          ? JSON.stringify(notification.dismissal)
+          : latestOrdinal > 0 || latestCompletedAt > 0
+            ? `${notification.since_ms ?? 0}:${latestOrdinal}:${latestCompletedAt}`
+            : `${notification.since_ms ?? 0}:${row.question_message ?? ''}`;
+      const key = `question:${row.id}:${identity}`;
       entries.push({ kind: 'question', id: key, key, row, timestampMs: notification.since_ms ?? sessionTimestamp(row) });
     }
     const work = row.verdict?.work_complete;
@@ -360,7 +372,10 @@ export function decisionSessionGroups(
   const orderedGroups = groups.flatMap(group => {
     const ready = group.entries.filter(entry => !skipped.includes(entry.key));
     const deferred = group.entries.filter(entry => skipped.includes(entry.key));
-    return [...(ready.length ? [ready] : []), ...deferred.map(entry => [entry])].map(entries => ({ ...group, entries, newestTimestampMs: entries[0].timestampMs }));
+    return [
+      ...(ready.length ? [{ ...group, groupKey: group.sessionId, entries: ready, newestTimestampMs: ready[0].timestampMs }] : []),
+      ...deferred.map(entry => ({ ...group, groupKey: `${group.sessionId}:deferred:${entry.key}`, entries: [entry], newestTimestampMs: entry.timestampMs })),
+    ];
   });
   return orderedGroups.sort(
     (left, right) =>
