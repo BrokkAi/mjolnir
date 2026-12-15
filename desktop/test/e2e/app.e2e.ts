@@ -209,8 +209,10 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       return unclipped && match.width > 0 && match.left >= 0 && match.right <= innerWidth &&
         match.top >= 0 && match.bottom <= innerHeight;
     });
+    const summaryOffset = await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft);
     // A match beyond an overflow-hidden chip row or a clipped preview must be
     // brought inside that element's visible bounds as well.
+    const clipOffsets: number[] = [];
     for (const [query, selector, axis] of [
       ['quartzchipneedle', '#find-hidden-row', 'x'],
       ['quartzpreviewneedle', '#find-hidden-preview', 'y'],
@@ -226,7 +228,12 @@ test('the app signs in to the local daemon and follows it across a restart', { s
           ? hit.left >= box.left - 1 && hit.right <= box.right + 1
           : hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
       }, { selector, axis });
+      const offset = await page.locator(selector).evaluate((element, direction) => direction === 'x' ? element.scrollLeft : element.scrollTop, axis);
+      assert.ok(offset > 0);
+      clipOffsets.push(offset);
     }
+    assert.equal(await page.locator('#find-hidden-row').evaluate(element => element.scrollLeft), clipOffsets[0]);
+    assert.equal(await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft), summaryOffset);
     await find.fill('');
     await page.keyboard.type('j');
     await page.waitForFunction(() => Array.from(CSS.highlights.get('mj-find-active') ?? [])[0]?.toString().toLowerCase() === 'j');
@@ -251,6 +258,9 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.keyboard.press('Escape');
     await find.waitFor({ state: 'detached' });
     assert.equal(await page.locator('#find-scroll').evaluate(element => element.scrollTop), scrolledToHit);
+    assert.equal(await page.locator('#find-hidden-row').evaluate(element => element.scrollLeft), clipOffsets[0]);
+    assert.equal(await page.locator('#find-hidden-preview').evaluate(element => element.scrollTop), clipOffsets[1]);
+    assert.equal(await page.locator('#e2e-find-rendered summary').evaluate(element => element.scrollLeft), summaryOffset);
     assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
     await page.locator('#e2e-find-rendered').evaluate(element => element.remove());
 
@@ -264,7 +274,11 @@ test('the app signs in to the local daemon and follows it across a restart', { s
         fixture.id = 'e2e-find-container';
         fixture.className = '@container';
         fixture.style.cssText = 'position:fixed;top:100px;left:20px;width:calc(100vw - 300px)';
-        fixture.innerHTML = '<span class="hidden @2xl:inline">quartzcontainerneedle</span>';
+        fixture.innerHTML = '<span class="hidden @2xl:inline">quartzcontainerneedle</span>' +
+          '<div id="find-resize-scroll"><div></div><p>quartzresizehit</p></div>';
+        const scroller = fixture.querySelector<HTMLElement>('#find-resize-scroll')!;
+        scroller.style.cssText = 'width:360px;height:60px;overflow:auto';
+        (scroller.firstElementChild as HTMLElement).style.height = 'clamp(0px, calc(1200px - 100vw), 300px)';
         document.body.append(fixture);
       });
       await page.keyboard.press('ControlOrMeta+f');
@@ -275,7 +289,19 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1200, 700));
       await page.waitForFunction(() => getComputedStyle(document.querySelector('#e2e-find-container span')!).display !== 'none' &&
         document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1');
+      await find.fill('quartzresizehit');
+      await page.waitForFunction(() => document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1' &&
+        Array.from(CSS.highlights.get('mj-find-active') ?? [])[0]?.toString() === 'quartzresizehit');
+      assert.equal(await page.locator('#find-resize-scroll').evaluate(element => element.scrollTop), 0);
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 700));
+      await page.waitForFunction(() => {
+        const scroller = document.querySelector('#find-resize-scroll')!;
+        const hit = scroller.querySelector('p')!.getBoundingClientRect();
+        const box = scroller.getBoundingClientRect();
+        return scroller.scrollTop > 0 && hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1 &&
+          document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1';
+      });
+      await find.fill('quartzcontainerneedle');
       await page.waitForFunction(() => getComputedStyle(document.querySelector('#e2e-find-container span')!).display === 'none' &&
         document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === 'No results');
       await page.keyboard.press('Escape');

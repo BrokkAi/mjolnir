@@ -15,8 +15,8 @@ export async function findRenderedText(
   bar: HTMLElement,
   cancelled: () => boolean,
   onMatch: (range: Range) => void,
-): Promise<void> {
-  if (!query || cancelled()) return;
+): Promise<boolean> {
+  if (!query || cancelled()) return !cancelled();
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
   const styles = new Map<Element, CSSStyleDeclaration>();
   const style = (element: Element) => {
@@ -131,22 +131,24 @@ export async function findRenderedText(
   }
   let node: Node | null;
   while ((node = walker.nextNode())) {
+    const parent = node.parentNode;
     if (node instanceof HTMLBRElement) {
       if (blockOf(node)) { await flush(); block = null; }
     } else if (node instanceof Text && node.data) {
       const nextBlock = blockOf(node);
       if (nextBlock) {
         if (nextBlock !== block) { await flush(); block = nextBlock; }
-        if (cancelled()) return;
-        const parent = node.parentElement;
-        if (parent && node.isConnected && blockOf(node) === nextBlock) {
+        if (cancelled()) return false;
+        const element = node.parentElement;
+        if (element && node.isConnected && blockOf(node) === nextBlock) {
           const data = node.data;
-          await appendText(node, data, style(parent).whiteSpace);
+          await appendText(node, data, style(element).whiteSpace);
         }
       }
     }
     if (performance.now() - sliceStart >= 8) await yieldSlice();
-    if (cancelled()) return;
+    if (cancelled() || node.parentNode !== parent || !document.body.contains(node)) return false;
   }
   await flush();
+  return !cancelled();
 }

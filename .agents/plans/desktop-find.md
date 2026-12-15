@@ -16,6 +16,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:06Z) Addressed the review finding about a disappearing selection. Scan long paragraphs by joining text once per block and keep contiguous words in a single mapping when spacing is already correct.
 - [x] (2026-12-15 15:09Z) Moved highlight preparation into the same cancellable search pass. Publish the completed highlight only if the query is still current.
 - [x] (2026-12-15 15:17Z) Rescan on resize and scroll the active result into view through horizontally clipped rows and vertically clipped previews.
+- [x] (2026-12-15 15:21Z) Keep all scroll positions after closing Find. Recheck the active result after reflow and discard scans interrupted by removal of the current traversal node.
 
 
 ## Surprises & Discoveries
@@ -29,7 +30,7 @@ The earlier Electron experiment using native page search lost input focus when a
 
 Use browser ranges, which identify stretches of text without modifying the document, and the browser's highlight styles. Collect rendered text in document order with offsets back to the original nodes. Collapse whitespace where the browser does and preserve spacing where code is preformatted. Keep the current match visible without permanently expanding or changing the underlying transcript. Place the controls below the title bar so they cannot cover a match.
 
-Keep the page where Find scrolled it, including when restoring keyboard focus. Reset only clipped labels and previews when the selection leaves them, since readers cannot scroll them back themselves. Reuse the search loop when the window resizes because a layout breakpoint can change which labels are visible without changing the document.
+Keep the page where Find scrolled it, including clipped labels and previews. Resetting those offsets on close hid the located text. Restore keyboard focus without moving the page. Reuse the search loop when the window resizes because a layout breakpoint can change visible labels or move the same match off screen.
 
 
 ## Outcomes & Retrospective
@@ -47,7 +48,7 @@ The Electron menu in desktop/electron/main.ts and shortcuts in desktop/src/app/C
 ## Plan of Work
 
 
-Wire Find into Edit, shortcut help and the command palette. Keep scanning separate from the control in desktop/src/app/findRenderedText.ts. Scan in short cancellable slices, group text by rendered block, and omit hidden controls, closed content and accessibility-only labels. Observe page updates while searching and preserve the selected range when earlier text changes. Scroll the selected range through nested containers. Restore temporary changes on close. Reuse translations from the prototype and update the shared catalog and embedded web build.
+Wire Find into Edit, shortcut help and the command palette. Keep scanning separate from the control in desktop/src/app/findRenderedText.ts. Scan in short cancellable slices, group text by rendered block, and omit hidden controls, closed content and accessibility-only labels. Observe page updates while searching and preserve the selected range when earlier text changes. Scroll the selected range through nested containers. Reuse translations from the prototype and update the shared catalog and embedded web build.
 
 
 ## Concrete Steps

@@ -21,7 +21,7 @@ interface Results {
   reveal: boolean;
 }
 
-function refresh(matches: Range[], previous: Results | null): Results {
+function refresh(matches: Range[], previous: Results | null, resized: boolean): Results {
   // Keep reading the same occurrence if new text appears earlier in the page.
   const selected = previous?.matches[previous.active];
   const kept = selected ? matches.findIndex(range =>
@@ -29,41 +29,30 @@ function refresh(matches: Range[], previous: Results | null): Results {
     range.endContainer === selected.endContainer && range.endOffset === selected.endOffset,
   ) : -1;
   const active = kept >= 0 ? kept : Math.min(previous?.active ?? 0, Math.max(0, matches.length - 1));
-  return { matches, active, reveal: kept < 0 };
+  return { matches, active, reveal: resized || kept < 0 };
 }
 
-/** Scroll inside out. Leave the page at the result. Only reset clipped
- * labels and previews, where the reader has no way to scroll back. */
-function revealMatch(range: Range, scroll: boolean): () => void {
-  const restore: Array<() => void> = [];
-  for (let parent = range.startContainer.parentElement; parent; parent = parent.parentElement) {
-    const element = parent;
+/** Scroll inside out, including clipped previews. Leave the page at the result. */
+function revealMatch(range: Range): void {
+  for (let element = range.startContainer.parentElement; element; element = element.parentElement) {
     const css = getComputedStyle(element);
-    const hiddenX = css.overflowX === 'hidden';
-    const hiddenY = css.overflowY === 'hidden';
-    const horizontal = (hiddenX || (scroll && /auto|scroll/.test(css.overflowX))) && element.scrollWidth > element.clientWidth;
-    const vertical = (hiddenY || (scroll && /auto|scroll/.test(css.overflowY))) && element.scrollHeight > element.clientHeight;
+    const horizontal = /auto|scroll|hidden/.test(css.overflowX) && element.scrollWidth > element.clientWidth;
+    const vertical = /auto|scroll|hidden/.test(css.overflowY) && element.scrollHeight > element.clientHeight;
     if (!horizontal && !vertical) continue;
-    if (horizontal && css.textOverflow === 'ellipsis') {
-      element.setAttribute('data-find-clip', '');
-      restore.push(() => element.removeAttribute('data-find-clip'));
-    }
     const hit = range.getBoundingClientRect();
     const box = element.getBoundingClientRect();
     const left = box.left + element.clientLeft;
     const top = box.top + element.clientTop;
-    if (horizontal && (hit.left < left || hit.right > left + element.clientWidth)) {
-      const x = element.scrollLeft;
-      if (hiddenX) restore.push(() => { element.scrollLeft = x; });
-      element.scrollLeft = x + hit.left - left - Math.max(0, (element.clientWidth - hit.width) / 2);
+    // Chromium stops painting text past an ellipsis even after scrolling.
+    const ellipsis = css.textOverflow === 'ellipsis' || element.hasAttribute('data-find-clip');
+    if (horizontal && (ellipsis || hit.left < left || hit.right > left + element.clientWidth)) {
+      element.scrollLeft += hit.left - left - Math.max(0, (element.clientWidth - hit.width) / 2);
+      if (ellipsis) element.toggleAttribute('data-find-clip', element.scrollLeft !== 0);
     }
     if (vertical && (hit.top < top || hit.bottom > top + element.clientHeight)) {
-      const y = element.scrollTop;
-      if (hiddenY) restore.push(() => { element.scrollTop = y; });
-      element.scrollTop = y + hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
+      element.scrollTop += hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
     }
   }
-  return () => restore.forEach(reset => reset());
 }
 
 export function FindBar() {
@@ -108,6 +97,7 @@ export function FindBar() {
     let cancelled = false;
     let running = false;
     let dirty = false;
+    let resized = false;
     // Coalesce streaming updates without starving a search already in progress.
     // A different query cancels the whole loop.
     const schedule = async () => {
@@ -122,13 +112,18 @@ export function FindBar() {
           // complete highlight once, without a second pass over the page.
           const all = new Highlight();
           const matches: Range[] = [];
-          await findRenderedText(query, currentBar, () => cancelled, range => {
+          const complete = await findRenderedText(query, currentBar, () => cancelled, range => {
             matches.push(range);
             all.add(range);
           });
           if (cancelled) return;
+          // A removed traversal node can cut the scan short. The observer
+          // schedules another pass without discarding the current selection.
+          if (!complete) continue;
           CSS.highlights.set(ALL_MATCHES, all);
-          setResults(previous => refresh(matches, previous));
+          const reflow = resized;
+          resized = false;
+          setResults(previous => refresh(matches, previous, reflow));
         } while (dirty);
       } catch (error) {
         if (!cancelled) console.error('Could not search rendered text', error);
@@ -144,14 +139,15 @@ export function FindBar() {
       childList: true, characterData: true, subtree: true,
       attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'role'],
     });
-    // Responsive layout can show or hide text without a DOM mutation.
+    // Reflow can move a retained result off screen or change visible text.
+    const onResize = () => { resized = true; void schedule(); };
     if (query) {
-      window.addEventListener('resize', schedule);
+      window.addEventListener('resize', onResize);
       void schedule();
     }
     return () => {
       cancelled = true;
-      window.removeEventListener('resize', schedule);
+      window.removeEventListener('resize', onResize);
       observer.disconnect();
       CSS.highlights.delete(ALL_MATCHES);
     };
@@ -163,11 +159,8 @@ export function FindBar() {
     const active = new Highlight(range);
     active.priority = 1;
     CSS.highlights.set(ACTIVE_MATCH, active);
-    const restore = revealMatch(range, results.reveal);
-    return () => {
-      restore();
-      CSS.highlights.delete(ACTIVE_MATCH);
-    };
+    if (results.reveal) revealMatch(range);
+    return () => { CSS.highlights.delete(ACTIVE_MATCH); };
   }, [results]);
 
   if (!opened || away || route !== opened.route) return null;
