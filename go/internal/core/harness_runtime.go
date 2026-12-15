@@ -299,15 +299,15 @@ const (
 	CodexCLIVersion    = "0.177.1"
 	ClaudeACPVersion   = "0.117.1"
 	ClaudeCLIVersion   = "2.1.347"
-	KimiVersion        = "2.6.3"
-	GrokVersion        = "1.0.89"
+	KimiVersion        = "2.10.0"
+	GrokVersion        = "1.0.112"
 	MuseACPPackage     = "@brokkai/muse-acp"
 	MuseACPVersion     = "0.29.0"
 	MuseVersion        = "1.4.28-R10562.1"
-	OpencodeVersion    = "2.2.7"
+	OpencodeVersion    = "2.5.1"
 	DshACPVersion      = "0.8.4"
 	DshACPPackage      = "@brokkai/dsh-acp"
-	AntigravityVersion = "1.5.30"
+	AntigravityVersion = "1.5.31"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -906,7 +906,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindMcode:
 		return HarnessPin{InstallID: "mcode-0.8.8", DisplayVersion: "MiniMax Code 0.8.8", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.30", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.5.31", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
 		return HarnessPin{InstallID: "muse-acp-0.29.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.29.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindMuseNative:
@@ -921,11 +921,11 @@ func Pin(kind HarnessKind) HarnessPin {
 		// installed CLI to run before issuing a receipt.
 		return HarnessPin{InstallID: "claude-agent-acp-0.117.1_claude-2.1.347_pkg3", DisplayVersion: "claude-agent-acp 0.117.1 + Claude Code 2.1.347", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
 	case HarnessKindKimi:
-		return HarnessPin{InstallID: "kimi-2.6.3", DisplayVersion: "Kimi Code 2.6.3", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
+		return HarnessPin{InstallID: "kimi-2.10.0", DisplayVersion: "Kimi Code 2.10.0", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
 	case HarnessKindGrok:
-		return HarnessPin{InstallID: "grok-1.0.89", DisplayVersion: "Grok 1.0.89", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
+		return HarnessPin{InstallID: "grok-1.0.112", DisplayVersion: "Grok 1.0.112", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
 	case HarnessKindOpenCode:
-		return HarnessPin{InstallID: "opencode-2.2.7", DisplayVersion: "OpenCode 2.2.7", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
+		return HarnessPin{InstallID: "opencode-2.5.1", DisplayVersion: "OpenCode 2.5.1", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
 	case HarnessKindDsh:
 		return HarnessPin{InstallID: "dsh-acp-0.8.4_pkg2", DisplayVersion: "dsh-acp 0.8.4", Entrypoint: "node_modules/.bin/dsh-acp", CLIEntrypoint: "node_modules/.bin/dsh-acp"}
 	}
