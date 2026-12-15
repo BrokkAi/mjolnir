@@ -171,19 +171,22 @@ func rankedTabCandidates(conn store.Queryer, fts string, userOnly bool, filter t
 	if err != nil {
 		return nil, err
 	}
-	statement := `SELECT m.id, m.session_id
-		FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
-		JOIN files f ON f.session_id = m.session_id
-		WHERE msgs MATCH ? AND m.role IN ('user', 'assistant') AND (? = 0 OR m.role = 'user')
-			AND ` + filter.where + `
-			AND f.session_id NOT IN (SELECT value FROM json_each(?))
-		ORDER BY rank`
+	statement := `WITH scored AS MATERIALIZED (
+			SELECT m.id AS message_id, m.session_id AS session_id, bm25(msgs) AS score
+			FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
+			JOIN files f ON f.session_id = m.session_id
+			WHERE msgs MATCH ? AND m.role IN ('user', 'assistant') AND (? = 0 OR m.role = 'user')
+				AND ` + filter.where + `
+				AND f.session_id NOT IN (SELECT value FROM json_each(?))
+		)
+		SELECT message_id, session_id FROM (
+			SELECT message_id, session_id, min(score) AS best_score FROM scored GROUP BY session_id
+		) ORDER BY best_score, session_id LIMIT ?`
 	args := []any{fts, sqlFlag(userOnly)}
 	args = append(args, filter.args...)
-	args = append(args, excluded)
-	// FTS5 streams only the message and session ids of its best-ranked
-	// messages. Carrying every file's text columns through this scan and its
-	// rank sorter costs much more than hydrating the selected page afterwards.
+	args = append(args, excluded, limit)
+	// MATERIALIZED makes bm25 available to the aggregate, so SQL reads every
+	// match but returns only the page's best session and message IDs.
 	return readTabCandidateKeys(conn, statement, args, limit)
 }
 
