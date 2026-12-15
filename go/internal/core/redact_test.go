@@ -76,6 +76,57 @@ func TestRedactQuotedCredentialValues(t *testing.T) {
 	}
 }
 
+func TestRedactExplicitCredentials(t *testing.T) {
+	for input, want := range map[string]string{
+		`Authorization: Bearer short`:         `Authorization: Bearer [redacted:bearer]`,
+		`curl --user "$USER:examplepassword"`: `curl --user "$USER:[redacted:credential]"`,
+		`--user=$USER:examplepassword`:        `--user=$USER:[redacted:credential]`,
+		`https://$USER:examplepassword@host`:  `https://$USER:[redacted:credential]@host`,
+		`-u $USER:$PASS`:                      `-u $USER:$PASS`,
+		`--password=false`:                    `--password=[redacted:secret]`,
+		`--password false`:                    `--password [redacted:secret]`,
+	} {
+		if got := RedactSecrets(input); got != want || RedactSecrets(got) != want {
+			t.Errorf("%q => %q, want stable %q", input, got, want)
+		}
+	}
+	for _, key := range []string{"Authorization", "proxy-authorization"} {
+		const header = "Bearer exampleopaquetoken"
+		got := RedactJSONValue(map[string]any{key: header}).(map[string]any)
+		if got[key] != "[redacted:secret]" {
+			t.Errorf("parsed header: %v", got)
+		}
+		text := `stdout {"` + key + `":"` + header + `"}`
+		if got := RedactSecrets(text); got != `stdout {"`+key+`":"[redacted:secret]"}` {
+			t.Errorf("embedded header: %q", got)
+		}
+	}
+	if got := RedactCommandArgs([]string{"--user", "$USER:examplepassword"}); got[1] != "$USER:[redacted:credential]" {
+		t.Errorf("argv username: %q", got)
+	}
+}
+
+func TestRedactCredentialStringsResemblingScalars(t *testing.T) {
+	for _, value := range []string{"true", "FALSE", "0", "1", "null", "nil", "none"} {
+		for input, want := range map[string]string{
+			`{"password":"` + value + `"}`: `{"password":"[redacted:secret]"}`,
+			`--password "` + value + `"`:   `--password "[redacted:secret]"`,
+			`TOKEN='` + value + `'`:        `TOKEN='[redacted:secret]'`,
+		} {
+			if got := RedactSecrets(input); got != want {
+				t.Errorf("%q => %q, want %q", input, got, want)
+			}
+		}
+		if got := RedactCommandArgs([]string{"--password", value}); got[1] != "[redacted:secret]" {
+			t.Errorf("argv password %q => %q", value, got[1])
+		}
+	}
+	input := `{"password":false,"secret":null,"token":1}`
+	if got := RedactSecrets(input); got != input {
+		t.Errorf("non-string values changed to %q", got)
+	}
+}
+
 func TestRedactEmbeddedCredentialArrays(t *testing.T) {
 	input := `prefix {"password": ["first secret", ["second\/secret", "$ENV"], {"message":"ordinary", "token":"other secret"}], "message": "keep"} suffix`
 	want := `prefix {"password": ["[redacted:secret]",["[redacted:secret]","$ENV"],{"message":"ordinary","token":"[redacted:secret]"}], "message": "keep"} suffix`

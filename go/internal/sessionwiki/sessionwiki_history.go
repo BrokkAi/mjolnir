@@ -54,10 +54,10 @@ func NewHistoryExecutor(holder *HistoryDepsHolder) func(context.Context, core.Hi
 			deps = holder.value.Load()
 		}
 		if deps != nil && deps.WaitForIndex != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, core.QueryTimeout)
-			defer cancel()
-			if err := deps.WaitForIndex(ctx); err != nil {
+			waitCtx, cancel := context.WithTimeout(ctx, core.QueryTimeout)
+			err := deps.WaitForIndex(waitCtx)
+			cancel()
+			if err != nil {
 				return core.HistoryResultFailed(request.RequestID, err)
 			}
 		}
