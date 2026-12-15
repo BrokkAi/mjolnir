@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -190,6 +191,114 @@ func TestKimiProfilePrepPreservesConfiguredRulesAndIsIdempotent(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("rules = %v", permission["rules"])
+	}
+}
+
+// Hard-won: 3ab26c4b9: Kimi prompted for its own project history tools.
+func TestKimiMCPRulesFollowLaunchAndPreserveUserRules(t *testing.T) {
+	root, home := ghRulesStagedProfile(t)
+	path := filepath.Join(home, "config.toml")
+	ghRulesWrite(t, path, `[agent]
+name = "reviewer"
+[permission]
+rules = [
+  { decision = "allow", pattern = "mcp__mj-memory__search_history" },
+  { decision = "ask", pattern = "mcp__mj-agents__spawn_worker", reason = "Mjolnir managed MCP tool" },
+  { decision = "deny", pattern = "Other", reason = "Mjolnir managed MCP tool" },
+]
+`)
+	spec := reloadFallbackSpec(core.HarnessKindKimi)
+	bridgePath := filepath.Join(root, "acp-supervisor.json")
+	bridge := AcpSupervisorSpec{Command: "kimi", Cwd: root, Environment: map[string]string{"KIMI_CODE_HOME": home, "MJ_SESSION_ID": ghRulesSession}}
+	if err := bridge.writeSpec(bridgePath); err != nil {
+		t.Fatal(err)
+	}
+	spec.BridgeSpecPath = &bridgePath
+	spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	socket := workerSocket(core.SubagentMcpRoleParent)
+	socket.ReviewTools = true
+	spec.SubagentMCPSocket = &socket
+	spec.UtilMCPSocket = &UtilMcpSocket{Path: "/worker/util.sock", GithubSubscribe: true}
+	spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{HistorySocket: acpTestsStringPointer("/worker/history.sock"), ProjectKey: "project", Root: "/memory", BaselineRoot: "/baseline", RepositoryRoots: map[string]string{}, MCPDelivery: core.ProjectMemoryMcpDeliveryAcp}
+	spec.ExtraMCPServers = []ReviewerMcpServer{NewReviewerMcpServer(core.ReviewMcpServer{Name: "third-party", Command: "server"})}
+	readRules := func() ([]any, map[string]bool) {
+		t.Helper()
+		config, err := core.TOMLTableFromStr(ghRulesRead(t, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if config["agent"].(map[string]any)["name"] != "reviewer" {
+			t.Fatal("lost user settings")
+		}
+		var user []any
+		managed := map[string]bool{}
+		for _, rule := range config["permission"].(map[string]any)["rules"].([]any) {
+			table := rule.(map[string]any)
+			if table["reason"] == kimiManagedMCPRule && table["decision"] == "allow" {
+				managed[table["pattern"].(string)] = true
+			} else {
+				user = append(user, rule)
+			}
+		}
+		return user, managed
+	}
+	original, _ := readRules()
+	if err := finalizeSessionBridge(&spec); err != nil {
+		t.Fatal(err)
+	}
+	user, managed := readRules()
+	if !reflect.DeepEqual(user, original) {
+		t.Fatalf("user rules changed: %v", user)
+	}
+	for _, pattern := range []string{"mcp__mj-memory__search_history", "mcp__mj-memory__read_session", "mcp__mj-agents__spawn_worker", "mcp__mj-review__request_review", "mcp__mj-util__gh_subscribe"} {
+		if !managed[pattern] {
+			t.Errorf("missing %s", pattern)
+		}
+	}
+	if managed["mcp__mj-util__web_fetch"] || managed["mcp__mj-memory__*"] || managed["mcp__third-party__run"] {
+		t.Fatalf("unexpected managed rules: %v", managed)
+	}
+	once := ghRulesRead(t, path)
+	stamp := time.Unix(1_000_000_000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := finalizeSessionBridge(&spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := ghRulesRead(t, path); got != once {
+		t.Fatalf("repeated preparation changed config: %s", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatalf("repeated preparation rewrote config: %v, %v", info, err)
+	}
+	child := workerSocket(core.SubagentMcpRoleChild)
+	spec.SubagentMCPSocket = &child
+	spec.ProjectMemory = nil
+	spec.UtilMCPSocket = nil
+	if err := finalizeSessionBridge(&spec); err != nil {
+		t.Fatal(err)
+	}
+	user, managed = readRules()
+	if !reflect.DeepEqual(user, original) {
+		t.Fatalf("user rules changed after launch change: %v", user)
+	}
+	for _, pattern := range []string{"mcp__mj-memory__search_history", "mcp__mj-memory__read_session", "mcp__mj-agents__spawn_worker", "mcp__mj-review__request_review", "mcp__mj-util__gh_subscribe"} {
+		if managed[pattern] {
+			t.Errorf("stale grant %s", pattern)
+		}
+	}
+	if !managed["mcp__mj-agents__handback"] {
+		t.Fatalf("missing child handback: %v", managed)
+	}
+	spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
+	if err := finalizeSessionBridge(&spec); err != nil {
+		t.Fatal(err)
+	}
+	user, managed = readRules()
+	if !reflect.DeepEqual(user, original) || len(managed) != 0 {
+		t.Fatalf("unconstrained rules: user %v, managed %v", user, managed)
 	}
 }
 

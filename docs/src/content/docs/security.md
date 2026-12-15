@@ -112,10 +112,14 @@ approves or denies each action; a profile with `claude_permission_mode =
 "manual"` asks you before every action that needs permission instead, and
 `"accept-edits"` asks for everything but file edits.
 Kimi Code, OpenCode, and DSH ship no reviewer of their own, and none of them
-has a sandbox: commands run directly on the host. Under configured approvals
-Kimi Code asks before the tools its permission rules do not allow, and DSH,
-with dsh-acp's `permission_mode` `ask`, asks before every write, command, and
-MCP tool call (only its file tools are confined to the workspace roots).
+has a sandbox: commands run directly on the host. Under configured approvals,
+Kimi Code asks about tools its permission rules do not allow. Mjolnir
+pre-approves its own MCP tools by exact name, such as
+`mcp__mj-memory__read_session`. Your Kimi `ask` and `deny` rules still take
+precedence. DSH, with dsh-acp's `permission_mode` `ask`, asks before every
+write, command, and MCP tool call (only its file tools are confined to the
+workspace roots).
+
 OpenCode allows every tool by default. Mjolnir's plugin changes that default
 so the guardian reviews commands and MCP calls. OpenCode's explicit permission
 rules take precedence. An `allow` rule skips review for matching actions,

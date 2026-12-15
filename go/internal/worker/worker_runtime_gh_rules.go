@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -122,6 +123,19 @@ func ghRulesConfigureCodex(home string, relative string) error {
 // configureTomlGhRules adds narrow GitHub CLI approvals to the staged TOML
 // configuration, keeping every rule the person configured.
 func configureTomlGhRules(home string, harness core.HarnessKind) error {
+	return editStagedHarnessTOML(home, func(config map[string]any, path string) (bool, error) {
+		switch harness {
+		case core.HarnessKindKimi:
+			return addKimiRules(config, path)
+		case core.HarnessKindGrok:
+			return addGrokRules(config, path)
+		default:
+			return false, nil
+		}
+	})
+}
+
+func editStagedHarnessTOML(home string, edit func(map[string]any, string) (bool, error)) error {
 	path := filepath.Join(home, "config.toml")
 	metadata, err := os.Lstat(path)
 	switch {
@@ -137,14 +151,7 @@ func configureTomlGhRules(home string, harness core.HarnessKind) error {
 	if err != nil {
 		return err
 	}
-	changed := false
-	switch harness {
-	case core.HarnessKindKimi:
-		changed, err = addKimiRules(config, path)
-	case core.HarnessKindGrok:
-		changed, err = addGrokRules(config, path)
-	default:
-	}
+	changed, err := edit(config, path)
 	if err != nil {
 		return err
 	}
@@ -158,6 +165,41 @@ func configureTomlGhRules(home string, harness core.HarnessKind) error {
 		}
 	}
 	return nil
+}
+
+const kimiManagedMCPRule = "Mjolnir managed MCP tool"
+
+// configureKimiMCPRules reconciles only Mjolnir's rules in the staged home.
+func configureKimiMCPRules(home string, spec *LaunchSpec) error {
+	return editStagedHarnessTOML(home, func(config map[string]any, path string) (bool, error) {
+		permission, err := permissionTable(config, path)
+		if err != nil {
+			return false, err
+		}
+		rules, ok := stagedTOMLArray(permission, "rules")
+		if !ok {
+			return false, fmt.Errorf("permission.rules in %s must be an array", path)
+		}
+		kept := make([]any, 0, len(rules))
+		for _, rule := range rules {
+			table, ok := rule.(map[string]any)
+			if !ok || table["reason"] != kimiManagedMCPRule || table["decision"] != "allow" {
+				kept = append(kept, rule)
+			}
+		}
+		if spec.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
+			for _, server := range ownedACPMCPTools(spec) {
+				for _, tool := range server.tools {
+					kept = append(kept, map[string]any{"decision": "allow", "pattern": fmt.Sprintf("mcp__%s__%s", server.server, tool), "reason": kimiManagedMCPRule})
+				}
+			}
+		}
+		if slices.EqualFunc(rules, kept, reflect.DeepEqual) {
+			return false, nil
+		}
+		permission["rules"] = kept
+		return true, nil
+	})
 }
 
 // readStagedTOML reads a staged TOML document as a table; a missing file is

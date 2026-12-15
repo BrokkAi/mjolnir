@@ -390,7 +390,9 @@ func stdioMCPServer(server schema.McpServerStdio) schema.McpServer {
 
 func projectHistoryMCP(spec *LaunchSpec) []schema.McpServer {
 	memory := spec.ProjectMemory
-	if memory == nil || memory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
+	// Older Kimi launches stored profile delivery. ACP registration takes
+	// precedence over a same-named project server on every session open.
+	if memory == nil || (spec.Harness != core.HarnessKindKimi && memory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile) {
 		return nil
 	}
 	if spec.Harness == core.HarnessKindClaude && memory.HistorySocket == nil {
