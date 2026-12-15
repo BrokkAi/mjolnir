@@ -2402,7 +2402,7 @@
     "MaxSessions %d, MaxStartups %s. Mj multiplexes worker relay sessions over shared SSH connections.": "MaxSessions %d, MaxStartups %s. Mj multiplexe les sessions relay des workers sur des connexions SSH partagées.",
     "Maximum Spot price in USD per hour. Omitted caps at the On-Demand price": "Prix Spot maximal en USD par heure. Si omise, plafonné au prix On-Demand",
     "Maximum concurrent children": "Nombre maximal de sessions enfants simultanées",
-    "Maximum output bytes (1–262144)": "Nombre maximal d’octets de sortie (1–262144)",
+    "Maximum preview bytes (1–262144)": "Nombre maximal d’octets de l’aperçu (1–262144)",
     "Memory (GiB):": "Mémoire (Gio) :",
     "Memory limit": "Limite de mémoire",
     "Menu": "Menu",

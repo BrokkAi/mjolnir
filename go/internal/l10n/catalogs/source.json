@@ -10385,7 +10385,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Maximum output bytes (1–262144)": {
+    "Maximum preview bytes (1–262144)": {
       "in": [
         "internal/cli/history_commands.go"
       ]

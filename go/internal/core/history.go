@@ -502,8 +502,8 @@ func (q HistoryQueryQueryActions) Validate() error {
 		if q.SessionID != nil || q.SessionIDs != nil || q.Project != nil || q.Tool != nil || q.Command != nil || q.Search != nil || q.FailedOnly || q.ExitCode != nil || q.MinDurationMs != nil || q.Since != nil || q.Until != nil || q.SummaryOnly || q.Cursor != nil {
 			return errors.New("action_id cannot be combined with list filters")
 		}
-		if q.OutputLimit != nil && (!q.IncludeOutput || *q.OutputLimit < 1 || *q.OutputLimit > 262144) {
-			return errors.New("output_limit requires include_output and must be 1–262144")
+		if q.OutputLimit != nil && (!q.IncludeOutput && !q.IncludeInput || *q.OutputLimit < 1 || *q.OutputLimit > 262144) {
+			return errors.New("output_limit requires include_input or include_output and must be 1–262144")
 		}
 		return nil
 	}

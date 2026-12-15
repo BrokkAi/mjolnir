@@ -107,22 +107,23 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 }
 
 // ReconcileNativeSources removes newly owned sessions and children even on
-// an incomplete scan. Only a complete inventory establishes absence.
-func ReconcileNativeSources(ctx context.Context, root string, seen, ignored []string, incomplete bool) error {
-	if incomplete && len(ignored) == 0 {
+// an incomplete scan, by identity so a prior source cannot expose the
+// conversation. Only a complete inventory establishes absence.
+func ReconcileNativeSources(ctx context.Context, root string, seen, ignoredIDs []string, incomplete bool) error {
+	if incomplete && len(ignoredIDs) == 0 {
 		return nil
 	}
 	paths, err := json.Marshal(seen)
 	if err != nil {
 		return err
 	}
-	excluded, err := json.Marshal(ignored)
+	excluded, err := json.Marshal(ignoredIDs)
 	if err != nil {
 		return err
 	}
 	return historyWrite(ctx, func(q Queryer) error {
-		if len(ignored) > 0 {
-			if _, err := q.Exec(`DELETE FROM history_sessions WHERE source='native' AND root_key=? AND source_key IN (SELECT value FROM json_each(?))`, root, string(excluded)); err != nil {
+		if len(ignoredIDs) > 0 {
+			if _, err := q.Exec(`DELETE FROM history_sessions WHERE source='native' AND session_id IN (SELECT value FROM json_each(?))`, string(excluded)); err != nil {
 				return err
 			}
 		}

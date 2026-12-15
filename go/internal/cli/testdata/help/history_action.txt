@@ -10,6 +10,6 @@ Options:
       --input                        Include the redacted tool input when retained
       --no-splash                    Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --output                       Include the redacted tool output when retained
-      --output-limit <OUTPUT_LIMIT>  Maximum output bytes (1–262144)
+      --output-limit <OUTPUT_LIMIT>  Maximum preview bytes (1–262144)
       --json                         Print the response as JSON instead of text
   -h, --help                         Print help

@@ -59,11 +59,16 @@ func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing
 		case core.HistoryQueryReadSession:
 			result, err = r.read(q)
 		case core.HistoryQueryGetSessionBrief:
-			result, err = r.read(core.HistoryQueryReadSession{SessionID: q.SessionID, MaxChars: q.MaxChars, Tail: true, Limit: core.PageDefault()})
+			result, err = r.legacyBrief(q)
 		case core.HistoryQuerySearchSessions:
-			result, err = r.search(core.HistoryQuerySearchHistory{Query: q.Query, Limit: q.Limit, MaxChars: core.TextDefault()})
+			limit := int(min(max(q.Limit, 1), 100))
+			rows, e := wikiRows(db, q.Query, limit, nil, nil, nil, true, false, false, "", nil)
+			if e != nil {
+				return e
+			}
+			result = object{"sessions": rows, "limit": limit}
 		case core.HistoryQuerySearchSession:
-			result, err = r.search(core.HistoryQuerySearchHistory{Query: q.Query, SessionID: &q.SessionID, ContextMessages: q.Context, Limit: q.Limit, MaxChars: q.MaxChars})
+			result, err = r.legacySearch(q)
 		}
 		if err != nil {
 			return err
@@ -320,6 +325,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	if budget == 0 {
 		budget = 16000
 	}
+	excerptBudget := max(1, budget/limit/3)
 	args := append(slices.Clone(f.args), limit+1, start)
 	sqlText := "SELECT " + fields + " FROM " + from + " WHERE 1" + f.sql + " ORDER BY " + sort + " LIMIT ? OFFSET ?"
 	if !listing {
@@ -383,7 +389,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 				total := utf8.RuneCountInString(text)
 				shown := min(total, budget)
 				if global {
-					shown = min(shown, max(1, int(q.MaxChars)/limit/3))
+					shown = min(shown, excerptBudget)
 				}
 				prefix, _, _ := strings.Cut(marked, "\x02")
 				offset := min(max(0, utf8.RuneCountInString(prefix)-shown/4), total-shown)

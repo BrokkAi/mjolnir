@@ -18,14 +18,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// CodexHistory reads threads Codex keeps only in its history database.
-//
-// Codex keeps paginated thread history in `thread_history_<n>.sqlite`
-// (`thread_items`, one JSON item per row) and the thread registry - cwd and
-// source - in `state_<n>.sqlite`. After migrating a thread it may drop the
-// rollout, leaving the database as the only copy. This store lists the
-// threads that have no rollout in `sessions/` or `archived_sessions/`;
-// threads that still have one are read from the rollout by Codex.
+// CodexHistory enumerates the paginated thread database. The poller
+// resolves duplicates using definitive rollout IDs across all homes.
 type CodexHistory struct {
 	AdapterDefaults
 	// home is the explicit Codex home, or nil for `~/.codex`.
@@ -63,27 +57,6 @@ func (a *CodexHistory) db() (string, bool) {
 		return newest, true
 	}
 	return codexJoin(home, "thread_history_1.sqlite"), true
-}
-
-// rolloutIDs are the native ids of every rollout on disk, from the file names
-// alone.
-func (a *CodexHistory) rolloutIDs(home string, hadError *bool) map[string]bool {
-	ids := map[string]bool{}
-	for _, name := range []string{"sessions", "archived_sessions"} {
-		dir := codexJoin(home, name)
-		if _, err := os.Stat(dir); err != nil {
-			continue
-		}
-		codexWalk(dir, func(_ string, entry fs.DirEntry) {
-			name := entry.Name()
-			if entry.Type().IsRegular() && strings.HasPrefix(name, "rollout-") {
-				if id, ok := NativeIDOf(name); ok {
-					ids[id] = true
-				}
-			}
-		}, func() { *hadError = true })
-	}
-	return ids
 }
 
 // codexNewest is the highest-numbered `<prefix><n>.sqlite` in home.
@@ -263,9 +236,12 @@ func codexThreadTokens(db string) ([]codexThread, error) {
 		threads = append(threads, codexThread{id: text, token: number})
 	}
 	if err := rows.Err(); err != nil {
-		complete = false
+		return threads, err
 	}
-	if settled && complete {
+	if !complete {
+		return threads, errors.New("invalid Codex thread inventory")
+	}
+	if settled {
 		codexScansMu.Lock()
 		codexScans[db] = codexScan{fingerprint: fingerprint, threads: threads}
 		codexScansMu.Unlock()
@@ -303,10 +279,6 @@ func (a *CodexHistory) Parse(path string) (*Session, error) {
 }
 
 func (a *CodexHistory) Store() *Store {
-	home, ok := a.codexHome()
-	if !ok {
-		return nil
-	}
 	db, ok := a.db()
 	if !ok {
 		return nil
@@ -314,29 +286,12 @@ func (a *CodexHistory) Store() *Store {
 	if info, err := os.Stat(db); err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	hadError := false
-	onDisk := a.rolloutIDs(home, &hadError)
 	threads, err := codexThreadTokens(db)
-	if err != nil {
-		hadError = true
-	}
 	var keys []StoreKey
 	for _, thread := range threads {
-		if !onDisk[codexASCIILower(thread.id)] {
-			keys = append(keys, StoreKey{Key: db + codexKeySep + thread.id, Token: thread.token})
-		}
+		keys = append(keys, StoreKey{Key: db + codexKeySep + thread.id, Token: thread.token})
 	}
-	return &Store{Keys: keys, Files: []string{db}, HadError: hadError}
-}
-
-// codexASCIILower is str::to_ascii_lowercase.
-func codexASCIILower(text string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, text)
+	return &Store{Keys: keys, Files: []string{db}, HadError: err != nil}
 }
 
 func (a *CodexHistory) ParseKey(key string) (*Session, error) {

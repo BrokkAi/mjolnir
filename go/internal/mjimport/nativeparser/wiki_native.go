@@ -63,21 +63,6 @@ func ResolveWikiNative(tool, path string, nativeID, harness *string) (core.Harne
 		return kind, id, ok
 	}
 }
-func NativeIDOf(path string) (string, bool) {
-	name, ok := fileNameOf(path)
-	if !ok {
-		return "", false
-	}
-	return findUUID(name)
-}
-
-// findUUID is the first canonical UUID (8-4-4-4-12 hex with dashes) appearing
-// in s, lowercased. False when there is no such substring.
-func findUUID(s string) (string, bool) {
-	id, ok := findUUIDLiteral(s)
-	return asciiLowercase(id), ok
-}
-
 func findUUIDLiteral(s string) (string, bool) {
 	for start := 0; start+36 <= len(s); start++ {
 		if isUUIDBytes(s[start : start+36]) {
@@ -110,14 +95,4 @@ func isUUIDBytes(b string) bool {
 
 func isASCIIHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-// asciiLowercase is str::to_ascii_lowercase.
-func asciiLowercase(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, s)
 }

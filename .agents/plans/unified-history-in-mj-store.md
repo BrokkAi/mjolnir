@@ -72,6 +72,9 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
+- 2026-12-15. Each native ID has one reader per poll. Active Codex rollouts take precedence across profiles, followed by archived rollouts, then SQLite. Claiming the header ID before parsing protects cached and incomplete rollouts without a second directory walk. Reclassification hides the ID across source changes.
+- 2026-12-15. The legacy worker methods keep absolute message continuations, literal matching, Markdown briefs and wiki rows. New action detail limits apply to each ordinary input and output after redaction. A truncated JSON value is returned as a string preview with `input_truncated`, while full retained spawn parameters are independent of that limit.
+
 - 2026-12-15. The user selected reader-reported completeness. Readers can return recoverable messages for inspection while flagging malformed source records. Polling keeps the previous transcript and change token until a complete read succeeds. Shared stores supersede stale files. An inaccessible root cannot establish that a conversation disappeared.
 - 2026-12-15. The source migration now finishes the read-only legacy import under the controller guard. The destination receives history inside the main database. The SSH tests cover a locked destination index and restarting interrupted publication.
 

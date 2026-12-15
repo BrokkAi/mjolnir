@@ -128,7 +128,7 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 	actionClap.positional("action_id", "Opaque action_id from history actions or a summary", storeString(&action.actionID), required())
 	actionClap.flag(&action.input, "input", "Include the redacted tool input when retained")
 	actionClap.flag(&action.output, "output", "Include the redacted tool output when retained")
-	actionClap.option("output_limit", "Maximum output bytes (1–262144)", storeU64(&action.outputLimit, 1), requires("output"))
+	actionClap.option("output_limit", "Maximum preview bytes (1–262144)", storeU64(&action.outputLimit, 1))
 	actionClap.flag(&action.json, "json", jsonHelp)
 	leaf(actionCmd, func() error { args.command = action; return run() })
 

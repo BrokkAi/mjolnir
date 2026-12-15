@@ -162,12 +162,17 @@ func pollNative(ctx context.Context) error {
 	return pollAdapters(ctx, nativeAdapters(&config))
 }
 
+type indexedSource struct{ id, token string }
+type pollSnapshot struct {
+	known          map[string]map[string]indexedSource
+	owned, claimed map[string]bool
+}
+
 func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
-	known := map[string]string{}
-	var owned map[string]bool
+	p := pollSnapshot{known: make(map[string]map[string]indexedSource), claimed: make(map[string]bool)}
 	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
 		var err error
-		owned, err = store.NativeHistoryOwners(q)
+		p.owned, err = store.NativeHistoryOwners(q)
 		if err != nil {
 			return err
 		}
@@ -181,9 +186,10 @@ func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
 			if err := rows.Scan(&root, &key, &token, &id); err != nil {
 				return err
 			}
-			if !owned[id] {
-				known[root+"\x00"+key] = token
+			if p.known[root] == nil {
+				p.known[root] = make(map[string]indexedSource)
 			}
+			p.known[root][key] = indexedSource{id, token}
 		}
 		return rows.Err()
 	})
@@ -195,14 +201,14 @@ func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := pollAdapter(ctx, a, known, owned); err != nil {
+		if err := p.pollAdapter(ctx, a); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", a.Name(), err))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]string, owned map[string]bool) error {
+func (p pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) error {
 	kind, ok := harnessForTool(a.Name())
 	if !ok {
 		return nil
@@ -237,6 +243,7 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			entries = append(entries, entry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
 		}
 	}
+	previous := p.known[root]
 	var ignored []string
 	seen := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -244,25 +251,37 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			return ctx.Err()
 		}
 		seen = append(seen, e.path)
-		if known[root+"\x00"+e.path] == e.token {
+		// Choose the first source for a native ID before parsing. A cached or
+		// partially written rollout still takes precedence over SQLite.
+		old := previous[e.path]
+		delete(previous, e.path)
+		if old.token == e.token && !p.owned[old.id] {
+			p.claimed[old.id] = true
 			continue
 		}
 		native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
 		if !ok || !definitive || native == "" {
+			if old.id != "" {
+				p.claimed[old.id] = true
+			}
 			continue
 		}
 		id := store.NativeHistoryID(kind.ID(), native)
-		if owned[id] {
-			ignored = append(ignored, e.path)
+		if p.owned[id] {
+			ignored = append(ignored, id)
 			continue
 		}
+		if p.claimed[id] {
+			continue
+		}
+		p.claimed[id] = true
 		if !e.db && (kind == core.HarnessKindClaude || kind == core.HarnessKindCodex) {
 			eligible, err := mjimport.NativeScanCacheShared().IndexEligible(kind, e.path)
 			if err != nil {
 				continue
 			}
 			if !eligible {
-				ignored = append(ignored, e.path)
+				ignored = append(ignored, id)
 				continue
 			}
 		}
@@ -275,7 +294,7 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			continue
 		}
 		if session.Subagent {
-			ignored = append(ignored, e.path)
+			ignored = append(ignored, id)
 			continue
 		}
 		if session.Incomplete || len(session.Messages) == 0 {
@@ -301,6 +320,12 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			return err
 		}
 	}
+	if incomplete {
+		// A failed inventory cannot yield the missing IDs to a fallback.
+		for _, old := range previous {
+			p.claimed[old.id] = true
+		}
+	}
 	return store.ReconcileNativeSources(ctx, root, seen, ignored, incomplete)
 }
 func millis(t *time.Time) *int64 {
@@ -320,7 +345,7 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 		home string
 	}
 	seen := map[identity]struct{}{}
-	var adapters []nativeparser.Adapter
+	var adapters, archived, databases []nativeparser.Adapter
 	for _, profile := range config.EnabledProfiles() {
 		kind := profile.Kind
 		if kind.IsMuse() {
@@ -338,11 +363,9 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 		// and may keep a thread only in its history database after the
 		// rollout is gone. Each place needs its own adapter.
 		case core.HarnessKindCodex:
-			adapters = append(adapters,
-				nativeparser.CodexInHome(home),
-				nativeparser.CodexArchivedIn(home),
-				nativeparser.CodexHistoryInHome(home),
-			)
+			adapters = append(adapters, nativeparser.CodexInHome(home))
+			archived = append(archived, nativeparser.CodexArchivedIn(home))
+			databases = append(databases, nativeparser.CodexHistoryInHome(home))
 		case core.HarnessKindClaude:
 			adapters = append(adapters, nativeparser.ClaudeCodeInHome(home))
 		case core.HarnessKindKimi:
@@ -372,7 +395,7 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 			adapters = append(adapters, adapter)
 		}
 	}
-	return adapters
+	return append(append(adapters, archived...), databases...)
 }
 
 func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.updates }

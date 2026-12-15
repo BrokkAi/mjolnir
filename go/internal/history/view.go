@@ -31,6 +31,16 @@ func stamp(ms *int64) *string {
 }
 
 func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, adopted map[core.NativeIdentity]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
+	var out []client.WikiRow
+	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
+		var err error
+		out, err = wikiRows(q, query, limit, hasSession, live, active, includeToolMatches, userOnly, recent, tab, adopted, importable...)
+		return err
+	})
+	return out, err
+}
+
+func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, adopted map[core.NativeIdentity]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
 	out := []client.WikiRow{}
 	allowed := map[core.NativeIdentity]bool{}
 	for _, keys := range importable {
@@ -38,89 +48,86 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 			allowed[core.NativeIdentityKey(key.Harness, key.NativeID)] = true
 		}
 	}
-	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
-		var f filter
-		prefix, join, hit, order := "", "", "NULL", ""
-		if match, ok := compileFTSMatch(parseQuery(query).groups); ok {
-			role := "m.role<>'tool'"
-			if includeToolMatches {
-				role = "1"
-			}
-			if userOnly {
-				role = "m.role='user'"
-			}
-			// Compute FTS scores once across the corpus. Materialize before
-			// grouping because snippet needs the matching FTS cursor.
-			prefix = `WITH hits AS MATERIALIZED (
+	var f filter
+	prefix, join, hit, order := "", "", "NULL", ""
+	if match, ok := compileFTSMatch(parseQuery(query).groups); ok {
+		role := "m.role<>'tool'"
+		if includeToolMatches {
+			role = "1"
+		}
+		if userOnly {
+			role = "m.role='user'"
+		}
+		// Compute FTS scores once across the corpus. Materialize before
+		// grouping because snippet needs the matching FTS cursor.
+		prefix = `WITH hits AS MATERIALIZED (
  SELECT m.session_id,rank AS score,snippet(history_messages_fts,0,'','','…',20) AS excerpt
  FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid
  WHERE history_messages_fts MATCH ? AND ` + role + `)
  `
-			// SQLite selects the excerpt from the same row as min(score).
-			join = " LEFT JOIN (SELECT session_id,excerpt,min(score) AS best FROM hits GROUP BY session_id) h ON h.session_id=s.session_id"
-			hit = "h.excerpt"
-			f.args = append(f.args, match)
-			if !recent {
-				order = "h.best,"
-			}
+		// SQLite selects the excerpt from the same row as min(score).
+		join = " LEFT JOIN (SELECT session_id,excerpt,min(score) AS best FROM hits GROUP BY session_id) h ON h.session_id=s.session_id"
+		hit = "h.excerpt"
+		f.args = append(f.args, match)
+		if !recent {
+			order = "h.best,"
 		}
-		if query != "" {
-			f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
-		}
-		rows, err := q.Query(prefix+`SELECT s.session_id,tool,title,project,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
+	}
+	if query != "" {
+		f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
+	}
+	rows, err := q.Query(prefix+`SELECT s.session_id,tool,title,project,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
  nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),
  (SELECT count(*) FROM history_messages m WHERE m.session_id=s.session_id),
  (SELECT substr(text,1,200) FROM history_messages m WHERE m.session_id=s.session_id AND role='user' ORDER BY sort_pos,item_key LIMIT 1),`+hit+`
  FROM `+sessions+join+` WHERE EXISTS (SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)`+f.sql+" ORDER BY "+order+"s.ended_at_ms DESC,s.started_at_ms DESC,s.session_id", f.args...)
-		if err != nil {
-			return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row client.WikiRow
+		var start, end *int64
+		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &row.Snippet); err != nil {
+			return nil, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var row client.WikiRow
-			var start, end *int64
-			if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &row.Snippet); err != nil {
-				return err
+		row.Started, row.Ended = stamp(start), stamp(end)
+		_, held := live[row.ID]
+		_, running := active[row.ID]
+		if row.Tool == mjolnirTool && hasSession != nil && hasSession(row.ID) {
+			row.HelSessionID = &row.ID
+			held = true
+		}
+		if row.Tool != mjolnirTool {
+			h, n, ok := nativeparser.ResolveWikiNative(row.Tool, "", row.NativeID, row.Harness)
+			key := core.NativeIdentityKey(h, n)
+			if _, taken := adopted[key]; taken && ok && !row.Archived {
+				continue
 			}
-			row.Started, row.Ended = stamp(start), stamp(end)
-			_, held := live[row.ID]
-			_, running := active[row.ID]
-			if row.Tool == mjolnirTool && hasSession != nil && hasSession(row.ID) {
-				row.HelSessionID = &row.ID
-				held = true
-			}
-			if row.Tool != mjolnirTool {
-				h, n, ok := nativeparser.ResolveWikiNative(row.Tool, "", row.NativeID, row.Harness)
-				key := core.NativeIdentityKey(h, n)
-				if _, taken := adopted[key]; taken && ok && !row.Archived {
-					continue
-				}
-				if tab == client.WikiSearchTabImport && len(importable) > 0 && !allowed[key] {
-					continue
-				}
-			}
-			switch tab {
-			case client.WikiSearchTabSuspended:
-				if !held || running {
-					continue
-				}
-			case client.WikiSearchTabArchived:
-				if !row.Archived {
-					continue
-				}
-			case client.WikiSearchTabImport:
-				if row.Tool == mjolnirTool || row.Archived {
-					continue
-				}
-			}
-			out = append(out, row)
-			if len(out) >= limit {
-				break
+			if tab == client.WikiSearchTabImport && len(importable) > 0 && !allowed[key] {
+				continue
 			}
 		}
-		return rows.Err()
-	})
-	return out, err
+		switch tab {
+		case client.WikiSearchTabSuspended:
+			if !held || running {
+				continue
+			}
+		case client.WikiSearchTabArchived:
+			if !row.Archived {
+				continue
+			}
+		case client.WikiSearchTabImport:
+			if row.Tool == mjolnirTool || row.Archived {
+				continue
+			}
+		}
+		out = append(out, row)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
 }
 
 func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
@@ -183,40 +190,48 @@ func WikiSession(id string, known func(string) bool) (*client.WikiSessionInfo, e
 }
 
 func loadSession(id string) (*nativeparser.Session, error) {
-	s := &nativeparser.Session{ID: id}
+	var s *nativeparser.Session
 	err := store.WithHistoryReadTx(context.Background(), func(q store.Queryer) error {
-		var start *int64
-		if err := q.QueryRow("SELECT tool,source_key,title,project,started_at_ms FROM history_sessions WHERE session_id=?", id).Scan(&s.Tool, &s.Path, &s.Title, &s.Project, &start); err != nil {
-			return err
-		}
-		if start != nil {
-			t := time.UnixMilli(*start)
-			s.Started = &t
-		}
-		rows, err := q.Query("SELECT role,text,created_at_ms FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key", id)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var m nativeparser.Message
-			var at *int64
-			if err := rows.Scan(&m.Role, &m.Text, &at); err != nil {
-				return err
-			}
-			if at != nil {
-				t := time.UnixMilli(*at)
-				m.Ts = &t
-			}
-			s.Messages = append(s.Messages, m)
-		}
-		return rows.Err()
+		var err error
+		s, err = readSession(q, id)
+		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return s, err
 }
+
+func readSession(q store.Queryer, id string) (*nativeparser.Session, error) {
+	s := &nativeparser.Session{ID: id}
+	var start *int64
+	if err := q.QueryRow("SELECT tool,source_key,title,project,started_at_ms FROM history_sessions WHERE session_id=?", id).Scan(&s.Tool, &s.Path, &s.Title, &s.Project, &start); err != nil {
+		return nil, err
+	}
+	if start != nil {
+		t := time.UnixMilli(*start)
+		s.Started = &t
+	}
+	rows, err := q.Query("SELECT role,text,created_at_ms FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m nativeparser.Message
+		var at *int64
+		if err := rows.Scan(&m.Role, &m.Text, &at); err != nil {
+			return nil, err
+		}
+		if at != nil {
+			t := time.UnixMilli(*at)
+			m.Ts = &t
+		}
+		s.Messages = append(s.Messages, m)
+	}
+	return s, rows.Err()
+}
+
 func Brief(id string, maxChars int) (string, bool, error) {
 	s, err := loadSession(id)
 	if err != nil || s == nil {

@@ -107,6 +107,10 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		return queryHistory(t, "search_history", `{"query":"retry inventory","limit":1`+extra+"}")
 	}
 	first := search("")
+	defaults := search(`,"max_chars":0`)
+	if hit := defaults["sessions"].([]any)[0].(object)["hits"].([]any)[0].(object); hit["text"] != "🙂🙂 retry inventories" {
+		t.Fatalf("default excerpt %v", hit)
+	}
 	if len(first["sessions"].([]any)[0].(object)["hits"].([]any)) != 2 {
 		t.Fatalf("first page %v", first)
 	}
@@ -118,12 +122,33 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	if scoped["next_cursor"] == nil {
 		t.Fatalf("scoped %v", scoped)
 	}
+	// Resumed workers still use flat hits and absolute message indices.
+	legacy := func(start int) object {
+		return queryHistory(t, "search_session", fmt.Sprintf(`{"session_id":"first-session","query":"RETR","context":1,"limit":1,"start":%d}`, start))
+	}
+	page := legacy(0)
+	hits := page["hits"].([]any)
+	if len(hits) != 3 || page["next_start"] != float64(24) || page["total_messages"] != float64(26) || hits[0].(object)["i"] != float64(1) || hits[1].(object)["matches"].([]any)[0].([]any)[0] != float64(9) {
+		t.Fatalf("legacy matches %v", page)
+	}
+	page = legacy(24)
+	if page["next_start"] != nil || page["hits"].([]any)[1].(object)["i"] != float64(25) {
+		t.Fatalf("legacy continuation %v", page)
+	}
+	sessions := queryHistory(t, "search_sessions", `{"query":"retry","limit":1}`)
+	if sessions["limit"] != float64(1) || sessions["sessions"].([]any)[0].(object)["id"] == nil {
+		t.Fatalf("legacy sessions %v", sessions)
+	}
+	brief := queryHistory(t, "get_session_brief", `{"session_id":"first-session"}`)
+	if !strings.Contains(brief["text"].(string), "item 0") {
+		t.Fatalf("legacy brief %v", brief)
+	}
 	list := queryHistory(t, "query_actions", `{"command":"deep needle"}`)
 	a := list["actions"].([]any)[0].(object)
 	if a["input"] != nil || a["action_id"] != "opaque" {
 		t.Fatalf("list %v", list)
 	}
-	detail := queryHistory(t, "query_actions", `{"action_id":"opaque","include_input":true}`)
+	detail := queryHistory(t, "query_actions", `{"action_id":"opaque","include_input":true,"output_limit":1}`)
 	if detail["input"].(object)["instructions"] != "deep needle" {
 		t.Fatalf("detail %v", detail)
 	}
@@ -205,14 +230,30 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	adapter := nativeparser.CodexInHome(home)
+	// The definitive header ID differs from the rollout filename. Codex
+	// also has a shorter copy and a database-only thread.
+	other, err := store.OpenConnection(filepath.Join(home, "thread_history_1.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.Exec(`CREATE TABLE thread_items(thread_id, rollout_ordinal, created_at_ms, completed_at_ms, item_json);
+ INSERT INTO thread_items VALUES ('synthetic-text-results',0,1,1,'{"type":"agentMessage","text":"obsolete"}'),
+ ('database-only',0,1,1,'{"type":"agentMessage","text":"fallback"}')`); err != nil {
+		t.Fatal(err)
+	}
+	adapters := []nativeparser.Adapter{nativeparser.CodexInHome(home), nativeparser.CodexHistoryInHome(home)}
 	run := func() {
 		t.Helper()
-		if err := pollAdapters(t.Context(), []nativeparser.Adapter{adapter}); err != nil {
+		if err := pollAdapters(t.Context(), adapters); err != nil {
 			t.Fatal(err)
 		}
 	}
 	run()
+	var fallback string
+	if err := db.QueryRow("SELECT text FROM history_messages WHERE text IN ('fallback','obsolete') ORDER BY text DESC").Scan(&fallback); err != nil || fallback != "fallback" {
+		t.Fatalf("SQLite source %q: %v", fallback, err)
+	}
 	var id, key, params string
 	if err := db.QueryRow("SELECT session_id,action_key,params_json FROM history_actions WHERE tool_name='spawn_agent'").Scan(&id, &key, &params); err != nil {
 		t.Fatal(err)
@@ -242,12 +283,22 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := os.Rename(root+"-offline", root); err != nil {
 		t.Fatal(err)
 	}
+	// An individual disappearance in a complete inventory releases the
+	// thread to SQLite. A returning rollout classified as a child must
+	// also hide the copy previously read from the other source.
+	if err := os.Rename(path, filepath.Join(home, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE text='obsolete'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("missing fallback: %d %v", count, err)
+	}
 	child := strings.Replace(string(raw), `"payload": {`, `"payload": {"source":{"subagent":{}},`, 1)
 	if err := os.WriteFile(path, []byte(child), 0600); err != nil {
 		t.Fatal(err)
 	}
 	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions").Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='synthetic-text-results'").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("reclassified child count %d: %v", count, err)
 	}
 	if err := os.WriteFile(path, raw, 0600); err != nil {
@@ -328,5 +379,24 @@ func TestHistoryPollSkipsOwnedSourcesAndIsolatesWriteFailures(t *testing.T) {
 	var text string
 	if err := db.QueryRow("SELECT text FROM history_messages").Scan(&text); err != nil || text != "external" {
 		t.Fatalf("history = %q: %v", text, err)
+	}
+}
+
+func TestHistoryDetailLimitsRedactedJSON(t *testing.T) {
+	raw := json.RawMessage(`{"password":"test-credential","script":"🙂` + strings.Repeat("z", 1<<20) + `"}`)
+	prefix := `{"password":"[redacted:credential]","script":"`
+	action := object{}
+	if err := addInput(action, raw, uint64(len(prefix)+2)); err != nil {
+		t.Fatal(err)
+	}
+	if action["input_truncated"] != true || action["input"] != prefix {
+		t.Fatal("expected redacted preview ending before split rune")
+	}
+	action = object{}
+	if err := addInput(action, json.RawMessage(`{"n":9007199254740993}`), 100); err != nil {
+		t.Fatal(err)
+	}
+	if string(action["input"].(json.RawMessage)) != `{"n":9007199254740993}` || action["input_truncated"] != nil {
+		t.Fatal("lost JSON precision")
 	}
 }

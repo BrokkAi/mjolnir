@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -136,29 +135,50 @@ func loadDetail(action object, id, stable string, q core.HistoryQueryQueryAction
 		return nil
 	}
 	action["detail_available"] = true
+	limit := core.TextDefault()
+	if q.OutputLimit != nil {
+		limit = *q.OutputLimit
+	}
 	if q.IncludeInput && action["input"] == nil && call.RawInput != nil {
-		var input any
-		d := json.NewDecoder(bytes.NewReader(call.RawInput))
-		d.UseNumber()
-		if err := d.Decode(&input); err != nil {
+		if err := addInput(action, call.RawInput, limit); err != nil {
 			return err
 		}
-		action["input"] = core.RedactHistoryJSONValue(input)
 	}
 	if q.IncludeOutput {
 		output := core.RedactHistorySecrets(transcript.ToolOutput(&call, body.TerminalOutputs))
-		limit := uint64(core.TextDefault())
-		if q.OutputLimit != nil {
-			limit = *q.OutputLimit
-		}
-		if uint64(len(output)) > limit {
-			for limit > 0 && !utf8.RuneStart(output[limit]) {
-				limit--
-			}
-			output = output[:limit]
-			action["output_truncated"] = true
-		}
-		action["output"] = output
+		action["output"] = boundedDetail(action, "output", output, limit)
 	}
 	return nil
+}
+
+// Keep complete JSON structured. A truncated prefix is text, never a
+// malformed JSON value. Retained spawn arguments bypass warm detail limits.
+func addInput(action object, raw json.RawMessage, limit uint64) error {
+	var input any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&input); err != nil {
+		return err
+	}
+	data, err := json.Marshal(core.RedactHistoryJSONValue(input))
+	if err != nil {
+		return err
+	}
+	if uint64(len(data)) <= limit {
+		action["input"] = json.RawMessage(data)
+	} else {
+		action["input"] = boundedDetail(action, "input", string(data), limit)
+	}
+	return nil
+}
+
+func boundedDetail(action object, field, text string, limit uint64) string {
+	if uint64(len(text)) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	action[field+"_truncated"] = true
+	return text[:limit]
 }
