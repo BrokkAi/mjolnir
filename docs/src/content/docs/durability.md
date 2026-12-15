@@ -75,8 +75,8 @@ The archive includes:
 
 - the canonical transcript and session state at the captured frontier;
 - queued prompts and queued configuration changes;
-- each repository's committed delta, staged and unstaged changes, and untracked
-  files;
+- each repository's committed delta and staged and unstaged changes to tracked
+  files (add untracked files to Git first; ignored files are not kept);
 - an allowlisted set of native session artifacts for the selected harness,
   including the selected Codex goal and its budget/accounting; and
 - manifests describing the session, bundle, target provenance, versions, and
@@ -92,6 +92,14 @@ target user's home, `/tmp`, container layers, and other files outside the
 declared project workspace are ephemeral. Directory attachments are not a
 substitute for project workspace storage; copy durable results into a project
 repository or push them to a remote.
+
+### Scratch files and EC2 S3 recovery
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) holds large scratch files, evidence, and receipts. It is excluded from Git and daemon checkpoint mirrors. Move to another machine transfers it directly; Suspend discards it after the keep-discard consent prompt.
+
+On Spot EC2 targets, `.mj/keep` syncs to S3 by default; on non-Spot EC2 targets, opt in with `keep_s3 = true` (the EC2 target setting; Automatic enables it on Spot) or `mj ec2 create --keep-s3`. The default bucket, `mj-keep-<account-id>-<region>`, is created lazily with public access blocked, AES-256 default encryption, versioning off, and a one-day abort-incomplete-multipart rule. Override it with `keep_bucket = "s3://bucket[/prefix]"` or `--keep-bucket s3://bucket[/prefix]`; use `keep_bucket = "off"` or `--keep-bucket off` to disable sync, including on Spot.
+
+The daemon presigns short-lived URLs with its AWS credentials and sends them over the SSH relay; no IAM instance role is required. The worker uploads changed files directly to S3 on attach, turn completion, Git ref or commit changes, and Spot interruption notices, using multipart uploads above 16 MiB; the daemon completes multipart uploads and deletes removed keys. After EC2 host loss, automatic replacement or `mj resume` onto any target downloads and SHA-256-verifies saved files before starting the worker. A failed download or verification aborts Resume before worker start, preventing an empty directory from overwriting S3. Spot loss fencing preserves the prefix; intentional Suspend, Destroy, or Move to a target without matching S3 keep deletes the session prefix and incomplete multipart uploads.
 
 ## Verification before teardown
 
@@ -109,9 +117,7 @@ remove a target merely because checkpointing was attempted.
 ## Save a recovery checkpoint
 
 Suspend saves a verified recovery checkpoint before releasing the environment.
-Running sessions do not receive automatic recovery copies, and the explicit
-checkpoint command has been removed. To save a recovery point, suspend the
-session and resume it when you want to continue.
+Running sessions publish live-delta checkpoints to the daemon’s local `session-mirrors/` store on worker attach, turn completion, Git ref or commit changes, an EC2 Spot interruption notice, and explicit Suspend. Work after the latest published mirror can still be lost if the target disappears. The explicit checkpoint command has been removed.
 
 Move, agent restart, and exporting a live session as a bundle still use their
 existing checkpoint paths. If a target's disk is permanently lost, work since
@@ -224,7 +230,8 @@ Session commands and confirmation screens are covered in
 | `mj daemon stop` or controller restart | Detached target workers continue; a new daemon reconnects and catches up from their journals |
 | Controller host is unavailable | Remote workers can continue already queued work; local targets still depend on that host staying up |
 | Worker process dies or becomes unresponsive | Mjolnir diagnoses it, restarts a confirmed dead or unresponsive worker, and recovers relay state from its on-target snapshot and journal |
-| Target is lost | Resume can recover only through the newest verified controller-side archive |
+| Target is lost | Resume can recover through the newest verified controller-side mirror |
+| EC2 Spot interruption | The IMDSv2 notice triggers a mirror and, when enabled, S3 keep flush; `--auto-replace` also provisions a replacement and resumes sessions |
 | Controller state loses track of a still-running managed target | `mj recover scan` can find the orphan and `mj recover adopt` can add it back |
 
 If provider-native history is gone and no matching recovery checkpoint exists,

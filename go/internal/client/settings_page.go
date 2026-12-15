@@ -206,7 +206,7 @@ func RowPage(path []string) []string {
 // HiddenKey: settings that exist in the stored shape but have no meaning on
 // this entry, so showing them would invite a value that does nothing.
 func HiddenKey(path []string, value any, key string) bool {
-	if key == "_subagent_options" || key == "_reviewer_options" {
+	if key == "_subagent_options" || key == "_reviewer_options" || key == "_keep_s3_ec2" {
 		return true
 	}
 	switch {
@@ -231,6 +231,9 @@ func HiddenKey(path []string, value any, key string) bool {
 		}
 		_, offered := targetMemoryHardLimitDefault(kind)
 		return !offered
+	case settingsPathIs(path, "targets", "*") && (key == "keep_s3" || key == "keep_bucket"):
+		enabled, _ := settingsBool(settingsGet(value, "_keep_s3_ec2"))
+		return !enabled
 	// Approvals are a remote-machine setting: a bare runtime here always uses
 	// the configured approvals.
 	case settingsPathIs(path, "targets", "*"):

@@ -6,7 +6,7 @@
 // `code` stands for both credentials, which change when the daemon restarts.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -169,7 +169,12 @@ if (args === 'daemon endpoint --json') {
   const { readFile, rm } = await import('node:fs/promises');
   return {
     command: { path: process.execPath, prefix: [script] },
-    point: (daemon, notices) => writeFile(state, JSON.stringify({ origin: daemon.origin, code: daemon.code, notices })),
+    point: async (daemon, notices) => {
+      // The fake command polls this file while discovery is waiting.
+      const next = state + '.next';
+      await writeFile(next, JSON.stringify({ origin: daemon.origin, code: daemon.code, notices }));
+      await rename(next, state);
+    },
     runs: async () => (await readFile(counter, 'utf8')).length,
     answerUpdate: line => (line === null ? rm(update, { force: true }) : writeFile(update, line)),
   };

@@ -118,6 +118,15 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     // `mj daemon status` prints.
     const [, address, code] = /web viewer (http:\S+?); viewer code (\d+)/.exec(await mj('daemon', 'status')) ?? [];
     assert.ok(address && code);
+    // Upgrade readiness probes must reach the daemon, even though GET / serves
+    // the desktop shell. A shell response here would trigger premature retries.
+    const probe = await page.evaluate(async () => {
+      const response = await fetch('/', { method: 'HEAD', cache: 'no-store' });
+      return { status: response.status, body: await response.text(), policy: response.headers.get('content-security-policy') };
+    });
+    const daemonRoot = await fetch(address, { method: 'HEAD' });
+    assert.equal(daemonRoot.status, 200);
+    assert.deepEqual(probe, { status: 200, body: '', policy: daemonRoot.headers.get('content-security-policy') });
     await page.getByText('Open on phone', { exact: true }).click();
     const phone = page.getByRole('dialog', { name: 'Open on your phone' });
     await phone.getByText('only this computer can reach it').waitFor();

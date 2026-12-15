@@ -210,6 +210,8 @@ func TestAContainerTargetWithoutAnImageUsesTheDefaultAndNamesUnknownKeys(t *test
 		Environment:      EnvironmentFromMap(map[string]string{"A": "1"}),
 		WorkspaceStorage: PodmanWorkspaceStorageContainerLayer{},
 		BuildCache:       &TargetBuildCache{Enabled: configTestPtr(true)},
+		KeepS3:           configTestPtr(true),
+		KeepBucket:       configTestPtr("s3://bucket/prefix"),
 	}
 	data, err := serdeJSON(everySetting)
 	if err != nil {

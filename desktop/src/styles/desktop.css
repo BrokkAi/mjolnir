@@ -28,6 +28,11 @@ kbd {
 .drag-region {
   -webkit-app-region: drag;
 }
+.titlebar-insets {
+  min-height: env(titlebar-area-height, 0px);
+  padding-left: calc(env(titlebar-area-x, 0px) + 0.5rem);
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.5rem);
+}
 .drag-region button,
 .drag-region input,
 .drag-region a,

@@ -175,9 +175,9 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	})
 	runtimeOwner.sessionGate = sessionGate
 	owner := async.NewMutex(runtimeOwner)
-	var quotaReserveRefresh, machineGained, ec2ImdsReconcile *async.Notify
+	var quotaReserveRefresh, machineGained, ec2ImdsReconcile, keepS3CleanupWake *async.Notify
 	owner.With(func(held *runtimeStateOwner) {
-		quotaReserveRefresh, machineGained, ec2ImdsReconcile = held.quotaReserveRefresh, held.machineGained, held.ec2ImdsReconcile
+		quotaReserveRefresh, machineGained, ec2ImdsReconcile, keepS3CleanupWake = held.quotaReserveRefresh, held.machineGained, held.ec2ImdsReconcile, held.keepS3CleanupWake
 	})
 	recentLaunch, recentLaunchReceiver := async.NewWatch[*core.RecentLaunch](nil)
 	recentLaunchReceiver.Close()
@@ -207,6 +207,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		quotaReserveRefresh:   quotaReserveRefresh,
 		machineGained:         machineGained,
 		ec2ImdsReconcile:      ec2ImdsReconcile,
+		keepS3CleanupWake:     keepS3CleanupWake,
 	}
 	state.rejectedLogins.Logins.OnChange = state.mailboxWake.wakeUnchecked
 	state.nextNoticeID.Store(1)

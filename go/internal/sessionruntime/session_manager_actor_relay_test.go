@@ -932,3 +932,128 @@ func TestTriggerLiveSyncSchedulesWithoutDisturbingFinal(t *testing.T) {
 		t.Fatal("zero manager accepted trigger")
 	}
 }
+
+func TestKeepS3SyncProviderRunsOnlyForPublishedNonFinalProtocol120Syncs(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		protocol  uint32
+		isFinal   bool
+		receipt   bool
+		resultErr error
+		provider  bool
+		wantCalls int
+	}{
+		{name: "non-final", protocol: core.RelayKeepS3Protocol, receipt: true, provider: true, wantCalls: 1},
+		{name: "newer protocol", protocol: core.RelayKeepS3Protocol + 1, receipt: true, provider: true, wantCalls: 1},
+		{name: "final", protocol: core.RelayKeepS3Protocol, isFinal: true, receipt: true, provider: true},
+		{name: "old protocol", protocol: core.RelayKeepS3Protocol - 1, receipt: true, provider: true},
+		{name: "stale publication", protocol: core.RelayKeepS3Protocol, provider: true},
+		{name: "publication failed", protocol: core.RelayKeepS3Protocol, receipt: true, resultErr: errors.New("publish failed"), provider: true},
+		{name: "not installed", protocol: core.RelayKeepS3Protocol, receipt: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &RelayClient{protocolVersion: test.protocol}
+			calls := 0
+			var provider KeepS3SyncProvider
+			if test.provider {
+				provider = func(_ context.Context, sessionID string, got *RelayClient) error {
+					calls++
+					if sessionID != "session" || got != client {
+						t.Fatalf("provider arguments %q %p", sessionID, got)
+					}
+					return errors.New("keep upload failed")
+				}
+			}
+			var receipt *SyncPublication
+			if test.receipt {
+				receipt = &SyncPublication{Generation: 1}
+			}
+			err := syncKeepS3AfterPublication(t.Context(), "session", client, test.isFinal, receipt, test.resultErr, provider)
+			var keepErr *keepS3SyncError
+			if (errors.As(err, &keepErr)) != (test.wantCalls > 0) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if calls != test.wantCalls {
+				t.Fatalf("provider calls = %d, want %d", calls, test.wantCalls)
+			}
+		})
+	}
+}
+
+func TestKeepS3RetryPreservesUrgentTrigger(t *testing.T) {
+	for _, urgent := range []bool{false, true} {
+		t.Run(fmt.Sprint(urgent), func(t *testing.T) {
+			previous := "old mirror failure"
+			_, actorRx := async.NewMpsc[ActorCommand](1)
+			releases := async.NewUnbounded[ReturnedConnection]()
+			_, retirement := async.NewWatch(false)
+			view, _ := async.NewWatch(client.ManagedSessionView{})
+			updates, _ := CoalescedUpdateChannel()
+			target := smTarget("sh")
+			_, recovery := async.NewWatch(target.WorkerRecovery)
+			actor := newSessionActor(t.Context(), target, NewActorCommandQueue(actorRx, "session-1"), releases, retirement, view, updates, recovery)
+			defer actor.stopStorage()
+			actor.liveLastError.value = &previous
+			client := &RelayClient{protocolVersion: core.RelayKeepS3Protocol}
+			calls := 0
+			started, finish := make(chan struct{}), make(chan struct{})
+			provider := func(context.Context, string, *RelayClient) error {
+				calls++
+				if calls == 1 {
+					close(started)
+					<-finish
+					return errors.New("upload failed")
+				}
+				return nil
+			}
+			receipt := &SyncPublication{Generation: 1}
+			complete := func(err error) {
+				tx, rx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
+				tx.Send(async.Result[*FinalSyncReceipt]{Err: err})
+				actor.liveResult = rx
+				actor.handleMemoryDone(nil)
+			}
+			result := make(chan error, 1)
+			go func() {
+				result <- syncKeepS3AfterPublication(t.Context(), "session", client, false, receipt, nil, provider)
+			}()
+			<-started
+			if urgent {
+				actor.liveRetryAt = time.Now().Add(time.Hour)
+				actor.handleCommand(ActorCommandTriggerLiveSync{Trigger: "ec2_spot_interruption"})
+			}
+			close(finish)
+			err := <-result
+			actor.reportLiveSyncOutcome("session", err, true)
+			complete(err)
+			if actor.liveLastError.value != nil {
+				t.Fatal("keep error was reported as a mirror error")
+			}
+			if actor.livePending == nil || actor.liveFailures != 1 {
+				t.Fatal("retry not scheduled")
+			}
+			if urgent {
+				if *actor.livePending != "ec2_spot_interruption" || !actor.liveRetryAt.IsZero() {
+					t.Fatal("urgent trigger was delayed")
+				}
+			} else {
+				if *actor.livePending != "keep_s3_retry" || actor.liveRetryAt.IsZero() || actor.liveSyncReady(time.Now()) {
+					t.Fatal("backoff not scheduled")
+				}
+				if !actor.liveSyncReady(actor.liveRetryAt.Add(time.Nanosecond)) {
+					t.Fatal("retry never becomes ready")
+				}
+			}
+			actor.livePending = nil
+			err = syncKeepS3AfterPublication(t.Context(), "session", client, false, receipt, nil, provider)
+			if err != nil || calls != 2 {
+				t.Fatalf("retry: calls=%d error=%v", calls, err)
+			}
+			actor.reportLiveSyncOutcome("session", err, true)
+			complete(err)
+			if actor.liveFailures != 0 || !actor.liveRetryAt.IsZero() || actor.lastKeepS3Error != "" {
+				t.Fatal("success did not clear retry")
+			}
+		})
+	}
+}

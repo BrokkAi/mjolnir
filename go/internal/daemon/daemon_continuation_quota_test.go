@@ -256,7 +256,7 @@ func quotaChildMove(t *testing.T, owned bool, hasModel bool, handedBack bool) {
 		RetryAfterSeconds: nil,
 		LoginFingerprint:  nil,
 	}
-	planned, err := prepare(t.Context(), state, "owner-session", &view)
+	planned, err := prepare(t.Context(), state, "owner-session", &view, false)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}

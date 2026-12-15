@@ -42,6 +42,10 @@ Options:
           EBS gp3 provisioned IOPS for the `--disk-gib` volume. Omitted uses the AWS default
       --zfs-cache
           Require local NVMe storage (used automatically when available). ZFS/lz4 holds Podman and mbx; stop/start clears this storage
+      --keep-s3
+          Sync session keep files to S3
+      --keep-bucket <KEEP_BUCKET>
+          S3 destination as s3://bucket[/prefix], or off
       --spot
           Request a one-time Spot instance, terminated on interruption
       --auto-replace

@@ -12,6 +12,8 @@ function listen<T>(channel: string, handler: (value: T) => void): () => void {
 
 contextBridge.exposeInMainWorld('mjDesktop', {
   platform: process.platform,
+  setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('mj:theme', theme),
+  onResume: (listener: () => void) => listen('mj:resume', listener),
   appVersion: ipcRenderer.sendSync('mj:version') as string,
   state: () => ipcRenderer.invoke('mj:state'),
   stateNow: () => ipcRenderer.invoke('mj:state-now'),

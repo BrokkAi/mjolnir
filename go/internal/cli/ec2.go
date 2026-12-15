@@ -57,6 +57,8 @@ const (
 // Linux with Nitro Sandboxes) and adds an SSH machine/target. Charges
 // continue until you stop or destroy the VM.
 type ec2CommandCreate struct {
+	keepS3     bool
+	keepBucket *string
 	// instanceType is the instance types in preference order
 	// (comma-separated). Also accepts --type. Required unless types is
 	// given; conflicts with it.
@@ -187,6 +189,8 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	createClap.option("disk_mbps", "EBS gp3 throughput in MiB/s for the `--disk-gib` volume. Omitted uses the AWS default", storeU32(&create.diskMbps, 0))
 	createClap.option("disk_iops", "EBS gp3 provisioned IOPS for the `--disk-gib` volume. Omitted uses the AWS default", storeU32(&create.diskIops, 0))
 	createClap.flag(&create.zfsCache, "zfs_cache", "Require local NVMe storage (used automatically when available). ZFS/lz4 holds Podman and mbx; stop/start clears this storage")
+	createClap.flag(&create.keepS3, "keep_s3", "Sync session keep files to S3")
+	createClap.option("keep_bucket", "S3 destination as s3://bucket[/prefix], or off", storeOptional(&create.keepBucket))
 	createClap.flag(&create.spot, "spot", "Request a one-time Spot instance, terminated on interruption")
 	createClap.flag(&create.autoReplace, "auto_replace", "Automatically replace an interrupted Podman Spot host")
 	createClap.option("spot_max_price", "Maximum Spot price in USD per hour. Omitted caps at the On-Demand price", storeOptional(&create.spotMaxPrice), requires("spot"))

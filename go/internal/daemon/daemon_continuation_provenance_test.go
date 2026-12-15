@@ -63,7 +63,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 	code := "usageLimitExceeded"
 	explicitReset := strconv.FormatInt(now+10*3600, 10)
 	outcome.Diagnostic = &core.TurnDiagnostic{Message: "You've hit your usage limit.", Code: &code, ResetAt: &explicitReset}
-	missing, err := prepare(t.Context(), state, "one", &blocked)
+	missing, err := prepare(t.Context(), state, "one", &blocked, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 	old.Snapshot.Operational.Mut().RelayProtocolVersion = &version
 	readWait := func(v *client.ManagedSessionView) core.QuotaRecovery {
 		t.Helper()
-		p, err := prepare(t.Context(), state, "one", v)
+		p, err := prepare(t.Context(), state, "one", v, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 	if err := store.SaveMoveOperation(&move); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepare(t.Context(), state, "one", &blocked); err == nil || !strings.Contains(err.Error(), "still awaiting recovery") {
+	if _, err := prepare(t.Context(), state, "one", &blocked, false); err == nil || !strings.Contains(err.Error(), "still awaiting recovery") {
 		t.Fatalf("pending Move: %v", err)
 	}
 	for _, phase := range []core.MovePhase{core.MovePhaseFailed, core.MovePhaseCancelled} {
@@ -135,7 +135,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 	if _, err := conn.Exec(`INSERT INTO session_turn_selections(session_id, command_id, profile, model) VALUES ('one','request','profile-a','claude-opus')`); err != nil {
 		t.Fatal(err)
 	}
-	p, err := prepare(t.Context(), state, "one", &blocked)
+	p, err := prepare(t.Context(), state, "one", &blocked, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 		childData.Subagents.Insert("one", core.SubagentMetadataFrom(&relation))
 		child := testRuntimeStateWith(t, controller.Controller{Config: config, State: childData})
 		child.installReportBackend(&backend)
-		p, err := prepare(t.Context(), child, "one", &blocked)
+		p, err := prepare(t.Context(), child, "one", &blocked, false)
 		if err != nil {
 			t.Fatal(err)
 		}
