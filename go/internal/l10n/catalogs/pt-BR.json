@@ -509,10 +509,6 @@
       "one": "há %d dia",
       "other": "há %d dias"
     },
-    "%d decision": {
-      "one": "%d decisão",
-      "other": "%d decisões"
-    },
     "%d draft": {
       "one": "%d rascunho",
       "other": "%d rascunhos"

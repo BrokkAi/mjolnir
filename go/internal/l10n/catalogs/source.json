@@ -1799,12 +1799,6 @@
       ],
       "other": "%d days ago"
     },
-    "%d decision": {
-      "in": [
-        "internal/tui/render_sessions.go"
-      ],
-      "other": "%d decisions"
-    },
     "%d draft": {
       "in": [
         "internal/tui/workspaces.go"

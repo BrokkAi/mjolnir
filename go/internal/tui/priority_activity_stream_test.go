@@ -515,3 +515,60 @@ func TestNarrowActivityDecisionHeaderKeepsSessionTitle(t *testing.T) {
 		t.Fatalf("narrow decision lost session title:\n%s", strings.Join(lines, "\n"))
 	}
 }
+
+func TestCollapsedActivityKeyboardStartsInVisibleWindow(t *testing.T) {
+	for _, delta := range []int{-1, 1} {
+		name := "next"
+		if delta < 0 {
+			name = "previous"
+		}
+		t.Run(name, func(t *testing.T) {
+			d := notificationsPaneDashboard()
+			d.notifications.priority = priorityState{}
+			cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+			card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
+			for i := uint64(1); i <= 60; i++ {
+				card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i), Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+			}
+			cards.Insert("q1", card)
+			d.SetNotificationCards(&cards)
+			terminal := newRatatuiTestTerminal(80, 12)
+			terminal.drawPriority(d, nil)
+			d.scrollNotification(-40)
+			terminal.drawPriority(d, nil)
+			visible := d.notifications.visiblePriorityEvents
+			if len(visible) < 2 {
+				t.Fatalf("visible entries: %d", len(visible))
+			}
+			want := visible[0].key
+			if delta < 0 {
+				want = visible[len(visible)-1].key
+			}
+			d.movePriorityCard(delta)
+			if active := d.notifications.priority.current().active; active == nil || *active != want {
+				t.Fatalf("movement selected %v, want visible %v", active, want)
+			}
+		})
+	}
+}
+
+func TestCollapsedActivityKeepsVisibleSelectionAndRejectsStaleProjection(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := activityStreamCards()
+	d.SetNotificationCards(cards)
+	newRatatuiTestTerminal(80, 25).drawPriority(d, nil)
+	deck := d.priorityDeck()
+	selected := deck[1].key()
+	d.notifications.priority.current().active = &selected
+	d.movePriorityCard(1)
+	if active := d.notifications.priority.current().active; active == nil || *active != deck[2].key() {
+		t.Fatalf("visible selection did not advance: %v", active)
+	}
+	// Switching tabs invalidates the last drawn geometry, even before a redraw.
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabActivity)
+	if len(d.notifications.visiblePriorityEvents) != 0 {
+		t.Fatal("geometry from another tab survived")
+	}
+}

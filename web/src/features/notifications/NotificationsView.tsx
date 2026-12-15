@@ -119,13 +119,20 @@ function useRememberedScroll(
       ui.setPriorityAnchor(tab, anchorOf(entry, main));
     }
 
+    let disclosureFrame: number | null = null;
+    let pendingRead: Element | null = null;
+    const atBottom = () => tab === 'activity' && main.scrollHeight > 0 &&
+      main.scrollHeight - main.clientHeight - main.scrollTop <= 32;
+    const rememberBottom = () => {
+      const state = useUiStore.getState();
+      state.setPriorityScrollTop(tab, 0);
+      state.setPriorityAnchor(tab, null);
+    };
     const onScroll = () => {
       const state = useUiStore.getState();
-      following = tab === 'activity' && main.scrollHeight > 0 &&
-        main.scrollHeight - main.clientHeight - main.scrollTop <= 32;
+      following = !pendingRead && atBottom();
       if (following) {
-        state.setPriorityScrollTop(tab, 0);
-        state.setPriorityAnchor(tab, null);
+        rememberBottom();
         return;
       }
       state.setPriorityScrollTop(tab, main.scrollTop);
@@ -133,19 +140,47 @@ function useRememberedScroll(
       const top = Array.from(main.querySelectorAll(ENTRY)).find(el => el.getBoundingClientRect().bottom > mainTop);
       state.setPriorityAnchor(tab, top ? anchorOf(top, main) : null);
     };
+    const reconsiderDisclosure = (entry: Element | null) => {
+      if (disclosureFrame !== null) cancelAnimationFrame(disclosureFrame);
+      disclosureFrame = requestAnimationFrame(() => {
+        disclosureFrame = null;
+        if (entry && main.contains(entry) && entry.querySelector('button[aria-expanded="true"]') && entry.querySelector('[data-message-loading]')) {
+          pendingRead = entry;
+          return;
+        }
+        pendingRead = null;
+        following = atBottom();
+        if (following) rememberBottom();
+      });
+    };
     const onClick = (event: Event) => {
       const source = event.target as Element | null;
       // A click in a session group's header anchors on that group's first card.
       const touched = source?.closest(ENTRY) ?? source?.closest('[data-decision-session-group]')?.querySelector(ENTRY);
-      if (touched) {
-        following = false;
-        const state = useUiStore.getState();
-        state.setPriorityScrollTop(tab, main.scrollTop);
-        state.setPriorityAnchor(tab, anchorOf(touched, main));
-      }
+      const anchor = touched && anchorOf(touched, main);
+      if (!anchor) return;
+      const disclosure = source?.closest('summary, button[aria-expanded]');
+      const control = source?.closest('button, a, input, select, textarea, summary');
+      if (tab === 'activity' && following && !control) return;
+      const state = useUiStore.getState();
+      state.setPriorityScrollTop(tab, main.scrollTop);
+      state.setPriorityAnchor(tab, anchor);
+      if (tab !== 'activity' || !disclosure) return;
+      pendingRead = null;
+      following = false;
+      reconsiderDisclosure(touched);
+    };
+    const onMessageSettled = (event: Event) => {
+      if (!pendingRead?.contains(event.target as Node)) return;
+      pendingRead = null;
+      reconsiderDisclosure(null);
     };
     updateEntries.current = () => {
       if (tab !== 'activity') return;
+      if (pendingRead && !main.contains(pendingRead)) {
+        pendingRead = null;
+        following = atBottom();
+      }
       if (following) {
         main.scrollTop = main.scrollHeight;
       } else {
@@ -160,11 +195,14 @@ function useRememberedScroll(
     if (ref.current) observer?.observe(ref.current);
     main.addEventListener('scroll', onScroll, { passive: true });
     main.addEventListener('click', onClick, true);
+    main.addEventListener('activity-message-settled', onMessageSettled);
     return () => {
+      if (disclosureFrame !== null) cancelAnimationFrame(disclosureFrame);
       updateEntries.current = null;
       observer?.disconnect();
       main.removeEventListener('scroll', onScroll);
       main.removeEventListener('click', onClick, true);
+      main.removeEventListener('activity-message-settled', onMessageSettled);
     };
   }, [ref, tab, barRef]);
   const previous = useRef<{ tab: PriorityTab; entries: readonly unknown[] } | null>(null);

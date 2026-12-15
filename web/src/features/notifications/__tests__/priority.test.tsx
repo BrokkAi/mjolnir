@@ -100,6 +100,39 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
   };
 }
 
+/** Simulate the scrollport, a frame, and ResizeObserver without jsdom layout. */
+function fakeActivityLayout() {
+  const restoreLayout = fakeLayout({ stack: true });
+  const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+  const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+  let contentHeight = 800;
+  let onResize: ResizeObserverCallback | undefined;
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frame = callback; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', () => { frame = undefined; });
+  class Observer {
+    constructor(callback: ResizeObserverCallback) { onResize = callback; }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', Observer);
+  Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
+  Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+  return {
+    setHeight: (value: number) => { contentHeight = value; },
+    resize: () => onResize?.([], {} as ResizeObserver),
+    frame: () => { const callback = frame; frame = undefined; callback?.(0); },
+    restore: () => {
+      vi.unstubAllGlobals();
+      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
+      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
+      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
+      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
+      restoreLayout();
+    },
+  };
+}
+
 // Muted summary rows must not inflate the Priority badge.
 it('counts review check-ins but not ordinary decisions on muted summary rows', () => {
   const row = { ...summaryRow('s1'), notifications_ignored: true } as SessionRow;
@@ -316,12 +349,7 @@ describe('Priority navigation', () => {
   });
 
   it('follows new Activity at the bottom and preserves the anchor when scrolled away', () => {
-    const restore = fakeLayout({ stack: true });
-    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
-    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
-    let contentHeight = 800;
-    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
-    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    const layout = fakeActivityLayout();
     try {
       const failure = (id: string, time: number) => liveRow(id, { title: id, attention: 'failed', last_message_at_ms: time });
       hydrate([failure('a', 1), failure('b', 2), failure('c', 3)], []);
@@ -329,38 +357,21 @@ describe('Priority navigation', () => {
       const main = container.querySelector('main')!;
       main.scrollTop = 400;
       fireEvent.scroll(main);
-      contentHeight = 900;
+      layout.setHeight(900);
       act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, d: failure('d', 4) } })));
       expect(main.scrollTop).toBe(900);
       main.scrollTop = 50;
       fireEvent.scroll(main);
-      contentHeight = 1000;
+      layout.setHeight(1000);
       act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, e: failure('e', 5) } })));
       expect(main.scrollTop).toBe(50);
     } finally {
-      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
-      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
-      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
-      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
-      restore();
+      layout.restore();
     }
   });
 
   it('stops following when a decision is opened at the bottom, including after it grows', () => {
-    const restore = fakeLayout({ stack: true });
-    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
-    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
-    let contentHeight = 800;
-    let onResize: ResizeObserverCallback | undefined;
-    class Observer {
-      constructor(callback: ResizeObserverCallback) { onResize = callback; }
-      observe() {}
-      disconnect() {}
-      unobserve() {}
-    }
-    vi.stubGlobal('ResizeObserver', Observer);
-    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
-    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    const layout = fakeActivityLayout();
     try {
       hydrate([liveRow('s1')], [decision('d', 's1', NOW)]);
       const { container } = render(<main><NotificationsView /></main>);
@@ -369,28 +380,109 @@ describe('Priority navigation', () => {
       fireEvent.scroll(main);
       expect(useUiStore.getState().priorityScrollTop.activity).toBe(0);
       expect(useUiStore.getState().priorityAnchor.activity).toBeNull();
+      const entry = container.querySelector('[data-priority-entry="decision:d"]')!;
       fireEvent.click(screen.getByText('Decide d'));
       expect(useUiStore.getState().priorityAnchor.activity?.key).toBe('decision:d');
-      contentHeight = 1600;
-      act(() => onResize?.([], {} as ResizeObserver));
+      const rect = entry.getBoundingClientRect();
+      vi.spyOn(entry, 'getBoundingClientRect').mockReturnValue({ ...rect, height: 900, bottom: rect.top + 900 });
+      layout.setHeight(1600);
+      act(() => { layout.resize(); layout.frame(); });
       expect(main.scrollTop).toBe(400);
     } finally {
-      vi.unstubAllGlobals();
-      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
-      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
-      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
-      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
-      restore();
+      layout.restore();
+    }
+  });
+
+  it('keeps following after a bottom click and resumes after collapsing back to the bottom', async () => {
+    const layout = fakeActivityLayout();
+    try {
+      hydrate([liveRow('s1')], [decision('d', 's1', NOW)]);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      const entry = container.querySelector('[data-priority-entry="decision:d"]')!;
+      const rect = entry.getBoundingClientRect();
+      const entryRect = vi.spyOn(entry, 'getBoundingClientRect');
+      await act(async () => { fireEvent.click(entry); });
+      expect(useUiStore.getState().priorityAnchor.activity).toBeNull();
+      // A newly appended session row can move actions off the clicked row.
+      entryRect.mockReturnValue({ ...rect, height: 70, bottom: rect.top + 70 });
+      layout.setHeight(900);
+      act(() => useSessionStore.setState(state => ({ decisionCards: [...state.decisionCards, decision('new', 's1', NOW + 1)] })));
+      expect(main.scrollTop).toBe(900);
+      expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+
+      main.scrollTop = 500;
+      fireEvent.scroll(main);
+      await act(async () => { fireEvent.click(screen.getByText('Decide d')); });
+      entryRect.mockReturnValue({ ...rect, height: 900, bottom: rect.top + 900 });
+      layout.setHeight(1600);
+      act(() => { layout.resize(); layout.frame(); });
+      expect(main.scrollTop).toBe(500);
+      await act(async () => { fireEvent.click(screen.getByText('Decide d')); });
+      entryRect.mockReturnValue({ ...rect, height: 70, bottom: rect.top + 70 });
+      layout.setHeight(900);
+      main.scrollTop = 500; // the browser clamps scrollTop when the expanded content closes
+      act(() => { layout.resize(); layout.frame(); });
+      layout.setHeight(1000);
+      act(() => useSessionStore.setState(state => ({ decisionCards: [...state.decisionCards, decision('later', 's1', NOW + 2)] })));
+      expect(main.scrollTop).toBe(1000);
+      expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
+    } finally {
+      layout.restore();
+    }
+  });
+
+  it('keeps an expanded pending message in view when its text arrives after the frame', async () => {
+    const layout = fakeActivityLayout();
+    try {
+      hydrate([liveRow('s1', { notification_card: notification({ entries: [
+        { completed_ordinal: 1, completed_at_ms: NOW, kind: 'important', message: { found: 'm1' } },
+      ] }) })], []);
+      let resolveMessage!: (response: Response) => void;
+      mockFetch({ '/api/v1/sessions/s1/notification-message': () => new Promise(resolve => { resolveMessage = resolve; }) });
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      fireEvent.click(screen.getByRole('button', { name: 'Show full message' }));
+      act(() => layout.frame());
+      layout.setHeight(1600);
+      await act(async () => resolveMessage(jsonResponse({ text: 'A long response' })));
+      act(() => { layout.resize(); layout.frame(); });
+      expect(main.scrollTop).toBe(400);
+    } finally {
+      layout.restore();
+    }
+  });
+
+  it('resumes following after a pending message finishes while still at the bottom', async () => {
+    const layout = fakeActivityLayout();
+    try {
+      hydrate([liveRow('s1', { notification_card: notification({ entries: [
+        { completed_ordinal: 1, completed_at_ms: NOW, kind: 'important', message: { found: 'm1' } },
+      ] }) })], []);
+      let resolveMessage!: (response: Response) => void;
+      mockFetch({ '/api/v1/sessions/s1/notification-message': () => new Promise(resolve => { resolveMessage = resolve; }) });
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      main.scrollTop = 400;
+      fireEvent.scroll(main);
+      fireEvent.click(screen.getByRole('button', { name: 'Show full message' }));
+      act(() => layout.frame());
+      await act(async () => resolveMessage(jsonResponse({ text: 'Short response' })));
+      act(() => layout.frame());
+      layout.setHeight(900);
+      act(() => useSessionStore.setState(state => ({ decisionCards: [...state.decisionCards, decision('later', 's1', NOW + 1)] })));
+      expect(main.scrollTop).toBe(900);
+    } finally {
+      layout.restore();
     }
   });
 
   it('returns to the new bottom after leaving Activity while following', () => {
-    const restore = fakeLayout({ stack: true });
-    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
-    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
-    let contentHeight = 800;
-    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
-    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    const layout = fakeActivityLayout();
     try {
       hydrate([liveRow('s1', { attention: 'failed' })], []);
       const view = render(<main><NotificationsView /></main>);
@@ -400,15 +492,11 @@ describe('Priority navigation', () => {
       expect(useUiStore.getState().priorityScrollTop.activity).toBe(0);
       expect(useUiStore.getState().priorityAnchor.activity).toBeNull();
       view.unmount();
-      contentHeight = 1200;
+      layout.setHeight(1200);
       const returned = render(<main><NotificationsView /></main>);
       expect(returned.container.querySelector('main')!.scrollTop).toBe(1200);
     } finally {
-      if (height) Object.defineProperty(Element.prototype, 'scrollHeight', height);
-      else delete (Element.prototype as unknown as { scrollHeight?: number }).scrollHeight;
-      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client);
-      else delete (Element.prototype as unknown as { clientHeight?: number }).clientHeight;
-      restore();
+      layout.restore();
     }
   });
 

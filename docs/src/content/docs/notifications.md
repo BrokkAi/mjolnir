@@ -17,7 +17,7 @@ Choose an option, send an inline Quick Reply, or dismiss an eligible card. The r
 
 ## Priority in the terminal and Web UI
 
-Priority is pinned at the top of the terminal Sessions list with separate counts for decisions and other updates you haven’t seen in Activity. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between decisions. The Web UI navigation opens **Priority** at `/#priority`; `/#notifications` and `/#notifications/<id>` remain transparent aliases for bookmarks and Web Push URLs. Forms remain outstanding until answered; eligible notifications can be dismissed. Client read receipts are separate.
+Priority is pinned at the top of the terminal Sessions list. Click the update count to open **Activity** and clear the count. Click the decision preview below it to open **Decisions**. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between events on the current tab. The Web UI opens **Priority** at `/#priority`. Bookmarks and Web Push URLs using `/#notifications` and `/#notifications/<id>` still work. Forms stay open until answered. You can dismiss eligible notifications. Client read receipts are separate.
 
 The `prefix+o` attention walk selects failures first, then unreachable sessions, sessions waiting for input, and unread answers across workspaces. **Settings → Advanced → Session order → Priority** is a separate session list layout.
 

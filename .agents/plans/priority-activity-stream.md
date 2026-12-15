@@ -14,6 +14,7 @@ A person watching several agents should see each update arrive at the bottom of 
 - [x] (2026-12-15 04:33Z) Exercise terminal fixtures, browser interactions and desktop builds.
 - [x] (2026-12-15 04:42Z) Keep discarded events out of Activity when newer items disappear and open Activity from an unread badge.
 - [x] (2026-12-15 14:13Z) Project terminal events into visible rows once and use the same event identities for pointer and keyboard actions.
+- [x] (2026-12-15 14:32Z) Start keyboard movement in the visible feed, route the update count to Activity and verify browser scrolling with a delayed message.
 
 ## Surprises & Discoveries
 
@@ -29,7 +30,7 @@ During the design check-in the user asked for a model of events with a display p
 
 ## Outcomes & Retrospective
 
-The terminal render fixtures and shared React tests cover compact summaries, event limits, grouping and badge behavior. A Chromium fixture verified the header sequence and live Activity count. Expanding a long item at the bottom initially scrolled past its start. Clicking an item now pauses automatic scrolling, and the same fixture preserved the clicked header position.
+The terminal render fixtures and shared React tests cover compact summaries, event limits, grouping and badge behavior. A Chromium fixture verified the header sequence and live Activity count. Expanding a long item at the bottom initially scrolled past its start. Ordinary clicks at the bottom now keep following new arrivals. When a person expands an item, check the scroll position once the content is ready. Chromium kept the clicked summary in place even when a long message arrived after a delay. Collapsing back to the bottom resumed following.
 
 ## Context and Orientation
 
@@ -39,7 +40,7 @@ The daemon, Mjolnir's background service, publishes one NotificationCard per ses
 
 First, expand each notification into its own timed items in go/internal/tui/priority.go and web/src/features/notifications/notificationsLogic.ts. Merge with visible decisions and failures, sort deterministically and take the newest 1000 before comparing neighbors. Key reads, selection and scroll by event. In go/internal/tui/priority_cards.go, go/internal/tui/priority_view.go and the shared React notification components draw one session header per consecutive run. Keep controls on their owning event. Verify with an interleaved fixture and a live append.
 
-Second, track the identities seen on an Activity visit, refreshing them as events arrive while it stays visible. Use go/internal/tui/notifications_pane.go and the shared web stores for the counts. The terminal sidebar splits unseen events into decisions and other updates. The Decisions tab counts all requests still open. Verify the count stays zero live, increments away and resets on return.
+Second, track the identities seen on an Activity visit, refreshing them as events arrive while it stays visible. Use go/internal/tui/notifications_pane.go and the shared web stores for the counts. The terminal sidebar shows one count for all unseen events. It opens Activity. The separate decision preview opens Decisions. The Decisions tab counts all requests still open. Verify the count stays zero live, increments away and resets on return.
 
 Third, remove the selected-first copy of the terminal event list and the special selection controls for headerless cards. In go/internal/tui/priority_view.go project the laid-out event spans into the visible rectangle. Use this mapping in component_events.go when routing clicks. Verify that a continuation can be opened after scrolling or resizing and that expanding an event leaves the order and target of its neighbors intact. Exercise the message reader starting with no selection and verify that all visible summaries appear.
 
@@ -64,7 +65,7 @@ The projection is rebuilt from the published state. Repeating a frame or receivi
 
 ## Artifacts and Notes
 
-The merged viewer passed 527 web and 36 desktop tests and both production builds. Terminal fixtures covered scrolling, resizing, selecting a continuation and loading three summaries while Activity stayed collapsed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
+The merged viewer passed 530 web and 36 desktop tests and both production builds. Terminal fixtures covered scrolling, resizing, selecting a continuation and loading three summaries while Activity stayed collapsed. Both clients tested removing the newest of 1001 equal-time events after viewing. This leaves 999 events, zero unseen and open decisions available in Decisions. Earlier terminal design context comes from Priority Dashboard session 2b8b86079aba42b9f672c7629c9f364c, messages 2726, 6767 and 8121 (adjacent titles, newest at bottom and five wrapped lines).
 
 ## Interfaces and Dependencies
 
@@ -74,4 +75,4 @@ Plan updated on 2026-12-15 after the first terminal and browser tests. Launch fa
 
 Revised 2026-12-15 after checking the limit against dismissals and late arrivals. Simply slicing a shrinking list can bring back old entries. A timestamp cutoff also hides new failures on sessions with older last activity. Track discarded identities while published and group adjacent launch failures using the same session rule.
 
-Revised 2026-12-15 after the review check-in. Moving the selected event to the front for actions and registering different controls based on header visibility made input depend on presentation. Both inputs should name an event in the same ordered list.
+Revised 2026-12-15 after the review check-in. Moving the selected event to the front for actions and registering different controls based on header visibility made input depend on presentation. Both inputs should name an event in the same ordered list. When no collapsed selection is visible, start keyboard navigation with a visible event in the requested direction.

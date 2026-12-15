@@ -509,10 +509,6 @@
       "one": "il y a %d jour",
       "other": "il y a %d jours"
     },
-    "%d decision": {
-      "one": "%d décision",
-      "other": "%d décisions"
-    },
     "%d draft": {
       "one": "%d brouillon",
       "other": "%d brouillons"

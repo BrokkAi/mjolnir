@@ -823,8 +823,7 @@ func (d *DashboardState) priorityCounts() (all, decisions int) {
 
 type priorityTotals struct {
 	activity, decisions int
-	// The sidebar shows open decisions separately from unseen updates.
-	unseen, updates int
+	unseen              int
 }
 
 func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
@@ -846,15 +845,12 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 	}
 	var counts priorityTotals
 	live := d.ViewingPriority() && d.PriorityTab() == PriorityTabActivity
-	count := func(key priorityCardKey, decision bool) {
+	count := func(key priorityCardKey) {
 		counts.activity++
 		if _, viewed := d.viewedActivity[key]; live || viewed {
 			return
 		}
 		counts.unseen++
-		if !decision {
-			counts.updates++
-		}
 	}
 	candidates := d.priorityCandidates()
 	for i := range candidates {
@@ -864,14 +860,14 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 			counts.decisions++
 		}
 		priorityActivityEvents(candidate, func(key priorityCardKey, _ int) {
-			count(key, decision && key.event.kind != priorityEventCompletion)
+			count(key)
 		})
 	}
 	if counts.activity > priorityActivityLimit || len(d.activityEvicted) > 0 {
 		counts = priorityTotals{decisions: counts.decisions}
 		deck := d.priorityEntries(PriorityTabActivity)
 		for i := range deck {
-			count(deck[i].key(), d.entryIsDecision(&deck[i]))
+			count(deck[i].key())
 		}
 	}
 	if snapshot := d.frameSnapshot; snapshot != nil {

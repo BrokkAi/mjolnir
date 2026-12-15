@@ -254,6 +254,7 @@ func (d *DashboardState) ShowSession() {
 		}
 	}
 	d.mainView = MainViewSession
+	d.notifications.visiblePriorityEvents = nil
 	d.normalizeFocus()
 }
 
@@ -295,6 +296,7 @@ func (d *DashboardState) PriorityTab() PriorityTab {
 func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
 	if d.notifications.priority.tab != tab {
 		d.notifications.scrollbar.Clear()
+		d.notifications.visiblePriorityEvents = nil
 	}
 	d.notifications.priority.tab = tab
 	d.notifications.decisions.qaArmed = false
@@ -659,6 +661,35 @@ func (d *DashboardState) focusPriorityCardInDeck(deck []NotificationEntry, key p
 	return true
 }
 
+// visiblePriorityStart returns the first navigation target when a collapsed
+// Activity selection is not on screen.
+func (d *DashboardState) visiblePriorityStart(deck []NotificationEntry, delta int) (int, bool) {
+	state := d.notifications.priority.current()
+	if !d.ViewingPriority() || d.PriorityTab() != PriorityTabActivity || !state.collapsed || state.scrollPending {
+		return 0, false
+	}
+	visible := d.notifications.visiblePriorityEvents
+	if state.active != nil && slices.ContainsFunc(visible, func(event priorityVisibleEvent) bool {
+		return event.key == *state.active && priorityCardIndex(deck, event.key) >= 0
+	}) {
+		return 0, false
+	}
+	if delta < 0 {
+		for i := len(visible) - 1; i >= 0; i-- {
+			if index := priorityCardIndex(deck, visible[i].key); index >= 0 {
+				return index, true
+			}
+		}
+	} else {
+		for _, event := range visible {
+			if index := priorityCardIndex(deck, event.key); index >= 0 {
+				return index, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // movePriorityCard moves the active card by delta cards, stopping at the
 // ends, and has the next frame scroll it into view.
 func (d *DashboardState) movePriorityCard(delta int) {
@@ -667,6 +698,9 @@ func (d *DashboardState) movePriorityCard(delta int) {
 		return
 	}
 	target := min(max(d.priorityActiveIndex(deck)+delta, 0), len(deck)-1)
+	if visible, ok := d.visiblePriorityStart(deck, delta); ok {
+		target = visible
+	}
 	if d.focusPriorityCardInDeck(deck, deck[target].key()) {
 		d.notifications.priority.current().reveal = true
 	}
