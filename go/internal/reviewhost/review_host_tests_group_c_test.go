@@ -1695,7 +1695,7 @@ func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
 	for _, tc := range []struct {
 		version  uint32
 		expected bool
-	}{{107, false}, {108, true}} {
+	}{{107, false}, {108, true}, {121, true}, {122, false}} {
 		session := testSessionID(fmt.Sprintf("legacy-override-base-%d", tc.version))
 		manager := newFakeManager(t, session)
 		environment := newFakeEnvironment()
@@ -1704,6 +1704,9 @@ func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
 		host := fastReviewHost(manager.control, pushConfig(), environment)
 		request := groupCOverride(t, host, session, oneOverride("false positive"))
 		capture, reply := groupCNextCapture(manager)
+		if capture.OverrideTreesOnly != (tc.version >= core.RelayOverrideTreesProtocol) {
+			t.Fatalf("version %d: %#v", tc.version, capture)
+		}
 		if capture.DefaultBase != tc.expected {
 			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
 		}

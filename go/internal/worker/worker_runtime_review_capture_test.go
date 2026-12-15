@@ -189,6 +189,24 @@ func TestScopedPushCaptureIgnoresDirtyRootAndAcceptsLinkedWorktree(t *testing.T)
 	if output.Status != 0 {
 		t.Fatalf("push failed: %s", output.Stderr)
 	}
+	testSupportGit(worktree, "commit", "--amend", "-qm", "same tree")
+	amended := strings.TrimSpace(testSupportGit(worktree, "rev-parse", "HEAD"))
+	reviewCaptureTestWrite(t, filepath.Join(worktree, "tracked.rs"), "staged")
+	testSupportGit(worktree, "add", "tracked.rs")
+	reviewCaptureTestWrite(t, filepath.Join(worktree, "tracked.rs"), "unstaged")
+	req := reviewCaptureCapture(&[]string{worktree})
+	if _, err := capture.Handle(ctx, req); err == nil || !strings.Contains(err.Error(), "tracked changes") {
+		t.Fatalf("dirty review: %v", err)
+	}
+	req.Scope = core.CaptureScopeOverrideTrees
+	response, err := capture.Handle(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reviewCaptureDeltas(t, response)
+	if len(got) != 1 || got[0].CurrentTree != reviewedTree || !reviewCaptureHasCommit(got[0].HeadCommit, amended) || got[0].BaseCommit != nil {
+		t.Fatalf("override capture: %#v", got)
+	}
 	unrelated := filepath.Join(tempRoot, "unrelated")
 	if err := os.Mkdir(unrelated, 0o777); err != nil {
 		t.Fatal(err)

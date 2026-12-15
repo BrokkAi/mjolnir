@@ -1006,7 +1006,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 				}
 				var footer string
 				if evidence.Checkin == nil {
-					footer = "For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again."
+					footer = "Call override_review once now with all findings you will not fix and a reason for each, before committing any changed tree. Fix the rest, commit, and call request_review again."
 					if evidence.ChainRound != nil && *evidence.ChainRound == 2 {
 						footer += "\nRound 2 non-clean: before making further changes, check whether rounds 1 and 2 hit the same mechanism, unswept sibling sites, or a fix-induced regression. If so and `ask_oracle` is available, consult it blind (neutral facts, user goal, diff size, file:line pointers, and R1–R2 findings—without pitching a preferred fix) before coding the round 3 fix."
 					}

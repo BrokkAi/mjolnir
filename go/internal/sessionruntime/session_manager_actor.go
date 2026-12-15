@@ -3049,7 +3049,7 @@ func DriveReviewer(ctx context.Context, relay *RelayClient, role *string, action
 	}
 	switch action := action.(type) {
 	case client.ReviewerActionCaptureDelta:
-		capture, err := relay.CaptureReviewDelta(ctx, role, action.Repositories, action.DefaultBase, action.ChainHeads)
+		capture, err := relay.CaptureReviewDelta(ctx, role, action)
 		if err != nil {
 			return nil, err
 		}

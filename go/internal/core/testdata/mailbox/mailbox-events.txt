@@ -9,12 +9,12 @@ Fix the parser race.
 
 Reviewer 2 (session reviewer-two)
 Preserve requests during retries.
-For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Call override_review once now with all findings you will not fix and a reason for each, before committing any changed tree. Fix the rest, commit, and call request_review again.
 Review finished; this is the final result. No reviewers are still running.
 
 Review of commits aaaaaaa..bbbbbbb in /workspace/app (round 2 since last clean review or set_baseline) found:
 Fix the parser race.
-For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Call override_review once now with all findings you will not fix and a reason for each, before committing any changed tree. Fix the rest, commit, and call request_review again.
 Round 2 non-clean: before making further changes, check whether rounds 1 and 2 hit the same mechanism, unswept sibling sites, or a fix-induced regression. If so and `ask_oracle` is available, consult it blind (neutral facts, user goal, diff size, file:line pointers, and R1–R2 findings—without pitching a preferred fix) before coding the round 3 fix.
 Review finished; this is the final result. No reviewers are still running.
 

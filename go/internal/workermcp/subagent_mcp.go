@@ -1238,7 +1238,7 @@ func reviewToolDefinitions() []jsonvalue.Object {
 		),
 		tool(
 			"override_review",
-			"Record before-push review findings you will not fix. Pass one entry per finding: the finding in your words and why you will not fix it. Call it as soon as the verdict arrives, before committing any change; it applies only to the exact reviewed commits and is refused once they change. Later reviews are told not to report these findings again. It allows pushing the reviewed commits, but does not move the review baseline. When more than one verdict is outstanding, pass `path`, a worktree that verdict covers.",
+			"Record before-push review findings you will not fix. Pass one entry per finding: the finding in your words and why you will not fix it. Call it once for all declined findings as soon as the final verdict arrives, before committing any changed tree. It applies only to the reviewed trees. Later reviews are told not to report these findings again. It allows pushing the reviewed commits, but does not move the review baseline. When more than one verdict is outstanding, pass `path`, a worktree that verdict covers.",
 			subagentObject(
 				"type", "object",
 				"properties", subagentObject(

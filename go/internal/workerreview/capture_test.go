@@ -129,11 +129,24 @@ func TestPushCaptureRefusesDirtyTrackedPathsAndIgnoresUntracked(t *testing.T) {
 	if patch := pushTestCapture(t, root, head).Delta.Patch; patch != "" {
 		t.Fatalf("patch %q", patch)
 	}
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
 	testsGit(root, "mv", "tracked.txt", "renamed with spaces.txt")
+	pushTestWrite(t, filepath.Join(root, "renamed with spaces.txt"), "unstaged")
+	if gotHead, gotTree, err := CaptureOverrideTree(checkpoint.SystemGit{}, root); err != nil || gotHead != head || gotTree != tree {
+		t.Fatalf("override: %q %q %v", gotHead, gotTree, err)
+	}
 	_, err := CapturePushableCommits(checkpoint.SystemGit{}, root, head)
 	var dirty PushCaptureRefusalDirtyTracked
 	if !errors.As(err, &dirty) || !slices.Equal(dirty.Files, []string{"renamed with spaces.txt"}) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestOverrideCaptureOnUnbornBranch(t *testing.T) {
+	root := t.TempDir()
+	testsGit(root, "init", "-q")
+	if _, _, err := CaptureOverrideTree(checkpoint.SystemGit{}, root); !errors.Is(err, PushCaptureRefusalNoHead{}) {
+		t.Fatalf("unborn: %v", err)
 	}
 }
 

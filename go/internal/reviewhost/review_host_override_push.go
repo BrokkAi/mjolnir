@@ -218,8 +218,9 @@ func captureOverriddenTrees(ctx context.Context, control sessionruntime.SessionM
 		repositories = &roots
 	}
 	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionCaptureDelta{
-		Repositories: repositories,
-		DefaultBase: len(findings.BaseCommits) == 0 && len(findings.Stacked) == 0 &&
+		Repositories:      repositories,
+		OverrideTreesOnly: protocol >= core.RelayOverrideTreesProtocol,
+		DefaultBase: protocol < core.RelayOverrideTreesProtocol && len(findings.BaseCommits) == 0 && len(findings.Stacked) == 0 &&
 			protocol >= core.RelayStackedReviewProtocol,
 	})
 	if err != nil {
