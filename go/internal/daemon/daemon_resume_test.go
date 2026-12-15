@@ -473,6 +473,8 @@ func TestRefusedResumeKeepsSessionAndDraftInOriginalWorkspace(t *testing.T) {
 	resumeMust(t, err)
 	session := runtimeTestSession("11111111111111111111111111111111", source.ID, core.SessionStateStopped)
 	session.TargetTemplateID = "resume-local"
+	resumeRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	session.TargetRuntime = &resumeRuntime
 	missingArchive := core.CheckpointMetadata{
 		ArchivePath:   filepath.Join(t.TempDir(), "missing.hel.zip"),
 		Sha256:        strings.Repeat("a", 64),

@@ -329,7 +329,8 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 		stops.Add(1)
 		return core.CommandOutput{}, errors.New("target stop failed")
 	}}
-	checkout := filepath.Join("/srv/project/.mj/clones", sessionID)
+	sourceRepository := core.LocalPathFixture("/srv/project")
+	checkout := core.Join(sourceRepository, ".mj/clones/"+sessionID)
 	record := controller.State.Sessions.GetMut(sessionID)
 	record.Target = core.TargetLocatorSshBare{
 		Host:      "builder",
@@ -339,8 +340,8 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	record.ProjectDirectory = &checkout
 	record.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: "/srv/project",
-		SourceRepository:       "/srv/project",
+		SourceProjectDirectory: sourceRepository,
+		SourceRepository:       sourceRepository,
 		WorktreeRoot:           checkout,
 		Branch:                 "main",
 		Target:                 core.ManagedWorktreeTargetLocal{},

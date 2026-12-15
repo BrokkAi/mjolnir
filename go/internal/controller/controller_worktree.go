@@ -157,15 +157,9 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if err != nil {
 		return core.ManagedWorktreeOptions{}, err
 	}
-	defaultCreate := inspection.primaryCheckout
-	if template.HostOS().IsWindows() {
-		// Milestone 4 offers local Windows clones without making them the
-		// default; Milestone 5 flips this to inspection.primaryCheckout.
-		defaultCreate = false
-	}
 	return core.ManagedWorktreeOptions{
 		Available:     true,
-		DefaultCreate: defaultCreate,
+		DefaultCreate: inspection.primaryCheckout,
 	}, nil
 }
 
@@ -455,16 +449,6 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
 				"`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)")
 		}
-		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
-			return preparedManagedCheckout{}, false, err
-		}
-		return preparedManagedCheckout{}, false, nil
-	}
-	if template.HostOS().IsWindows() &&
-		(session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree) &&
-		session.LaunchBranch == nil && session.LaunchBase == nil {
-		// Milestone 4 makes local Windows clones opt-in; Milestone 5 removes
-		// this direct-checkout default gate.
 		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
