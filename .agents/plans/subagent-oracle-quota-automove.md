@@ -35,7 +35,7 @@ All behaviors are verified deterministically via isolated Go unit and daemon/con
 - [x] (2026-12-14 ~19:45Z) Milestone 3 deferred to #2147, except the `context_lost` fix, which landed with Milestone 1. The user was away; deferring was the recommended, reversible default.
 - [x] (2026-12-14 ~20:40Z) Review rounds 1-3 (findings in the Decision Log). After round 3 the user chose to push now and fix #2148 next. Merged upstream (one conflict in `prepareQuotaMovePlan`, where upstream had replaced the child lookup with a fuller `childRecord`), reviewed clean, and pushed as a3d009608.
 - [x] (2026-12-14 ~22:30Z) Fixed #2148 in 5048efc04, ab7a9e5e0 and c13c9f401. After three review rounds the user chose to push with one known limit (see Decision Log), merged upstream without conflicts, and pushed as 3d76ad700.
-- [ ] Implement #2147 as a memoized retirement of single-mode oracles (see Decision Log).
+- [x] (2026-12-15) Implemented #2147: a single-mode oracle is replaced when shared profile health marks its profile and model out of quota (see Decision Log). Pushed as 9469251e7.
 
 ## Surprises & Discoveries
 
@@ -128,7 +128,7 @@ All behaviors are verified deterministically via isolated Go unit and daemon/con
 
 ## Outcomes & Retrospective
 
-Milestones 1 and 2 landed: oracles move in place to a healthy same-harness profile on a quota stop, managed children move on 5-hour stops too, and a managed child's automatic quota Move no longer waits for harness-owned background work. Milestone 3 was deferred to #2147. A sub-agent whose quota stop arrives after recovery is turned off now gets a no-retry answer instead of hanging (#2148). No daemon-level test runs a child with a live background command through the Move, because the relay fixture cannot keep that state across reopen; the decision table is tested in `core`.
+Milestones 1 and 2 landed: oracles move in place to a healthy same-harness profile on a quota stop, managed children move on 5-hour stops too, and a managed child's automatic quota Move no longer waits for harness-owned background work. Milestone 3 was first deferred to #2147 and then built in a simpler form: a single-mode oracle is replaced when shared profile health marks its profile and model out of quota, and three rare corner cases were accepted. A sub-agent whose quota stop arrives after recovery is turned off now gets a no-retry answer instead of hanging (#2148). No daemon-level test runs a child with a live background command through the Move, because the relay fixture cannot keep that state across reopen; the decision table is tested in `core`.
 
 Not yet implemented. Will be updated after implementation, validation, and review.
 
