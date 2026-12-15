@@ -856,3 +856,103 @@ func TestChainedCompletionsKeepTheirSeverityWhenSelected(t *testing.T) {
 		check(terminal.drawPriority(d, nil))
 	}
 }
+
+func TestActivityUnmuteSuppressesPublishedHistory(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.notifications.priority = priorityState{}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
+	for i := uint64(1); i <= 1001; i++ {
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i), Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	}
+	cards.Insert("q1", card)
+	oldDecision := decisionAt("old", "q1", 1)
+	checkin := decisionAt("checkin", "q1", 2000)
+	checkin.Kind = core.DecisionCardKindReviewCheckin
+	d.BeginPriorityPublication()
+	d.SetNotificationCards(&cards)
+	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
+	d.EndPriorityPublication()
+	if len(d.priorityEntries(PriorityTabActivity)) != 1000 || len(d.activity.discarded) == 0 {
+		t.Fatal("initial history should be capped")
+	}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	d.SelectActiveSession("q2")
+	// The daemon drops notification cards while muted; decision cards can
+	// arrive on a separate feed and initially still carry the old flag.
+	d.BeginPriorityPublication()
+	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = true
+	cards.Remove("q1")
+	d.SetNotificationCards(&cards)
+	serveAttention(d, []string{"q1"}, core.SessionAttentionUnreachable)
+	d.EndPriorityPublication()
+	foundCheckin := false
+	for _, event := range d.priorityEntries(PriorityTabActivity) {
+		if event.sessionID == "q1" && (event.decision == nil || !event.decision.IsReviewCheckin()) {
+			t.Fatalf("muted event remains: %+v", event.key())
+		}
+		foundCheckin = foundCheckin || event.decision != nil && event.decision.IsReviewCheckin()
+	}
+	if !foundCheckin {
+		t.Fatal("mute hid the review check-in")
+	}
+	for key := range d.activity.discarded {
+		if key.sessionID == "q1" && key.decisionID != "checkin" {
+			t.Fatalf("muted event retained a slot: %+v", key)
+		}
+	}
+	oldDecision.HiddenInPriority = true
+	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
+	// Completion and form appeared while muted; the restored card and the
+	// unmute state arrive in one runtime publication.
+	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1002, CompletedAtMs: 1002, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	card.Form = &wiretypes.CardForm{RequestID: "muted-form", RaisedAtMs: 1002, Message: "question"}
+	d.BeginPriorityPublication()
+	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = false
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	d.SetConversationsOnScreen([]string{"q1"})
+	d.EndPriorityPublication()
+	d.SetConversationsOnScreen(nil)
+	oldDecision.HiddenInPriority = false
+	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
+	deck := d.priorityEntries(PriorityTabActivity)
+	for _, event := range deck {
+		if event.sessionID == "q1" && (event.decision == nil || !event.decision.IsReviewCheckin()) {
+			t.Fatalf("unmute backfilled history: %+v", event.key())
+		}
+	}
+	if got := d.PriorityWaiting(); got != 0 {
+		t.Fatalf("unmute yielded %d unseen", got)
+	}
+	if got := len(d.priorityEntries(PriorityTabDecisions)); got < 2 {
+		t.Fatalf("Decisions should remain independent: got %d", got)
+	}
+	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1003, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) == 0 || deck[len(deck)-1].key().event.ordinal != 1003 {
+		t.Fatalf("new completion did not append: %+v", deck)
+	}
+	if got := d.PriorityWaiting(); got != 1 {
+		t.Fatalf("new completion yielded %d unseen", got)
+	}
+	newDecision := decisionAt("new", "q1", 1)
+	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin, newDecision})
+	deck = d.priorityEntries(PriorityTabActivity)
+	if deck[len(deck)-1].key().decisionID != "new" || d.PriorityWaiting() != 2 {
+		t.Fatalf("new decision did not append and count: last=%+v, unseen=%d", deck[len(deck)-1].key(), d.PriorityWaiting())
+	}
+	// Once withdrawn, discarded identities need no retained bookkeeping.
+	card.Entries = card.Entries[len(card.Entries)-1:]
+	card.Form = nil
+	cards.Insert("q1", card)
+	d.SetNotificationCards(&cards)
+	d.priorityEntries(PriorityTabActivity)
+	for key := range d.activity.discarded {
+		if key.sessionID == "q1" && key.event.kind == priorityEventCompletion {
+			t.Fatalf("withdrawn completion retained: %+v", key)
+		}
+	}
+}

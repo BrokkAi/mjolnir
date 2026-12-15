@@ -312,7 +312,7 @@ describe('Notifications inbox', () => {
     expect(screen.getByRole('button', { name: 'Open Workspaces' })).toBeInTheDocument();
   });
 
-  it('hides and restores sessions across server stream mute and unmute updates', async () => {
+  it('suppresses muted history after unmute and shows later events', async () => {
     const baseRow = liveRow('s1', {
       title: 'Noisy',
       attention: 'important',
@@ -320,20 +320,28 @@ describe('Notifications inbox', () => {
     });
     hydrate([baseRow]);
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
-    render(<NotificationsView />);
+    const stop = installActivitySinceViewed();
+    const view = render(<NotificationsView />);
 
     fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Mute' }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
 
     // Server confirms mute, then later unmutes from another surface.
     act(() => {
-      hydrate([{ ...baseRow, notifications_ignored: true }]);
+      useSessionStore.setState({ sessionsById: { s1: { ...baseRow, notifications_ignored: true, notification_card: null } } });
     });
     expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0);
     act(() => {
-      hydrate([{ ...baseRow, notifications_ignored: false }]);
+      useSessionStore.setState({ sessionsById: { s1: { ...baseRow, notifications_ignored: false } } });
     });
+    expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
+    act(() => useSessionStore.setState({ sessionsById: { s1: { ...baseRow, notification_card: card({ entries: [
+      ...baseRow.notification_card!.entries,
+      { completed_ordinal: 5, completed_at_ms: NOW, kind: 'important', message: 'none' },
+    ] }) } } }));
     expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
+    view.unmount();
+    stop();
   });
 
   it('keeps the awaiting count and Decisions link when dismissing the only Activity card leaves a live decision', async () => {
@@ -393,7 +401,8 @@ describe('Notifications inbox', () => {
         return new Response(null, { status: 202 });
       },
     });
-    render(<NotificationsView />);
+    const stop = installActivitySinceViewed();
+    const view = render(<NotificationsView />);
 
     fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Mute' }));
     act(() => {
@@ -419,7 +428,8 @@ describe('Notifications inbox', () => {
     await act(async () => {
       resolveLiveMute();
     });
-    expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
+    expect(useSessionStore.getState().sessionsById.s1.notifications_ignored).toBe(false);
+    expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
 
     fireEvent.click(within(screen.getByTestId('notification-s2')).getByRole('button', { name: 'Mute' }));
     act(() => {
@@ -445,7 +455,29 @@ describe('Notifications inbox', () => {
         interned: {},
       });
     });
+    expect(useSessionStore.getState().sessionsById.s2.notifications_ignored).not.toBe(true);
+    expect(screen.queryByTestId('notification-s2')).not.toBeInTheDocument();
+    act(() => {
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: { incarnation: 'inc', sequence: 5 },
+        cursor: { incarnation: 'inc', sequence: 6 },
+        metadata: metadata({ server_time_ms: NOW, revision: 6 }),
+        sessions: [
+          ['s1', { ...live, notification_card: card({ entries: [
+            ...live.notification_card!.entries,
+            { completed_ordinal: 5, completed_at_ms: NOW, kind: 'important', message: 'none' },
+          ] }) }],
+          ['s2', { ...summary, attention: 'unreachable' }],
+        ],
+        detail_changed: [],
+        interned: {},
+      });
+    });
+    expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
     expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
+    view.unmount();
+    stop();
   });
 
   it('keeps counting a dismissed elicitation in the awaiting header alongside other Activity items', async () => {

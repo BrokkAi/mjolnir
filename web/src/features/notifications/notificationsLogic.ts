@@ -215,6 +215,10 @@ export function failureActivityId(row: SessionRow, occurrence: number): string {
     : `failure:${row.id}:observed:${occurrence}`;
 }
 
+export function activityDecisionId(decisionId: string): string {
+  return `decision:${decisionId}`;
+}
+
 export function projectActivity(
   rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
@@ -223,9 +227,12 @@ export function projectActivity(
 ): ActivityEntry[] {
   const allRows = Array.from(rows);
   const items = inboxItems(allRows);
-  const visible = visibleDecisionCards(cards, new Map(allRows.map(row => [row.id, row])));
+  const rowById = new Map(allRows.map(row => [row.id, row]));
+  const visible = visibleDecisionCards(cards, rowById).filter(card =>
+    card.kind === 'review_checkin' || !notificationsIgnored(rowById.get(card.session_id)!),
+  );
   const result: ActivityEntry[] = visible.map(card => ({
-    kind: 'decision', id: `decision:${card.decision_id}`,
+    kind: 'decision', id: activityDecisionId(card.decision_id),
     timestampMs: card.created_at_ms, sessionId: card.session_id, card,
   }));
   for (const item of items) {
@@ -264,6 +271,8 @@ export function projectActivity(
     }
   }
   for (const failure of failures) {
+    const row = failure.session_id ? rowById.get(failure.session_id) : undefined;
+    if (row && notificationsIgnored(row)) continue;
     result.push({
       kind: 'launch', id: `launch-failure:${failure.id}`,
       timestampMs: failure.created_at_ms ?? 0, sessionId: failure.session_id ?? null, failure,
@@ -294,10 +303,18 @@ export interface ActivityQueue {
 }
 
 /** Refresh retained payloads in place and append newly observed events. */
-export function retainActivity(published: readonly ActivityEntry[], previous?: ActivityQueue): ActivityQueue {
+export function retainActivity(
+  published: readonly ActivityEntry[],
+  previous?: ActivityQueue,
+  hiddenDecisionIds: ReadonlySet<string> = new Set(),
+  suppress: ReadonlySet<string> = new Set(),
+): ActivityQueue {
   const byId = new Map(published.map(entry => [entry.id, entry]));
   const entries: ActivityEntry[] = [];
   const discarded = new Set<string>();
+  for (const id of suppress) {
+    if (byId.delete(id) || hiddenDecisionIds.has(id)) discarded.add(id);
+  }
   if (previous) {
     for (const old of previous.entries) {
       const fresh = byId.get(old.id);
@@ -305,7 +322,7 @@ export function retainActivity(published: readonly ActivityEntry[], previous?: A
       byId.delete(old.id);
     }
     for (const id of previous.discarded) {
-      if (byId.delete(id)) discarded.add(id);
+      if (byId.delete(id) || hiddenDecisionIds.has(id)) discarded.add(id);
     }
   }
   const arrivals = Array.from(byId.values());

@@ -423,6 +423,7 @@ const priorityActivityLimit = 1000
 type activityQueue struct {
 	events    []NotificationEntry
 	discarded map[priorityCardKey]struct{}
+	muted     map[string]struct{}
 	inputs    activityInputs
 	ready     bool
 	batch     int
@@ -430,11 +431,11 @@ type activityQueue struct {
 
 type activityInputs struct {
 	state, details, attention, dismissals, decisions uint64
-	cards                                            *core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards, published                                 *core.SnapshotMap[string, wiretypes.NotificationCard]
 }
 
 func (d *DashboardState) activityInputs() activityInputs {
-	return activityInputs{d.state.Revision(), d.sessionDetails.Revision(), d.servedAttention.Revision(), d.notificationDismissals.Revision(), d.decisionCards.Revision(), d.notificationCards}
+	return activityInputs{d.state.Revision(), d.sessionDetails.Revision(), d.servedAttention.Revision(), d.notificationDismissals.Revision(), d.decisionCards.Revision(), d.notificationCards, d.publishedCards}
 }
 
 // BeginPriorityPublication groups setters from one coherent daemon publication.
@@ -456,6 +457,80 @@ func activityHistoricalOrder(a, b NotificationEntry) int {
 	return cmp.Or(order, cmp.Compare(a.event.kind, b.event.kind), strings.Compare(a.event.requestID, b.event.requestID), strings.Compare(a.event.holder, b.event.holder), cmp.Compare(a.event.raisedAtMs, b.event.raisedAtMs))
 }
 
+// activityDiscarded tracks published identities excluded by eviction or unmute,
+// including identities temporarily hidden by local filters or the decision feed.
+func (d *DashboardState) activityDiscarded(fresh map[priorityCardKey]NotificationEntry, inputs activityInputs) {
+	q := &d.activity
+	var unmuted map[string]struct{}
+	if !q.ready || q.inputs.state != inputs.state {
+		muted := make(map[string]struct{})
+		for id, session := range d.state.Get().Sessions.All() {
+			if session.NotificationsIgnored {
+				muted[id] = struct{}{}
+			}
+		}
+		for id := range q.muted {
+			if session := d.state.Get().Sessions.GetShared(id); session != nil && !session.NotificationsIgnored {
+				if unmuted == nil {
+					unmuted = make(map[string]struct{})
+				}
+				unmuted[id] = struct{}{}
+			}
+		}
+		q.muted = muted
+	}
+	for key, event := range fresh {
+		if _, muted := q.muted[key.sessionID]; muted && (event.decision == nil || !event.decision.IsReviewCheckin()) {
+			delete(fresh, key)
+		}
+	}
+	if len(q.discarded) == 0 && len(unmuted) == 0 {
+		return
+	}
+	var next map[priorityCardKey]struct{}
+	remember := func(key priorityCardKey, checkin bool) {
+		if _, muted := q.muted[key.sessionID]; muted && !checkin {
+			return
+		}
+		_, wasDiscarded := q.discarded[key]
+		_, wasMuted := unmuted[key.sessionID]
+		if wasDiscarded || (wasMuted && !checkin) {
+			if next == nil {
+				next = make(map[priorityCardKey]struct{})
+			}
+			next[key] = struct{}{}
+		}
+	}
+	for key, event := range fresh {
+		remember(key, event.decision != nil && event.decision.IsReviewCheckin())
+	}
+	if d.publishedCards != nil {
+		for id := range d.publishedCards.Keys() {
+			card := d.publishedCards.GetShared(id)
+			if card != nil {
+				priorityActivityEvents(&priorityCandidate{id: id, published: card}, func(key priorityCardKey, _ int) { remember(key, false) })
+			}
+		}
+	} else {
+		for id := range d.servedAttention.Get().Keys() {
+			level := servedPresentationAttention(d, id)
+			if level == AttentionLevelWaiting || level == AttentionLevelImportant {
+				remember(priorityCardKey{sessionID: id}, false)
+			}
+		}
+	}
+	for _, card := range *d.decisionCards.Get() {
+		remember(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}, card.IsReviewCheckin())
+	}
+	for id, episode := range d.notifications.failureEpisodes {
+		remember(priorityCardKey{sessionID: id, event: episode.event}, false)
+	}
+	q.discarded = next
+	for key := range next {
+		delete(fresh, key)
+	}
+}
+
 func (d *DashboardState) reconcileActivity() {
 	q := &d.activity
 	inputs := d.activityInputs()
@@ -463,6 +538,7 @@ func (d *DashboardState) reconcileActivity() {
 		return
 	}
 	fresh := d.projectActivityEvents(d.displayableNotificationEntries())
+	d.activityDiscarded(fresh, inputs)
 	previousEvents := q.events
 	retained := previousEvents[:0]
 	for _, previous := range q.events {
@@ -476,13 +552,6 @@ func (d *DashboardState) reconcileActivity() {
 		}
 	}
 	clear(previousEvents[len(retained):])
-	for key := range q.discarded {
-		if _, present := fresh[key]; present {
-			delete(fresh, key)
-		} else {
-			delete(q.discarded, key)
-		}
-	}
 	arrivals := make([]NotificationEntry, 0, len(fresh))
 	for _, event := range fresh {
 		arrivals = append(arrivals, event)

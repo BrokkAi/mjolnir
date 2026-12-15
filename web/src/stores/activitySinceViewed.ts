@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import {
+  activityDecisionId,
   failureActivityId,
   filterAcceptedActivity,
   isFailedSession,
+  notificationsIgnored,
   projectActivity,
   retainActivity,
   type ActivityEntry,
@@ -48,6 +50,7 @@ export function installActivitySinceViewed(): () => void {
   let queue: ActivityQueue | undefined;
   let episodes = new Map<string, ActivityFailureEpisode>();
   let nextOccurrence = 0;
+  let mutedSessions = new Set<string>();
   const update = () => {
     const session = useSessionStore.getState();
     if (session.auth === 'signed_out') {
@@ -55,6 +58,7 @@ export function installActivitySinceViewed(): () => void {
       queue = undefined;
       episodes = new Map();
       nextOccurrence = 0;
+      mutedSessions = new Set();
       useActivityState.setState({ count: 0, entries: null });
       return;
     }
@@ -81,7 +85,25 @@ export function installActivitySinceViewed(): () => void {
     episodes = next;
     const failures = visibleLaunchFailures(session.meta.launch_failures, session.dismissedLaunchFailureIds);
     const published = projectActivity(rows, session.decisionCards, failures, episodes);
-    queue = retainActivity(published, queue);
+    const unmuted = new Set(rows.filter(row => !notificationsIgnored(row) && mutedSessions.has(row.id)).map(row => row.id));
+    mutedSessions = new Set(rows.filter(notificationsIgnored).map(row => row.id));
+    const hiddenDecisionIds = new Set(session.decisionCards.filter(card =>
+      card.status === 'open' && card.kind !== 'review_checkin' && card.hidden_in_priority === true,
+    ).map(card => activityDecisionId(card.decision_id)));
+    const suppress = new Set<string>();
+    if (unmuted.size > 0) {
+      for (const entry of published) {
+        if (entry.sessionId && unmuted.has(entry.sessionId) &&
+            !(entry.kind === 'decision' && entry.card.kind === 'review_checkin')) suppress.add(entry.id);
+      }
+      // Decision cards can be unhidden in a later frame than their session.
+      for (const card of session.decisionCards) {
+        if (unmuted.has(card.session_id) && card.status === 'open' && card.kind !== 'review_checkin') {
+          suppress.add(activityDecisionId(card.decision_id));
+        }
+      }
+    }
+    queue = retainActivity(published, queue, hiddenDecisionIds, suppress);
     const entries = filterAcceptedActivity(queue.entries, session.acceptedDismissals);
     const ids = new Set(entries.map(entry => entry.id));
     if (viewing && document.visibilityState === 'visible') seen = ids;

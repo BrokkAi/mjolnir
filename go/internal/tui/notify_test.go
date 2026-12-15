@@ -73,30 +73,30 @@ func notifySessionIDs(notices []Notification) []string {
 }
 
 func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
-	dashboard, root := dashboardWithOneSubagent()
 	child := "child-session"
 	grandchild := "nested-child"
-	state := *dashboard.state.Get()
-	session, _ := state.Sessions.Get(child)
-	session.ID = grandchild
-	state.Sessions.Insert(grandchild, session)
-	relation, _ := state.Subagents.Get(child)
-	relation.ChildSessionID = grandchild
-	relation.ParentSessionID = child
-	state.Subagents.Insert(grandchild, relation)
-	dashboard.SetState(state)
-	publishFixtureVerdicts(dashboard)
-	dashboard.config.Mut().Notify.Mode = core.NotifyModeSystem
-	dashboard.config.Mut().Notify.DelaySeconds = 1
-	dashboard.SetCurrentSession(nil)
-	dashboard.SetAlertEvents(0, nil)
-	serveAttention(dashboard, []string{root, child, grandchild}, core.SessionAttentionNeedsInput)
-	dashboard.state.Mut().Sessions.GetMut(root).NotificationsIgnored = true
-	for index, testCase := range []struct{ owner, muted, parent string }{
-		{child, grandchild, root},
-		{grandchild, child, child},
-	} {
-		owner, muted, parent := testCase.owner, testCase.muted, testCase.parent
+	for index := range 2 {
+		dashboard, root := dashboardWithOneSubagent()
+		state := *dashboard.state.Get()
+		session, _ := state.Sessions.Get(child)
+		session.ID = grandchild
+		state.Sessions.Insert(grandchild, session)
+		relation, _ := state.Subagents.Get(child)
+		relation.ChildSessionID = grandchild
+		relation.ParentSessionID = child
+		state.Subagents.Insert(grandchild, relation)
+		dashboard.SetState(state)
+		publishFixtureVerdicts(dashboard)
+		dashboard.config.Mut().Notify.Mode = core.NotifyModeSystem
+		dashboard.config.Mut().Notify.DelaySeconds = 1
+		dashboard.SetCurrentSession(nil)
+		dashboard.SetAlertEvents(0, nil)
+		serveAttention(dashboard, []string{root, child, grandchild}, core.SessionAttentionNeedsInput)
+		dashboard.state.Mut().Sessions.GetMut(root).NotificationsIgnored = true
+		owner, muted, parent := child, grandchild, root
+		if index == 1 {
+			owner, muted, parent = grandchild, child, child
+		}
 		dashboard.state.Mut().Sessions.GetMut(owner).NotificationsIgnored = false
 		dashboard.state.Mut().Sessions.GetMut(muted).NotificationsIgnored = true
 		card := func(id string) wiretypes.NotificationCard {

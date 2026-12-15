@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { metadata, liveRow } from '../../test-utils';
 import type { DecisionCard, ViewerLaunchFailure } from '../../api/types';
-import { installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../activitySinceViewed';
+import { getPriorityActivityEntries, installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../activitySinceViewed';
 import { useSessionStore } from '../useSessionStore';
 import { useUiStore } from '../useUiStore';
 
@@ -111,8 +111,11 @@ it('keeps a failure occurrence identity across mute and unmute', () => {
   act(() => useSessionStore.setState({ sessionsById: { s: { ...row, notifications_ignored: true } } }));
   expect(result.current.entries).toHaveLength(0);
   act(() => useSessionStore.setState({ sessionsById: { s: row } }));
-  expect(result.current.entries?.[0].id).toBe(id);
+  expect(result.current.entries).toHaveLength(0);
   expect(result.current.count).toBe(0);
+  act(() => useSessionStore.setState({ sessionsById: { s: { ...row, attention: 'failed' } } }));
+  expect(result.current.entries?.[0].id).not.toBe(id);
+  expect(result.current.count).toBe(1);
   act(() => { setActivityViewing(false); stop(); });
 });
 
@@ -128,4 +131,48 @@ it('orders simultaneous arrivals deterministically with failures last', () => {
   expect(result.current?.map(entry => entry.id))
     .toEqual(['decision:b', 'decision:a', 'failure:f:observed:1']);
   act(() => stop());
+});
+
+it('suppresses muted history on unmute, including delayed decisions, but shows later events and check-ins', () => {
+  const makeEntries = (last: number) => Array.from({ length: last }, (_, index) => ({
+    completed_ordinal: index + 1, completed_at_ms: index + 1,
+    kind: 'important' as const, message: 'none' as const,
+  }));
+  const card = (last: number) => ({ badge: 'needs_input' as const, holder: null, dismissal: null, since_ms: 1,
+    entries: makeEntries(last), form: { request_id: 'form', raised_at_ms: 1, message: 'Old form' } });
+  const active = liveRow('s', { attention: 'failed', notification_card: card(1001),
+    notification_dismissal: { failure: { generation: 1, state: 'error' } } });
+  const ordinary = { ...decision('old'), created_at_ms: 2002, hidden_in_priority: false };
+  const checkin = { ...decision('gate'), created_at_ms: 2000, kind: 'review_checkin' as const };
+  const other = { ...decision('other'), created_at_ms: 2001, session_id: 'other' };
+  const launch = { id: 'launch', workspace_id: 'w', session_id: 's', created_at_ms: 1 };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: [launch] }),
+    sessionsById: { s: active, other: liveRow('other') }, decisionCards: [ordinary, checkin, other] });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
+  expect(result.current.entries).toHaveLength(1000);
+  expect(result.current.entries?.some(entry => entry.id === 'completion:s:1')).toBe(false);
+  act(() => setActivityViewing(true));
+  act(() => setActivityViewing(false));
+  const hidden = { ...ordinary, hidden_in_priority: true };
+  // The daemon removes the notification card, but keeps a hidden Decision Card.
+  act(() => useSessionStore.setState({ sessionsById: { s: { ...active, notifications_ignored: true, notification_card: null }, other: liveRow('other') },
+    decisionCards: [hidden, checkin, other] }));
+  expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
+  // Completion 1002 and another hidden decision were raised while muted.
+  const hiddenNew = { ...decision('while-muted'), hidden_in_priority: true };
+  act(() => useSessionStore.setState({ decisionCards: [hidden, hiddenNew, checkin, other] }));
+  act(() => useSessionStore.setState({ sessionsById: { s: { ...active, notification_card: card(1002) }, other: liveRow('other') } }));
+  expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
+  expect(result.current.count).toBe(0);
+  // Decision visibility changes arrive after the unmute row.
+  act(() => useSessionStore.setState({ decisionCards: [ordinary, { ...hiddenNew, hidden_in_priority: false }, checkin, other] }));
+  expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
+  expect(result.current.count).toBe(0);
+  act(() => useSessionStore.setState({ sessionsById: { s: { ...active, notification_card: card(1003) }, other: liveRow('other') },
+    decisionCards: [ordinary, { ...hiddenNew, hidden_in_priority: false }, checkin, other, decision('new')] }));
+  expect(result.current.entries?.slice(-2).map(entry => entry.id)).toEqual(['decision:new', 'completion:s:1003']);
+  expect(result.current.count).toBe(2);
+  expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(result.current.entries?.map(entry => entry.id));
+  act(() => { setActivityViewing(false); stop(); });
 });
