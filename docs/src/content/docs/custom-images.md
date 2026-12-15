@@ -49,7 +49,7 @@ Codex, Claude Code, and DSH use `npm ci`; the other harnesses use their direct
 artifacts or pinned packages. Mjolnir reuses compatible Node.js and npm from the
 image, or downloads and verifies its pinned Node.js into the user's cache with
 its own HTTPS client. DSH needs Node.js 24.9 or newer; when the image lacks a
-compatible runtime, Mjolnir supplies managed Node.js 24.22.1. Harness
+compatible runtime, Mjolnir supplies managed Node.js 24.24.0. Harness
 installation does not require `curl`, `tar`, or a shell-based vendor installer.
 Codex also uses the pinned installation when the image's bridge version differs
 from Mjolnir's pin. Selection and installation finish before the worker starts
@@ -66,7 +66,7 @@ The default Mjolnir session image bakes `@brokkai/dsh-acp@0.8.4`. On a custom
 image, Mjolnir reuses a compatible `dsh-acp` on `PATH` when available;
 otherwise it installs the pinned npm package into its managed harness cache.
 The package bundles the release binaries and pinned DSH runtime and needs
-Node.js 24.9 or newer. Mjolnir supplies managed Node.js 24.22.1 when the image
+Node.js 24.9 or newer. Mjolnir supplies managed Node.js 24.24.0 when the image
 does not have a compatible runtime. Linux needs glibc 2.34 or newer, so musl
 images such as Alpine cannot run DSH.
 

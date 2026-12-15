@@ -259,7 +259,7 @@ The host does not need a preinstalled harness bridge. Workers install and reuse
 the exact harness version pinned by Mjolnir in the remote user's cache; a
 compatible `dsh-acp` already on `PATH` may also be reused. Node-based harnesses
 reuse a compatible Node.js runtime from the host; DSH requires Node.js 24.9 or
-newer, and Mjolnir supplies managed Node.js 24.22.1 when needed. Kimi, Grok,
+newer, and Mjolnir supplies managed Node.js 24.24.0 when needed. Kimi, Grok,
 Muse, and OpenCode install from checksum-verified artifacts downloaded by
 Mjolnir; they do not require `curl`, `tar`, or a shell-based vendor installer.
 Mjolnir never uses sudo to add these prerequisites or falls back to another
