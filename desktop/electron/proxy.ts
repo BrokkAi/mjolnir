@@ -80,8 +80,8 @@ export function isDaemonPath(pathname: string): boolean {
 
 interface ForwardScope {
   current(): boolean;
-  /** Ordinary requests keep local recovery; presence and notification actions do not replay uncertain writes. */
-  kind: 'ordinary' | 'notification' | 'presence';
+  /** Ordinary requests keep local recovery; presence, notification and terminal input actions do not replay uncertain writes. */
+  kind: 'ordinary' | 'notification' | 'presence' | 'terminal';
 }
 
 export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
@@ -90,6 +90,13 @@ export async function forward(request: Request, connections: Connections, fetchI
   // A lost response must not replay a presence toggle after a newer one.
   if (!scope && request.method === 'PUT' && url.pathname === '/api/v1/operator/away') {
     scope = { current: connections.selectionScope(), kind: 'presence' };
+  }
+  // Terminal input becomes non-replayable once transport takes it; a lost
+  // acknowledgement must not type the same bytes twice. Switching away and
+  // back also invalidates the page that typed them.
+  const terminalInput = request.method === 'POST' && /^\/api\/v1\/viewer\/sessions\/[^/]+\/terminal\/[^/]+\/input$/.test(url.pathname);
+  if (terminalInput) {
+    scope = { current: scope?.current ?? connections.selectionScope(), kind: 'terminal' };
   }
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);

@@ -674,3 +674,51 @@ test('remote notification action 401 keeps the ordinary signed-out response', as
     { current: () => true, kind: 'notification' });
   assert.equal(response.status, 401);
 });
+
+test('a lost response cannot replay terminal input', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => { throw new Error('discovery unavailable'); },
+    env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  connections.target = () => ({ origin: 'http://localhost', cookie: null });
+  let sends = 0;
+  const response = await forward(
+    new Request('mj://app/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { method: 'POST', body: JSON.stringify({ Bytes: [120, 13] }) }),
+    connections,
+    async () => { sends++; throw new Error('connection reset after delivery'); },
+  );
+  assert.equal(response.status, 502);
+  assert.equal(sends, 1);
+});
+
+test('terminal input is not sent after its daemon selection changes away and back', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  connections.settled = async () => { entered(); await waiting; };
+  let sends = 0;
+  const response = forward(
+    new Request('mj://app/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { method: 'POST', body: '{}' }),
+    connections, async () => { sends++; return new Response(null, { status: 204 }); },
+  );
+  await started;
+  await connections.select('remote-2');
+  await connections.select('remote-1');
+  release();
+  assert.equal((await response).status, 409);
+  assert.equal(sends, 0);
+});
