@@ -1608,7 +1608,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	driveDone := make(chan driven, 1)
 	driveFinishing := make(chan struct{})
 	go func() {
-		restart, err := driveWithTerminals(driveCtx, transport, launch.Clone(), requests, events, opened, sessionOpen,
+		restart, err := driveWithTerminals(driveCtx, transport, launch.Clone(), requests, events.forBridge(), opened, sessionOpen,
 			BridgeOwned{terminals: terminals, guardian: guardian}, driveFinishing)
 		driveDone <- driven{restart: restart, err: err}
 	}()

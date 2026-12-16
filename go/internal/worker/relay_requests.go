@@ -1182,7 +1182,17 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 	context := core.NewIdleContext(harness, core.WorkerReplacementOther)
 	if suspend {
 		context = core.NewSuspendIdleContext(harness)
+		context.HarnessRestart = r.inPlaceHarnessRestartInFlight != nil
 	}
+	context = r.workerIdleContext(context, ignoreBarrier)
+	state := r.OperationalState()
+	state.HarnessPreparation = preparation
+	return state.IdleFor(&context, core.EpochMillis())
+}
+
+// Suspend and bridge retirement use the same private worker observations.
+// Only Suspend counts the restart itself as competing work.
+func (r *DurableRelay) workerIdleContext(context core.IdleContext, ignoreBarrier *string) core.IdleContext {
 	context = context.WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
 	// Non-waking notices travel in the checkpoint. A wake owns the next
 	// turn, and a hook is already delivering every event in its lease.
@@ -1194,7 +1204,7 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 			context.BusyMailboxEvents++
 		}
 	}
-	if suspend {
+	if context.Suspend {
 		if len(r.activeMonitors) > 0 {
 			first := slices.Min(slices.Collect(maps.Keys(r.activeMonitors)))
 			description := r.activeMonitors[first].description
@@ -1209,16 +1219,13 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 			context.SessionTerminalJobs = r.sessionTerminalJobs()
 		}
 		context.PendingBarrier = r.pendingCheckpointBarrierOtherThan(ignoreBarrier)
-		context.HarnessRestart = r.inPlaceHarnessRestartInFlight != nil
 		context.SessionSetup = r.sessionSetup
 		context.KimiSettlements = len(r.kimiTaskSettlementsPending) != 0
 		if ignoreBarrier != nil && r.snapshot.CheckpointBarrier != nil && *r.snapshot.CheckpointBarrier == *ignoreBarrier {
 			context = context.HoldingBarrier()
 		}
 	}
-	state := r.OperationalState()
-	state.HarnessPreparation = preparation
-	return state.IdleFor(&context, core.EpochMillis())
+	return context
 }
 
 // suspendBusyReason is the work that keeps a worker from suspending now.

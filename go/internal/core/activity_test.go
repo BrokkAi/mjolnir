@@ -753,7 +753,7 @@ func TestDurableGoalIntentAllowsReplacementWithoutDiscardingActualWork(t *testin
 		t.Fatal("goal intent")
 	}
 	move := func(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
-		ctx := purpose.idleContext(harness)
+		ctx := NewMoveIdleContext(harness, purpose)
 		return IdleFor(facts, &ctx, EpochMillis()).IsIdle()
 	}
 	for _, harness := range []HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi} {

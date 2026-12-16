@@ -1249,10 +1249,9 @@ func (s *servedSession) serve() (SessionRestart, error) {
 	}
 }
 
-// The command loop decides whether to retire the bridge. On the relay writer
-// no event can finish applying between the activity check and the event gate.
-// A reserved or queued event may announce work the snapshot cannot see yet.
-func (s *servedSession) canRetireBridge(purpose core.MovePurpose) bool {
+// Decide on the relay writer. An earlier event is either in the verdict or
+// still counted at the gate. Success seals this bridge's sender for good.
+func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 	if s.spec.TerminalOwner == nil {
 		return false
 	}
@@ -1260,18 +1259,12 @@ func (s *servedSession) canRetireBridge(purpose core.MovePurpose) bool {
 	if owner == nil {
 		return false
 	}
-	idle, err := RelayTryReadValue(owner, func(r *DurableRelay) bool {
+	retired, err := RelayTryReadValue(owner, func(r *DurableRelay) bool {
+		ctx := r.workerIdleContext(core.NewMoveIdleContext(s.spec.Harness, purpose), nil)
 		state := r.OperationalState()
-		if gate := s.events.gate; gate != nil {
-			gate.mu.Lock()
-			defer gate.mu.Unlock()
-			if gate.queued != 0 || gate.quiesced {
-				return false
-			}
-		}
-		return state.SafeToMove(s.spec.Harness, purpose)
+		return state.SafeToMoveIn(ctx) && s.events.retireIfDrained()
 	})
-	return err == nil && idle
+	return err == nil && retired
 }
 
 // command handles one command while no prompt runs. done says the session
@@ -1408,7 +1401,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, request.Target, request.Resolved)
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
-		if request.IdleFor != "" && !s.canRetireBridge(request.IdleFor) {
+		if request.IdleFor != "" && !s.tryRetireBridge(request.IdleFor) {
 			request.refuseBusy()
 			return nil, false, nil
 		}

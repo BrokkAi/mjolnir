@@ -853,7 +853,7 @@ type IdleContext struct {
 	SessionSetup        bool
 	KimiSettlements     bool
 
-	recoveringQuota bool
+	movePurpose MovePurpose
 
 	// Observations supplied by RelayOperationalState.IdleFor.
 	suspendTurn  string
@@ -1150,10 +1150,10 @@ const (
 
 // Move carries its queue. A quota switch handles the armed recovery itself,
 // but unlike a manual Move it must wait for a foreign checkpoint barrier.
-func (p MovePurpose) idleContext(harness HarnessKind) IdleContext {
+func NewMoveIdleContext(harness HarnessKind, purpose MovePurpose) IdleContext {
 	ctx := NewSuspendIdleContext(harness).ToleratingQueuedPrompts()
-	ctx.IgnoreCheckpointBarrier = p == MovePurposeManual
-	ctx.recoveringQuota = p == MovePurposeQuotaRetry
+	ctx.IgnoreCheckpointBarrier = purpose == MovePurposeManual
+	ctx.movePurpose = purpose
 	return ctx
 }
 

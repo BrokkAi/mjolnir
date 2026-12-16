@@ -333,7 +333,7 @@ func TestIdleReloadRefusesWorkArrivingAfterStaging(t *testing.T) {
 	commands := newCommandChannel(1)
 	events, _ := newRuntimeEventChannel(1)
 	owner := weak.Make(relay)
-	session := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events}
+	session := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
 	for _, purpose := range []core.MovePurpose{core.MovePurposeManual, core.MovePurposeQuotaRetry} {
 		candidate := "candidate"
 		request := stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
@@ -351,14 +351,11 @@ func TestIdleReloadRefusesWorkArrivingAfterStaging(t *testing.T) {
 		case <-commands.rx.Ready():
 		}
 		reload := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
-		if !session.canRetireBridge(purpose) {
-			t.Fatal("idle bridge could not retire")
-		}
 		var permit *RuntimeEventPermit
 		if purpose == core.MovePurposeManual {
 			// The coordinator has not applied this event yet.
 			var err error
-			permit, err = events.Reserve(t.Context())
+			permit, err = session.events.Reserve(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}

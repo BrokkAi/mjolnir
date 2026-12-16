@@ -1416,7 +1416,7 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleV
 			adjusted.suspendTurn = "steering is settling"
 		case s.AuthenticationRetryIntent != nil:
 			adjusted.suspendTurn = "an authentication retry is waiting"
-		case !adjusted.recoveringQuota && s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
+		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
 			adjusted.suspendTurn = "a quota recovery is armed"
 		}
 	}
@@ -1476,7 +1476,12 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 
 // SafeToMove is Move's purpose-specific interruption decision.
 func (s *RelayOperationalState) SafeToMove(harness HarnessKind, purpose MovePurpose) bool {
-	switch purpose {
+	return s.SafeToMoveIn(NewMoveIdleContext(harness, purpose))
+}
+
+// SafeToMoveIn includes any additional admissions held by the worker.
+func (s *RelayOperationalState) SafeToMoveIn(ctx IdleContext) bool {
+	switch ctx.movePurpose {
 	case MovePurposeManual:
 	case MovePurposeQuotaRetry:
 		if s.Execution == RelayExecutionStateClosed || s.CheckpointOnly || s.HarnessPreparationFailed() || (s.Steering != nil && s.Steering.HoldsQueue()) {
@@ -1485,7 +1490,6 @@ func (s *RelayOperationalState) SafeToMove(harness HarnessKind, purpose MovePurp
 	default:
 		return false
 	}
-	ctx := purpose.idleContext(harness)
 	return s.IdleFor(&ctx, EpochMillis()).IsIdle()
 }
 
@@ -1497,7 +1501,7 @@ func (s *RelayOperationalState) QuotaMoveWorkInFlight() bool {
 		return false
 	}
 	// The harness only adds inventory checks, which cannot signal completion.
-	ctx := MovePurposeQuotaRetry.idleContext("")
+	ctx := NewMoveIdleContext("", MovePurposeQuotaRetry)
 	ctx.IgnoreCheckpointBarrier = true
 	return s.IdleFor(&ctx, EpochMillis()).hasKnownWork()
 }
