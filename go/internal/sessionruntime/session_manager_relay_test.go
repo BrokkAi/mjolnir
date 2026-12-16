@@ -50,25 +50,17 @@ func smRunInIsolatedChild(t *testing.T, marker string, test string) {
 // finishes and `t.TempDir()` fails the test.
 func smRelayRoot(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
-	smRemoveTempDirsAfterRelayProxies(t)
-	return root
+	return RelayRootForTest(t)
 }
 
-// smRemoveTempDirsAfterRelayProxies holds the removal of every t.TempDir()
-// of this test until each relay proxy this process started has ended, for a
-// test whose stand-in relay writes into one of them. Call it after the
-// test's first t.TempDir(), which registers that removal, and before it
-// starts an actor, whose own cleanup must run first.
+// smRemoveTempDirsAfterRelayProxies holds the removal of every temporary
+// directory this test registered up to now until each relay proxy this
+// process started has ended, for a test whose stand-in relay writes into one
+// of them. Call it after the last such t.TempDir() and before it starts an
+// actor, whose own cleanup must run first.
 func smRemoveTempDirsAfterRelayProxies(t *testing.T) {
 	t.Helper()
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		if err := RelayProxiesEndedForTest(ctx); err != nil {
-			t.Errorf("relay proxies were still running a minute after the test ended: %v", err)
-		}
-	})
+	t.Cleanup(func() { WaitForRelayProxiesForTest(t) })
 }
 
 // smIsChild is whether this process is the isolated child for marker.
@@ -123,8 +115,12 @@ func smStartActorWithReconnect(t *testing.T, target sessiontypes.RelaySessionTar
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		WaitForRelayProxiesForTest(t)
+	})
 	go func() {
 		defer close(done)
 		queue := NewActorCommandQueue(commandsRx, target.SessionID)
@@ -805,10 +801,7 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "cpu-usage.json"), encoded, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := SpawnSessionManager(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 	if err := manager.Targets.Send([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(root)}); err != nil {
 		t.Fatal(err)
 	}

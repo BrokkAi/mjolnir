@@ -24,7 +24,7 @@ func TestTickReadsPipelineWithoutLifecycleGuardianConsumptionAndRetryAckGc(t *te
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)

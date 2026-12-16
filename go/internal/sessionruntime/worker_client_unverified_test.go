@@ -686,7 +686,7 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	}
 
 	// Busy: deferred before ReserveIdle is even asked, so nothing may stop.
-	busyLog := filepath.Join(t.TempDir(), "methods.log")
+	busyLog := filepath.Join(smRelayRoot(t), "methods.log")
 	busyActor, _, busyReleases := unverifiedTestActor(t, unverifiedLeaseTarget(t, busyState, true, "ready", busyLog))
 	granted := leaseUnverifiedOnce(t, busyActor, busyReleases)
 	var notIdle SessionNotIdle
@@ -698,7 +698,7 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	}
 
 	// Idle but the reservation is refused: still deferred, still no attach.
-	refusedLog := filepath.Join(t.TempDir(), "methods.log")
+	refusedLog := filepath.Join(smRelayRoot(t), "methods.log")
 	refusedActor, _, refusedReleases := unverifiedTestActor(t, unverifiedLeaseTarget(t, idleState, false, "ready", refusedLog))
 	granted = leaseUnverifiedOnce(t, refusedActor, refusedReleases)
 	if granted.Value != nil || !errors.As(granted.Err, &notIdle) {
@@ -711,11 +711,11 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	}
 
 	// Idle and reserved: the lease owns the bare connection.
-	okLog := filepath.Join(t.TempDir(), "methods.log")
+	okLog := filepath.Join(smRelayRoot(t), "methods.log")
 	// Ready barrier published but work still in flight behind it: the
 	// reservation is dropped (client closed, barrier released) and the
 	// attempt defers. An accepted ReserveIdle alone never suffices.
-	neverLog := filepath.Join(t.TempDir(), "methods.log")
+	neverLog := filepath.Join(smRelayRoot(t), "methods.log")
 	neverActor, _, neverReleases := unverifiedTestActor(t, unverifiedLeaseTarget(t, idleState, true, "never-idle", neverLog))
 	granted = leaseUnverifiedOnce(t, neverActor, neverReleases)
 	if granted.Value != nil || !errors.As(granted.Err, &notIdle) {
@@ -784,9 +784,6 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 // and the actor serves the next lease normally.
 func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 	root := t.TempDir()
-	// The stand-in relay logs its methods into a temporary directory and can
-	// still be writing when the test returns.
-	smRemoveTempDirsAfterRelayProxies(t)
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -796,7 +793,7 @@ func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 	idleState.ACPReady = &acpReady
 	idleState.Execution = core.RelayExecutionStateIdle
 
-	scratch := t.TempDir()
+	scratch := smRelayRoot(t)
 	logPath := filepath.Join(scratch, "methods.log")
 	controlPath := filepath.Join(scratch, "barrier-mode")
 	if err := os.WriteFile(controlPath, []byte("never-ready"), 0o644); err != nil {
@@ -918,9 +915,6 @@ func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 // EOF, so the test does not depend on cancellation beating a delay.
 func TestLeaseUnverifiedRequesterGoneDuringStatusSkipsReserve(t *testing.T) {
 	root := t.TempDir()
-	// The stand-in relay logs its methods into a temporary directory and can
-	// still be writing when the test returns.
-	smRemoveTempDirsAfterRelayProxies(t)
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -930,7 +924,7 @@ func TestLeaseUnverifiedRequesterGoneDuringStatusSkipsReserve(t *testing.T) {
 	idleState.ACPReady = &acpReady
 	idleState.Execution = core.RelayExecutionStateIdle
 
-	scratch := t.TempDir()
+	scratch := smRelayRoot(t)
 	logPath := filepath.Join(scratch, "methods.log")
 	controlPath := filepath.Join(scratch, "barrier-mode")
 	if err := os.WriteFile(controlPath, []byte("delay-status"), 0o644); err != nil {
