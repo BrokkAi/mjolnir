@@ -47,6 +47,7 @@ export function shouldHideWindowOnClose(
 
 export class TrayController {
   private tray: ReturnType<TrayOptions['createTray']> | null = null;
+  private linuxHostAvailable = false;
   private state = empty;
   private readonly options: TrayOptions;
 
@@ -78,11 +79,13 @@ export class TrayController {
     this.setState({ ...empty, minimizeToTray: this.state.minimizeToTray });
   }
 
-  // Creation is Electron's only availability signal. On Linux a Tray can exist
-  // without a visible status notifier host; launching the app again restores
-  // the hidden window through the single-instance handler.
+  /** Linux Tray creation succeeds without a status notifier host; only the probe proves it can restore a hidden window. */
+  setLinuxHostAvailable(available: boolean): void {
+    this.linuxHostAvailable = available;
+  }
+
   isActive(): boolean {
-    return this.tray !== null;
+    return this.tray !== null && (this.options.platform !== 'linux' || this.linuxHostAvailable);
   }
 
   dispose(): void {

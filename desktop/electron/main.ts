@@ -21,6 +21,7 @@ import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
 import { actionScope, documentScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
 import { PendingOpen } from './pendingOpen.ts';
+import { probeLinuxTrayHost } from './linuxTray.ts';
 import { shouldHideWindowOnClose, TrayController, type TrayTarget } from './tray.ts';
 import { GlobalShortcutManager, type ShortcutStatus } from './shortcuts.ts';
 import { NotificationManager, type NotificationOffer } from './notifications.ts';
@@ -546,13 +547,49 @@ function createWindow(): void {
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
+  let forceClosing = false;
+  let linuxCloseCheck = false;
+  const finishClose = () => {
+    forceClosing = true;
+    if (!created.isDestroyed()) created.close();
+  };
   created.on('close', event => {
-    if (shouldHideWindowOnClose(process.platform, quitting, desktopPrefs.get(), tray?.isActive() === true)) {
+    if (forceClosing || quitting) {
+      invalidateScreenLock();
+      void windowState.flush();
+      return;
+    }
+    const prefs = desktopPrefs.get();
+    if (prefs.showTray && prefs.minimizeToTray && tray && process.platform === 'linux') {
+      event.preventDefault();
+      if (linuxCloseCheck) return;
+      linuxCloseCheck = true;
+      void probeLinuxTrayHost().then(available => {
+        linuxCloseCheck = false;
+        if (created.isDestroyed() || quitting) return;
+        tray?.setLinuxHostAvailable(available);
+        if (shouldHideWindowOnClose(process.platform, quitting, desktopPrefs.get(), tray?.isActive() === true)) {
+          created.hide();
+          return;
+        }
+        if (!skipUpdatePrompt && appUpdate?.readyVersion() != null) {
+          void offerUpdateOnQuit();
+          return;
+        }
+        finishClose();
+      }).catch((error: unknown) => {
+        linuxCloseCheck = false;
+        console.warn('Could not check for a Linux tray host:', error);
+        if (!created.isDestroyed() && !quitting) finishClose();
+      });
+      return;
+    }
+    if (shouldHideWindowOnClose(process.platform, quitting, prefs, tray?.isActive() === true)) {
       event.preventDefault();
       created.hide();
       return;
     }
-    if (!quitting && !skipUpdatePrompt && appUpdate?.readyVersion() != null) {
+    if (!skipUpdatePrompt && appUpdate?.readyVersion() != null) {
       event.preventDefault();
       void offerUpdateOnQuit();
       return;
