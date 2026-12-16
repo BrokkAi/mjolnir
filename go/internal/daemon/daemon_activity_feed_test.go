@@ -166,3 +166,48 @@ func TestActivityFeedHiddenRequestsKeepIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityFeedReusedSlots(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	publish := func(raised int64, condition core.SessionAttention) {
+		cards.Insert("parent", wiretypes.NotificationCard{Form: &wiretypes.CardForm{RequestID: "reused", RaisedAtMs: raised}})
+		p.Metadata.SessionAttention.Insert("child", condition)
+		reconcileActivity(&s, &p)
+	}
+	publish(0, core.SessionAttentionUnreachable)
+	advanceActivity(&s, 2)
+	publish(10, core.SessionAttentionUnreachable)
+	if s.HighWaterSeq != 2 {
+		t.Fatal("learning the raise time replayed the form")
+	}
+	publish(20, core.SessionAttentionFailed)
+	publish(20, core.SessionAttentionFailed)
+	if s.HighWaterSeq != 4 || len(s.Rows) != 2 {
+		t.Fatalf("replacements: %+v", s)
+	}
+	for _, r := range s.Rows {
+		if r.Seq <= s.ReadThroughSeq || r.State != store.ActivityRetained {
+			t.Fatalf("new occurrence inherited old state: %+v", r)
+		}
+	}
+}
+
+func TestActivityFeedNativeRequestLifetime(t *testing.T) {
+	p := attnRuntime()
+	request := "input"
+	for _, source := range []string{"a", "b"} {
+		p.NativeAgents.Insert(source, core.NativeAgentSummary{Agent: core.NativeAgent{OwnerSessionID: "parent", State: core.NativeAgentStateRunning}, GenerationOrdinal: 1, PendingInput: true, PendingInputRequestID: &request})
+	}
+	form := wiretypes.CardFormNative("a", 1, request, 10, "")
+	row := store.ActivityRow{ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: form.RequestID}}
+	if activityResolved(&p, row) {
+		t.Fatal("still pending on a")
+	}
+	p.NativeAgents.GetMut("a").GenerationOrdinal++
+	if !activityResolved(&p, row) {
+		t.Fatal("new generation or sibling retained resolved form")
+	}
+}

@@ -194,7 +194,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 			return err
 		}
 		if _, err = tx.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES (?,?,?,?)
- ON CONFLICT(event_key) DO UPDATE SET state=excluded.state,entry_json=excluded.entry_json`, r.Seq, r.State, k, string(data)); err != nil {
+ ON CONFLICT(event_key) DO UPDATE SET seq=excluded.seq,state=excluded.state,entry_json=excluded.entry_json`, r.Seq, r.State, k, string(data)); err != nil {
 			return err
 		}
 	}

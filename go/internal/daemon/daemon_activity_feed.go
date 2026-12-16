@@ -49,7 +49,7 @@ func activityKey(e core.ActivityFeedEntry) string {
 	case core.ActivityForm:
 		return prefix + fmt.Sprintf("%q:%q", e.Holder, e.RequestID)
 	case core.ActivityFailure:
-		return prefix + fmt.Sprint(e.FailureGen)
+		return prefix
 	case core.ActivityWorkComplete:
 		return prefix + e.EpisodeID
 	case core.ActivityCompletion:
@@ -128,7 +128,6 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 	case core.ActivityCompletion:
 		return false
 	case core.ActivityFailure:
-
 		if r.FailureGen != 0 {
 			return true
 		}
@@ -148,8 +147,12 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 				}
 			}
 		}
-		for _, native := range p.NativeAgents.All() {
-			if native.Agent.OwnerSessionID == r.Holder && native.PendingInput {
+		for source, native := range p.NativeAgents.All() {
+			if native.Agent.OwnerSessionID != r.Holder || !native.PendingInput || native.Agent.State != core.NativeAgentStateRunning || native.PendingInputRequestID == nil {
+				continue
+			}
+			form := wiretypes.CardFormNative(source, native.GenerationOrdinal, *native.PendingInputRequestID, 0, "")
+			if form.RequestID == r.RequestID {
 				return false
 			}
 		}
@@ -171,12 +174,28 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 	return !record.State.IsActive() || v != nil && v.Connected
 }
 
+// A slot can be reused between two publications. A missing raise time
+// alone is not evidence that the request changed.
+func replacedActivity(old, current store.ActivityRow) bool {
+	switch old.Kind {
+	case core.ActivityForm:
+		return old.CreatedAtMs > 0 && current.CreatedAtMs > 0 && old.CreatedAtMs != current.CreatedAtMs
+	case core.ActivityFailure:
+		return old.FailureGen != current.FailureGen || old.FailureAttention != current.FailureAttention
+	}
+	return false
+}
+
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 	fresh := activityCandidates(p)
 	for key, r := range s.Rows {
 		if current, ok := fresh[key]; ok {
+			if replacedActivity(r, current) {
+				delete(s.Rows, key)
+				continue
+			}
 			delete(fresh, key)
 			current.Seq = r.Seq
 			if current.State != store.ActivitySuppressed {

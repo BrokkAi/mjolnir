@@ -44,7 +44,12 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 			key.event = priorityEventKey{kind: priorityEventForm, holder: ref.Holder, requestID: ref.RequestID, raisedAtMs: ref.CreatedAtMs}
 		case core.ActivityFailure:
 			episode, ok := d.notifications.failureEpisodes[id]
-			if !ok || episode.event.kind == priorityEventRecordedFailure && episode.event.ordinal != ref.FailureGen {
+			attention, _ := d.servedAttention.Get().Get(id)
+			var generation uint64
+			if episode.event.kind == priorityEventRecordedFailure {
+				generation = episode.event.ordinal
+			}
+			if !ok || attention != ref.FailureAttention || generation != ref.FailureGen {
 				continue
 			}
 			key.event = episode.event
