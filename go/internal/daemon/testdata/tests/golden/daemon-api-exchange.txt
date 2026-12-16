@@ -91,7 +91,7 @@
       "Ok": {
         "scope": "Profiles",
         "config": {
-          "version": 26,
+          "version": 27,
           "review": {
             "reviewers": []
           },
@@ -117,7 +117,7 @@
       "Ok": {
         "scope": "Runtimes",
         "config": {
-          "version": 26,
+          "version": 27,
           "review": {
             "reviewers": []
           },
