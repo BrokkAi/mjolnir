@@ -341,7 +341,9 @@ func ResolvePrimarySessionSelection(ctx context.Context, backend SubagentBackend
 
 // ResolveProviderSessionSelection load-balances across enabled profiles
 // belonging to provider using the shared quota-weighted profile scheduler.
-func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy) (ProviderSessionSelection, error) {
+// target, when given, is the destination runtime: a profile whose harness
+// cannot launch there is ineligible.
+func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, target ...core.TargetTemplate) (ProviderSessionSelection, error) {
 	type enabledProfile struct {
 		id      string
 		profile core.HarnessProfile
@@ -372,7 +374,11 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
-	selected, err := drawSessionProfilePool(ctx, backend, candidates, matching, provider.DisplayName(), subagents, nil)
+	var destination core.TargetTemplate
+	if len(target) != 0 {
+		destination = target[0]
+	}
+	selected, err := drawSessionProfilePool(ctx, backend, candidates, matching, provider.DisplayName(), subagents, destination)
 	if refusal, ok := err.(poolRefusal); ok {
 		return ProviderSessionSelection{}, refusal.failure
 	}
