@@ -296,8 +296,14 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 		}
 		c.UserQuestions = append(c.UserQuestions, core.DecisionUserQuestion{Question: question, AskedAtMs: now})
 		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
-		if err := core.ValidateDecisionCardSize(c); err != nil {
-			return out, core.InvalidDecisionResponse(err.Error())
+		var pending int
+		err = tx.QueryRow(`SELECT count(*) FROM decision_card_appends WHERE decision_id=?1 AND append_seq >
+			COALESCE((SELECT MAX(append_seq) FROM decision_card_appends WHERE decision_id=?1 AND COALESCE(user_question,'')=''),0)`, c.DecisionID).Scan(&pending)
+		if err != nil {
+			return out, err
+		}
+		if err := core.ValidateDecisionQuestionSize(c, pending+1); err != nil {
+			return out, err
 		}
 		result, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json,user_question)
  VALUES(?,?,?,?,?,'[]','[]',?)`, c.DecisionID, id, c.SessionID, now, seq, question)

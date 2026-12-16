@@ -1279,6 +1279,42 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	}
 }
 
+func TestDecisionQuestionsLeaveRoomForAnswers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	conn, err := open(path)
+	schemaTestMust(t, err)
+	defer conn.Close()
+	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
+	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, strings.Repeat("x", core.MaxElicitationBytes-2048))
+	schemaTestMust(t, err)
+	var answers []core.DecisionQA
+	for i := 1; ; i++ {
+		q := fmt.Sprintf("Why <option %d>?", i)
+		_, err := askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: fmt.Sprint(i), Question: q})
+		if err != nil {
+			var invalid core.InvalidDecisionResponse
+			if !errors.As(err, &invalid) {
+				t.Fatal(err)
+			}
+			break
+		}
+		answers = append(answers, core.DecisionQA{Question: q, Answer: "It preserves the current design."})
+	}
+	if len(answers) < 2 || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != int64(len(answers)) {
+		t.Fatalf("unexpected question delivery for %d accepted questions", len(answers))
+	}
+	got, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "answers", Append: core.DecisionAppendInput{ContextQA: answers}})
+	schemaTestMust(t, err)
+	if len(got.UserQuestions) != len(answers) || len(got.ContextQA) != len(answers) {
+		t.Fatalf("got %d questions and %d answers", len(got.UserQuestions), len(got.ContextQA))
+	}
+	// The agent used less than the reserved space. A new question can use the rest.
+	_, err = askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "follow-up", Question: "Why?"})
+	schemaTestMust(t, err)
+}
+
 func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")

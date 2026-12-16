@@ -364,11 +364,39 @@ func AssignDecisionQAIDs(existing, incoming []DecisionQA) ([]DecisionQA, error) 
 	return out, nil
 }
 func ValidateDecisionCardSize(c DecisionCard) error {
+	return validateDecisionCardSize(c, 0)
+}
+
+// ValidateDecisionQuestionSize leaves room for a Q&A entry per question
+// since the last context update. Give the answers as many bytes as those
+// questions take on the wire, including their metadata even for a short ask.
+func ValidateDecisionQuestionSize(c DecisionCard, pending int) error {
+	questions := c.UserQuestions[len(c.UserQuestions)-pending:]
+	entries := make([]DecisionQA, len(questions))
+	for i, q := range questions {
+		entries[i].Question = q.Question
+	}
+	entries, err := AssignDecisionQAIDs(c.ContextQA, entries)
+	if err != nil {
+		return err
+	}
+	c.ContextQA = slices.Concat(c.ContextQA, entries)
+	reserve, err := json.Marshal(questions)
+	if err != nil {
+		return err
+	}
+	return validateDecisionCardSize(c, len(reserve))
+}
+
+func validateDecisionCardSize(c DecisionCard, reserve int) error {
 	b, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	if len(b) > MaxElicitationBytes {
+	if len(b)+reserve > MaxElicitationBytes {
+		if reserve > 0 {
+			return InvalidDecisionResponse("not enough space on this card for the question and a reply")
+		}
 		return fmt.Errorf("decision card exceeds %d bytes", MaxElicitationBytes)
 	}
 	return nil

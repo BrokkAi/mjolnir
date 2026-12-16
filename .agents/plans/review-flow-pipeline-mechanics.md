@@ -36,6 +36,8 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 
 ## Surprises & Discoveries
 
+- M4 review caught a full-card failure. Several questions in a row could exhaust the 64 KiB limit and prevent even a brief answer. Ask now checks that a Q&A entry for each question since the last agent update fits, with a combined answer allowance equal to those questions’ serialized size. The new store regression failed at answer time before the fix and now verifies both the replies and a follow-up question.
+
 - Observation: `go/internal/store/data/database/baseline.sql` is the frozen revision-185 snapshot, NOT HEAD schema 205; fresh stores initialize from `baseline.sql` and replay migrations 186..HEAD on top (`decision_cards` was added at rev 189, `descendant_interrupts` at rev 204, and `workCompleteRevision` at rev 205).
   Evidence: `go/internal/store/data/database/baseline.sql:1-8`, `go/internal/store/database.go:33-54`, and `go/internal/store/database_schema.go:1072-1080,5808-5826,6261-6283`. Neither Milestone 3 nor Milestone 4 edits `baseline.sql`.
 - Observation: `ReviewerRequestCaptureDelta` already carries a `Scope CaptureScope` field (`go/internal/core/relay_protocol.go:909-911,3798-3807`) and decodes with plain `json.Unmarshal` (not strict unknown-field rejection: `relay_protocol.go:3819-3827,3895`), while old workers ignore `Scope` in `go/internal/worker/worker_runtime_review_capture.go:73-74`.
