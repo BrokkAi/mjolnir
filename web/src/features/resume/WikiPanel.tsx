@@ -268,13 +268,16 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
       let status = await startWikiSync();
       if (controller.signal.aborted) return;
       setSyncStatus(status);
-      while (!controller.signal.aborted && (status.running !== null || status.outcome === null)) {
+      const { epoch, target } = status;
+      if (target == null) throw new Error(t('Index sync failed.'));
+      while (!controller.signal.aborted && status.finished < target) {
         const next = await watchWikiSync(status.epoch, status.version, controller.signal);
         if (controller.signal.aborted) return;
+        if (next.epoch !== epoch) throw new Error(t('Index sync failed.'));
         status = next;
         setSyncStatus(next);
       }
-      if (status.outcome && status.outcome !== 'succeeded') {
+      if (status.successful < target && status.outcome && status.outcome !== 'succeeded') {
         setSyncError(tf('Sync failed: %s', status.outcome.failed));
         return;
       }
@@ -345,7 +348,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
           className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-raised disabled:opacity-50"
         >
           {syncing ? <LoaderCircle className="size-4 animate-spin" aria-hidden /> : <RefreshCw className="size-4" aria-hidden />}
-          {t('Sync index')}
+          {t('Index native sessions')}
         </button>
         {syncStatus && <span className="text-xs text-muted">{syncProgress(syncStatus)}</span>}
       </div>

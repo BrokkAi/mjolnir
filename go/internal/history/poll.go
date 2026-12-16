@@ -24,9 +24,10 @@ import (
 type WikiSyncState = client.WikiSyncStatus
 type WikiIndexer struct{ inner *poller }
 type poller struct {
-	mu      sync.Mutex
-	updates *async.WatchCell[WikiSyncState]
-	notify  chan struct{}
+	mu              sync.Mutex
+	nativeRequested bool
+	updates         *async.WatchCell[WikiSyncState]
+	notify          chan struct{}
 }
 
 func SpawnWikiIndexer() WikiIndexer {
@@ -54,16 +55,21 @@ func (w WikiIndexer) update(fn func(*WikiSyncState)) WikiSyncState {
 	w.inner.updates.SendReplace(s)
 	return s
 }
-func (w WikiIndexer) RequestSync(_ bool) uint64 {
-	s := w.update(func(s *WikiSyncState) { s.Requested = s.Started + 1 })
+func (w WikiIndexer) RequestSync(native bool) uint64 {
+	s := w.update(func(s *WikiSyncState) {
+		// Coalescing ordinary search requests must never clear a pending
+		// explicit request or carry it over to the following generation.
+		w.inner.nativeRequested = w.inner.nativeRequested || native
+		s.Requested = s.Started + 1
+	})
 	select {
 	case w.inner.notify <- struct{}{}:
 	default:
 	}
 	return s.Requested
 }
-func (w WikiIndexer) SyncNow(ctx context.Context, full bool) error {
-	return w.waitCovered(ctx, w.RequestSync(full))
+func (w WikiIndexer) SyncNow(ctx context.Context, native bool) error {
+	return w.waitCovered(ctx, w.RequestSync(native))
 }
 func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64, recordWait func(time.Duration)) (WikiSyncState, error) {
 	for {
@@ -110,28 +116,30 @@ func (w WikiIndexer) waitCovered(ctx context.Context, target uint64) error {
 }
 
 func (w WikiIndexer) RunWarm(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	w.RequestSync(true)
+	// Migrate the previously indexed archive on startup. Reading harness
+	// homes requires a separate explicit request, including after restart.
+	w.RequestSync(false)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			w.RequestSync(true)
-			continue
 		case <-w.inner.notify:
 		}
 		if s := w.State(); s.Requested <= s.Finished {
 			continue
 		}
-		w.update(func(s *WikiSyncState) { s.Started = s.Requested; s.Running = &client.WikiSyncProgress{Phase: "native"} })
-		err := poll(ctx)
+		var native bool
+		w.update(func(s *WikiSyncState) {
+			native, w.inner.nativeRequested = w.inner.nativeRequested, false
+			s.Started = s.Requested
+			s.Running = &client.WikiSyncProgress{Phase: "history"}
+		})
+		err := poll(ctx, native)
 		if ctx.Err() != nil {
 			return
 		}
 		if previous, failed := w.State().Outcome.(client.WikiSyncOutcomeFailed); err != nil && (!failed || previous.Reason != err.Error()) {
-			slog.Warn("history refresh incomplete, will retry", "error", err)
+			slog.Warn("history refresh incomplete, retry on next request", "error", err)
 		}
 		w.update(func(s *WikiSyncState) {
 			s.Running = nil
@@ -145,11 +153,14 @@ func (w WikiIndexer) RunWarm(ctx context.Context) {
 		})
 	}
 }
-func poll(ctx context.Context) error {
+func poll(ctx context.Context, native bool) error {
 	if err := core.ReachTestHook("sessionwiki_sync_pass"); err != nil {
 		return err
 	}
 	legacyErr := store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
+	if !native {
+		return legacyErr
+	}
 	return errors.Join(legacyErr, pollNative(ctx))
 }
 

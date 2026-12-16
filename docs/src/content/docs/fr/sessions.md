@@ -580,9 +580,10 @@ consommation entre dans les totaux.
 
 À la mise à niveau, Mjolnir lit une seule fois les conversations archivées dans
 l’ancien fichier `index.db` de SessionWiki et le laisse intact. Les résultats
-peuvent être incomplets pendant l’importation. Au démarrage puis toutes les
-cinq minutes, Mjolnir recherche aussi les sessions natives. Certaines peuvent
-manquer si leurs fichiers sont inaccessibles ou encore en attente d’écriture.
+peuvent être incomplets pendant l’importation. Pour indexer les sessions
+natives, choisissez **Indexer les sessions natives** dans la visionneuse web.
+Chaque demande lance une seule analyse. Le démarrage, les recherches et
+l’arrêt des sessions ne la déclenchent pas.
 
 Ouvrez la boîte de dialogue des sessions avec `prefix+g` pour rechercher un titre,
 un projet, un identifiant ou du texte. Remplacez `SESSION` par l’identifiant de

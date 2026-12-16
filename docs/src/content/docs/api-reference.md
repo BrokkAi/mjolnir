@@ -1569,7 +1569,7 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `GET /profiles/{id}/subagent-options` | Optional `model` and `harness` queries; returns sub-agent model and effort options for a profile. |
 | `GET /subagent-options` | Aggregate sub-agent options across profiles; optional `model` and `harness` queries. Model options include `harness` and `harness_name`. |
 | `GET /wiki/search` | Optional `q` and `limit`; returns a history index search page. |
-| `POST /wiki/sync` | Requests index synchronization and returns sync status. |
+| `POST /wiki/sync` | Requests index synchronization and returns sync status. Set `native=true` to index native harness sessions once. |
 | `GET /wiki/sync/watch` | Required `epoch` and `after` query parameters; waits for and returns sync status. |
 | `GET /wiki/sessions/{id}` | Returns indexed session information, or 404. |
 | `GET /wiki/sessions/{id}/brief` | Optional `max_chars`; returns `{"markdown":"..."}`. |

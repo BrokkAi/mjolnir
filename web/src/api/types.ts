@@ -1792,7 +1792,7 @@ export interface WikiSyncProgress {
 }
 
 export interface WikiSyncStatus {
-  epoch: number;
+  epoch: string;
   version: number;
   requested: number;
   started: number;

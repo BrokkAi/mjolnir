@@ -946,16 +946,6 @@ func (r *RuntimeState) ClearRecordedLifecycleFailure(ctx context.Context, sessio
 	}
 }
 
-func (r *RuntimeState) noteLifecycleOutcome(sessionID string) {
-	stopped := withOwner(r, func(owner *runtimeStateOwner) bool {
-		state, ok := durableSessionState(owner.controller(), sessionID)
-		return ok && state == core.SessionStateStopped
-	})
-	if stopped {
-		r.wiki.RequestSync(false)
-	}
-}
-
 func (r *RuntimeState) publishRevision() uint64 {
 	return r.revisions.publish()
 }

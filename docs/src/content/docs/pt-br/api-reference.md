@@ -1695,7 +1695,7 @@ Todos os caminhos abaixo são relativos a `/api/v1`. Estas rotas aceitam a auten
 | `GET /profiles/login-errors` | Retorna os erros de login dos perfis. |
 | `GET /profiles/{id}/subagent-options` | Consulta `model` opcional; retorna as opções de modelo e de esforço de subagente de um perfil. |
 | `GET /wiki/search` | `q` e `limit` opcionais; retorna uma página de pesquisa do índice de histórico. |
-| `POST /wiki/sync` | Pede a sincronização do índice e retorna o status da sincronização. |
+| `POST /wiki/sync` | Solicita a sincronização do índice e retorna seu status. Use `native=true` para indexar as sessões nativas uma vez. |
 | `GET /wiki/sync/watch` | Parâmetros de consulta obrigatórios `epoch` e `after`; espera o status da sincronização e o retorna. |
 | `GET /wiki/sessions/{id}` | Retorna as informações da sessão indexada, ou 404. |
 | `GET /wiki/sessions/{id}/brief` | `max_chars` opcional; retorna `{"markdown":"..."}`. |

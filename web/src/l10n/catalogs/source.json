@@ -3450,6 +3450,16 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Index native sessions": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Index sync failed.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
     "Info": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -6536,11 +6546,6 @@
       ]
     },
     "Sync finished.": {
-      "in": [
-        "web/src/features/resume/WikiPanel.tsx"
-      ]
-    },
-    "Sync index": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
       ]

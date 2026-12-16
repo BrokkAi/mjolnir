@@ -244,7 +244,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	SessionGitStatus(ctx context.Context, sessionID string) (core.SessionGitStatus, bool, error)
 	// (Rust provides a default body.)
-	WikiSyncRequest() (client.WikiSyncStatus, error)
+	WikiSyncRequest(native bool) (client.WikiSyncStatus, error)
 	// (Rust provides a default body.)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	// (Rust provides a default body.)
@@ -692,8 +692,13 @@ func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (
 }
 
 // Rust: `ExportRuntime::wiki_sync_request`.
-func (r *RuntimeState) WikiSyncRequest() (client.WikiSyncStatus, error) {
-	target := r.wiki.RequestSync(false)
+func (r *RuntimeState) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
+	// Managed history is projected with each write. Ordinary searches
+	// only need to wait for the one-time archive migration.
+	target := r.wiki.State().Successful
+	if native || target == 0 {
+		target = r.wiki.RequestSync(native)
+	}
 	status := r.wiki.State()
 	status.Target = &target
 	return status, nil
@@ -5939,8 +5944,8 @@ func (a *ApiBackend) SessionGitStatus(ctx context.Context, sessionID string) (*c
 }
 
 // Rust: `SubagentBackend::wiki_sync_request`.
-func (a *ApiBackend) WikiSyncRequest() (client.WikiSyncStatus, error) {
-	return a.exports.WikiSyncRequest()
+func (a *ApiBackend) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
+	return a.exports.WikiSyncRequest(native)
 }
 
 // Rust: `SubagentBackend::wiki_sync_watch`.

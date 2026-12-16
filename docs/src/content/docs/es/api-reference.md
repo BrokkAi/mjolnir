@@ -1711,7 +1711,7 @@ Todas las rutas siguientes son relativas a `/api/v1`. Estas rutas aceptan la aut
 | `GET /profiles/login-errors` | Devuelve los errores de inicio de sesión de los perfiles. |
 | `GET /profiles/{id}/subagent-options` | Consulta `model` opcional; devuelve las opciones de modelo y de esfuerzo de subagente de un perfil. |
 | `GET /wiki/search` | `q` y `limit` opcionales; devuelve una página de búsqueda del índice del historial. |
-| `POST /wiki/sync` | Solicita la sincronización del índice y devuelve el estado de la sincronización. |
+| `POST /wiki/sync` | Solicita la sincronización del índice y devuelve su estado. Usa `native=true` para indexar una vez las sesiones nativas. |
 | `GET /wiki/sync/watch` | Parámetros de consulta obligatorios `epoch` y `after`; espera el estado de la sincronización y lo devuelve. |
 | `GET /wiki/sessions/{id}` | Devuelve la información de la sesión indexada, o 404. |
 | `GET /wiki/sessions/{id}/brief` | `max_chars` opcional; devuelve `{"markdown":"..."}`. |

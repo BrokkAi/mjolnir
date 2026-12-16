@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -877,5 +878,63 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT count(*) FROM history_messages").Scan(&count); err != nil || count != 65 {
 		t.Fatalf("replacement retained tail: %d %v", count, err)
+	}
+}
+
+func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
+	db := isolatedHistory(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("OPENCODE_DB", "")
+	home := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "sessions", "2026", "05", "06")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "mjimport", "nativeparser", "testdata", "codex", "rollout-2026-05-06T12-00-00-text-results.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-05-06T12-00-00-019eb9b2-1466-7e93-8b85-5b596295e96b.jsonl")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := SpawnWikiIndexer()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.RunWarm(ctx) }()
+	defer func() { cancel(); <-done }()
+	if err := w.waitCovered(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE source='native'").Scan(&n); err != nil || n != want {
+			t.Fatalf("indexed %d native sessions, want %d: %v", n, want, err)
+		}
+	}
+	check(0)
+	if err := w.SyncNow(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := w.SyncNow(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := os.WriteFile(path, []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SyncNow(ctx, false); err != nil {
+		t.Fatalf("ordinary sync reread native files: %v", err)
+	}
+	if err := w.SyncNow(ctx, true); err == nil {
+		t.Fatal("explicit sync missed damaged transcript")
 	}
 }

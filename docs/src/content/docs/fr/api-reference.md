@@ -1760,7 +1760,7 @@ Tous les chemins ci-dessous sont relatifs à `/api/v1`. Ces routes acceptent l'a
 | `GET /profiles/login-errors` | Renvoie les erreurs de connexion des profils. |
 | `GET /profiles/{id}/subagent-options` | Requête `model` facultative ; renvoie les options de modèle et d'effort des sous-agents pour un profil. |
 | `GET /wiki/search` | `q` et `limit` facultatifs ; renvoie une page de recherche dans l'index de l'historique. |
-| `POST /wiki/sync` | Demande la synchronisation de l'index et renvoie l'état de la synchronisation. |
+| `POST /wiki/sync` | Demande la synchronisation de l’index et renvoie son état. Utilisez `native=true` pour indexer les sessions natives une fois. |
 | `GET /wiki/sync/watch` | Paramètres de requête obligatoires `epoch` et `after` ; attend l'état de la synchronisation et le renvoie. |
 | `GET /wiki/sessions/{id}` | Renvoie les informations de la session indexée, ou 404. |
 | `GET /wiki/sessions/{id}/brief` | `max_chars` facultatif ; renvoie `{"markdown":"..."}`. |

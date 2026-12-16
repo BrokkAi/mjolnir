@@ -579,9 +579,9 @@ secundarias, pero incluye su consumo en los totales.
 
 Al actualizar, Mjolnir lee una sola vez las conversaciones archivadas en el
 antiguo `index.db` de SessionWiki y deja el archivo intacto. Durante la
-importación pueden faltar resultados. Al arrancar y cada cinco minutos busca
-también sesiones nativas. Si el programa aún no ha escrito sus archivos o
-no se pueden leer, es posible que falten sesiones.
+importación pueden faltar resultados. Para indexar las sesiones nativas, selecciona
+**Indexar sesiones nativas** en el visor web. Cada solicitud realiza un solo
+análisis. El inicio, las búsquedas y la detención de sesiones no lo activan.
 
 Abre el diálogo de sesiones con `prefix+g` para buscar por título, proyecto,
 ID o texto. Sustituye `SESSION` por el ID de sesión o un prefijo único y

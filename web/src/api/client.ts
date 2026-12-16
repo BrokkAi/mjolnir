@@ -579,7 +579,7 @@ export const suspendPreflight = (
 export const searchWiki = (q?: string, limit?: number, signal?: AbortSignal) =>
   apiFetch<WikiSearchPage>('/api/v1/wiki/search', { query: { q, limit }, signal });
 
-export const startWikiSync = () => apiFetch<WikiSyncStatus>('/api/v1/wiki/sync', { method: 'POST' });
+export const startWikiSync = () => apiFetch<WikiSyncStatus>('/api/v1/wiki/sync', { method: 'POST', query: { native: true } });
 
 export const watchWikiSync = (epoch: string | number, after: number, signal?: AbortSignal) =>
   apiFetch<WikiSyncStatus>('/api/v1/wiki/sync/watch', { query: { epoch, after }, signal });

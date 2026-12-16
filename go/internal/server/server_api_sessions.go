@@ -888,7 +888,13 @@ func wikiSyncRequest(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	status, err := backend.WikiSyncRequest()
+	query, err := ExtractQuery[struct {
+		Native bool `json:"native,omitempty"`
+	}](r, true)
+	if err != nil {
+		return nil, err
+	}
+	status, err := backend.WikiSyncRequest(query.Native)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history sync failed", err)
 	}
