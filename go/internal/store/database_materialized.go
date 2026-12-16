@@ -615,12 +615,10 @@ func scanStoredTranscriptItem(scan func(dest ...any) error, sessionID string) (*
 	if err := scan(&item.StableID, &item.Position, &item.LatestContentEventOrdinal, &item.CreatedAtMs, &item.LastChangedAtMs, &body); err != nil {
 		return nil, err
 	}
-	decoded, err := decodeTranscriptBody(body, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	item.Body = decoded
-	return item, nil
+	// A failed decode still has a valid row key for resumable scans.
+	var err error
+	item.Body, err = decodeTranscriptBody(body, sessionID)
+	return item, err
 }
 
 // queryStoredTranscriptItems decodes every row of a query selecting the transcript

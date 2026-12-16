@@ -60,16 +60,28 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 		}
 	}
 	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,settled,body_json)
- VALUES ('broken','bad',1,1,1,1,'{}'),
+ VALUES ('broken','bad',2,1,1,1,'{}'),
  ('live','call',1,1,1,1,'{"kind":"tool","call":{"toolCallId":"call","title":"shell","status":"completed","rawInput":{"command":"pwd"}}}')`); err != nil {
 		t.Fatal(err)
 	}
-	// One batch per session, then the completion marker.
-	for i := range 3 {
+	// Keep the readable rows on both sides of the damage and in later batches.
+	if _, err := db.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<40)
+ INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,settled,body_json)
+ SELECT 'broken','good-'||n,n,1,1,1,'{"kind":"user","content":[{"type":"text","text":"readable"}]}' FROM seq WHERE n<>2`); err != nil {
+		t.Fatal(err)
+	}
+	for {
 		done, err := store.BackfillHistoryBatch(t.Context())
-		if err != nil || done != (i == 2) {
-			t.Fatalf("batch %d done=%v err=%v", i, done, err)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if done {
+			break
+		}
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'readable'").Scan(&count); err != nil || count != 39 {
+		t.Fatalf("indexed %d readable messages: %v", count, err)
 	}
 	var key string
 	var state string

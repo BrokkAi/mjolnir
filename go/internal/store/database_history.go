@@ -415,7 +415,7 @@ type historyBatch struct {
 	pos        uint64
 	key        string
 	items      []*core.TranscriptItem
-	messages   []HistoryMessage
+	messages   map[string]HistoryMessage
 	unreadable error
 }
 
@@ -439,7 +439,7 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
  FROM sessions s LEFT JOIN history_sessions h USING(session_id)
  WHERE NOT EXISTS(SELECT 1 FROM history_meta WHERE key='live_complete')
  AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=s.session_id)
- AND coalesce(h.backfill_state,'partial')='partial' ORDER BY s.session_id LIMIT 1`).Scan(&b.id, &b.pos, &b.key)
+ AND coalesce(h.backfill_state,'partial') IN ('partial','damaged') ORDER BY s.session_id LIMIT 1`).Scan(&b.id, &b.pos, &b.key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil
 	}
@@ -458,32 +458,41 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 			floor = *boundary
 		}
 	}
-	items, err := queryStoredTranscriptItems(q, b.id, historySelectItems+"AND (position,stable_id)>(?2,?3) AND position>?4 ORDER BY position,stable_id LIMIT ?5", b.id, b.pos, b.key, floor, historyBatchSize)
-	if err == nil {
-		err = hydrateTerminalOutputs(q, b.id, items)
-	}
-	// A malformed body is local to this session. Database failures still
-	// retry the same batch without advancing the durable cursor.
-	if errors.Is(err, errTranscriptDecode) {
-		b.unreadable = err
-		return b, nil
-	}
+	rows, err := q.Query(historySelectItems+"AND (position,stable_id)>(?2,?3) AND position>?4 ORDER BY position,stable_id LIMIT ?5", b.id, b.pos, b.key, floor, historyBatchSize)
 	if err != nil {
 		return b, err
 	}
-	for _, item := range items {
-		if ctx.Err() != nil {
-			return b, ctx.Err()
+	defer rows.Close()
+	b.messages = make(map[string]HistoryMessage)
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return b, err
 		}
-		m, err := HistoryItem(item)
+		// Advance over every row, but publish only successfully decoded items.
+		item, err := scanStoredTranscriptItem(rows.Scan, b.id)
+		if item == nil {
+			return b, err
+		}
+		index := len(b.items)
+		b.items = append(b.items, item)
+		if tool, ok := item.Body.(core.TranscriptBodyTool); ok && len(tool.TerminalRefs)+len(tool.TerminalOutputs) > 0 {
+			err = hydrateTerminalOutputs(q, b.id, b.items[index:])
+		}
+		if errors.Is(err, errTranscriptDecode) {
+			b.unreadable = err
+			continue
+		}
+		if err != nil {
+			return b, err
+		}
+		m, err := HistoryItem(b.items[index])
 		if err != nil {
 			b.unreadable = err
-			return b, nil
+			continue
 		}
-		b.messages = append(b.messages, m)
+		b.messages[item.StableID] = m
 	}
-	b.items = items
-	return b, nil
+	return b, rows.Err()
 }
 
 func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
@@ -505,14 +514,20 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 	}
 	// A replacement or reset owns the whole transcript. Live mutations own
 	// every changed item, including removals on either side of our cursor.
-	var current bool
-	err = q.QueryRow("SELECT backfill_state='partial' AND backfill_pos=? AND backfill_key=? FROM history_sessions WHERE session_id=?", b.pos, b.key, b.id).Scan(&current)
-	if err != nil || !current {
+	var state string
+	err = q.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id=? AND backfill_pos=? AND backfill_key=?", b.id, b.pos, b.key).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || (state != "partial" && state != "damaged") {
 		return false, err
 	}
 	var kept []*core.TranscriptItem
-	prepared := make(map[string]HistoryMessage, len(b.items))
-	for i, item := range b.items {
+	for _, item := range b.items {
+		if _, ok := b.messages[item.StableID]; !ok {
+			continue
+		}
+		var current bool
 		err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2 AND position=?3 AND latest_content_event_ordinal IS ?4 AND last_changed_at_ms=?5 AND settled=1)
  AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1 AND item_key=?2)`, b.id, item.StableID, item.Position, item.LatestContentEventOrdinal, item.LastChangedAtMs).Scan(&current)
 		if err != nil {
@@ -520,27 +535,30 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 		}
 		if current {
 			kept = append(kept, item)
-			prepared[item.StableID] = b.messages[i]
 		}
 	}
-	if err := writeHistoryItems(q, b.id, kept, false, prepared); err != nil {
+	if err := writeHistoryItems(q, b.id, kept, false, b.messages); err != nil {
 		return false, err
+	}
+	if b.unreadable != nil && state == "partial" {
+		slog.Error("skipping unreadable transcript items during history backfill", "session_id", b.id, "error", b.unreadable)
+		state = "damaged"
 	}
 	if len(b.items) == historyBatchSize {
 		last := b.items[len(b.items)-1]
-		_, err = q.Exec("UPDATE history_sessions SET backfill_pos=?,backfill_key=? WHERE session_id=?", last.Position, last.StableID, b.id)
+		b.pos, b.key = last.Position, last.StableID
 	} else {
 		if err := rememberHistoryOwnership(q, b.id); err != nil {
 			return false, err
 		}
-		state := "complete"
-		if b.unreadable != nil {
-			// Automatic archival requires a complete projection.
+		// Only a fully readable session is eligible for automatic archival.
+		if state == "damaged" {
 			state = "unreadable"
-			slog.Error("could not index session transcript", "session_id", b.id, "error", b.unreadable)
+		} else {
+			state = "complete"
 		}
-		_, err = q.Exec("UPDATE history_sessions SET backfill_state=? WHERE session_id=?", state, b.id)
 	}
+	_, err = q.Exec("UPDATE history_sessions SET backfill_state=?,backfill_pos=?,backfill_key=? WHERE session_id=?", state, b.pos, b.key, b.id)
 	if err != nil {
 		return false, err
 	}
