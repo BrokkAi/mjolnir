@@ -79,6 +79,10 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	read := func(args string) object {
 		return queryHistory(t, "read_session", `{"session_id":"first-session"`+args+"}")
 	}
+	lastPage := read(`,"tail":true`)
+	if messages := lastPage["messages"].([]any); len(messages) != 20 || messages[0].(object)["i"] != float64(6) || lastPage["earlier"].(object)["slice_end"] != float64(6) {
+		t.Fatalf("default tail page %v", lastPage)
+	}
 	pageOne := read("")
 	if pageOne["next"].(object)["slice_begin"] != float64(20) || pageOne["next"].(object)["slice_end"] != float64(26) {
 		t.Fatalf("default continuation %v", pageOne)

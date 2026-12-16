@@ -535,20 +535,9 @@ func (q HistoryQueryQueryActions) Validate() error {
 	return historyValidateBounds(q.Since, q.Until)
 }
 
-// DefaultHistoryReadSlice selects slice paging for modern read requests that
-// omit bounds, while preserving explicit legacy paging arguments.
-func DefaultHistoryReadSlice(query HistoryQuery) HistoryQuery {
-	read, ok := query.(HistoryQueryReadSession)
-	if !ok || read.SliceBegin != nil || read.SliceEnd != nil || !read.modernRead {
-		return query
-	}
-	begin := int64(0)
-	read.SliceBegin = &begin
-	if !read.Aggregate && !read.Tail {
-		end := int64(PageDefault())
-		read.SliceEnd = &end
-	}
-	return read
+// DefaultReadSlice distinguishes omitted bounds from explicit legacy paging.
+func (q HistoryQueryReadSession) DefaultReadSlice() bool {
+	return q.modernRead && q.SliceBegin == nil && q.SliceEnd == nil && !q.Aggregate
 }
 
 func (q HistoryQueryReadSession) Validate() error {

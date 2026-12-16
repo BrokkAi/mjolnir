@@ -203,21 +203,23 @@ func history(ctx context.Context, args historyArgs) error {
 	if asJSON {
 		return printJSON(result)
 	}
+	type message struct {
+		I          int
+		Role, Text string
+	}
 	var response struct {
 		Sessions []struct {
 			ID             string `json:"session_id"`
 			Title, Project string
 			Hits           []struct {
-				I    int
-				Text string
+				I       int
+				Text    string
+				Context []message
 			}
 		}
 
-		Messages []struct {
-			I          int
-			Role, Text string
-		}
-		Actions []struct {
+		Messages []message
+		Actions  []struct {
 			ID      string `json:"action_id"`
 			Session string `json:"session_id"`
 			Name    string `json:"tool_name"`
@@ -237,7 +239,17 @@ func history(ctx context.Context, args historyArgs) error {
 	for _, s := range response.Sessions {
 		lines = append(lines, fmt.Sprintf("%s  %s  %s", s.ID, s.Project, s.Title))
 		for _, h := range s.Hits {
-			lines = append(lines, fmt.Sprintf("%s[%d]  %s", s.ID, h.I, h.Text))
+			hit := fmt.Sprintf("%s[%d]  %s", s.ID, h.I, h.Text)
+			for _, m := range h.Context {
+				if m.I > h.I && hit != "" {
+					lines = append(lines, hit)
+					hit = ""
+				}
+				lines = append(lines, fmt.Sprintf("  [%d] %s  %s", m.I, m.Role, m.Text))
+			}
+			if hit != "" {
+				lines = append(lines, hit)
+			}
 		}
 	}
 	for _, entry := range response.Unresolved {

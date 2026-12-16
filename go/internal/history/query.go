@@ -551,17 +551,16 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	if err := r.db.QueryRow("SELECT count(*) FROM history_messages m"+f.sql, f.args...).Scan(&n); err != nil {
 		return nil, err
 	}
-	// Only the reader knows the transcript length. The default end limits
-	// the first page, while an explicit slice end limits the whole request.
-	implicit := q.SliceBegin == nil && q.SliceEnd == nil
-	q = core.DefaultHistoryReadSlice(q).(core.HistoryQueryReadSession)
 	lo := sliceIndex(q.SliceBegin, n, 0)
 	hi := max(lo, sliceIndex(q.SliceEnd, n, n))
 	limit := hi - lo
-	if implicit && q.SliceEnd != nil {
-		hi = n
-	}
+	// The default page size applies from either end. Only explicit
+	// slice bounds restrict how far a continuation can go.
 	legacy := q.SliceBegin == nil && q.SliceEnd == nil && !q.Aggregate
+	if q.DefaultReadSlice() {
+		legacy = false
+		limit = min(limit, int64(core.PageDefault()))
+	}
 	result := object{"session_id": id, "total_messages": n, "slice_begin": lo, "slice_end": hi}
 	if legacy {
 		result, lo, hi, err = r.legacyWindow(id, q, n)

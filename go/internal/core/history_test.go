@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -201,8 +202,8 @@ func TestReadSessionExplicitTailKeepsModernWireAndDefaultSlice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defaulted := DefaultHistoryReadSlice(query).(HistoryQueryReadSession)
-			if defaulted.SliceBegin == nil || *defaulted.SliceBegin != 0 || (tail && defaulted.SliceEnd != nil) || (!tail && (defaulted.SliceEnd == nil || *defaulted.SliceEnd != 20)) || defaulted.Tail != tail {
+			defaulted := query.(HistoryQueryReadSession)
+			if !defaulted.DefaultReadSlice() || defaulted.Tail != tail {
 				t.Fatalf("defaulted query %#v", defaulted)
 			}
 		})
@@ -211,18 +212,16 @@ func TestReadSessionExplicitTailKeepsModernWireAndDefaultSlice(t *testing.T) {
 
 func TestFreshReadArgumentsUseModernDefaultSlice(t *testing.T) {
 	role := "assistant"
-	begin, end, page := int64(2), int64(8), int64(20)
+	begin, end := int64(2), int64(8)
 	for _, test := range []struct {
-		name      string
-		query     HistoryQueryReadSession
-		wantBegin int64
-		wantEnd   *int64
+		name  string
+		query HistoryQueryReadSession
 	}{
-		{name: "plain", query: HistoryQueryReadSession{SessionID: "s"}, wantBegin: 0, wantEnd: &page},
-		{name: "open-ended", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin}, wantBegin: 2},
-		{name: "whole summary", query: HistoryQueryReadSession{SessionID: "s", Aggregate: true}, wantBegin: 0},
-		{name: "role and tail", query: HistoryQueryReadSession{SessionID: "s", Role: &role, Tail: true}, wantBegin: 0},
-		{name: "explicit slice", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin, SliceEnd: &end}, wantBegin: 2, wantEnd: &end},
+		{name: "plain", query: HistoryQueryReadSession{SessionID: "s"}},
+		{name: "open-ended", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin}},
+		{name: "whole summary", query: HistoryQueryReadSession{SessionID: "s", Aggregate: true}},
+		{name: "role and tail", query: HistoryQueryReadSession{SessionID: "s", Role: &role, Tail: true}},
+		{name: "explicit slice", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin, SliceEnd: &end}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			arguments, err := test.query.MarshalArgumentsJSON()
@@ -250,12 +249,9 @@ func TestFreshReadArgumentsUseModernDefaultSlice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			read := DefaultHistoryReadSlice(decoded).(HistoryQueryReadSession)
-			if read.SliceBegin == nil || *read.SliceBegin != test.wantBegin || (read.SliceEnd == nil) != (test.wantEnd == nil) {
-				t.Fatalf("defaulted slice %#v", read)
-			}
-			if read.SliceEnd != nil && *read.SliceEnd != *test.wantEnd {
-				t.Fatalf("slice end %d, want %d", *read.SliceEnd, *test.wantEnd)
+			read := decoded.(HistoryQueryReadSession)
+			if !reflect.DeepEqual(read.SliceBegin, test.query.SliceBegin) || !reflect.DeepEqual(read.SliceEnd, test.query.SliceEnd) {
+				t.Fatalf("wire changed bounds: %#v", read)
 			}
 			if test.name == "role and tail" && (read.Role == nil || *read.Role != role || !read.Tail) {
 				t.Fatalf("role/tail lost: %#v", read)

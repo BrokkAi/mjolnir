@@ -323,8 +323,8 @@ func TestHistoryReadDefaultSliceAndLegacyPaging(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			forwarded := forwardedQuery(t, test.arguments, "read_session")
-			read := core.DefaultHistoryReadSlice(forwarded).(core.HistoryQueryReadSession)
-			if (read.SliceBegin != nil) != test.wantSlice || (read.SliceBegin != nil && *read.SliceBegin != 0) {
+			read := forwarded.(core.HistoryQueryReadSession)
+			if read.DefaultReadSlice() != test.wantSlice {
 				t.Fatalf("query %#v", read)
 			}
 		})
