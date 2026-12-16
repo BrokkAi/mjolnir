@@ -56,7 +56,8 @@ const decisionCardQuestionsRevision int64 = reviewRunsRevision + 1
 const workCompleteIgnoredRevision int64 = decisionCardQuestionsRevision + 1
 const activityFrontierRevision int64 = workCompleteIgnoredRevision + 1
 const internalInferenceUsageRevision int64 = activityFrontierRevision + 1
-const schemaVersion int64 = internalInferenceUsageRevision
+const historyStoreRevision int64 = internalInferenceUsageRevision + 1
+const schemaVersion int64 = historyStoreRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

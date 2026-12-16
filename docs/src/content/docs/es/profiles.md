@@ -1127,7 +1127,7 @@ Esto significa que:
 - El propio comando de reanudación de tu harness, como `codex resume` o
   `claude --resume`, no enumera las sesiones que ejecuta Mjolnir. Búscalas y reanúdalas
   mediante Mjolnir: las pestañas **Activas**, **Suspendidas** y **Archivadas**
-  del cuadro de diálogo de sesiones (`prefix+g`), `mj resume` o `sessionwiki search`.
+  del cuadro de diálogo de sesiones (`prefix+g`), `mj resume` o `mj history search`.
 - La pestaña **Importación** y `mj import` leen los directorios personales de tus perfiles, así que solo enumeran
   las sesiones que ejecutaste fuera de Mjolnir.
 

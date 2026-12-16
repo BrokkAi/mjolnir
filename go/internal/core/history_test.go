@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -48,8 +49,8 @@ func TestSearchHistoryWireFormAcceptsSingularAliasAndUnionsIt(t *testing.T) {
 }
 
 func TestSearchHistoryValidationBoundsQueryRoleOrderAndScope(t *testing.T) {
-	if historySearch("  ", nil, nil).Validate() == nil {
-		t.Fatal("a blank query passed")
+	if err := historySearch("  ", nil, nil).Validate(); err != nil {
+		t.Fatalf("listing query: %v", err)
 	}
 	if historySearch(strings.Repeat("q", 4097), nil, nil).Validate() == nil {
 		t.Fatal("a long query passed")
@@ -170,6 +171,101 @@ func TestReadSessionWireOmitsNewFieldsUnlessUsedAndLegacyShapesParse(t *testing.
 	}
 }
 
+func TestReadSessionExplicitTailKeepsModernWireAndDefaultSlice(t *testing.T) {
+	for _, tail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tail=%t", tail), func(t *testing.T) {
+			wire := []byte(fmt.Sprintf(`{"tool":"read_session","arguments":{"session_id":"s","tail":%t}}`, tail))
+			query, err := DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := query.(HistoryQueryReadSession)
+			if !read.modernRead || read.Tail != tail {
+				t.Fatalf("decoded query %#v", read)
+			}
+			marshaled, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope struct {
+				Arguments map[string]json.RawMessage `json:"arguments"`
+			}
+			if err := json.Unmarshal(marshaled, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"start", "limit"} {
+				if _, present := envelope.Arguments[key]; present {
+					t.Fatalf("modern tail added legacy %s: %s", key, marshaled)
+				}
+			}
+			query, err = DecodeHistoryQuery(marshaled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaulted := query.(HistoryQueryReadSession)
+			if !defaulted.DefaultReadSlice() || defaulted.Tail != tail {
+				t.Fatalf("defaulted query %#v", defaulted)
+			}
+		})
+	}
+}
+
+func TestFreshReadArgumentsUseModernDefaultSlice(t *testing.T) {
+	role := "assistant"
+	begin, end := int64(2), int64(8)
+	for _, test := range []struct {
+		name  string
+		query HistoryQueryReadSession
+	}{
+		{name: "plain", query: HistoryQueryReadSession{SessionID: "s"}},
+		{name: "open-ended", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin}},
+		{name: "whole summary", query: HistoryQueryReadSession{SessionID: "s", Aggregate: true}},
+		{name: "role and tail", query: HistoryQueryReadSession{SessionID: "s", Role: &role, Tail: true}},
+		{name: "explicit slice", query: HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin, SliceEnd: &end}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			arguments, err := test.query.MarshalArgumentsJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(arguments, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := fields["start"]; present {
+				t.Fatalf("fresh read added legacy start: %s", arguments)
+			}
+			if _, present := fields["limit"]; present {
+				t.Fatalf("fresh read added legacy limit: %s", arguments)
+			}
+			wire, err := json.Marshal(struct {
+				Tool      string          `json:"tool"`
+				Arguments json.RawMessage `json:"arguments"`
+			}{Tool: "read_session", Arguments: arguments})
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := decoded.(HistoryQueryReadSession)
+			if !reflect.DeepEqual(read.SliceBegin, test.query.SliceBegin) || !reflect.DeepEqual(read.SliceEnd, test.query.SliceEnd) {
+				t.Fatalf("wire changed bounds: %#v", read)
+			}
+			if test.name == "role and tail" && (read.Role == nil || *read.Role != role || !read.Tail) {
+				t.Fatalf("role/tail lost: %#v", read)
+			}
+			if test.name == "explicit slice" {
+				request := RelayRequestHistoryQuery{Query: read}
+				if got := RelayRequestMinimumProtocol(request); got != RelayHistoryV3Protocol {
+					t.Fatalf("slice needs protocol %d, want %d", got, RelayHistoryV3Protocol)
+				}
+			}
+		})
+	}
+}
+
 func TestReadSessionValidationRejectsForwardCursorsWithBackwardPagingAndAcceptsZeroCap(t *testing.T) {
 	read := func(arguments string) error {
 		t.Helper()
@@ -285,5 +381,47 @@ func TestSerdeDecodeStructMatchesMemberNamesExactly(t *testing.T) {
 	}
 	if err := SerdeDecodeStruct([]byte(`{"name":"a","LIMIT":7}`), &got, true); err == nil || !strings.Contains(err.Error(), "unknown field `LIMIT`") {
 		t.Fatalf("denying unknown members refuses it: %v", err)
+	}
+}
+
+func TestHistoryV3Wire(t *testing.T) {
+	cases := []struct {
+		input    string
+		valid    bool
+		protocol uint32
+	}{
+		{`{"tool":"search_history","arguments":{}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"search_history","arguments":{"query":null}}`, false, 0},
+		{`{"tool":"search_history","arguments":{"role":"dialogue"}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"self","slice_begin":-2}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":null}}`, true, 16},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":null,"aggregate":null}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"limit":21}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":2,"slice_end":8,"tail":true,"role":"assistant","max_chars":100}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"read_session","arguments":{"session_id":"x","tail":true}}`, true, RelayReadSessionV2Protocol},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"offset":1}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"before":3}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"start":3}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"limit":21}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"aggregate":true}}`, false, 0},
+		{`{"tool":"query_actions","arguments":{"action_id":"a","include_output":true}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"query_actions","arguments":{"session_ids":[]}}`, false, 0},
+		{`{"tool":"query_actions","arguments":{"session_ids":[null]}}`, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			q, err := DecodeHistoryQuery([]byte(tc.input))
+			if err == nil {
+				err = q.Validate()
+			}
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, error=%v", tc.valid, err)
+			}
+			if err == nil {
+				if got, _ := HistoryQueryProtocolRequirement(q); got != tc.protocol {
+					t.Fatalf("protocol=%d, want %d", got, tc.protocol)
+				}
+			}
+		})
 	}
 }

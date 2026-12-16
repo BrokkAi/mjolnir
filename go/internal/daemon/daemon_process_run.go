@@ -28,10 +28,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
@@ -591,7 +591,23 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Start the primary manager after store preparation. Bootstrap failures
 	// below have an awaited epilogue just like failures in the serving loop.
 	delegationTx, delegationUpdates := sessionruntime.DelegationChannel()
-	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx, sessionwiki.HistoryExecute)
+	// The catalog is built with the manager's control handle. Publish it
+	// before serving the first worker history request.
+	var historyBackend *ApiBackend
+	historyReady := make(chan struct{})
+	executeHistory := func(ctx context.Context, request core.HistoryRequest, caller *string) core.HistoryResult {
+		select {
+		case <-ctx.Done():
+			return core.HistoryResultFailed(request.RequestID, ctx.Err())
+		case <-historyReady:
+		}
+		pricing, _, err := historyBackend.usagePricingSnapshot()
+		if err != nil {
+			return core.HistoryResultFailed(request.RequestID, err)
+		}
+		return history.ExecuteWithPricing(ctx, request, caller, pricing)
+	}
+	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx, executeHistory)
 	if err != nil {
 		return err
 	}
@@ -907,6 +923,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		return struct{}{}
 	})
 	delegationServices, delegationTask := delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
+	historyBackend = delegationServices.Backend
+	close(historyReady)
 	placementArg := metadata.Placement
 	apiOverride, apiOverrideSet := core.EnvOverride("DAEMON_API_LISTEN")
 	var apiOverridePtr *string
@@ -1245,6 +1263,39 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Everything a client can use is initialized before this atomic
 	// publication. From here on every exit, including an error from the test
 	// hook or the event loop, flows through the same bounded epilogue.
+	historyBackfill := core.Spawn(func() struct{} {
+		drained, stop := watchDraining(ctx, true)
+		defer stop()
+		if waitForStartupRecoveryUnlessStopped(ctx, cancellation, drained) {
+			state.retainCheckpointHistory(cancellation)
+			var failures uint32
+			for !stoppedForHandoffOrShutdown(cancellation, drained) {
+				done, err := store.BackfillHistoryBatch(cancellation)
+				if err == nil {
+					if done {
+						break
+					}
+					failures = 0
+					continue
+				}
+				if stoppedForHandoffOrShutdown(cancellation, drained) {
+					break
+				}
+				if failures == 0 {
+					slog.Warn("history backfill failed, will retry", "error", err)
+				}
+				failures++
+				select {
+				case <-drained:
+					return struct{}{}
+				case <-cancellation.Done():
+					return struct{}{}
+				case <-time.After(core.BackoffDelay(time.Second, time.Minute, failures)):
+				}
+			}
+		}
+		return struct{}{}
+	})
 	toolDetailBackfill := core.Spawn(func() struct{} {
 		backfillToolDetails(ctx, cancellation)
 		return struct{}{}
@@ -1546,6 +1597,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// coordinator. Stop every daemon-owned task before closing the sole writer.
 	cancelToken(cancellation)
 	background := context.Background()
+	if _, err := historyBackfill.Join(background); err != nil {
+		slog.Error("history backfill task failed", "error", err)
+	}
 	if _, err := toolDetailBackfill.Join(background); err != nil {
 		slog.Warn("tool detail backfill task failed", "error", err)
 	}

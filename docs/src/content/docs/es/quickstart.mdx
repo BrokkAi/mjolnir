@@ -276,10 +276,7 @@ Para desinstalar después:
    árboles de trabajo vinculados en `.mj/worktrees` sobre ramas `mj/<id>`; elimínalos primero
    con `git worktree remove` y borra las ramas `mj/<id>` que ya no
    quieras.
-6. Elimina el índice de sesiones, que contiene copias con búsqueda de las conversaciones
-   de tus agentes: `~/.local/share/sessionwiki` en Linux, o
-   `~/Library/Application Support/sessionwiki` en macOS. También indexa
-   las sesiones que ejecutaste fuera de Mjolnir. Consérvalo si usas SessionWiki por separado.
+6. El directorio de datos de Mjolnir incluye el historial. Si actualizaste desde una versión anterior, conserva el directorio de SessionWiki si aún lo usas o necesitas sus archivos.
 7. Elimina la caché de sumas de comprobación del instalador: `~/.cache/mjolnir-installer`.
 8. Si dejaste que el instalador modificara el archivo de perfil de tu shell (por ejemplo,
    `~/.bashrc`), borra las dos líneas que agregó: `# Added by mjolnir installer`

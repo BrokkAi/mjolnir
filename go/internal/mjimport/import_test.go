@@ -2093,3 +2093,34 @@ func TestGrokLookupByIDReportsASessionWithoutACwd(t *testing.T) {
 	_, err := LocateGrokSession(directory, ClaudeSessionSelectionNativeSessionID(importNamedLookupID))
 	importTestErrorContains(t, err, "has no cwd", "was not found")
 }
+
+func TestHistoryAdoptionPreservesCompactNativeTools(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	brief := strings.Repeat("large brief ", 10000) + "the entire brief"
+	data := fmt.Sprintf(`{"timestamp":"2026-05-06T12:00:00Z","type":"session_meta","payload":{"id":"sample","history_mode":"paginated","cwd":%q}}
+{"timestamp":"2026-05-06T12:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"run tests"}]}}
+{"timestamp":"2026-05-06T12:01:00Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call-test","arguments":"{\"cmd\":\"cargo test\",\"body\":\"%s\"}"}}
+{"timestamp":"2026-05-06T12:01:01Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call-test","output":"unwanted raw body"}}
+{"timestamp":"2026-05-06T12:01:02Z","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"call-spawn","arguments":"{\"instructions\":\"%s\",\"token\":\"never-save\"}"}}
+`, t.TempDir(), strings.Repeat("unwanted raw body", 10000), brief)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := ReadCodexTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tools []core.TranscriptBodyTool
+	for _, item := range imported.items {
+		if tool, ok := item.Body.(core.TranscriptBodyTool); ok {
+			tools = append(tools, tool)
+		}
+	}
+	if len(tools) != 2 {
+		t.Fatalf("got %d tools", len(tools))
+	}
+	raw, err := json.Marshal(tools)
+	if err != nil || strings.Contains(string(raw), "never-save") || strings.Contains(string(raw), "unwanted raw body") || !strings.Contains(string(tools[1].Presentation.RetainedParams), brief) || tools[0].Presentation.CommandPreview == nil || *tools[0].Presentation.CommandPreview != "cargo test" {
+		t.Fatalf("unexpected tools %s: %v", raw, err)
+	}
+}

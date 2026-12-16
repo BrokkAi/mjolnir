@@ -914,6 +914,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 			}
 		}
 	}
+	replaceHistory(tx, sessionID, materialized.Transcript)
 	if _, err := tx.Exec(`DELETE FROM api_config_results WHERE session_id = ?1 AND command_id IN (
  SELECT command_id FROM materialized_accepted_commands WHERE session_id = ?1 AND discarded = 0 AND (accepted_ordinal > ?2 OR terminal_ordinal > ?2))`, sessionID, materialized.AppliedEventOrdinal); err != nil {
 		return err

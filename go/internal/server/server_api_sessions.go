@@ -12,13 +12,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -938,7 +939,7 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if err != nil {
 		return nil, err
 	}
-	limit := clampUsize(query.Limit, sessionwiki.DefaultWikiLimit, 1, sessionwiki.MaxWikiLimit)
+	limit := clampUsize(query.Limit, history.DefaultWikiLimit, 1, history.MaxWikiLimit)
 	text := ""
 	if query.Q != nil {
 		text = *query.Q
@@ -1059,6 +1060,23 @@ func wikiHits(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	}
 	if transcript == nil {
 		return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
+	}
+	// Clients of the daemon protocol use UTF-8 byte offsets. JavaScript
+	// slices strings in UTF-16 code units.
+	for _, block := range transcript.Blocks {
+		bytes, units := 0, 0
+		for i, hit := range block.Hits {
+			for j, end := range hit {
+				if end < bytes || end > len(block.Text) {
+					return nil, ApiFailureUnavailablef("invalid transcript highlight")
+				}
+				for _, r := range block.Text[bytes:end] {
+					units += utf16.RuneLen(r)
+				}
+				block.Hits[i][j] = units
+				bytes = end
+			}
+		}
 	}
 	return JSONResponse(http.StatusOK, transcript), nil
 }

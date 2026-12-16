@@ -92,6 +92,9 @@ func TestHarnessQualifiedPoliciesStayCompatibleWithRev119Workers(t *testing.T) {
 		ExpectedStoreID: "store",
 		LaunchConfig:    launch,
 	}
+	if !core.RelayRequestSupportedAt(restart, 119) {
+		t.Fatal("harness-qualified restart no longer supports rev-119 workers")
+	}
 	encoded, err = json.Marshal(restart)
 	if err != nil {
 		t.Fatal(err)

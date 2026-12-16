@@ -453,8 +453,34 @@ func seedRichStore(t *testing.T, w *world) {
 	mustWrite(t, filepath.Join(ec2, "known_hosts"), []byte("known hosts fixture"), 0o666)
 }
 
+// Seed a real legacy archive before startup. The destination should receive
+// the imported conversation in the main store, never the old index.
+func seedMigrationHistory(t *testing.T, w *world) {
+	t.Helper()
+	path := filepath.Join(w.wikiDir(false), "index.db")
+	mustMkdirAll(t, filepath.Dir(path))
+	db := openSQLite(t, path)
+	executeBatch(t, db, `PRAGMA journal_mode=WAL; CREATE TABLE archive(session_id,path,tool,project,title,started,ended,archived_at,transcript,kind); CREATE TABLE tags(session_id,tag);`)
+	execSQL(t, db, `INSERT INTO archive VALUES('retained',?,'mjolnir','local','title',NULL,NULL,'2025-02-01T00:00:00Z','[["user","migrated quokka"]]','main')`, filepath.Join(w.a.path(), "data", "sessions", "retained"))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertMigratedHistory(t *testing.T, w *world) {
+	t.Helper()
+	db := openSQLite(t, filepath.Join(w.b.path(), "data/mj.sqlite3"))
+	if got := queryString(t, db, `SELECT text FROM history_messages WHERE session_id='retained'`); got != "migrated quokka" {
+		t.Fatalf("migrated history = %q", got)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 	w := newWorld(t)
+	seedMigrationHistory(t, w)
 	seedLocalSessions(t, w)
 	mustMkdirAll(t, filepath.Join(w.a.path(), "personal-profile"))
 	mustWrite(t, filepath.Join(w.a.path(), "personal-profile/auth.json"), []byte("profile-secret"), 0o666)
@@ -474,13 +500,6 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(w.a.path(), "data/custom-user-note.txt"), bytes.Repeat([]byte{42}, 1024*1024+1), 0o666)
-	wiki := filepath.Join(w.a.path(), "data/sessionwiki/index.db")
-	mustMkdirAll(t, filepath.Dir(wiki))
-	connection := openSQLite(t, wiki)
-	executeBatch(t, connection, "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS migration_marker(value TEXT); INSERT INTO migration_marker VALUES ('copied');")
-	if err := connection.Close(); err != nil {
-		t.Fatal(err)
-	}
 	knownHosts := "--source-ssh-arg=UserKnownHostsFile=" + filepath.Join(w.a.path(), "config/ec2/fixture/known_hosts")
 	var noConfig []string
 	for _, arg := range noSSHConfig {
@@ -519,12 +538,9 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 	if !strings.Contains(string(migration.Stderr), "Skipping preflight SSH probe for machine ec2-box") {
 		t.Fatal(string(migration.Stderr))
 	}
-	migratedWiki := openSQLite(t, filepath.Join(w.b.path(), "data/sessionwiki/index.db"))
-	if marker := queryString(t, migratedWiki, "SELECT value FROM migration_marker"); marker != "copied" {
-		t.Fatalf("migration marker = %q", marker)
-	}
-	if err := migratedWiki.Close(); err != nil {
-		t.Fatal(err)
+	assertMigratedHistory(t, w)
+	if exists(filepath.Join(w.wikiDir(true), "index.db")) {
+		t.Fatal("migration copied the legacy index")
 	}
 	copiedIdentity, err := os.ReadFile(filepath.Join(w.b.path(), "data/instance-identity"))
 	if err != nil {
@@ -1061,20 +1077,10 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	}
 }
 
-func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *testing.T) {
+func TestActivatedPublicationResumesWithEmbeddedHistory(t *testing.T) {
 	w := newWorld(t)
+	seedMigrationHistory(t, w)
 	success(t, w.endpoint(false))
-	sourceWiki := filepath.Join(w.wikiDir(false), "index.db")
-	mustMkdirAll(t, filepath.Dir(sourceWiki))
-	db := openSQLite(t, sourceWiki)
-	// The source daemon's first SessionWiki sync opens this file at the same
-	// time. When this connection creates it first and the sync loses to its
-	// lock, nothing else puts the index in the WAL mode a migration pins.
-	executeBatch(t, db, "PRAGMA journal_mode=WAL; CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('source');")
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
 	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
 	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
@@ -1093,10 +1099,6 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 	if err := store.ClearStoreFenceFile(destDB, fence); err != nil {
 		t.Fatal(err)
 	}
-	destWiki := filepath.Join(w.wikiDir(true), "index.db")
-	if err := os.Rename(filepath.Join(filepath.Dir(destWiki), "index.db.mj-migrate-pending"), destWiki); err != nil {
-		t.Fatal(err)
-	}
 	stage := filepath.Join(w.b.path(), "data/.mj-migrate-stage")
 	if !exists(filepath.Join(stage, "publication.json")) {
 		t.Fatal("the killed migration left no publication")
@@ -1110,10 +1112,7 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 	if w.endpoint(false).Status.Success() {
 		t.Fatal("the source is not fenced after the cutover")
 	}
-	destination := openSQLite(t, destWiki)
-	if value := queryString(t, destination, "SELECT value FROM marker"); value != "source" {
-		t.Fatalf("marker = %q", value)
-	}
+	assertMigratedHistory(t, w)
 }
 
 func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
@@ -1188,105 +1187,39 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 	}
 }
 
-func TestRollbackAndDestinationRefusals(t *testing.T) {
+func TestMigrationIgnoresLockedLegacyIndex(t *testing.T) {
 	w := newWorld(t)
-	seedLocalSessions(t, w)
+	seedMigrationHistory(t, w)
 	success(t, w.endpoint(false))
-	aWiki := filepath.Join(w.wikiDir(false), "index.db")
-	bWiki := filepath.Join(w.wikiDir(true), "index.db")
-	for _, path := range []string{aWiki, bWiki} {
-		mustMkdirAll(t, filepath.Dir(path))
-		db := openSQLite(t, path)
-		journalMode, value := "DELETE", "destination-data"
-		if path == aWiki {
-			journalMode, value = "WAL", "source-data"
-		}
-		executeBatch(t, db, fmt.Sprintf("PRAGMA journal_mode=%s; CREATE TABLE marker(value TEXT);", journalMode))
-		execSQL(t, db, "INSERT INTO marker VALUES (?1)", value)
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mustWrite(t, filepath.Join(filepath.Dir(aWiki), "index.db.bak-v1"), []byte("source backup"), 0o666)
-	locked := openSQLite(t, bWiki)
-	executeBatch(t, locked, "BEGIN; SELECT * FROM marker;")
-	output := w.migrate("--include-history", "--overwrite-history")
-	if output.Status.Success() {
-		t.Fatal("a locked index must refuse publication")
-	}
-	if !strings.Contains(string(output.Stderr), "session history index is currently in use") {
-		t.Fatal(string(output.Stderr))
-	}
+	mustWrite(t, filepath.Join(w.wikiDir(false), "index.db.bak-v1"), []byte("source backup"), 0600)
+	mustMkdirAll(t, w.wikiDir(true))
+	locked := openSQLite(t, filepath.Join(w.wikiDir(true), "index.db"))
+	executeBatch(t, locked, "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('destination-data'); BEGIN EXCLUSIVE")
+	success(t, w.migrate("--include-history", "--overwrite-history", "--no-start"))
 	executeBatch(t, locked, "ROLLBACK")
 	if err := locked.Close(); err != nil {
 		t.Fatal(err)
 	}
-	success(t, w.endpoint(false))
-	if !isSymlink(t, filepath.Join(w.a.path(), "data/workers/linked-auth/profile/auth.json")) {
-		t.Fatal("the refused migration left the source's shared auth file replaced")
-	}
-	if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
-		t.Fatal("the refused migration created the destination database")
-	}
-	if info, err := os.Stat(filepath.Join(w.b.path(), "data/.mj-migrate-stage/publication.json")); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("the refused migration kept no publication: %v", err)
-	}
-	retry := w.migrate("--include-history", "--overwrite-history")
-	success(t, retry)
-	if !strings.Contains(string(retry.Stderr), "unfinished migration attempt") {
-		t.Fatal(string(retry.Stderr))
-	}
-	success(t, w.endpoint(true))
-	if w.endpoint(false).Status.Success() {
-		t.Fatal("the source is not fenced after the cutover")
-	}
-	migratedWiki := openSQLite(t, bWiki)
-	if marker := queryString(t, migratedWiki, "SELECT value FROM marker"); marker != "source-data" {
-		t.Fatalf("marker = %q", marker)
-	}
-	if err := migratedWiki.Close(); err != nil {
-		t.Fatal(err)
-	}
-	backup, err := os.ReadFile(filepath.Join(w.wikiDir(true), "index.db.bak-v1"))
-	if err == nil && string(backup) == "source backup" {
-		t.Fatal("the destination backup is the source backup")
-	}
-
-	w = newWorld(t)
-	success(t, w.endpoint(false))
-	aWiki = filepath.Join(w.wikiDir(false), "index.db")
-	mustMkdirAll(t, filepath.Dir(aWiki))
-	mustWrite(t, filepath.Join(filepath.Dir(aWiki), "index.db.bak-v1"), []byte("source backup"), 0o666)
-	bWiki = filepath.Join(w.wikiDir(true), "index.db")
-	mustMkdirAll(t, filepath.Dir(bWiki))
-	db := openSQLite(t, bWiki)
-	executeBatch(t, db, "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('destination-data');")
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	success(t, w.migrate("--skip-history", "--no-start"))
+	assertMigratedHistory(t, w)
 	if exists(filepath.Join(w.wikiDir(true), "index.db.bak-v1")) {
-		t.Fatal("--skip-history copied the source backup")
+		t.Fatal("copied legacy index backup")
 	}
-	success(t, w.endpoint(true))
-	db = openSQLite(t, bWiki)
+	db := openSQLite(t, filepath.Join(w.wikiDir(true), "index.db"))
 	if marker := queryString(t, db, "SELECT value FROM marker"); marker != "destination-data" {
-		t.Fatalf("marker = %q", marker)
-	}
-	backup, err = os.ReadFile(filepath.Join(w.wikiDir(true), "index.db.bak-v1"))
-	if err == nil && string(backup) == "source backup" {
-		t.Fatal("the destination backup is the source backup")
+		t.Fatalf("destination index changed: %s", marker)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	w = newWorld(t)
+func TestRollbackAndDestinationRefusals(t *testing.T) {
+	w := newWorld(t)
 	success(t, w.endpoint(false))
 	mustMkdirAll(t, filepath.Join(w.b.path(), "config"))
 	existing := filepath.Join(w.b.path(), "config/config.toml")
 	mustWrite(t, existing, []byte("leave me alone"), 0o666)
-	output = w.migrate("--dry-run")
+	output := w.migrate("--dry-run")
 	if output.Status.Success() {
 		t.Fatal("a destination with a config was accepted")
 	}

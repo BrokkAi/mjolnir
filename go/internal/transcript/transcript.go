@@ -111,19 +111,19 @@ func ToolErrorSnippet(output string) (string, bool) {
 				}
 				// Decoding restores escaped controls (ANSI, NUL) the
 				// raw output path sanitized before encoding them.
-				text = core.SanitizeTerminalText(text)
+				text = core.SanitizeTerminalText(core.RedactHistorySecrets(text))
 				if strings.TrimSpace(text) != "" {
 					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
 			}
-			return OneLine(trimmed, toolErrorJSONMaxRunes), true
+			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
 		case []any:
-			return OneLine(trimmed, toolErrorJSONMaxRunes), true
+			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
 		}
 	}
 	for _, line := range rustLines(output) {
 		if strings.TrimSpace(line) != "" {
-			return OneLine(line, ToolErrorLineMaxRunes), true
+			return OneLine(core.RedactHistorySecrets(line), ToolErrorLineMaxRunes), true
 		}
 	}
 	return "", false
@@ -165,17 +165,28 @@ func ToolOutput(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord)
 	return strings.Join(ToolContentDetails(call.Content, terminalOutputs, call.RawOutput, core.ToolStatusOf(toolCallStatus(call))), "\n")
 }
 
+// ToolOutcomeForTool combines the outcome in rawOutput with terminal results
+// in their recorded order. RawOutput is decoded before outcome extraction.
+func ToolOutcomeForTool(call *schema.ToolCall, terminals []core.TerminalOutputRecord) ToolOutcome {
+	return toolOutcomeForRawOutput(call.RawOutput, terminals)
+}
+
+func toolOutcomeForRawOutput(raw json.RawMessage, terminals []core.TerminalOutputRecord) ToolOutcome {
+	var rawOutput any
+	if raw != nil {
+		rawOutput, _ = jsonvalue.Parse(raw)
+	}
+	outcome := ToolOutcomeFromRawOutput(rawOutput)
+	for i := range terminals {
+		outcome.ObserveTerminal(terminals[i].ExitCode, terminals[i].Signal)
+	}
+	return outcome
+}
+
 // ToolOutputIsError reports whether a tool call failed, by its status, its
 // raw output or any of its terminals.
 func ToolOutputIsError(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) bool {
-	var rawOutput any
-	if call.RawOutput != nil {
-		rawOutput, _ = jsonvalue.Parse(call.RawOutput)
-	}
-	outcome := ToolOutcomeFromRawOutput(rawOutput)
-	for i := range terminalOutputs {
-		outcome.ObserveTerminal(terminalOutputs[i].ExitCode, terminalOutputs[i].Signal)
-	}
+	outcome := toolOutcomeForRawOutput(call.RawOutput, terminalOutputs)
 	return toolCallStatus(call) == acp.ToolCallStatusFailed || outcome.IsError()
 }
 
@@ -184,7 +195,7 @@ func ToolOutputIsError(call *acp.ToolCall, terminalOutputs []core.TerminalOutput
 // after ACP settlement. body is a pointer to the interface so a Tool body,
 // held by value, can be replaced; a stored presentation is copied before it
 // changes, because other snapshots share it.
-func enrichSettledTool(body *core.TranscriptBody) {
+func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int64) {
 	tool, ok := (*body).(core.TranscriptBodyTool)
 	if !ok {
 		return
@@ -209,13 +220,38 @@ func enrichSettledTool(body *core.TranscriptBody) {
 		presentation = ToolCallPresentation(&call)
 	}
 	output := ToolOutput(&call, tool.TerminalOutputs)
-	isError := ToolOutputIsError(&call, tool.TerminalOutputs)
+	outcome := toolOutcomeForRawOutput(call.RawOutput, tool.TerminalOutputs)
+	isError := toolCallStatus(&call) == acp.ToolCallStatusFailed || outcome.IsError()
 	lineCount := uint64(len(rustLines(output)))
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
 	presentation.ErrorSnippet = toolErrorSnippet(output, isError)
 	presentation.FirstErrorLine = nil
 	presentation.EditSnippets = nil
+	presentation.ExitCode = outcome.ExitCode
+	if outcome.Signal != nil {
+		signal := truncateUTF8(*outcome.Signal, 64)
+		presentation.Signal = &signal
+	} else {
+		presentation.Signal = nil
+	}
+	presentation.CommandPreview = boundedCommandPreview(&call, tool.Presentation)
+	name, protected := HistoryToolName(&call)
+	if protected {
+		presentation.ErrorSnippet = nil
+		presentation.Summary = name
+	}
+	if strings.HasPrefix(name, "spawn_") {
+		if params := core.HistorySpawnParams(call.RawInput); params != nil {
+			presentation.RetainedParams = params
+		}
+	} else {
+		presentation.RetainedParams = nil
+	}
+	if presentation.DurationMs == nil && createdAtMs > 0 {
+		duration := max(int64(0), settledAtMs-createdAtMs)
+		presentation.DurationMs = &duration
+	}
 	if toolCallStatus(&call) == acp.ToolCallStatusCompleted {
 		for i := range call.Content {
 			diff := call.Content[i].Diff
@@ -264,8 +300,8 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 	// Refresh the recorded summary from the full output while it is
 	// still here: a row settled by an older build holds the old first
 	// line (often just "{"), and compaction is the last chance to
-	// unwrap it.
-	enrichSettledTool(body)
+	// unwrap it. Historical last-change times do not imply a duration.
+	enrichSettledToolAt(body, 0, 0)
 	tool = (*body).(core.TranscriptBodyTool)
 	if tool.Presentation == nil {
 		return false
@@ -290,6 +326,29 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		object, ok := (*value).(jsonvalue.Object)
 		if !ok {
 			return
+		}
+		// Keep the protected server identity when it was supplied only in rawInput.
+		input, _ := object.Get("rawInput")
+		title, _ := object.Get("title")
+		name, _ := object.Get("name")
+		titleText, _ := title.(string)
+		nameText, _ := name.(string)
+		if !core.IsProtectedMjolnirMCPToolName(titleText) && !core.IsProtectedMjolnirMCPToolName(nameText) {
+			if protected, ok := core.ProtectedMjolnirMCPInput(input); ok {
+				object.Set("name", protected.Server+"."+protected.Tool)
+			}
+		}
+		if core.IsProtectedMjolnirMCPToolName(titleText) || core.IsProtectedMjolnirMCPToolName(nameText) {
+			safe := "mj-agents.unknown"
+			for _, token := range []string{nameText, titleText} {
+				if t, _, ok := core.ParseMjolnirMCPToolTitle(token); ok && core.IsProtectedMjolnirMCPServer(t.Server) {
+					safe = t.Server + "." + t.Tool
+					break
+				}
+			}
+			object.Set("title", safe)
+		} else if _, ok := core.ProtectedMjolnirMCPInput(input); ok {
+			object.Set("title", presentation.Summary)
 		}
 		// serde_json's Map::remove under preserve_order is swap_remove.
 		for _, field := range []string{"rawInput", "rawOutput", "_meta"} {
@@ -636,6 +695,9 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	}
 	command, ok := object.Get("command")
 	if !ok {
+		command, ok = object.Get("cmd")
+	}
+	if !ok {
 		return nil
 	}
 	switch command := command.(type) {
@@ -668,6 +730,68 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 		return toolSummarySourceArgv{executable: first, arguments: slices.Clone(argv[1:])}
 	}
 	return nil
+}
+
+// ToolCommandPreview keeps one redacted line of command or target
+// identity. Protected Mjolnir calls never fall back to raw prose.
+func ToolCommandPreview(call *acp.ToolCall) *string {
+	return boundedCommandPreview(call, nil)
+}
+
+func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation) *string {
+	var rawInput any
+	if call.RawInput != nil {
+		rawInput, _ = jsonvalue.Parse(call.RawInput)
+	}
+	if _, protected := HistoryToolName(call); protected {
+		return nil
+	}
+	var preview string
+	for _, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
+		if source := commandSource(raw); source != nil {
+			switch source := source.(type) {
+			case toolSummarySourceShell:
+				preview = source.script
+			case toolSummarySourceArgv:
+				argv := append([]string{source.executable}, source.arguments...)
+				for i := 1; i < len(argv); i++ {
+					switch argv[i-1] {
+					case "--password", "--api-key", "--token", "-u":
+						argv[i] = "[redacted:credential]"
+					}
+				}
+				preview = strings.Join(argv, " ")
+			}
+			break
+		}
+	}
+	if preview == "" {
+		if object, ok := rawInput.(jsonvalue.Object); ok {
+			for _, key := range []string{"path", "file_path", "filePath", "filepath", "pattern"} {
+				if value, found := object.Get(key); found {
+					if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+						preview = text
+						break
+					}
+				}
+			}
+		}
+	}
+	if preview == "" && prior != nil && prior.CommandPreview != nil {
+		preview = *prior.CommandPreview
+	}
+	preview = OneLine(core.SanitizeTerminalText(core.RedactHistorySecrets(preview)), 256)
+	if preview == "" {
+		return nil
+	}
+	return &preview
+}
+
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 // executableBasename is the name an executable path ends in. A path with a
@@ -2337,4 +2461,32 @@ func rustLines(text string) []string {
 		text = rest
 	}
 	return lines
+}
+
+// HistoryToolName resolves structured MCP names before considering a title.
+func HistoryToolName(call *acp.ToolCall) (string, bool) {
+	var envelope struct{ Server, Tool string }
+	if len(call.RawInput) > 0 && json.Unmarshal(call.RawInput, &envelope) == nil && envelope.Server != "" && core.IsToolNameToken(envelope.Tool) {
+		return envelope.Tool, core.IsProtectedMjolnirMCPServer(envelope.Server)
+	}
+	for _, s := range []string{stringValue(call.Name), call.Title} {
+		if tool, _, ok := core.ParseMjolnirMCPToolTitle(s); ok {
+			return tool.Tool, core.IsProtectedMjolnirMCPServer(tool.Server)
+		}
+		if core.IsProtectedMjolnirMCPToolName(s) {
+			return "unknown", true
+		}
+	}
+	if core.IsProtectedMjolnirMCPServer(envelope.Server) {
+		return "unknown", true
+	}
+	for _, s := range []string{stringValue(call.Name), call.Title} {
+		if token, _, _, ok := core.ToolTitleToken(s); ok && core.IsToolNameToken(token) {
+			if i := strings.LastIndex(token, "__"); i >= 0 {
+				token = token[i+2:]
+			}
+			return token, false
+		}
+	}
+	return string(toolCallKind(call)), false
 }

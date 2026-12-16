@@ -138,27 +138,40 @@ var subagentMCPAllTools = func() []string {
 	return tools
 }()
 
-// mjolnirMCPKnownTool is whether tool is a known tool of server.
-func mjolnirMCPKnownTool(server, tool string) bool {
-	switch server {
-	case SubagentMCPServer:
-		return slices.Contains(subagentMCPAllTools, tool)
-	case ReviewMCPServer:
-		return slices.Contains(ReviewMCPTools, tool)
-	}
-	return false
-}
-
-// mjolnirMCPMaxToolWords is the word count of server's longest known
-// tool name, bounding how many leading words a spaced title tries.
-func mjolnirMCPMaxToolWords(server string) int {
+func mjolnirMCPTools(server string) []string {
 	var tools []string
 	switch server {
 	case SubagentMCPServer:
 		tools = subagentMCPAllTools
 	case ReviewMCPServer:
 		tools = ReviewMCPTools
+	case MemoryMcpServer:
+		tools = []string{"search_history", "read_session", "query_actions"}
+	case UtilMCPServer:
+		tools = []string{
+			"web_fetch", "monitor", "monitor_stop", "monitor_list", "cron_create", "cron_list", "cron_delete",
+			"schedule_wakeup", "gh_subscribe", "gh_unsubscribe", "gh_subscriptions",
+		}
 	}
+	return tools
+}
+
+// IsLegacyPrivateTool recognizes the unqualified names left by the old
+// Codex archive writer, including the retired memory tools.
+func IsLegacyPrivateTool(name string) bool {
+	switch name {
+	case "get_session_brief", "search_sessions", "search_session":
+		return true
+	}
+	for _, server := range ReservedMcpServerNames {
+		if slices.Contains(mjolnirMCPTools(server), name) {
+			return true
+		}
+	}
+	return false
+}
+
+func mjolnirMCPMaxToolWords(tools []string) int {
 	maximum := 0
 	for _, tool := range tools {
 		if words := strings.Count(tool, "_") + 1; words > maximum {
@@ -185,14 +198,15 @@ func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
 		return MjolnirMCPTool{}, "", false
 	}
 	server := strings.ReplaceAll(serverPart, "_", "-")
-	if server != SubagentMCPServer && server != ReviewMCPServer {
+	if !IsProtectedMjolnirMCPServer(server) {
 		return MjolnirMCPTool{}, "", false
 	}
 	words := strings.Fields(after)
-	tried := min(len(words), mjolnirMCPMaxToolWords(server))
+	tools := mjolnirMCPTools(server)
+	tried := min(len(words), mjolnirMCPMaxToolWords(tools))
 	for count := tried; count >= 1; count-- {
 		tool := strings.Join(words[:count], "_")
-		if !mjolnirMCPKnownTool(server, tool) {
+		if !slices.Contains(tools, tool) {
 			continue
 		}
 		// The argument suffix comes from the original text after the

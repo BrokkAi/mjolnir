@@ -44,11 +44,14 @@ type HistoryQuery interface {
 // HistoryQuerySearchHistory is the unified cross-session and scoped search.
 // Needs relay protocol RelaySearchHistoryProtocol.
 type HistoryQuerySearchHistory struct {
-	Query      string    `json:"query"`
+	Query      string    `json:"query" serde:"default"`
 	SessionIDs *[]string `json:"session_ids" serde:"default"`
 	// SessionID is the unadvertised singular alias for blind callers;
 	// unioned with SessionIDs.
 	SessionID       *string `json:"session_id" serde:"default"`
+	Project         *string `json:"project,omitempty" serde:"default"`
+	Since           *string `json:"since,omitempty" serde:"default"`
+	Until           *string `json:"until,omitempty" serde:"default"`
 	Role            *string `json:"role" serde:"default"`
 	Order           *string `json:"order" serde:"default"`
 	Limit           uint64  `json:"limit" serde:"default"`
@@ -104,8 +107,35 @@ type HistoryQueryReadSession struct {
 	Before *uint64 `json:"before,omitempty" serde:"default"`
 	// MaxMessageChars is a per-message character cap; zero means no cap.
 	MaxMessageChars *uint64 `json:"max_message_chars,omitempty" serde:"default"`
+	SliceBegin      *int64  `json:"slice_begin,omitempty" serde:"default"`
+	SliceEnd        *int64  `json:"slice_end,omitempty" serde:"default"`
+	Aggregate       bool    `json:"aggregate,omitempty" serde:"default"`
+	limitExplicit   bool
+	modernRead      bool
 }
 
+type HistoryQueryQueryActions struct {
+	ActionID      *string   `json:"action_id,omitempty" serde:"default"`
+	SessionID     *string   `json:"session_id,omitempty" serde:"default"`
+	SessionIDs    *[]string `json:"session_ids,omitempty" serde:"default"`
+	Project       *string   `json:"project,omitempty" serde:"default"`
+	Tool          *string   `json:"tool,omitempty" serde:"default"`
+	Command       *string   `json:"command,omitempty" serde:"default"`
+	Search        *string   `json:"search,omitempty" serde:"default"`
+	FailedOnly    bool      `json:"failed_only,omitempty" serde:"default"`
+	ExitCode      *int64    `json:"exit_code,omitempty" serde:"default"`
+	MinDurationMs *int64    `json:"min_duration_ms,omitempty" serde:"default"`
+	Since         *string   `json:"since,omitempty" serde:"default"`
+	Until         *string   `json:"until,omitempty" serde:"default"`
+	SummaryOnly   bool      `json:"summary_only,omitempty" serde:"default"`
+	IncludeInput  bool      `json:"include_input,omitempty" serde:"default"`
+	IncludeOutput bool      `json:"include_output,omitempty" serde:"default"`
+	OutputLimit   *uint64   `json:"output_limit,omitempty" serde:"default"`
+	Limit         uint64    `json:"limit" serde:"default"`
+	Cursor        *string   `json:"cursor,omitempty" serde:"default"`
+}
+
+func (HistoryQueryQueryActions) isHistoryQuery()    {}
 func (HistoryQuerySearchHistory) isHistoryQuery()   {}
 func (HistoryQuerySearchSessions) isHistoryQuery()  {}
 func (HistoryQueryGetSessionBrief) isHistoryQuery() {}
@@ -116,6 +146,8 @@ func (HistoryQueryReadSession) isHistoryQuery()     {}
 // name it so the model can connect the answer to its call.
 func HistoryQueryToolName(query HistoryQuery) string {
 	switch query.(type) {
+	case HistoryQueryQueryActions:
+		return "query_actions"
 	case HistoryQuerySearchHistory:
 		return "search_history"
 	case HistoryQuerySearchSessions:
@@ -128,6 +160,11 @@ func HistoryQueryToolName(query HistoryQuery) string {
 		return "read_session"
 	}
 	panic(fmt.Sprintf("unknown history query %T", query))
+}
+
+func (q HistoryQueryQueryActions) MarshalJSON() ([]byte, error) {
+	type plain HistoryQueryQueryActions
+	return transcriptMarshalAdjacent("tool", "query_actions", "arguments", plain(q))
 }
 
 func (q HistoryQuerySearchHistory) MarshalJSON() ([]byte, error) {
@@ -150,9 +187,39 @@ func (q HistoryQuerySearchSession) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalAdjacent("tool", "search_session", "arguments", plain(q))
 }
 
-func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
+func (q HistoryQueryReadSession) legacyReadArguments() bool {
+	if q.Start > 0 || q.Before != nil || q.limitExplicit {
+		return true
+	}
+	return q.Limit > 0 && (!q.modernRead || q.Limit != PageDefault())
+}
+
+// MarshalArgumentsJSON writes only read_session arguments, preserving legacy
+// paging fields while omitting defaults for modern reads.
+func (q HistoryQueryReadSession) MarshalArgumentsJSON() (json.RawMessage, error) {
 	type plain HistoryQueryReadSession
-	return transcriptMarshalAdjacent("tool", "read_session", "arguments", plain(q))
+	var arguments any = struct {
+		plain
+		Start *uint64 `json:"start,omitempty"`
+		Limit *uint64 `json:"limit,omitempty"`
+	}{plain: plain(q)}
+	if q.legacyReadArguments() {
+		if q.Limit == 0 && !q.limitExplicit && (q.Start > 0 || q.Before != nil) {
+			// Legacy paging defaults an omitted limit; explicit limit:0 stays zero.
+			q.Limit = PageDefault()
+		}
+		arguments = plain(q)
+	}
+	encoded, err := SerdeJSON(arguments)
+	return json.RawMessage(encoded), err
+}
+
+func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
+	arguments, err := q.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
+	}
+	return transcriptMarshalAdjacent("tool", "read_session", "arguments", arguments)
 }
 
 // DecodeHistoryQuery reads a HistoryQuery, filling serde's defaults for
@@ -167,6 +234,14 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 	}
 	var err error
 	switch outer.Tool {
+	case "query_actions":
+		type plain HistoryQueryQueryActions
+		v := plain{Limit: 50}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullSessionIDs(outer.Arguments)
+		}
+		return HistoryQueryQueryActions(v), err
 	case "search_history":
 		type plain HistoryQuerySearchHistory
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
@@ -194,10 +269,21 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		type plain HistoryQueryReadSession
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
 		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			var members map[string]json.RawMessage
+			err = json.Unmarshal(outer.Arguments, &members)
+			_, v.limitExplicit = members["limit"]
+			v.modernRead = true
+			for _, key := range []string{"start", "before", "limit"} {
+				if _, present := members[key]; present {
+					v.modernRead = false
+				}
+			}
+		}
 		return HistoryQueryReadSession(v), err
 	}
 	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
-		"search_session", "read_session")
+		"search_session", "read_session", "query_actions")
 }
 
 // historyStrictDecode is transcriptStrictDecode with what serde also
@@ -343,7 +429,14 @@ func MergedSearchHistorySessionIDs(sessionIDs []string, sessionID *string) []str
 }
 
 func (q HistoryQuerySearchHistory) Validate() error {
-	if err := historyValidateQuery(q.Query); err != nil {
+	query := strings.TrimSpace(q.Query)
+	if query == "" && (q.ContextMessages > 0 || q.Role != nil) {
+		return errors.New("listing cannot combine role or context_messages")
+	}
+	if len(query) > 4096 {
+		return errors.New("query must contain at most 4096 bytes")
+	}
+	if err := historyValidateBounds(q.Since, q.Until); err != nil {
 		return err
 	}
 	if q.Role != nil {
@@ -380,7 +473,85 @@ func (q HistoryQuerySearchSession) Validate() error {
 	return historyValidateQuery(q.Query)
 }
 
+func historyValidateBounds(since, until *string) error {
+	var lower, upper time.Time
+	var err error
+	if since != nil {
+		lower, err = ParseHistoryTimeBound(*since, false)
+		if err != nil {
+			return err
+		}
+	}
+	if until != nil {
+		upper, err = ParseHistoryTimeBound(*until, true)
+		if err != nil {
+			return err
+		}
+	}
+	if since != nil && until != nil && lower.After(upper) {
+		return errors.New("since must not be after until")
+	}
+	return nil
+}
+
+func (q HistoryQueryQueryActions) Validate() error {
+	if q.ActionID != nil {
+		if strings.TrimSpace(*q.ActionID) == "" {
+			return errors.New("action_id must not be empty")
+		}
+		if q.SessionID != nil || q.SessionIDs != nil || q.Project != nil || q.Tool != nil || q.Command != nil || q.Search != nil || q.FailedOnly || q.ExitCode != nil || q.MinDurationMs != nil || q.Since != nil || q.Until != nil || q.SummaryOnly || q.Cursor != nil {
+			return errors.New("action_id cannot be combined with list filters")
+		}
+		if q.OutputLimit != nil && (!q.IncludeOutput && !q.IncludeInput || *q.OutputLimit < 1 || *q.OutputLimit > 262144) {
+			return errors.New("output_limit requires include_input or include_output and must be 1–262144")
+		}
+		return nil
+	}
+	if q.IncludeInput || q.IncludeOutput || q.OutputLimit != nil {
+		return errors.New("detail options require action_id")
+	}
+	if q.MinDurationMs != nil && *q.MinDurationMs < 0 {
+		return errors.New("min_duration_ms must be nonnegative")
+	}
+	if q.SessionIDs != nil && len(*q.SessionIDs) == 0 {
+		return errors.New("session_ids must not be empty")
+	}
+	var ids []string
+	if q.SessionIDs != nil {
+		ids = *q.SessionIDs
+	}
+	ids = MergedSearchHistorySessionIDs(ids, q.SessionID)
+	if len(ids) > 50 {
+		return errors.New("session_ids accepts at most 50 sessions")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || len(id) > 256 {
+			return errors.New("each session id must contain 1–256 bytes")
+		}
+	}
+	if q.Limit < 1 || q.Limit > 100 {
+		return errors.New("limit must be 1–100")
+	}
+	return historyValidateBounds(q.Since, q.Until)
+}
+
+// DefaultReadSlice distinguishes omitted bounds from explicit legacy paging.
+func (q HistoryQueryReadSession) DefaultReadSlice() bool {
+	return q.modernRead && q.SliceBegin == nil && q.SliceEnd == nil && !q.Aggregate
+}
+
 func (q HistoryQueryReadSession) Validate() error {
+	slice := q.SliceBegin != nil || q.SliceEnd != nil
+	customLimit := q.limitExplicit && q.Limit != PageDefault()
+	if slice && (q.Start != 0 || q.Before != nil || customLimit) {
+		return errors.New("slice cannot be combined with start, before or limit")
+	}
+	if q.Aggregate && q.Role != nil {
+		return errors.New("aggregate cannot be combined with role")
+	}
+	if q.Aggregate && (q.Start != 0 || q.Offset != 0 || q.Tail || q.Before != nil || q.MaxMessageChars != nil || customLimit) {
+		return errors.New("aggregate cannot be combined with paging options")
+	}
 	if q.Role != nil {
 		if err := historyEnsureRole(*q.Role); err != nil {
 			return err
@@ -403,12 +574,20 @@ func (q HistoryQueryReadSession) Validate() error {
 // both ask here.
 func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 	switch query := query.(type) {
+	case HistoryQueryQueryActions:
+		return RelayHistoryV3Protocol, "query_actions"
 	case HistoryQuerySearchHistory:
+		if strings.TrimSpace(query.Query) == "" || query.Project != nil || query.Since != nil || query.Until != nil {
+			return RelayHistoryV3Protocol, "search_history v3"
+		}
 		if query.Role != nil && *query.Role == "dialogue" {
 			return RelayReadSessionV2Protocol, `search_history with role="dialogue"`
 		}
 		return RelaySearchHistoryProtocol, "search_history"
 	case HistoryQueryReadSession:
+		if query.SliceBegin != nil || query.SliceEnd != nil || query.Aggregate {
+			return RelayHistoryV3Protocol, "read_session v3"
+		}
 		if query.Tail || query.Before != nil || query.MaxMessageChars != nil ||
 			(query.Role != nil && *query.Role == "dialogue") || IsSelfAlias(query.SessionID) {
 			return RelayReadSessionV2Protocol, "read_session (tail/before/dialogue/max_message_chars/self)"

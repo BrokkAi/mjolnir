@@ -1,0 +1,432 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// WikiIndexer keeps only the watch contract used by connected clients.
+// All work is restartable from the source tokens in mj.sqlite3.
+type WikiSyncState = client.WikiSyncStatus
+type WikiIndexer struct{ inner *poller }
+type poller struct {
+	mu      sync.Mutex
+	updates *async.WatchCell[WikiSyncState]
+	notify  chan struct{}
+}
+
+func SpawnWikiIndexer() WikiIndexer {
+	epoch, err := core.NewSessionID()
+	if err != nil {
+		panic(err)
+	}
+	return WikiIndexer{&poller{updates: async.NewWatchCell(WikiSyncState{Epoch: epoch}), notify: make(chan struct{}, 1)}}
+}
+func InertWikiIndexer() WikiIndexer        { return SpawnWikiIndexer() }
+func (w WikiIndexer) State() WikiSyncState { return w.inner.updates.Borrow() }
+func (w WikiIndexer) Status() client.WikiStatus {
+	state := client.WikiIndexStateIndexing
+	if w.State().Successful != 0 {
+		state = client.WikiIndexStateReady
+	}
+	return client.WikiStatus{State: state}
+}
+func (w WikiIndexer) update(fn func(*WikiSyncState)) WikiSyncState {
+	w.inner.mu.Lock()
+	defer w.inner.mu.Unlock()
+	s := w.State()
+	fn(&s)
+	s.Version++
+	w.inner.updates.SendReplace(s)
+	return s
+}
+func (w WikiIndexer) RequestSync(_ bool) uint64 {
+	s := w.update(func(s *WikiSyncState) { s.Requested = s.Started + 1 })
+	select {
+	case w.inner.notify <- struct{}{}:
+	default:
+	}
+	return s.Requested
+}
+func (w WikiIndexer) SyncNow(ctx context.Context, full bool) error {
+	return w.waitCovered(ctx, w.RequestSync(full))
+}
+func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64, recordWait func(time.Duration)) (WikiSyncState, error) {
+	for {
+		changed, stop := w.inner.updates.Subscribe()
+		state := w.inner.updates.Borrow()
+		if state.Epoch != epoch || state.Version > after {
+			stop()
+			return state, nil
+		}
+		waitStarted := time.Now()
+		select {
+		case <-changed:
+			recordWait(time.Since(waitStarted))
+			stop()
+		case <-ctx.Done():
+			recordWait(time.Since(waitStarted))
+			stop()
+			return WikiSyncState{}, ctx.Err()
+		}
+	}
+}
+func (w WikiIndexer) waitCovered(ctx context.Context, target uint64) error {
+	for {
+		changed, stop := w.inner.updates.Subscribe()
+		state := w.inner.updates.Borrow()
+		if state.Finished >= target {
+			stop()
+			if state.Successful >= target {
+				return nil
+			}
+			if failed, ok := state.Outcome.(client.WikiSyncOutcomeFailed); ok {
+				return errors.New(failed.Reason)
+			}
+			return fmt.Errorf("SessionWiki generation %d finished without covering target %d", state.Finished, target)
+		}
+		select {
+		case <-changed:
+			stop()
+		case <-ctx.Done():
+			stop()
+			return ctx.Err()
+		}
+	}
+}
+
+func (w WikiIndexer) RunWarm(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	w.RequestSync(true)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.RequestSync(true)
+			continue
+		case <-w.inner.notify:
+		}
+		if s := w.State(); s.Requested <= s.Finished {
+			continue
+		}
+		w.update(func(s *WikiSyncState) { s.Started = s.Requested; s.Running = &client.WikiSyncProgress{Phase: "native"} })
+		err := poll(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if previous, failed := w.State().Outcome.(client.WikiSyncOutcomeFailed); err != nil && (!failed || previous.Reason != err.Error()) {
+			slog.Warn("history refresh incomplete, will retry", "error", err)
+		}
+		w.update(func(s *WikiSyncState) {
+			s.Running = nil
+			s.Finished = s.Started
+			if err != nil {
+				s.Outcome = client.WikiSyncOutcomeFailed{Reason: err.Error()}
+			} else {
+				s.Successful = s.Started
+				s.Outcome = client.WikiSyncOutcomeSucceeded{}
+			}
+		})
+	}
+}
+func poll(ctx context.Context) error {
+	if err := core.ReachTestHook("sessionwiki_sync_pass"); err != nil {
+		return err
+	}
+	legacyErr := store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
+	return errors.Join(legacyErr, pollNative(ctx))
+}
+
+func pollNative(ctx context.Context) error {
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return err
+	}
+	return pollAdapters(ctx, nativeAdapters(&config))
+}
+
+type indexedSource struct{ id, token string }
+type nativeEntry struct {
+	path, token string
+	db          bool
+}
+type pollSnapshot struct {
+	known          map[string]map[string]indexedSource
+	owned, claimed map[string]bool
+	inventoried    map[string]map[string]bool
+	uncertain      map[string]bool
+	ignored        []string
+}
+
+func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
+	p := pollSnapshot{known: make(map[string]map[string]indexedSource), claimed: make(map[string]bool), inventoried: make(map[string]map[string]bool), uncertain: make(map[string]bool)}
+	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
+		var err error
+		p.owned, err = store.NativeHistoryOwners(q)
+		if err != nil {
+			return err
+		}
+		rows, err := q.Query("SELECT root_key,source_key,change_token,session_id FROM history_sessions WHERE source='native' AND archived_at_ms IS NULL")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var root, key, token, id string
+			if err := rows.Scan(&root, &key, &token, &id); err != nil {
+				return err
+			}
+			if p.known[root] == nil {
+				p.known[root] = make(map[string]indexedSource)
+			}
+			p.known[root][key] = indexedSource{id, token}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, a := range adapters {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := p.pollAdapter(ctx, a); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", a.Name(), err))
+		}
+	}
+	// Only now can we tell a disappearance from a move to a different
+	// reader. Even an incomplete read at the new path keeps the old row live.
+	var absent []string
+	for tool, ids := range p.inventoried {
+		if p.uncertain[tool] {
+			continue
+		}
+		for id := range ids {
+			if !p.claimed[id] {
+				absent = append(absent, id)
+			}
+		}
+	}
+	failures = append(failures, store.ReconcileNativeSources(ctx, absent, p.ignored))
+	return errors.Join(failures...)
+}
+
+func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) error {
+	kind, ok := harnessForTool(a.Name())
+	if !ok {
+		return nil
+	}
+	root, ok := a.Root()
+	if !ok {
+		return nil
+	}
+	_, rootErr := os.Stat(root)
+	root = fmt.Sprintf("%T/%s", a, root)
+	var entries []nativeEntry
+	incomplete := rootErr != nil
+	if shared := a.Store(); shared != nil {
+		incomplete = incomplete || shared.HadError
+		for _, k := range shared.Keys {
+			entries = append(entries, nativeEntry{k.Key, strconv.FormatInt(k.Token, 10), true})
+		}
+	} else {
+		// A shared store supersedes files left behind by a native migration.
+		files := a.Discover()
+		incomplete = incomplete || files.HadError
+		for _, path := range files.Files {
+			info, err := os.Stat(path)
+			if err != nil {
+				incomplete = true
+				continue
+			}
+			entries = append(entries, nativeEntry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
+		}
+	}
+	previous := p.known[root]
+	if p.inventoried[a.Name()] == nil {
+		p.inventoried[a.Name()] = map[string]bool{}
+	}
+	var failures []error
+	if incomplete && (len(previous) > 0 || !errors.Is(rootErr, os.ErrNotExist)) {
+		p.uncertain[a.Name()] = true
+		failures = append(failures, fmt.Errorf("incomplete native inventory at %s", root))
+	}
+	for _, e := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Choose the first source for a native ID before parsing. A cached or
+		// partially written rollout still takes precedence over SQLite.
+		old := previous[e.path]
+		if old.token == e.token && !p.owned[old.id] {
+			p.claimed[old.id] = true
+			continue
+		}
+		if err := p.refresh(ctx, a, kind, root, e, old); err != nil {
+			// An unreadable source without a known identity may be a move
+			// from any other root of this harness. Keep those rows until retry.
+			if old.id != "" {
+				p.claimed[old.id] = true
+			} else {
+				p.uncertain[a.Name()] = true
+			}
+			failures = append(failures, fmt.Errorf("%s: %w", e.path, err))
+		}
+	}
+	for _, old := range previous {
+		if incomplete {
+			p.claimed[old.id] = true
+		} else {
+			p.inventoried[a.Name()][old.id] = true
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind core.HarnessKind, root string, e nativeEntry, old indexedSource) error {
+	native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
+	if !ok || !definitive || native == "" {
+		return errors.New("could not read native session identity")
+	}
+	id := store.NativeHistoryID(kind.ID(), native)
+	if p.owned[id] {
+		p.ignored = append(p.ignored, id)
+		return nil
+	}
+	if p.claimed[id] {
+		return nil
+	}
+	p.claimed[id] = true
+	// SQLite is a fallback. A damaged, newly moved rollout may
+	// still own this thread even if its header could not be read.
+	if _, fallback := a.(*nativeparser.CodexHistory); fallback && p.uncertain[a.Name()] && p.inventoried[a.Name()][id] {
+		return nil
+	}
+	session, err := nativeparser.ParseHistory(ctx, a, e.path, e.db)
+	if err != nil {
+		return err
+	}
+	if session == nil || session.Incomplete {
+		return errors.New("incomplete native transcript")
+	}
+	// Header discovery can skip owned sources, but it cannot authorize
+	// a write. Bind the actual transcript to the identity read with it.
+	if session.ObservedID != nil && *session.ObservedID != native {
+		return errors.New("native session identity changed during refresh")
+	}
+	if session.Subagent {
+		p.ignored = append(p.ignored, id)
+		return nil
+	}
+	if len(session.Messages) == 0 {
+		if old.id != "" {
+			return errors.New("previously indexed transcript is empty")
+		}
+		return nil
+	}
+	source := store.HistorySource{ID: id, Native: native, Harness: kind.ID(), Tool: a.Name(), Project: session.Project, Title: session.Title, Root: root, Path: e.path, Token: e.token, Start: millis(session.Started), End: millis(session.Ended)}
+	for i, m := range session.Messages {
+		row := store.HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1), Text: m.Text, Role: string(m.Role), Created: millis(m.Ts)}
+		if ev, ok := m.Tool.(*nativeparser.ToolEventSummary); ok {
+			tool, err := ev.Summary.CompactNativeTool(i)
+			if err != nil {
+				return err
+			}
+			compact, err := store.HistoryItem(&core.TranscriptItem{Body: tool})
+			if err != nil {
+				return err
+			}
+			row.Action, row.Text = compact.Action, compact.Text
+		}
+		source.Messages = append(source.Messages, row)
+	}
+	return store.UpsertPolledNativeSession(ctx, &source)
+}
+func millis(t *time.Time) *int64 {
+	if t == nil {
+		return nil
+	}
+	v := t.UnixMilli()
+	return &v
+}
+func nativeAdapters(config *core.Config) []nativeparser.Adapter {
+	// Two profiles may share one home, and two harnesses may share one home
+	// path without sharing sessions. Both Muse adapters read the same native
+	// session root, so they share one identity. A home is compared by its path
+	// components, as Rust's Path is.
+	type identity struct {
+		kind core.HarnessKind
+		home string
+	}
+	seen := map[identity]struct{}{}
+	var adapters, archived, databases []nativeparser.Adapter
+	for _, profile := range config.EnabledProfiles() {
+		kind := profile.Kind
+		if kind.IsMuse() {
+			kind = core.HarnessKindMuse
+		}
+		// A second adapter for the same home would only walk it twice.
+		key := identity{kind: kind, home: strings.Join(core.PathComponents(profile.Home), "\x00")}
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
+		home := profile.Home
+		switch profile.Kind {
+		// Codex moves an archived thread's rollout to `archived_sessions`,
+		// and may keep a thread only in its history database after the
+		// rollout is gone. Each place needs its own adapter.
+		case core.HarnessKindCodex:
+			adapters = append(adapters, nativeparser.CodexInHome(home))
+			archived = append(archived, nativeparser.CodexArchivedIn(home))
+			databases = append(databases, nativeparser.CodexHistoryInHome(home))
+		case core.HarnessKindClaude:
+			adapters = append(adapters, nativeparser.ClaudeCodeInHome(home))
+		case core.HarnessKindKimi:
+			adapters = append(adapters, nativeparser.KimiCodeInHome(home))
+		// Earlier mj Grok/Muse keys used the configured home spelling,
+		// including symlinks. Keep those IDs and reconciliation scopes.
+		case core.HarnessKindGrok:
+			adapters = append(adapters, nativeparser.GrokBuildInHome(home).KeepConfiguredPaths())
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
+			// Share the import root, including native Windows separators.
+			root, err := checkpoint.MuseSessionsRoot(home)
+			if err != nil {
+				panic("Muse always has a nested data directory: " + err.Error())
+			}
+			adapters = append(adapters, nativeparser.MuseInSessionsRoot(root).KeepConfiguredPaths())
+		case core.HarnessKindDsh:
+			adapters = append(adapters, nativeparser.DshInHome(home))
+		case core.HarnessKindOpenCode, core.HarnessKindMcode:
+		case core.HarnessKindAntigravity:
+			adapters = append(adapters, nativeparser.AntigravityCLIInHome(home))
+		default:
+			panic(fmt.Sprintf("unknown harness kind %q", string(profile.Kind)))
+		}
+	}
+	for _, adapter := range nativeparser.All() {
+		if kind, ok := harnessForTool(adapter.Name()); ok && kind == core.HarnessKindOpenCode {
+			adapters = append(adapters, adapter)
+		}
+	}
+	return append(append(adapters, archived...), databases...)
+}
+
+func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.updates }

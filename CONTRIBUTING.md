@@ -144,8 +144,8 @@ independent of each other.
   and the commands that provision, control and clean it up) and `store` (the
   SQLite schema and migrations, the records, the single writer). On those:
   `accounts` (profile logins, quota and usage), `mjimport` (importing other
-  tools' sessions, compaction, handoff), `sessionwiki` and `brokksessionwiki`
-  (the session history index), `buildcache` (the mbx compiler cache, the clone
+  tools' sessions, compaction, handoff), `history` (session search, archive and
+  native polling over the main store), `buildcache` (the mbx compiler cache, the clone
   cache), `workerstaging` (putting the worker, the harness and the profile on a
   target), `workerlaunch` (what a worker is launched with), `profilecatalog`
   (what each profile's harness offers), `sessiontypes` (types two of these

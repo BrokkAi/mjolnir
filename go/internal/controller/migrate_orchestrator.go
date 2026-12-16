@@ -27,28 +27,26 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // One `mj migrate` invocation, after argument parsing.
 type MigrateOptions struct {
-	Destination          string
-	SourceHost           *string
-	SourceMachineID      *string
-	SourceSSHArg         []string
-	SSHArg               []string
-	DestInstance         *string
-	DestDataDir          *string
-	DestConfigDir        *string
-	RemoteCommand        string
-	DryRun               bool
-	IncludeLogs          bool
-	IncludeSessionwiki   bool
-	SkipSessionwiki      bool
-	OverwriteSessionwiki bool
-	DisconnectLocal      bool
-	NoAwsModify          bool
-	NoStart              bool
+	Destination     string
+	SourceHost      *string
+	SourceMachineID *string
+	SourceSSHArg    []string
+	SSHArg          []string
+	DestInstance    *string
+	DestDataDir     *string
+	DestConfigDir   *string
+	RemoteCommand   string
+	DryRun          bool
+	IncludeLogs     bool
+	DisconnectLocal bool
+	NoAwsModify     bool
+	NoStart         bool
 }
 
 // The daemon operations a migration needs from the host command-line
@@ -559,25 +557,8 @@ wait:
 	if !(args.DisconnectLocal || args.SourceHost != nil || !(localPlacements || configuredLocalTemplates)) {
 		return errors.New("local sessions, environments or templates require --source-host; use --disconnect-local if retiring this host")
 	}
-	_, wikiExists := statExists(preflight.SessionwikiDb)
-	var migrateWiki bool
-	switch {
-	case args.SkipSessionwiki:
-		migrateWiki = false
-	case args.IncludeSessionwiki:
-		if !wikiExists {
-			return fmt.Errorf("session history index does not exist: %s", preflight.SessionwikiDb)
-		}
-		migrateWiki = true
-	default:
-		_, named := core.InstanceName()
-		migrateWiki = !named && args.DestInstance == nil && wikiExists
-	}
-	_, resumablePublication := hello.DestinationStatus.(DestinationStatusResumablePublication)
-	resumingPublication := resuming != nil && resumablePublication
-	if migrateWiki && !(resumingPublication || hello.SessionwikiStatus != SessionWikiStatusExisting || args.OverwriteSessionwiki) {
-		return errors.New("destination session history index already exists; use --overwrite-history or --skip-history")
-	}
+	// History travels in the pinned Mjolnir WAL. Keep the legacy wire
+	// fields at their zero value for peers that still decode them.
 	var sourceUser *string
 	sourceName := sourceHost
 	if at := strings.LastIndex(sourceHost, "@"); at >= 0 {
@@ -722,7 +703,7 @@ wait:
 	var dataSize uint64
 	for _, entry := range preflight.DataEntries {
 		if (args.IncludeLogs || entry.Classification != copyOptional) &&
-			!(!migrateWiki && core.PathEqual(preflight.SessionwikiDb, core.PathPush(data.Root(), "sessionwiki/index.db")) && core.PathEqual(entry.Path, "sessionwiki")) {
+			!core.PathEqual(entry.Path, "sessionwiki") {
 			dataSize += entry.SizeBytes
 		}
 	}
@@ -738,21 +719,8 @@ wait:
 	if err := checkMigrationSpace("config", hello.AvailableBytesConfig, hello.StagedBytesConfig, configSize, resuming != nil); err != nil {
 		return err
 	}
-	if migrateWiki {
-		metadata, err := os.Stat(preflight.SessionwikiDb)
-		if err != nil {
-			return err
-		}
-		if err := checkMigrationSpace("Session history index", hello.AvailableBytesSessionwiki, hello.StagedBytesSessionwiki, uint64(metadata.Size()), resuming != nil); err != nil {
-			return err
-		}
-	}
-	wikiAction := "skip"
-	if migrateWiki {
-		wikiAction = "migrate"
-	}
-	fmt.Fprintf(os.Stderr, "Destination data: %s\nDestination config: %s\nDestination home: %s\nSession history index: %s\n",
-		hello.DataDir, hello.ConfigDir, hello.HomeDir, wikiAction)
+	fmt.Fprintf(os.Stderr, "Destination data: %s\nDestination config: %s\nDestination home: %s\nSession history travels in mj.sqlite3. External indexes are left untouched.\n",
+		hello.DataDir, hello.ConfigDir, hello.HomeDir)
 	fmt.Fprintf(os.Stderr, "Estimated data: %d bytes; configuration: %d bytes\n", dataSize, configSize)
 	for _, homeCopy := range preflight.HomeCopies {
 		fmt.Fprintf(os.Stderr, "Copy home path: %s -> %s\n", homeCopy.Source, homeCopy.Destination)
@@ -778,7 +746,6 @@ wait:
 		HomeCopies:             slices.Clone(preflight.HomeCopies),
 		DereferenceConfigPaths: preflight.DereferenceConfigPaths,
 		IncludeLogs:            args.IncludeLogs,
-		MigrateSessionwiki:     migrateWiki,
 		WarmBasePass:           true,
 		PinCommand: func(path string) *exec.Cmd {
 			return exec.Command(executable, "migrate-pin", "--db", path)
@@ -797,8 +764,6 @@ wait:
 		destinationLabel:    args.Destination,
 		localTemplates:      localTemplates,
 		remoteTemplates:     remoteTemplates,
-		migrateWiki:         migrateWiki,
-		overwriteWiki:       args.OverwriteSessionwiki,
 		noStart:             args.NoStart,
 		disconnectLocal:     args.DisconnectLocal,
 		probedSource:        probedSource,
@@ -828,15 +793,11 @@ wait:
 		return err
 	}
 	summary := &outcome.Summary
-	sessionwiki := "skipped"
-	if summary.Sessionwiki {
-		sessionwiki = "migrated"
-	}
 	daemonStarted := "not started"
 	if outcome.DaemonStarted {
 		daemonStarted = "started"
 	}
-	fmt.Fprintf(os.Stderr, "Migration activated: %d sessions, %d environments, %d targets, %d environment workers, %d moves and %d pinned memory keys rewritten; %d home paths and %d data entries copied; session history index %s; destination daemon %s\n",
+	fmt.Fprintf(os.Stderr, "Migration activated: %d sessions, %d environments, %d targets, %d environment workers, %d moves and %d pinned memory keys rewritten; %d home paths and %d data entries copied; session history included in mj.sqlite3; destination daemon %s\n",
 		summary.Store.Sessions,
 		summary.Store.Environments,
 		summary.Store.SessionTargets,
@@ -845,7 +806,6 @@ wait:
 		summary.Store.PinnedMemoryKeys,
 		summary.HomeTargets,
 		summary.DataEntries,
-		sessionwiki,
 		daemonStarted)
 	for _, warning := range summary.Warnings {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
@@ -864,8 +824,6 @@ type hooks[D MigrationDaemonControl] struct {
 	destinationLabel    string
 	localTemplates      map[string]map[string]struct{}
 	remoteTemplates     map[string]struct{}
-	migrateWiki         bool
-	overwriteWiki       bool
 	noStart             bool
 	disconnectLocal     bool
 	probedSource        bool
@@ -982,6 +940,20 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
 	}
 	if len(check.Blockers) != 0 {
 		return fmt.Errorf("migration is blocked at cutover:\n%s", strings.Join(check.Blockers, "\n"))
+	}
+	// Complete the source import under the controller guard before fencing.
+	// A resumed publication already includes the completion marker.
+	if h.resuming == nil {
+		instance, _ := core.InstanceName()
+		identity, err := core.EnsureInstanceIdentityAt(instance, h.data.Root())
+		if err != nil {
+			return err
+		}
+		writer, err := store.StartDatabaseWriter(identity)
+		if err != nil {
+			return err
+		}
+		return errors.Join(store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative), writer.Shutdown())
 	}
 	return nil
 }
@@ -1121,10 +1093,8 @@ func (h *hooks[D]) BuildCommit(ctx context.Context, fence *store.StoreFenceRecor
 			SourceSSH:                h.sourceHost,
 			HistoricalLocalTemplates: inventory.LocalTemplateKinds,
 		},
-		HomeTargets:          append([]HomeTarget{}, homeTargets...),
-		MigrateSessionwiki:   h.migrateWiki,
-		OverwriteSessionwiki: h.overwriteWiki,
-		StartDaemon:          !h.noStart,
+		HomeTargets: append([]HomeTarget{}, homeTargets...),
+		StartDaemon: !h.noStart,
 	}, nil
 }
 

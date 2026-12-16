@@ -42,12 +42,6 @@ type MigrateArgs struct {
 	DryRun bool
 	// Copy logs, diagnostics, backups, and other optional data.
 	includeLogs bool
-	// Copy the session history index.
-	includeHistory bool
-	// Leave the destination session history index untouched.
-	skipHistory bool
-	// Replace an existing destination session history index.
-	overwriteHistory bool
 	// Skip source-host connectivity checks when retiring this host.
 	disconnectLocal bool
 	// Report EC2 SSH ingress gaps without changing security groups.
@@ -59,22 +53,19 @@ type MigrateArgs struct {
 // Rust: `From::from` for `MigrateOptions`.
 func MigrateOptionsFromMigrateArgs(args MigrateArgs) MigrateOptions {
 	return MigrateOptions{
-		Destination:          args.destination,
-		SourceHost:           args.sourceHost,
-		SourceMachineID:      args.sourceMachineID,
-		SourceSSHArg:         args.sourceSSHArg,
-		SSHArg:               args.sshArg,
-		DestInstance:         args.destInstance,
-		DestDataDir:          args.destDataDir,
-		DestConfigDir:        args.destConfigDir,
-		RemoteCommand:        args.remoteCommand,
-		DryRun:               args.DryRun,
-		IncludeLogs:          args.includeLogs,
-		IncludeSessionwiki:   args.includeHistory,
-		SkipSessionwiki:      args.skipHistory,
-		OverwriteSessionwiki: args.overwriteHistory,
-		DisconnectLocal:      args.disconnectLocal,
-		NoAwsModify:          args.noAwsModify,
-		NoStart:              args.noStart,
+		Destination:     args.destination,
+		SourceHost:      args.sourceHost,
+		SourceMachineID: args.sourceMachineID,
+		SourceSSHArg:    args.sourceSSHArg,
+		SSHArg:          args.sshArg,
+		DestInstance:    args.destInstance,
+		DestDataDir:     args.destDataDir,
+		DestConfigDir:   args.destConfigDir,
+		RemoteCommand:   args.remoteCommand,
+		DryRun:          args.DryRun,
+		IncludeLogs:     args.includeLogs,
+		DisconnectLocal: args.disconnectLocal,
+		NoAwsModify:     args.noAwsModify,
+		NoStart:         args.noStart,
 	}
 }

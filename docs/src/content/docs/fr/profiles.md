@@ -1127,7 +1127,7 @@ Ce que cela signifie :
 - La commande de reprise propre à votre harness, comme `codex resume` ou
   `claude --resume`, ne liste pas les sessions que Mjolnir exécute. Retrouvez-les et reprenez-les
   plutôt via Mjolnir : les onglets **Actives**, **Suspendues** et **Archivées** de la
-  boîte de dialogue des sessions (`prefix+g`), `mj resume` ou `sessionwiki search`.
+  boîte de dialogue des sessions (`prefix+g`), `mj resume` ou `mj history search`.
 - L'onglet **Importation** et `mj import` lisent les répertoires personnels de vos profils : ils ne listent donc que
   les sessions que vous avez exécutées en dehors de Mjolnir.
 

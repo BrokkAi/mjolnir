@@ -277,10 +277,7 @@ To uninstall after that:
    linked worktrees under `.mj/worktrees` on `mj/<id>` branches; remove those
    with `git worktree remove` first, and delete the `mj/<id>` branches you no
    longer want.
-6. Remove the session index, which holds searchable copies of your agent
-   conversations: `~/.local/share/sessionwiki` on Linux, or
-   `~/Library/Application Support/sessionwiki` on macOS. It also indexes
-   sessions you ran outside Mjolnir. Keep it if you use SessionWiki on its own.
+6. History is included in the Mjolnir data directory. If you upgraded from an older version, keep the old SessionWiki directory if you still use it or need its archives.
 7. Remove the installer's checksum cache: `~/.cache/mjolnir-installer`.
 8. If you let the installer change your shell profile (for example
    `~/.bashrc`), delete the two lines it added: `# Added by mjolnir installer`

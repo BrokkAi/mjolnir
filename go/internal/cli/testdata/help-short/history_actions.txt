@@ -1,0 +1,39 @@
+List or summarize tool calls across retained sessions
+
+Usage: mj history actions [OPTIONS]
+
+Options:
+  -i, --instance <NAME>
+          Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --session <SESSION>
+          Restrict to this session; repeat for several sessions
+      --no-splash
+          Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --project <PROJECT>
+          Filter by project path or name
+      --tool <TOOL>
+          Filter by tool name or kind
+      --command <COMMAND>
+          Filter by literal text in the command preview
+      --search <SEARCH>
+          Filter by literal text in the tool, preview, or error
+      --failed
+          Show only actions reported as errors
+      --exit-code <EXIT_CODE>
+          Show only actions with this signed exit code
+      --min-duration-ms <MIN_DURATION_MS>
+          Show only actions lasting at least this many milliseconds
+      --since <SINCE>
+          Include actions started at or after this time
+      --until <UNTIL>
+          Include actions started at or before this time
+      --summary
+          Print only aggregate counts and by-tool totals
+      --limit <LIMIT>
+          Most actions to return (1–100)
+      --cursor <CURSOR>
+          Resume from a previous next_cursor
+      --json
+          Print the response as JSON instead of text
+  -h, --help
+          Print help

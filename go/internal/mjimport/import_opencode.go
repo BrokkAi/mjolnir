@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ const opencodeLegacy = "Open this session in OpenCode and let it finish migratin
 
 // opencodeCandidates lists the OpenCode sessions of home: the sessions of
 // its databases, or, when it has none, its legacy JSON records.
-func opencodeCandidates(home string, adapter sessionwikiAdapter, cache *NativeScanCache) ([]nativeCandidate, error) {
+func opencodeCandidates(home string, adapter nativeparser.Adapter, cache *NativeScanCache) ([]nativeCandidate, error) {
 	root, ok := core.HarnessKindOpenCode.NestedDataDir(home)
 	if !ok {
 		return nil, errors.New("OpenCode data directory is unavailable")
@@ -104,7 +105,7 @@ func opencodeCandidates(home string, adapter sessionwikiAdapter, cache *NativeSc
 
 // opencodeScanDatabase lists the sessions of one OpenCode database: its v2
 // sessions, and the v1 sessions its migration has not reached yet.
-func opencodeScanDatabase(adapter sessionwikiAdapter, database string, candidates *[]nativeCandidate) error {
+func opencodeScanDatabase(adapter nativeparser.Adapter, database string, candidates *[]nativeCandidate) error {
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", importSQLiteReadOnlyURI(database))
 	if err != nil {
@@ -311,33 +312,33 @@ func opencodeLegacyMetadata(path string) (*NativeMetadata, error) {
 // and SessionWiki 0.34.28 reads inline parts, so this builds its expected
 // shape for projection only, leaving the original database layout for
 // resume.
-func opencodeParseDatabase(adapter sessionwikiAdapter, key string) (sessionwikiSession, error) {
+func opencodeParseDatabase(adapter nativeparser.Adapter, key string) (*nativeparser.Session, error) {
 	database, id, ok := checkpoint.OpencodeDatabaseKey(key)
 	if !ok {
-		return sessionwikiSession{}, errors.New("invalid OpenCode session key")
+		return nil, errors.New("invalid OpenCode session key")
 	}
 	database, err := core.AbsolutePath(database)
 	if err != nil {
-		return sessionwikiSession{}, err
+		return nil, err
 	}
 	hasParts, err := opencodeHasParts(database, id)
 	if err != nil {
-		return sessionwikiSession{}, err
+		return nil, err
 	}
 	if !hasParts {
 		return adapter.ParseKey(key)
 	}
 	scratch, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
-		return sessionwikiSession{}, err
+		return nil, err
 	}
 	defer core.RemoveAllLeftover(scratch, core.LeftoverScratch)
 	scratchPath := filepath.Join(scratch, "opencode.db")
 	if err := opencodeBuildInlineParts(scratchPath, database, id); err != nil {
-		return sessionwikiSession{}, err
+		return nil, err
 	}
 	if !utf8.ValidString(scratchPath) {
-		return sessionwikiSession{}, errors.New("scratch path is not UTF-8")
+		return nil, errors.New("scratch path is not UTF-8")
 	}
 	return adapter.ParseKey(scratchPath + "\x1f" + id)
 }
