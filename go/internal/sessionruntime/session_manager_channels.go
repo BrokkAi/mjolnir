@@ -541,9 +541,8 @@ func (p *updateProducer) close() {
 	})
 }
 
-// SessionManagerUpdates is the bounded latest-state feed for the dashboard.
-// At most one snapshot per session is retained, and sessions are served in
-// first-pending order. One consumer owns it.
+// SessionManagerUpdates coalesces streaming updates between changes of
+// attention. One consumer receives those changes in first-pending order.
 type SessionManagerUpdates struct {
 	Mailbox *UpdateMailbox
 	Wake    *async.MpscReceiver[struct{}]
@@ -566,7 +565,7 @@ type PendingUpdate struct {
 type UpdateMailbox struct {
 	Mu      sync.Mutex
 	Pending map[string]*PendingUpdate
-	ready   []string
+	ready   []*PendingUpdate
 }
 
 // NewUpdateMailbox is an empty mailbox (Rust's Default).
@@ -574,48 +573,72 @@ func NewUpdateMailbox() *UpdateMailbox {
 	return &UpdateMailbox{Pending: map[string]*PendingUpdate{}}
 }
 
-// enqueue queues pending behind the sessions already pending. The caller
-// holds Mu.
-func (m *UpdateMailbox) enqueue(pending *PendingUpdate) {
-	sessionID := pending.update.SessionID
-	previous, replaced := m.Pending[sessionID]
-	if pending.update.RawObservation == nil && replaced {
-		pending.update.RawObservation = previous.update.RawObservation
-		previous.update.RawObservation = nil
+// The daemon must see changes to worker-owned requests, completions and
+// connection status. Ordinary streaming updates can replace the latest
+// pending view without crossing one of those transitions.
+func coalescibleViews(a, b client.ManagedSessionView) bool {
+	if a.Connected != b.Connected || (a.Error == nil) != (b.Error == nil) || a.Error != nil && a.Error.Kind != b.Error.Kind {
+		return false
 	}
-	// Replacing a pending view keeps its place; a delivered session's
-	// next view joins the tail so it cannot overtake waiting sessions.
-	m.Pending[sessionID] = pending
-	if replaced {
-		previous.work.Release()
-		return
+	x, y := a.Snapshot, b.Snapshot
+	if x == nil || y == nil {
+		return x == y
 	}
-	m.ready = append(m.ready, sessionID)
+	if !slices.EqualFunc(x.Materialized.PendingElicitations, y.Materialized.PendingElicitations, func(a, b core.ElicitationRequest) bool { return a.Equal(&b) }) {
+		return false
+	}
+	left, right := x.Operational.Get(), y.Operational.Get()
+	if left.SupportsNotificationStack() != right.SupportsNotificationStack() {
+		return false
+	}
+	if left.SupportsNotificationStack() {
+		return left.NotificationStack.Revision == right.NotificationStack.Revision
+	}
+	return reflect.DeepEqual(left.OpenRequest, right.OpenRequest) && reflect.DeepEqual(left.Assessment, right.Assessment) &&
+		reflect.DeepEqual(x.Materialized.LastTurnOutcome, y.Materialized.LastTurnOutcome)
 }
 
-// remove drops the session's pending update. The caller holds Mu.
+// enqueue replaces a coalescible view in place. A new transition joins the
+// tail so it cannot overtake another session. The caller holds Mu.
+func (m *UpdateMailbox) enqueue(pending *PendingUpdate) {
+	id := pending.update.SessionID
+	if previous := m.Pending[id]; previous != nil && coalescibleViews(previous.update.View, pending.update.View) {
+		if pending.update.RawObservation == nil {
+			pending.update.RawObservation = previous.update.RawObservation
+		}
+		previous.work.Release()
+		*previous = *pending
+		return
+	}
+	m.Pending[id] = pending
+	m.ready = append(m.ready, pending)
+}
+
+// remove invalidates all undelivered views of a replaced producer.
 func (m *UpdateMailbox) remove(sessionID string) {
-	removed, pending := m.Pending[sessionID]
-	if !pending {
+	if m.Pending[sessionID] == nil {
 		return
 	}
 	delete(m.Pending, sessionID)
-	removed.work.Release()
-	m.ready = slices.DeleteFunc(m.ready, func(queued string) bool { return queued == sessionID })
+	m.ready = slices.DeleteFunc(m.ready, func(queued *PendingUpdate) bool {
+		if queued.update.SessionID != sessionID {
+			return false
+		}
+		queued.work.Release()
+		return true
+	})
 }
 
-// pop takes the longest-pending session's update. The caller holds Mu.
 func (m *UpdateMailbox) pop() *PendingUpdate {
 	if len(m.ready) == 0 {
 		return nil
 	}
-	sessionID := m.ready[0]
+	pending := m.ready[0]
+	m.ready[0] = nil
 	m.ready = m.ready[1:]
-	pending, queued := m.Pending[sessionID]
-	if !queued {
-		panic("queued session update")
+	if id := pending.update.SessionID; m.Pending[id] == pending {
+		delete(m.Pending, id)
 	}
-	delete(m.Pending, sessionID)
 	return pending
 }
 

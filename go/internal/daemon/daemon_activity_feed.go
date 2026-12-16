@@ -132,14 +132,14 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 
 // Durable arrivals reserve their place first. A live projection can
 // refresh the payload at that position but cannot move it to the end.
-func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry, cutoffs map[string]uint64) (map[string]store.ActivityRow, []string) {
+func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
 	live := liveActivity(p)
 	result := map[string]store.ActivityRow{}
 	var keys []string
 	add := func(event core.ActivityFeedEntry) {
 		// A queued projection may predate a read or an eviction. Only the
 		// writer knows which completions have already left the unread prefix.
-		if event.Completion != nil && event.Completion.CompletedOrdinal <= cutoffs[event.SessionID] {
+		if event.Completion != nil && event.Completion.CompletedOrdinal <= s.Cutoffs[event.SessionID] {
 			return
 		}
 		record := p.Records.GetShared(event.SessionID)
@@ -169,22 +169,32 @@ func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.Activity
 	}
 	// Only one occurrence of any request can own its live control. Older
 	// occurrences remain ordinary FIFO entries, even when the ID is reused.
-	controls := map[string]bool{}
+	controls := map[string]int{}
 	for _, event := range live {
 		if event.Native {
-			controls[activityKey(event)] = true
+			controls[activityKey(event)] = -1
 		}
 	}
-	for i := len(arrivals) - 1; i >= 0; i-- {
-		event := &arrivals[i]
+	for i, event := range arrivals {
 		if event.Native {
-			key := activityKey(*event)
-			event.Historical = !controls[key]
-			delete(controls, key)
+			key := activityKey(event)
+			if _, ok := controls[key]; ok {
+				controls[key] = i
+			}
 		}
 	}
-	for _, event := range arrivals {
-		event.Historical = event.Historical || event.Kind == core.ActivityResponse
+	for i, event := range arrivals {
+		event.Historical = event.Kind == core.ActivityResponse
+		if event.Native {
+			key := activityKey(event)
+			// A durable arrival always starts a new occurrence, even when
+			// both the ID and timestamp were reused.
+			if old, ok := s.Rows[key]; ok {
+				finishActivity(s, p, key, old)
+			}
+			current, ok := controls[key]
+			event.Historical = !ok || current != i
+		}
 		add(event)
 	}
 	for _, event := range live {
@@ -268,7 +278,7 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
-	fresh, keys := activityCandidates(p, arrivals, s.Cutoffs)
+	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
 		// Launches are one-shot arrivals, including attempts that never
 		// created a session. They have no corresponding live slot to free.

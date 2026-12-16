@@ -581,25 +581,21 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
+		if card := session.NotificationCard; card != nil && card.Form != nil &&
+			card.ItemDestination(sessionID, len(card.Entries)) == *expected.Holder &&
+			card.Form.RequestID == *expected.RequestID && card.Form.RaisedAtMs == *expected.RaisedAtMs {
+			return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": card.Form.Message}), nil
+		}
+		// Other live requests can share a session. History already carries
+		// its prompt and must never satisfy a live form selector.
 		if feed := snapshot.ActivityFeed; feed != nil {
 			for _, ref := range feed.Entries {
-				if ref.Kind == core.ActivityForm && ref.SessionID == sessionID && ref.Holder == *expected.Holder && ref.RequestID == *expected.RequestID && ref.CreatedAtMs == *expected.RaisedAtMs && ref.FormMessage != nil {
+				if !ref.Historical && ref.Kind == core.ActivityForm && ref.SessionID == sessionID && ref.Holder == *expected.Holder && ref.RequestID == *expected.RequestID && ref.CreatedAtMs == *expected.RaisedAtMs && ref.FormMessage != nil {
 					return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Holder, "text": *ref.FormMessage}), nil
 				}
 			}
 		}
-		card := session.NotificationCard
-		if card == nil {
-			return nil, apiErrorNotFoundf("notification card not found")
-		}
-		form := card.Form
-		if form == nil ||
-			card.ItemDestination(sessionID, len(card.Entries)) != *expected.Holder ||
-			form.RequestID != *expected.RequestID ||
-			form.RaisedAtMs != *expected.RaisedAtMs {
-			return nil, apiErrorNotFoundf("notification form not found")
-		}
-		return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": form.Message}), nil
+		return nil, apiErrorNotFoundf("notification form not found")
 	}
 	var entry *core.NotificationStackEntry
 	{

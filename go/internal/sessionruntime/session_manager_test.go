@@ -382,6 +382,34 @@ func TestRecoveryPlanChangesKeepOnlyTheSameActorIdentity(t *testing.T) {
 	}
 }
 
+func TestDashboardUpdatesPreserveTransientActivity(t *testing.T) {
+	sender, receiver := CoalescedUpdateChannel()
+	for ordinal := uint64(1); ordinal <= 7; ordinal++ {
+		v := smViewAtOrdinal(ordinal)
+		op := *v.Snapshot.Operational.Get()
+		switch ordinal {
+		case 1:
+			v.Snapshot.Materialized.PendingElicitations = []core.ElicitationRequest{{ID: "form", Message: "Continue?"}}
+		case 3:
+			op.NotificationStack = core.NotificationStack{Revision: 3, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 3, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
+		case 4, 5, 6, 7:
+			op.NotificationStack.Revision = 4
+		}
+		v.Connected = ordinal != 5
+		v.Snapshot.Operational = core.NewSharedSnapshot(op)
+		sender.Send(SessionManagerUpdate{SessionID: "session-1", View: v})
+	}
+	for _, want := range []uint64{1, 2, 3, 4, 5, 7} {
+		u, ok := receiver.TryRecv()
+		if !ok || u.View.Snapshot.Materialized.AppliedEventOrdinal != want {
+			t.Fatalf("missing transition %d", want)
+		}
+	}
+	if _, ok := receiver.TryRecv(); ok {
+		t.Fatal("streaming progress was not coalesced")
+	}
+}
+
 func TestDashboardUpdatesKeepOnlyTheLatestViewPerSession(t *testing.T) {
 	sender, receiver := CoalescedUpdateChannel()
 	for revision := range 1000 {

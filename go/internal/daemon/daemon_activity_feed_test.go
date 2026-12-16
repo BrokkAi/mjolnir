@@ -736,6 +736,16 @@ func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
 	if entries := nativeForms(); len(entries) != 3 || entries[0].Historical || !entries[2].Historical {
 		t.Fatalf("re-exposed request moved or duplicated: %+v", entries)
 	}
+	// Close and reopen the same native slot, without a clock tick or
+	// an intervening publication of the empty slot.
+	publish()
+	publish(attnRequest("first", "New occurrence"))
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	if entries := nativeForms(); len(entries) != 4 || !entries[0].Historical || entries[3].Historical || *entries[3].FormMessage != "New occurrence" {
+		t.Fatalf("reopened native request: %+v", entries)
+	}
 	if pending, err := store.LoadNativeArrivals(0, state.activity.current.Load().state.NativeSeq); err != nil || len(pending) != 0 {
 		t.Fatalf("consumed native requests: %+v %v", pending, err)
 	}
