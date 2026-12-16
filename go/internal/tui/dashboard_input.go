@@ -359,6 +359,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		}
 		geometry, ok := d.notifications.scrollbar.Geometry()
 		toEnd := ok && geometry.MaxScroll > 0 && pointer.Offset >= geometry.MaxScroll
+		d.focus = FocusNotifications
 		d.scrollPriorityTo(pointer.Offset, toEnd)
 		d.recordEventHandled()
 		return DashboardActionNone{}

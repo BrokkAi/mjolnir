@@ -1140,10 +1140,10 @@ const (
 // Decision controls live inside their pane's place in the dashboard
 // Tab ring. Re-entering the pane never re-arms a reply button.
 func (f Focus) tabStop() Focus {
-	switch f {
-	case FocusDecisionReply, FocusDecisionButton:
+	if f == FocusDecisionReply || f == FocusDecisionButton {
 		return FocusSessionDecisions
-	case FocusPriorityButton:
+	}
+	if f == FocusPriorityButton {
 		return FocusNotifications
 	}
 	return f

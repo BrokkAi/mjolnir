@@ -2028,12 +2028,11 @@ func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 		return "", false
 	}
 	var card *core.DecisionCard
-	switch dashboard.focus {
-	case FocusNotifications, FocusPriorityButton:
+	if dashboard.focus.tabStop() == FocusNotifications {
 		if entry := dashboard.activeNotification(); entry != nil {
 			card = entry.decision
 		}
-	case FocusDecisionReply, FocusDecisionButton:
+	} else if dashboard.focus == FocusDecisionReply || dashboard.focus == FocusDecisionButton {
 		card = dashboard.sessionDecision()
 	}
 	if card != nil {

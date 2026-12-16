@@ -685,7 +685,7 @@ func TestActivityShowsFailureAfterPublishedEventWithoutAnotherTitle(t *testing.T
 			d.focus = FocusNotifications
 			terminal.drawPriority(d, nil)
 			d.HandleKey(altKey('1'))
-			if action, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); !ok || action.DecisionID != decision.DecisionID {
+			if action, ok := tabDecisionAction(d, 1).(DashboardActionRespondDecision); !ok || action.DecisionID != decision.DecisionID {
 				t.Fatalf("decision action changed: %#v", action)
 			}
 		})

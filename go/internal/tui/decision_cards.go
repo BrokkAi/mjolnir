@@ -495,10 +495,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		if !chosen {
 			return DashboardActionNone{}
 		}
-		var note string
-		if !control.Conversation || d.focus == FocusDecisionReply || d.focus == FocusDecisionButton {
-			note = strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
-		}
+		note := strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
 		return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, note)
 	case decisionControlDismiss:
 		return d.dismissDecision(card)
@@ -1130,13 +1127,15 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		if key.IsRepeat {
 			return DashboardActionNone{}
 		}
-		kind := decisionControlConfirm
 		if card.Suspended {
-			kind = decisionControlResume
-		} else if _, _, chosen := d.selectedDecisionOption(card); !chosen {
-			kind = decisionControlReply
+			return d.BeginResumeFor(card.SessionID)
 		}
-		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: kind})
+		// Card navigation confirms just the option. The explicit Confirm
+		// button always includes the visible note, by mouse or keyboard.
+		if option, _, chosen := d.selectedDecisionOption(card); chosen {
+			return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, "")
+		}
+		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: decisionControlReply})
 	default:
 		return nil
 	}

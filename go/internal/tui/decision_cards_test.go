@@ -848,6 +848,14 @@ func TestPriorityDecisionButtonFocusDoesNotFollowReplacement(t *testing.T) {
 	if d.Focus() != FocusPriorityButton || !anyLineContains(lines, "Steer") {
 		t.Fatalf("Tab did not reveal Steer in short Priority pane: %v", lines)
 	}
+	d.wheelPriority(-1)
+	d.wheelPriority(-1)
+	lines = newRatatuiTestTerminal(23, 9).drawPriority(d, nil)
+	if d.Focus() != FocusNotifications || anyLineContains(lines, "Steer") {
+		t.Fatalf("wheel could not leave the focused button: %v", lines)
+	}
+	d.HandleKey(key(tea.KeyTab))
+	d.HandleKey(key(tea.KeyTab))
 	d.SetDecisionCards([]core.DecisionCard{second})
 	d.decisionReplyMut(second.DecisionID, second.SessionID).editor.SetSingleLinePromptText("another draft")
 	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "replacement must not inherit Steer")
@@ -1082,7 +1090,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	d.HandleKey(key(tea.KeyEscape))
 	lines = draw()
 	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)
-	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" {
+	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" || answer.Note != "use SQL" {
 		t.Fatalf("clicked confirmation %#v", answer)
 	}
 	checkin := decisionFixtureCard("review", session.ID)

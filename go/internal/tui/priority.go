@@ -319,7 +319,11 @@ func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
 	state.scrollToEnd = toEnd
 	state.reveal = false
 	state.revealInput = false
-	d.focus = FocusNotifications
+	// Scrolling releases a focused action so it won't pull the viewport
+	// back to itself. Wheel events must preserve focus outside Priority.
+	if d.focus == FocusPriorityButton {
+		d.focus = FocusNotifications
+	}
 }
 
 // PriorityWaiting counts events since this dashboard last showed Activity.

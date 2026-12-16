@@ -2284,12 +2284,7 @@ func (d *DashboardState) AutoscrollNotificationSelection(direction int8) {
 // scrollNotification moves the stream by delta rows. The next frame clamps it
 // to the stream's end.
 func (d *DashboardState) scrollNotification(delta int16) {
-	state := d.notifications.priority.current()
-	state.scroll = max(state.scroll+int(delta), 0)
-	state.reveal, state.revealInput, state.scrollToEnd = false, false, false
-	// An explicit scroll moves freely, and until a frame draws it the card the
-	// keyboard is on may be out of sight.
-	state.anchor, state.scrollPending = nil, true
+	d.scrollPriorityTo(d.notifications.priority.current().scroll+int(delta), false)
 }
 
 // priorityScrollUnseen is whether the stream was scrolled since the last frame
