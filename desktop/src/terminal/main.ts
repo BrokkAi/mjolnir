@@ -46,6 +46,10 @@ interface Frame {
 export type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'ended';
 
 const TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
+/** Names this viewer document on each input request so a transport retry is applied once. */
+const TERMINAL_ATTACHMENT_HEADER = 'x-mjolnir-terminal-attachment';
+/** This viewer document's monotonically increasing byte-write number. */
+const TERMINAL_INPUT_SEQUENCE_HEADER = 'x-mjolnir-terminal-input-sequence';
 /** Bytes of input per request: a paste is sent as several in-order requests, not one large body. */
 const INPUT_CHUNK = 16 * 1024;
 /** Waits between attempts to attach again, in milliseconds; the last one repeats. */
@@ -131,6 +135,9 @@ let failures = 0;
 let replaying = 0;
 
 const encoder = new TextEncoder();
+const inputAttachment = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+let inputSequence = 0;
 let typed: number[] = [];
 let resized = false;
 let resizeVersion = 0;
@@ -189,10 +196,14 @@ async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<v
       unsettled();
     };
     owner.signal.addEventListener('abort', onAbort, { once: true });
+    const identity = sizing ? undefined : {
+      [TERMINAL_ATTACHMENT_HEADER]: inputAttachment,
+      [TERMINAL_INPUT_SEQUENCE_HEADER]: String(++inputSequence),
+    };
     let response: Response;
     try {
       response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, {
-        method: 'POST', json: input, signal: owner.signal, retrySignal: owner.signal, attemptState,
+        method: 'POST', json: input, headers: identity, signal: owner.signal, retrySignal: owner.signal, attemptState,
       });
     } catch {
       owner.signal.removeEventListener('abort', onAbort);

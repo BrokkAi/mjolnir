@@ -26,6 +26,8 @@ type Json = Record<string, unknown>;
 interface TerminalInput {
   terminalId: string;
   body: Json;
+  attachment?: string;
+  sequence?: string;
 }
 
 interface FakeDaemonOptions {
@@ -157,7 +159,12 @@ class FakeDaemon {
     }
     const input = /^\/api\/v1\/viewer\/sessions\/s1\/terminal\/([^/]+)\/input$/.exec(url.pathname);
     if (input && request.method === 'POST') {
-      const entry: TerminalInput = { terminalId: decodeURIComponent(input[1]), body: body ?? {} };
+      const header = (name: string) => typeof request.headers[name] === 'string' ? request.headers[name] : undefined;
+      const entry: TerminalInput = {
+        terminalId: decodeURIComponent(input[1]), body: body ?? {},
+        attachment: header('x-mjolnir-terminal-attachment'),
+        sequence: header('x-mjolnir-terminal-input-sequence'),
+      };
       this.inputs.push(entry);
       const index = this.inputs.length;
       if (this.options.onInput) {
@@ -531,6 +538,42 @@ test('a stalled resize preserves queued typing across wake', async () => {
     assert.ok(resizeInputs(daemon.accepted).length >= 1);
     // Let the retired resize response go after the newer attachment is carrying input.
     try { resize.response?.socket?.destroy(); } catch { /* already closed */ }
+    assert.equal(warningCount(await terminalText(frame)), 0);
+    assert.deepEqual(running.failures, []);
+  } finally {
+    await running.close();
+    await daemon.close();
+  }
+});
+
+test('terminal input carries one viewer attachment identity and increasing sequences through a remote connection', async () => {
+  const { daemon, running, frame } = await openTerminalForScenario();
+  try {
+    await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
+    assert.equal(resizeInputs(daemon.inputs)[0].attachment, undefined);
+    assert.equal(resizeInputs(daemon.inputs)[0].sequence, undefined);
+
+    await paste(frame, 'x');
+    await waitFor(() => bytesInputs(daemon.inputs).length === 1);
+    await paste(frame, 'y');
+    await waitFor(() => bytesInputs(daemon.inputs).length === 2);
+    const [first, second] = bytesInputs(daemon.inputs);
+    assert.match(first.attachment ?? '', /^[0-9a-f]{32}$/);
+    assert.equal(second.attachment, first.attachment);
+    assert.deepEqual([first.sequence, second.sequence], ['1', '2']);
+    assert.equal(decodedBytes(first), 'x');
+    assert.equal(decodedBytes(second), 'y');
+
+    // Reattaching the same terminal document keeps its identity and continues
+    // the sequence; a new input request is not sequence one again.
+    await wake(running.app);
+    await waitFor(() => daemon.attaches.length === 2);
+    await paste(frame, 'z');
+    await waitFor(() => bytesInputs(daemon.accepted).length === 3);
+    const third = bytesInputs(daemon.inputs)[2];
+    assert.equal(third.attachment, first.attachment);
+    assert.equal(third.sequence, '3');
+    assert.equal(decodedBytes(third), 'z');
     assert.equal(warningCount(await terminalText(frame)), 0);
     assert.deepEqual(running.failures, []);
   } finally {

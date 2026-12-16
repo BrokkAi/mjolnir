@@ -287,12 +287,14 @@ func (s *sessionTerminalStream) Close() {
 }
 
 // ViewerSessionTerminalInput types into the session's terminal or resizes it.
-func (r *RuntimeState) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+func (r *RuntimeState) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput, identity server.SessionTerminalInputIdentity) error {
 	request := core.RelayRequestSessionTerminal{TerminalID: terminalID}
 	switch input := input.(type) {
 	case client.TerminalInputBytes:
 		request.Operation = core.RelaySessionTerminalWrite
 		request.Data = base64.StdEncoding.EncodeToString(input.Bytes)
+		request.InputAttachment = identity.Attachment
+		request.InputSequence = identity.Sequence
 	case client.TerminalInputResize:
 		request.Operation = core.RelaySessionTerminalResize
 		request.Cols, request.Rows = input.Cols, input.Rows
