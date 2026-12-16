@@ -360,6 +360,18 @@ func flakySSHScript(t *testing.T, directory string, refusals uint32) CommandSpec
 		WithPurpose("run the flaky SSH fixture")
 }
 
+// alwaysRefusingSSHScript is a stand-in for `ssh` whose server always closes
+// the connection before authentication. It needs no counter file, so a retry
+// loop can run it without depending on file timing.
+func alwaysRefusingSSHScript(t *testing.T) CommandSpec {
+	t.Helper()
+	script := "echo 'kex_exchange_identification: Connection closed by 10.0.0.1 port 22' >&2\n" +
+		"exit 255\n"
+	return NewCommandSpec(subprocessShell(t), []string{"-c", script}).
+		WithSSHDestination("build@10.0.0.1").
+		WithPurpose("run the flaky SSH fixture")
+}
+
 func flakyAttempts(t *testing.T, directory string) uint32 {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(directory, "attempts"))
@@ -441,19 +453,16 @@ func TestACancellableCallerRetriesPreAuthenticationRefusalsUntilItGetsIn(t *test
 func TestPreAuthenticationRetriesEndAtTheDeadlineOrTheTimeBound(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
-	directory := t.TempDir()
-	command := flakySSHScript(t, directory, ^uint32(0))
-	_, err := CancellableProcessExecutorWithTimeout(2 * time.Second).Execute(&command)
+	command := alwaysRefusingSSHScript(t)
+	_, err := CancellableProcessExecutorWithTimeout(500 * time.Millisecond).Execute(&command)
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("a server that never lets the command in ends at the deadline: %v", err)
 	}
 
-	bound := 400 * time.Millisecond
+	bound := 50 * time.Millisecond
 	SetSSHPersistentRefusalForTest(&bound)
 	for _, cancellable := range []bool{true, false} {
-		directory := t.TempDir()
-		command := flakySSHScript(t, directory, ^uint32(0))
-		started := time.Now()
+		command := alwaysRefusingSSHScript(t)
 		var err error
 		if cancellable {
 			_, err = NewCancellableProcessExecutor(new(atomic.Bool)).Execute(&command)
@@ -464,19 +473,38 @@ func TestPreAuthenticationRetriesEndAtTheDeadlineOrTheTimeBound(t *testing.T) {
 			t.Fatal("a server that never lets the command in fails after the bound")
 		}
 		message := err.Error()
-		elapsed := time.Since(started)
-		if elapsed >= 10*time.Second {
-			t.Fatal(message)
-		}
 		for _, needle := range []string{"build@10.0.0.1", "MaxStartups", "firewall", "kex_exchange"} {
 			if !strings.Contains(message, needle) {
 				t.Fatalf("%s missing: %s", needle, message)
 			}
 		}
-		// Process startup and scheduling determine how many attempts fit in
-		// the bound. The retry-to-success tests check that retries happen.
-		if elapsed < bound {
-			t.Fatalf("cancellable: %v, stopped before the bound after %v", cancellable, elapsed)
+	}
+}
+
+// SshRefusalRetry owns the persistent-refusal bound. Testing Next with a
+// stored start time checks the decision without waiting on a process or a
+// scheduler clock.
+func TestSshRefusalRetryGivesUpAfterTheBound(t *testing.T) {
+	retry := &SshRefusalRetry{bound: time.Second}
+	started := time.Now()
+	retry.stuckSince = &started
+	delay, err := retry.Next(SshRefusalBeforeAuthentication, false, "build@10.0.0.1", "run a command", "kex_exchange_identification: Connection closed")
+	if err != nil || delay <= 0 {
+		t.Fatalf("first refusal delay=%v err=%v", delay, err)
+	}
+	started = time.Now().Add(-time.Second)
+	retry.stuckSince = &started
+	_, err = retry.Next(SshRefusalBeforeAuthentication, false, "build@10.0.0.1", "run a command", "kex_exchange_identification: Connection closed")
+	if err == nil {
+		t.Fatal("a refusal older than the bound still retried")
+	}
+	var persisted *SshRefusalPersisted
+	if !errors.As(err, &persisted) {
+		t.Fatalf("err = %T %v, want SshRefusalPersisted", err, err)
+	}
+	for _, needle := range []string{"build@10.0.0.1", "MaxStartups", "firewall", "kex_exchange"} {
+		if !strings.Contains(err.Error(), needle) {
+			t.Fatalf("%s missing: %s", needle, err)
 		}
 	}
 }
@@ -489,24 +517,23 @@ func TestPreAuthenticationRetriesEndAtTheDeadlineOrTheTimeBound(t *testing.T) {
 func TestAProbeGivesARefusalNoMoreTimeThanItsConnectTimeout(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
-	directory := t.TempDir()
-	command := flakySSHScript(t, directory, ^uint32(0))
+	command := alwaysRefusingSSHScript(t)
 	command.SSHSessionProbe = true
-	started := time.Now()
-	_, err := ProcessExecutor{}.Execute(&command)
+	long := 10 * time.Second
+	SetSSHPersistentRefusalForTest(&long)
+	retry := SshRefusalRetryForCommand(&command)
+	if retry.bound != sshProbeConnectTimeout {
+		t.Fatalf("probe bound = %v, want %v", retry.bound, sshProbeConnectTimeout)
+	}
+	started := time.Now().Add(-sshProbeConnectTimeout)
+	retry.stuckSince = &started
+	_, err := retry.Next(SshRefusalBeforeAuthentication, false, "build@10.0.0.1", "probe a target", "kex_exchange_identification: Connection closed")
 	if err == nil {
 		t.Fatal("a server that always closes fails the probe")
 	}
-	elapsed := time.Since(started)
 	message := err.Error()
 	if !strings.Contains(message, "build@10.0.0.1") || !strings.Contains(message, "firewall") {
 		t.Fatal(message)
-	}
-	if elapsed < 3*time.Second || elapsed >= 15*time.Second {
-		t.Fatalf("%v", elapsed)
-	}
-	if got := flakyAttempts(t, directory); got <= 3 {
-		t.Fatalf("retried within the bound: %d attempts", got)
 	}
 }
 

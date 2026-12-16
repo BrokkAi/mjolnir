@@ -28,6 +28,16 @@ const (
 	pinnedWorkerCacheSource    = "pinned worker cache"
 )
 
+// pinnedWorkerFileName is the name of a worker in the daemon's pinned cache.
+// Windows can execute a pinned local worker directly, so its cache entry
+// carries the executable extension there.
+func pinnedWorkerFileName() string {
+	if runtime.GOOS == "windows" {
+		return "hel.exe"
+	}
+	return "hel"
+}
+
 // WorkerBinaryAvailability is where a worker binary can be had: a local
 // file (WorkerBinaryAvailabilityLocal) or a download
 // (WorkerBinaryAvailabilityRemote). Rust enum; the variants are comparable
@@ -696,7 +706,7 @@ func collectPinnedWorkers(cacheRoot string, keep map[string]struct{}) (*collecte
 			// cache shared, and collection holds it exclusively.
 			removal = removePath(path)
 		} else if isWorkerDigest(name) && !kept {
-			size, linked, err := unsharedPinSize(pathJoin(path, "hel"))
+			size, linked, err := unsharedPinSize(pathJoin(path, pinnedWorkerFileName()))
 			switch {
 			case err != nil:
 				removal = err
@@ -771,7 +781,7 @@ func prunePinIndex(index, cacheRoot string) (int, error) {
 			content, readErr := os.ReadFile(path)
 			if readErr == nil && utf8.Valid(content) {
 				digest := strings.TrimSpace(string(content))
-				live = isWorkerDigest(digest) && isFile(pathJoin(cacheRoot, digest, "hel"))
+				live = isWorkerDigest(digest) && isFile(pathJoin(cacheRoot, digest, pinnedWorkerFileName()))
 			} else {
 				live = false
 			}
@@ -874,7 +884,7 @@ func lookupBuildPinnedWorker(cacheRoot, buildID, arch string, requirement Worker
 		if !valid {
 			return "", false, errors.New("invalid build-target worker digest")
 		}
-		pinned := pathJoin(cacheRoot, digest, "hel")
+		pinned := pathJoin(cacheRoot, digest, pinnedWorkerFileName())
 		if !isFile(pinned) {
 			return "", false, fmt.Errorf("pinned worker is missing: %s", pinned)
 		}
@@ -945,7 +955,7 @@ func IndexedPinnedWorker(cacheRoot, source string) (string, bool) {
 			return "", false
 		}
 	}
-	pinned := pathJoin(cacheRoot, digest, "hel")
+	pinned := pathJoin(cacheRoot, digest, pinnedWorkerFileName())
 	sourceInfo, err := os.Stat(source)
 	if err != nil {
 		return "", false
@@ -1093,7 +1103,7 @@ func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, dig
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return "", fmt.Errorf("create pinned worker cache %s: %w", directory, rustIOError(err))
 	}
-	destination := pathJoin(directory, "hel")
+	destination := pathJoin(directory, pinnedWorkerFileName())
 	if isFile(destination) {
 		if err := ctx.Err(); err != nil {
 			return "", err

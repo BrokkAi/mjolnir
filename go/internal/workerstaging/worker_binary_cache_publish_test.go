@@ -39,7 +39,7 @@ func TestPublishingAWorkerRemovesItsStagingLinkBeforeTheArtifactIsPublished(t *t
 		if _, err := os.Stat(staging); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("staging name remains during directory sync: %v", err)
 		}
-		info, err := os.Stat(pathJoin(directory, "hel"))
+		info, err := os.Stat(pathJoin(directory, pinnedWorkerFileName()))
 		if err != nil {
 			return err
 		}
@@ -51,7 +51,7 @@ func TestPublishingAWorkerRemovesItsStagingLinkBeforeTheArtifactIsPublished(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	published := pathJoin(cache, digest, "hel")
+	published := pathJoin(cache, digest, pinnedWorkerFileName())
 	if err := core.VerifyWorkerBuild(published); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,11 @@ func TestConcurrentPublicationOfTheSameDigestSucceeds(t *testing.T) {
 		}()
 	}
 	close(start)
-	want := pathJoin(cache, digest, "hel")
+	wantName := "hel"
+	if runtime.GOOS == "windows" {
+		wantName = "hel.exe"
+	}
+	want := pathJoin(cache, digest, wantName)
 	for range publishers {
 		result := <-results
 		if result.err != nil {

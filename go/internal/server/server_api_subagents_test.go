@@ -1274,6 +1274,30 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
+// Provider selection takes the selected target into account: a profile whose
+// harness has no launch on that target's host is left out of the draw.
+func TestResolveProviderSessionSelectionHonorsTheSelectedTarget(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["agy"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
+	provider := config.Profiles["agy"].QuotaProvider()
+	agy := profileCandidate("agy", percentLeft(100), "default-model")
+	agy.Harness = core.HarnessKindAntigravity
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{agy}}}
+
+	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil)
+	if err != nil || selected.ProfileID != "agy" {
+		t.Fatalf("selection = %+v, %v; want agy", selected, err)
+	}
+	selected.Reservation.Release()
+
+	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
+	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, windows); err == nil {
+		t.Fatal("provider selection chose Antigravity for a Windows target")
+	} else if message := selectionRefusal(t, err); !strings.Contains(message, "Windows") {
+		t.Fatalf("refusal = %q, want the target refusal", message)
+	}
+}
+
 func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
