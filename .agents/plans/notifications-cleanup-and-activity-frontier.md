@@ -20,9 +20,9 @@ After this plan is implemented, a single daemon-owned, SQLite-persisted 1,000-en
 - [x] (2026-12-15 22:35Z) Completed read-only reconnaissance across Go daemon/store/TUI, Web viewer, and Electron Desktop (`#2163` remnants, per-session receipts, worker pruning, AFK modals, and Waterfall Activity).
 - [x] (2026-12-16 03:21Z) Conducted two-oracle audit of initial plan draft and synced `master` to `84c0a208be` (incorporating `decisionCardQuestionsRevision = 207` and `a066dd5322` keeping GLiDE-inferred questions out of Decisions).
 - [x] (2026-12-16 03:56Z) Confirmed user product decision (`dec_47ee1ddb3bb6b38b8b6e59d4871dbc77` -> `sync_all_explicit_q_only`): full daemon-owned Activity feed + global read frontier synced across all clients/restarts while keeping viewed items visible, dashboard `?` restricted to explicit Decisions/requests (GLiDE-inferred questions clear via Activity read frontier), and narrow "Dismiss failure" replacing generic "Dismiss notification".
-- [x] (2026-12-16 04:00Z) Rewrote ExecPlan `.agents/plans/notifications-cleanup-and-activity-frontier.md` against `84c0a208be` incorporating all oracle structural corrections and user decisions.
+- [x] (2026-12-16 04:00Z) Rewrote ExecPlan `.agents/plans/notifications-cleanup-and-activity-frontier.md` against `db960d837f` (`workCompleteIgnoredRevision = 208`, next revision `209`) incorporating all oracle structural corrections and user decisions.
 - [ ] Milestone 1: Independent quick wins (can ship first or sequentially) — AFK "Waiting for you" = Decisions in TUI and Desktop, plus `#2164` subtractive fix for inherited child-elicitation Activity fallback.
-- [ ] Milestone 2: SQLite schema revision 208 (`activity_feed_entries`, `activity_read_frontier`, `session_activity_cutoffs`), daemon Activity feed owner, explicit-Decision `?` narrowing, retained-selector lazy message lookup, and `POST /api/v1/activity/read`.
+- [ ] Milestone 2: SQLite schema revision 209 (`activity_feed_entries`, `activity_read_frontier`, `session_activity_cutoffs`), daemon Activity feed owner, explicit-Decision `?` narrowing, retained-selector lazy message lookup, and `POST /api/v1/activity/read`.
 - [ ] Milestone 3: Wire transport & client adoption across Go TUI, Web, and Electron Desktop (replacing client-local queues/seen sets and removing all conversation-receipt leaks into Activity/Important).
 - [ ] Milestone 4: Retire generic "Dismiss notification" / "Clear notifications" controls across TUI, Desktop, Web Activity, docs, and l10n while retaining narrow "Dismiss failure", Decisions Dismiss, and Mute/Ignore; run full validation.
 
@@ -57,11 +57,11 @@ After this plan is implemented, a single daemon-owned, SQLite-persisted 1,000-en
 
 ## Decision Log
 
-- Decision: Make the daemon the sole owner of Activity feed membership, arrival order, 1,000-entry monotone eviction, mute suppression, and the single durable global read cursor (`activity_read_through_seq`), stored in SQLite revision 208 (`activityFrontierRevision = decisionCardQuestionsRevision + 1`, using package-level `submitDatabaseWrite`). Keep per-session `ViewedThroughEventOrdinal` and `client_read_frontiers` strictly for conversation scroll position and the dashboard `•` unread dot.
+- Decision: Make the daemon the sole owner of Activity feed membership, arrival order, 1,000-entry monotone eviction, mute suppression, and the single durable global read cursor (`activity_read_through_seq`), stored in SQLite revision 209 (`activityFrontierRevision = workCompleteIgnoredRevision + 1`, using package-level `submitDatabaseWrite`). Keep per-session `ViewedThroughEventOrdinal` and `client_read_frontiers` strictly for conversation scroll position and the dashboard `•` unread dot.
   Rationale: Satisfies user decision `dec_47ee1ddb3bb6b38b8b6e59d4871dbc77` (`sync_all_explicit_q_only`) and `AGENTS.md`'s single-owner rule. Eliminates three drifting Activity queues (daemon/TUI/Web), syncs Activity unread counts across TUI, Desktop, Web, and phone for all Activity event kinds, survives client and daemon restarts, and keeps viewed entries readable in the 1,000-entry window even after worker `NotificationsRead` reclaims stack space.
   Date/Author: 2026-12-16 / User (`dec_47ee1ddb3bb6b38b8b6e59d4871dbc77`) + Parent
 
-- Decision: Seed `session_activity_cutoffs.important_read_through_ordinal` once inside the revision-208 migration from existing `sessions.viewed_through_event_ordinal`, and seed `activity_read_frontier.read_through_seq = 0`.
+- Decision: Seed `session_activity_cutoffs.important_read_through_ordinal` once inside the revision-209 migration from existing `sessions.viewed_through_event_ordinal`, and seed `activity_read_frontier.read_through_seq = 0`.
   Rationale: Preserves every already-read historical Important update immediately at startup before any worker connects or any card/push publishes, without a racy first-sweep backfill that could silently mark unrelated open decisions, forms, or newly arrived updates as read.
   Date/Author: 2026-12-16 / Parent (from Oracle 1)
 
@@ -122,10 +122,10 @@ Goal: Land the two self-contained, high-value fixes that do not depend on the Ac
 
 Goal: Make the daemon the single durable owner of the 1,000-entry Activity feed, its global read frontier (`activity_read_through_seq`), and per-session Important read cutoffs; narrow dashboard `?` to explicit Decisions/requests; and keep viewed updates readable after worker stack pruning.
 
-1. **SQLite schema revision 208 (`go/internal/store/database.go`, `database_schema.go`, new `database_activity_frontier.go`):**
-   Define `const activityFrontierRevision int64 = decisionCardQuestionsRevision + 1` (recheck `schemaVersion` after any merge; follow `.agents/docs/schema-migrations.md` strictly with no SQLite enum `CHECK` constraints and large text columns last). Create three small `STRICT` tables in one `TransactionImmediate`:
+1. **SQLite schema revision 209 (`go/internal/store/database.go`, `database_schema.go`, new `database_activity_frontier.go`):**
+   Define `const activityFrontierRevision int64 = workCompleteIgnoredRevision + 1` (recheck `schemaVersion` after any merge; follow `.agents/docs/schema-migrations.md` strictly with no SQLite enum `CHECK` constraints and large text columns last). Create three small `STRICT` tables in one `TransactionImmediate`:
    - `activity_read_frontier`: singleton row (`id INTEGER PRIMARY KEY CHECK (id = 1)`, `read_through_seq INTEGER NOT NULL`, `high_water_seq INTEGER NOT NULL`, `evicted_through_seq INTEGER NOT NULL`, `updated_at_ms INTEGER NOT NULL`), seeded with `(1, 0, 0, 0, 0)`.
-   - `session_activity_cutoffs`: per-session durable Important read floor (`session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE`, `important_read_through_ordinal INTEGER NOT NULL`, `updated_at_ms INTEGER NOT NULL`). Inside the revision-208 migration itself, seed one row per existing session with `important_read_through_ordinal = viewed_through_event_ordinal` from `sessions`! That preserves every previously read Important reply across upgrades immediately before the first worker connects or any card/push publishes. Also seed new sessions at `0` on insert (or default missing rows to `0`).
+   - `session_activity_cutoffs`: per-session durable Important read floor (`session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE`, `important_read_through_ordinal INTEGER NOT NULL`, `updated_at_ms INTEGER NOT NULL`). Inside the revision-209 migration itself, seed one row per existing session with `important_read_through_ordinal = viewed_through_event_ordinal` from `sessions`! That preserves every previously read Important reply across upgrades immediately before the first worker connects or any card/push publishes. Also seed new sessions at `0` on insert (or default missing rows to `0`).
    - `activity_feed_entries`: compact typed Activity references (`seq INTEGER PRIMARY KEY AUTOINCREMENT`, `event_key TEXT NOT NULL UNIQUE`, `kind TEXT NOT NULL`, `session_id TEXT NOT NULL`, `state TEXT NOT NULL`, `still_live INTEGER NOT NULL`, `completed_ordinal INTEGER NOT NULL`, `completed_at_ms INTEGER NOT NULL`, `raised_at_ms INTEGER NOT NULL`, `failure_gen INTEGER NOT NULL`, `created_at_ms INTEGER NOT NULL`, `decision_id TEXT NOT NULL`, `episode_id TEXT NOT NULL`, `holder_id TEXT NOT NULL`, `request_id TEXT NOT NULL`, `message_id TEXT NOT NULL`, `failure_attention TEXT NOT NULL`). Validate `kind` (`decision` | `completion` | `form` | `work_complete` | `failure`) and `state` (`retained` | `evicted` | `suppressed`) in Go. Never parse concatenated colon-delimited strings back into fields—store structured columns and build `event_key` solely as an opaque unique key using length-prefixed or JSON-encoded tuple components so colons inside native request IDs or Work Complete episode IDs can never collide!
    Implement package-level store functions via `submitDatabaseWrite` (modeled on `database_work_complete.go:86-126`):
    - `LoadActivityFeedState() (ActivityFeedState, error)` (startup load into daemon cache).
@@ -201,7 +201,7 @@ Goal: Clean out every remaining generic "Dismiss notification" / "Clear notifica
    - Remove dead TUI GLiDE-question Dismiss button branch (`priority_cards.go:450`: keep Dismiss only for `entry.workComplete != nil` on ordinary cards, plus Decision Cards).
 
 2. **Electron Desktop & Web Activity cleanup (`desktop/src/app/SessionMenu.tsx`, `web/src/features/notifications/NotificationItem.tsx`, `NotificationsView.tsx`):**
-   - In `desktop/src/app/SessionMenu.tsx:84-91,113,143`, replace `dismissalTarget` + `"Dismiss notification"` with a narrow `failureDismissalTarget(row)` checking `row.notification_dismissal && 'failure' in row.notification_dismissal` (NEVER reading `row.notification_card.dismissal`!) and label the menu item `"Dismiss failure"`. Keep `"Ignore notifications"` / `"Stop ignoring notifications"` intact.
+   - In `desktop/src/app/SessionMenu.tsx:84-91,113,143`, replace `dismissalTarget` + `"Dismiss notification"` with a narrow `failureDismissalTarget(row)` checking `row.notification_dismissal && 'failure' in row.notification_dismissal` (NEVER reading `row.notification_card.dismissal`!) and label the menu item `"Dismiss failure"`. Keep `"Ignore notifications"` / `"Stop ignoring notifications"` and the scoped Work Complete Ignore setting (`d71ee6f81e`) intact.
    - In `web/src/features/notifications/NotificationItem.tsx:146-301` and `NotificationsView.tsx:295-302,701-715`, remove `showDismiss` / `lastNotification` and generic `Dismiss` for ordinary Activity entries. Keep a narrow **"Dismiss failure"** action strictly when `part === 'fallback'` AND `row.notification_dismissal && 'failure' in row.notification_dismissal`, sending `{ failure: row.notification_dismissal.failure }` explicitly (never calling `dismissalTarget(row)` which prioritizes `row.notification_card.dismissal` and could clear a coincident form/card!). Keep `FollowUpCard` Dismiss for Work Complete (in Decisions and Activity, `NotificationsView.tsx:681-684`) and `DecisionCardItem` Dismiss in Decisions.
 
 3. **Backend compatibility, docs, and localization catalogs:**
@@ -226,7 +226,7 @@ All commands run from the repository root. After each milestone, run compilation
        npm --prefix desktop test
        npm --prefix web run build
 
-2. Milestone 2 focused validation (schema 208, daemon Activity feed, explicit `?`, lazy reads, pruning):
+2. Milestone 2 focused validation (schema 209, daemon Activity feed, explicit `?`, lazy reads, pruning):
 
        go/scripts/go-dev test ./internal/store -run 'TestActivityFeed|TestMigration|TestSchema' -timeout 5m
        go/scripts/go-dev test ./internal/daemon -run 'TestActivityFeed|TestAttention|TestPruneRead|TestDismissNotification|TestCaptureRuntime|TestIncremental' -timeout 10m
@@ -263,7 +263,7 @@ Every milestone must pass automated tests proving these observable behaviors and
    - Both viewed Important updates remain visible in Activity on client 1 and client 2, AND scrolling to lazy-load an off-screen Important update's full body succeeds (`HTTP 200`, never `404`) even after `pruneReadNotifications` has pruned worker A and worker C!
    - Restarting client 1, client 2, or the daemon preserves `Activity (0)` and the retained Activity list; a subsequent new Important update on session A immediately increments Activity to `1`, re-lights `!`, and fires a Desktop OS notification / TUI alert.
 2. **FIFO, covered-prefix, mute/unmute, upgrade, and concurrency invariants:**
-   - Fresh store, upgraded store with pre-existing read vs. unread Important entries (`sessions.viewed_through_event_ordinal` seeded once in migration 208), delayed worker attach, and a new event arriving during cutover all produce exact read state with no historical flood.
+   - Fresh store, upgraded store with pre-existing read vs. unread Important entries (`sessions.viewed_through_event_ordinal` seeded once in migration 209), delayed worker attach, and a new event arriving during cutover all produce exact read state with no historical flood.
    - 1,001 simultaneously live items across repeated reconciliations and daemon restart cause zero churn, zero backfill of evicted entries, and zero resurrection across checkpointing, disconnect, parking, or mute/unmute.
    - Covered-prefix pruning: if session A has completion ordinal 10 (unseen seq 50) and ordinal 12 (read seq 40, or vice versa), reading through seq 45 never sends `NotificationsRead(12)` past unseen ordinal 10.
    - Unmuting a muted session suppresses pre-unmute history on the daemon (for all clients, including newly joining ones) and advances only that session's cutoff without advancing global `activity_read_through_seq`; muted `review_checkin` Decision Cards stay visible.
@@ -279,7 +279,7 @@ Every milestone must pass automated tests proving these observable behaviors and
 
 ## Idempotence and Recovery
 
-- Schema revision 208 (`activityFrontierRevision = decisionCardQuestionsRevision + 1`) is forward-only and idempotent across repeated daemon opens; seeding `session_activity_cutoffs` from `sessions.viewed_through_event_ordinal` runs inside the single migration transaction so partially migrated state is impossible.
+- Schema revision 209 (`activityFrontierRevision = workCompleteIgnoredRevision + 1`) is forward-only and idempotent across repeated daemon opens; seeding `session_activity_cutoffs` from `sessions.viewed_through_event_ordinal` runs inside the single migration transaction so partially migrated state is impossible.
 - `ReconcileActivityFeed` is idempotent on identical runtime captures (zero SQLite writes and zero revision increments when unchanged).
 - `POST /api/v1/activity/read` is monotonic and idempotent (`max(read_through_seq, min(through_seq, high_water_seq))`), so retries after dropped responses are always safe.
 - Every milestone is independently committable and reversible before moving to the next.
@@ -375,4 +375,4 @@ In `web/src/api/types.ts` (added optional field on `ViewerSnapshot` / delta, dis
       entries: ActivityFeedEntry[];
     }
 
-Created 2026-12-15 and completely revised 2026-12-16 against `origin/master` `84c0a208be` (incorporating `a066dd5322`, the two-oracle architectural audit, and user decision `dec_47ee1ddb3bb6b38b8b6e59d4871dbc77` selecting full daemon-owned Activity frontier + `?` reserved for explicit Decisions/requests + narrow "Dismiss failure").
+Created 2026-12-15 and completely revised 2026-12-16 against `origin/master` `db960d837f` (incorporating `a066dd5322`, `d71ee6f81e`/`db960d837f` scoped Work Complete ignore at revision 208, the two-oracle architectural audit, and user decision `dec_47ee1ddb3bb6b38b8b6e59d4871dbc77` selecting full daemon-owned Activity frontier + `?` reserved for explicit Decisions/requests + narrow "Dismiss failure").
