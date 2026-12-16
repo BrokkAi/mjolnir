@@ -4874,7 +4874,7 @@ func TestServedDecisionAttentionDoesNotCreateNotification(t *testing.T) {
 func TestWorkCompleteCardActionsAndIndependentDismissal(t *testing.T) {
 	d := priorityDashboard()
 	verdict := d.verdict("d1")
-	verdict.Idle, verdict.SubtreeIdle = true, true
+	verdict.OwnIdle, verdict.SubtreeIdle = true, true
 	verdict.WorkComplete = &core.WorkCompleteNotice{CanIgnore: true, EpisodeID: "episode-1", IdleSinceMs: 100, CompletedAtMs: 100}
 	d.setSessionVerdict("d1", verdict)
 	d.SetPriorityTab(PriorityTabDecisions)
@@ -4960,7 +4960,7 @@ func TestIgnoreWorkCompleteInDecisionsOnly(t *testing.T) {
 func TestWorkCompleteReplyDismissAndSkip(t *testing.T) {
 	d := priorityDashboard()
 	verdict := d.verdict("d1")
-	verdict.Idle, verdict.SubtreeIdle = true, true
+	verdict.OwnIdle, verdict.SubtreeIdle = true, true
 	verdict.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 100}
 	d.setSessionVerdict("d1", verdict)
 	d.SetPriorityTab(PriorityTabDecisions)
@@ -5032,7 +5032,7 @@ func TestDecisionKindsAndWorkCompleteSuppression(t *testing.T) {
 	detail.pendingElicitationsAppliedEventOrdinal = &ordinal
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("decision", "d1", 40)})
 	v := d.verdict("d2")
-	v.Idle, v.SubtreeIdle = true, true
+	v.OwnIdle, v.SubtreeIdle = true, true
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 50}
 	d.setSessionVerdict("d2", v)
 	all, decisions := d.priorityCounts()
@@ -5078,7 +5078,7 @@ func TestWorkCompleteDismissalDoesNotMaskAnUpdate(t *testing.T) {
 	d := priorityDashboard()
 	serveAttention(d, []string{"d1"}, core.SessionAttentionImportant)
 	v := d.verdict("d1")
-	v.Idle, v.SubtreeIdle = true, true
+	v.OwnIdle, v.SubtreeIdle = true, true
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 50}
 	d.setSessionVerdict("d1", v)
 	target := core.NotificationDismissalWorkComplete{EpisodeID: "ep"}
@@ -5106,7 +5106,7 @@ func TestWorkCompleteDismissalDoesNotMaskAnUpdate(t *testing.T) {
 func TestWorkCompleteActivityHasNoSkip(t *testing.T) {
 	d := priorityDashboard()
 	v := d.verdict("d1")
-	v.Idle, v.SubtreeIdle = true, true
+	v.OwnIdle, v.SubtreeIdle = true, true
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 1000}
 	d.setSessionVerdict("d1", v)
 	d.ShowPriority()
@@ -5181,7 +5181,7 @@ func TestWorkCompleteActivityTracksEpisodeChanges(t *testing.T) {
 	d := priorityDashboard()
 	d.priorityTotals() // Build the queue before the verdict arrives.
 	v := d.verdict("d1")
-	v.Idle, v.SubtreeIdle = true, true
+	v.OwnIdle, v.SubtreeIdle = true, true
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 1000}
 	d.setSessionVerdict("d1", v)
 	hasEpisode := func() bool {

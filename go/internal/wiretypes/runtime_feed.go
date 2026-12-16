@@ -163,8 +163,10 @@ type SessionVerdict struct {
 	NeedsPerson       bool                        `json:"needs_person"`
 	MoveQueueHeld     bool                        `json:"move_queue_held"`
 	MoveRetry         bool                        `json:"move_retry"`
-	Idle              bool                        `json:"idle"`
-	SubtreeIdle       bool                        `json:"subtree_idle"`
+	// OwnIdle covers this worker, including its native agents. SubtreeIdle
+	// also requires idle managed descendants and no outstanding review work.
+	OwnIdle     bool `json:"idle"`
+	SubtreeIdle bool `json:"subtree_idle"`
 	// DescendantsIdleBlocked is daemon-internal state recording whether any
 	// live descendant or subagent background hold prevents SubtreeIdle, even
 	// when WorkingDescendants is 0 (for example a disconnected descendant or

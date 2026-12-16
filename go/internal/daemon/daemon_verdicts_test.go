@@ -367,7 +367,7 @@ func TestAParkedIntermediateRollsUpOnlyCurrentDescendantWork(t *testing.T) {
 		}
 		for _, id := range []string{"parent", "child"} {
 			verdict := verdictOf(t, &capture, id)
-			if !verdict.Idle {
+			if !verdict.OwnIdle {
 				t.Fatalf("%s is not idle (busy=%v)", id, busy)
 			}
 			if verdict.SubtreeIdle == busy {
@@ -1255,7 +1255,7 @@ func TestSubtreeIdleIgnoresRetiredChild(t *testing.T) {
 	capture.Records.GetMut("child").State = core.SessionStateStopped
 	verdInsertSubagentLink(&capture, "parent", "child")
 	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
-	if verdict := verdictOf(t, &capture, "parent"); !verdict.Idle || !verdict.SubtreeIdle || verdict.DescendantsIdleBlocked {
+	if verdict := verdictOf(t, &capture, "parent"); !verdict.OwnIdle || !verdict.SubtreeIdle || verdict.DescendantsIdleBlocked {
 		t.Fatalf("parent verdict = %+v", verdict)
 	}
 }
@@ -1274,7 +1274,7 @@ func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) 
 	capture.Sessions.GetMut("child").Connected = false
 	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	v := verdictOf(t, &capture, "parent")
-	if !v.Idle || v.SubtreeIdle || v.WorkingDescendants != 0 || !v.DescendantsIdleBlocked {
+	if !v.OwnIdle || v.SubtreeIdle || v.WorkingDescendants != 0 || !v.DescendantsIdleBlocked {
 		t.Fatalf("disconnected child parent verdict = %+v, want Idle=true SubtreeIdle=false WorkingDescendants=0 DescendantsIdleBlocked=true", v)
 	}
 
@@ -1286,7 +1286,7 @@ func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) 
 	})
 	projectActivity(&capture, &before, nil, nil)
 	v = verdictOf(t, &capture, "parent")
-	if !v.Idle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
+	if !v.OwnIdle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
 		t.Fatalf("user-shell child parent verdict = %+v, want Idle=true SubtreeIdle=false DescendantsIdleBlocked=true", v)
 	}
 
@@ -1297,7 +1297,7 @@ func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) 
 	})
 	projectActivity(&capture, &before, nil, nil)
 	v = verdictOf(t, &capture, "parent")
-	if !v.Idle || !v.SubtreeIdle || v.DescendantsIdleBlocked {
+	if !v.OwnIdle || !v.SubtreeIdle || v.DescendantsIdleBlocked {
 		t.Fatalf("settled child parent verdict = %+v, want Idle=true SubtreeIdle=true DescendantsIdleBlocked=false", v)
 	}
 
@@ -1312,7 +1312,7 @@ func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) 
 	if dash == nil || dash.OwnState != core.DashboardIdleUnknown || dash.SubtreeState != core.DashboardIdleBusy || !dash.SubtreeAgentBusy {
 		t.Fatalf("disconnected parent with busy child dashboard idle = %+v, want Own=Unknown Subtree=Busy SubtreeAgentBusy=true", dash)
 	}
-	if v = verdictOf(t, &capture, "parent"); v.Idle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
+	if v = verdictOf(t, &capture, "parent"); v.OwnIdle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
 		t.Fatalf("disconnected parent with busy child verdict = %+v, want Idle=false SubtreeIdle=false DescendantsIdleBlocked=true", v)
 	}
 }

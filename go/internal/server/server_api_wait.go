@@ -669,7 +669,7 @@ func finishWait(
 		session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive &&
 		!observation.Resuming &&
 		!observation.Closing
-	staleOwnWork := !viewerSession.Verdict.Idle && session.IsIdle
+	staleOwnWork := !viewerSession.Verdict.OwnIdle && session.IsIdle
 	session.SubtreeIdle = session.IsIdle && viewerSession.Verdict.SubtreeIdle
 	if staleOwnWork {
 		session.SubtreeIdle = session.IsIdle &&

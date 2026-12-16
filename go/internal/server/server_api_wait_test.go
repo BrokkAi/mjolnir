@@ -179,7 +179,7 @@ func TestWaitUsesFreshWorkerIdleStateAndRetainsOtherSubtreeWork(t *testing.T) {
 	session := *firstSession(&snapshot)
 	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
 	session.IsIdle = false
-	session.Verdict.Idle = false
+	session.Verdict.OwnIdle = false
 	session.Verdict.Working = true
 	var backend SubagentBackend = &FakeBackend{}
 
@@ -345,7 +345,7 @@ func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
 	session := *firstSession(&snapshot)
 	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
 	session.HarnessKind = string(core.HarnessKindClaude)
-	session.Verdict.Idle = false
+	session.Verdict.OwnIdle = false
 	session.Verdict.SubtreeIdle = false
 	session.Verdict.Working = true
 	session.Verdict.WorkingDescendants = 0
@@ -405,7 +405,7 @@ func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
 	}
 
 	// Once the blocker clears and DashboardIdle truly becomes Idle while the
-	// viewer snapshot still lags (Verdict.Idle == false), staleOwnWork kicks in.
+	// viewer snapshot still lags (Verdict.OwnIdle == false), staleOwnWork kicks in.
 	live.Snapshot.Operational.Mut().ActiveAgentTerminals = nil
 	idleObs := buildObservation(&snapshot, &session, &live, nil, nil)
 	if decision := sessionruntime.ResolveWait(&idleObs, &sessionruntime.WaitRequest{}); decision == nil {

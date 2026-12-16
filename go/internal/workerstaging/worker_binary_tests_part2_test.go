@@ -189,7 +189,7 @@ func TestWarmingPinsTheSourcesForTheNextDaemonWithoutTakingItsSnapshot(t *testin
 	// An earlier build's pin, its index entry, and an interrupted copy.
 	stale := filepath.Join(cacheRoot, strings.Repeat("0", 64))
 	makeFixtureDir(t, stale)
-	writeFixture(t, filepath.Join(stale, "hel"), StampedWorker([]byte("earlier build")))
+	writeFixture(t, filepath.Join(stale, pinnedWorkerFileName()), StampedWorker([]byte("earlier build")))
 	makeFixtureDir(t, filepath.Join(cacheRoot, "index"))
 	staleIndex := filepath.Join(cacheRoot, "index", strings.Repeat("1", 64))
 	writeFixture(t, staleIndex, []byte(strings.Repeat("0", 64)))
@@ -348,7 +348,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 		t.Fatal(serveErr)
 	}
 	requireErrorContains(t, err, "has build 3.3.0")
-	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, "hel")
+	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, pinnedWorkerFileName())
 	if fixtureExists(cached) {
 		t.Fatal("a stale download was cached")
 	}
@@ -431,7 +431,7 @@ func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
 	sum := sha256.Sum256(original)
 	digest := core.LowerHex(sum[:])
 	cache := core.CurrentDataLayout().PinnedWorkersDir()
-	path := filepath.Join(cache, digest, "hel")
+	path := filepath.Join(cache, digest, pinnedWorkerFileName())
 	writeFixture(t, path, []byte("corrupted worker bytes"+core.WorkerBuildStamp()))
 	remote := WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/unused", SHA256: digest, Triple: "x86_64-pc-windows-msvc"}
 	snapshot := WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {

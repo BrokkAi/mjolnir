@@ -87,7 +87,7 @@ func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, ope
 		nil,
 		120,
 		false,
-		wiretypes.SessionVerdict{Idle: idle, SubtreeIdle: detail != nil && idle},
+		wiretypes.SessionVerdict{OwnIdle: idle, SubtreeIdle: detail != nil && idle},
 		detail != nil,
 	).String()
 }
@@ -1251,7 +1251,7 @@ func TestIdleParentShowsWorkingSubagentWithASpinnerAndNoIdleClock(t *testing.T) 
 	serveAttention(dashboard, []string{id}, core.SessionAttentionWorking)
 	verdict := dashboard.verdict(id)
 	verdict.Working = true
-	verdict.Idle = true
+	verdict.OwnIdle = true
 	verdict.WorkingDescendants = 1
 	dashboard.setSessionVerdict(id, verdict)
 
@@ -1297,7 +1297,7 @@ func TestIdleParentSaysASubagentIsDisconnectedOnlyWhenNothingUnderItIsWorking(t 
 	dashboard := dashboardWithSession(session)
 	serveAttention(dashboard, []string{id}, core.SessionAttentionIdle)
 	verdict := dashboard.verdict(id)
-	verdict.Idle = true
+	verdict.OwnIdle = true
 	verdict.DescendantsDisconnected = true
 	dashboard.setSessionVerdict(id, verdict)
 	rendered := func() string {
@@ -1357,7 +1357,7 @@ func TestTheMinimizedListColoursASessionRowByState(t *testing.T) {
 	healthy := minimizedSessionsDashboard(1, 1)
 	serveAttention(healthy, []string{"session-00"}, core.SessionAttentionIdle)
 	verdict := healthy.verdict("session-00")
-	verdict.Idle, verdict.SubtreeIdle = true, true
+	verdict.OwnIdle, verdict.SubtreeIdle = true, true
 	healthy.sessionVerdicts.Mut().Insert("session-00", verdict)
 	if colour := colourOf(healthy); colour != chat.ThemePalette().SessionIdle {
 		t.Fatalf("healthy %#v", colour)
@@ -1703,7 +1703,7 @@ func TestReadIdleSessionDistinguishesStatusFromIdentityInExpandedAndCollapsedRow
 	session.ViewedThroughEventOrdinal = 1
 	for _, collapsed := range []bool{false, true} {
 		dashboard := dashboardWithSession(session)
-		dashboard.setSessionVerdict(session.ID, wiretypes.SessionVerdict{Idle: true, SubtreeIdle: true})
+		dashboard.setSessionVerdict(session.ID, wiretypes.SessionVerdict{OwnIdle: true, SubtreeIdle: true})
 		dashboard.focus = FocusQuota
 		materialized := materializedSessionFor("session-1", []*core.TranscriptItem{agentMessage(1, "seen response")})
 		materialized.Execution = core.MaterializedExecutionStateIdle{}
@@ -4495,7 +4495,7 @@ func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
 	detail := &SessionDetail{currentTurnStartedAt: &started}
 	(*d.sessionDetails.Mut())[session.ID] = detail
 	v := d.verdict(session.ID)
-	v.Idle, v.SubtreeIdle = true, true
+	v.OwnIdle, v.SubtreeIdle = true, true
 	d.setSessionVerdict(session.ID, v)
 	if clock, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); ok {
 		t.Fatalf("daemon idle showed clock %q", clock)
@@ -4503,7 +4503,7 @@ func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
 	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionIdle {
 		t.Fatalf("idle band = %v", got)
 	}
-	v.Idle, v.SubtreeIdle = false, false
+	v.OwnIdle, v.SubtreeIdle = false, false
 	d.setSessionVerdict(session.ID, v)
 	if _, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); !ok {
 		t.Fatal("busy verdict suppressed the activity clock")
@@ -4527,7 +4527,7 @@ func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
 	}
 	(*d.sessionDetails.Mut())[session.ID] = monitorDetail
 	v := d.verdict(session.ID)
-	v.Idle, v.SubtreeIdle, v.Working = false, false, true
+	v.OwnIdle, v.SubtreeIdle, v.Working = false, false, true
 	d.setSessionVerdict(session.ID, v)
 
 	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()

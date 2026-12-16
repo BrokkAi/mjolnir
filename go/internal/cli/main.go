@@ -1716,7 +1716,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		printMoveDestinationSize(&preparation)
 	}
 	if args.yes {
-		// --yes acknowledges interruption, but intentionally does not
+		// --yes confirms this preparation, including any interruption. It does not
 		// choose what happens to queued work; that choice was handled above.
 	} else if confirmed, err := promptMoveConfirmation(ctx, &preparation, queue); err != nil {
 		return err
@@ -1742,7 +1742,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		fmt.Fprintln(os.Stderr, l10n.F("Moving %s to %s/%s (operation %s)…", preparation.Selection.SessionID, profile, target, preparation.OperationID))
 	}
-	request := core.MoveSessionRequest{Preparation: preparation, Queue: queue, AcknowledgeInterruption: true}
+	request := core.MoveSessionRequest{Preparation: preparation, Queue: queue, AcknowledgeInterruption: preparation.Active}
 	warnings := newLaunchWarnings(ctx)
 	defer warnings.close()
 

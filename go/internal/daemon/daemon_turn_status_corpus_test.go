@@ -476,7 +476,7 @@ func TestTurnStatusCorpus(t *testing.T) {
 				{"viewer.attention", some(row.Attention), jsonOf(want.Attention)},
 				{"api.attention", some(api.Attention), jsonOf(want.Attention)},
 				{"working", some(verdict.Working), jsonOf(want.Working)},
-				{"idle", some(verdict.Idle), jsonOf(want.Idle)},
+				{"idle", some(verdict.OwnIdle), jsonOf(want.Idle)},
 				{"working_children", some(verdict.WorkingChildren), jsonOf(want.WorkingChildren)},
 				{"unfinished_children", some(verdict.UnfinishedChildren), jsonOf(want.UnfinishedChildren)},
 				{"api.is_idle", some(api.IsIdle), jsonOf(want.Idle)},

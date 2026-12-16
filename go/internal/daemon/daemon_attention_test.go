@@ -1517,7 +1517,7 @@ func TestRetainedOlderWorkerQuestionSurvivesUnknownDashboardIdle(t *testing.T) {
 	runtime.Transcripts.Insert("parent", attnTail(&mat, 0))
 	var previous wiretypes.RuntimeProjection
 	attnUpdate(&previous, &runtime)
-	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.Idle {
+	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.OwnIdle {
 		t.Fatalf("precondition: expected DashboardIdleUnknown (Idle=false), got %+v", verdict)
 	}
 	if got := *runtime.Metadata.SessionAttention.GetShared("parent"); got != core.SessionAttentionImportant {
@@ -1562,7 +1562,7 @@ func TestRetainedOlderWorkerImportantSurvivesUnknownDashboardIdle(t *testing.T) 
 	runtime.Transcripts.Insert("parent", attnTail(&mat, 0))
 	var previous wiretypes.RuntimeProjection
 	attnUpdate(&previous, &runtime)
-	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.Idle {
+	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.OwnIdle {
 		t.Fatalf("precondition: expected DashboardIdleUnknown (Idle=false), got %+v", verdict)
 	}
 	if got := *runtime.Metadata.SessionAttention.GetShared("parent"); got != core.SessionAttentionImportant {

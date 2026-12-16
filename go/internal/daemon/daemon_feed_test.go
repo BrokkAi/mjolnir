@@ -2466,7 +2466,7 @@ func TestCaptureRuntimeReadsClockAfterLockAndWorkerCapture(t *testing.T) {
 		t.Fatal(got.err)
 	}
 	verdict := got.pub.Verdicts.GetShared(record.ID)
-	if verdict == nil || verdict.Idle || verdict.SubtreeIdle {
+	if verdict == nil || verdict.OwnIdle || verdict.SubtreeIdle {
 		t.Fatalf("captured fresh settle as idle: %+v", verdict)
 	}
 	wantDeadline := settled + core.ImminentTurnWindowMs + 1
