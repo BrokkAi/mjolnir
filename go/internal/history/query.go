@@ -25,6 +25,9 @@ func Execute(ctx context.Context, req core.HistoryRequest, caller *string, peerP
 func ExecuteWithPricing(ctx context.Context, req core.HistoryRequest, caller *string, pricing store.UsagePricingContext, peerProtocol uint32) core.HistoryResult {
 	wrapped, err := queryJSON(ctx, req.Query, caller, pricing, true, peerProtocol)
 	if err != nil {
+		if data := ReadFailure(err); data != nil {
+			return core.HistoryResult{RequestID: req.RequestID, Value: data, IsError: true}
+		}
 		return core.HistoryResultFailed(req.RequestID, err)
 	}
 	return core.HistoryResult{RequestID: req.RequestID, Value: wrapped}

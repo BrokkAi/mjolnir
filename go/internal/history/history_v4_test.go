@@ -47,6 +47,15 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 			t.Fatalf("unexpected protocol acceptance for %s", raw)
 		}
 	}
+	missing, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"unknown"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := Execute(t.Context(), core.HistoryRequest{Query: missing}, nil, 126)
+	var failure object
+	if !reply.IsError || json.Unmarshal(reply.Value, &failure) != nil || failure["unresolved_session"].(object)["status"] != "not_found" {
+		t.Fatalf("missing session was not a structured refusal: %s", reply.Value)
+	}
 	// A v3 worker keeps using its role-relative continuation across daemon handoff.
 	for _, paging := range []string{`"limit":20`, `"start":0`, `"before":null`} {
 		wire := `{"tool":"read_session","arguments":{"session_id":"s","role":"assistant","slice_begin":1,"slice_end":2,` + paging + `}}`
@@ -132,26 +141,35 @@ func BenchmarkHistoryV4Queries(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	rows, err := db.Query("EXPLAIN QUERY PLAN SELECT " + sessionColumns + ",s.sort_at_ms" + sessionTables + " WHERE " + sessionExists + " ORDER BY s.sort_at_ms DESC,s.session_id DESC LIMIT 21")
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer rows.Close()
-	var plan string
-	for rows.Next() {
-		var i, j, k int
-		var detail string
-		if err := rows.Scan(&i, &j, &k, &detail); err != nil {
+	checkPlan := func(query, index string, args ...any) {
+		b.Helper()
+		rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
 			b.Fatal(err)
 		}
-		plan += detail + "\n"
+		defer rows.Close()
+		var plan string
+		for rows.Next() {
+			var i, j, k int
+			var detail string
+			if err := rows.Scan(&i, &j, &k, &detail); err != nil {
+				b.Fatal(err)
+			}
+			plan += detail + "\n"
+		}
+		if err := rows.Err(); err != nil {
+			b.Fatal(err)
+		}
+		b.Log(plan)
+		if strings.Contains(plan, "TEMP B-TREE") || !strings.Contains(plan, index) {
+			b.Fatal(plan)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		b.Fatal(err)
-	}
-	b.Log(plan)
-	if strings.Contains(plan, "TEMP B-TREE") || !strings.Contains(plan, "idx_history_sessions_sort") {
-		b.Fatal(plan)
+	checkPlan("SELECT "+sessionColumns+",s.sort_at_ms"+sessionTables+" WHERE "+sessionExists+" ORDER BY s.sort_at_ms DESC,s.session_id DESC LIMIT 21", "idx_history_sessions_sort")
+	for _, pos := range []actionPosition{{}, {Started: new(int64(3)), Key: "k"}} {
+		var f filter
+		order := actionOrder(&f, nil, pos)
+		checkPlan("SELECT "+actionFields+actionTables+f.sql+order+" LIMIT 51", "idx_history_actions_started", f.args...)
 	}
 	for _, tc := range []struct{ name, tool, args string }{
 		{"sessions", "list_sessions", "{}"},

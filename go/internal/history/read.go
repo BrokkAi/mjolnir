@@ -47,12 +47,26 @@ func textBudget(chars uint64) int {
 	return int(min(chars, 64000))
 }
 
+// ReadFailure returns the same resolution details for HTTP and MCP.
+// Older workers still receive their original plain error.
+func ReadFailure(err error) json.RawMessage {
+	var u *unresolvedSession
+	if _, refused := core.RefusalOf(err); !refused || !errors.As(err, &u) {
+		return nil
+	}
+	data, marshalErr := json.Marshal(object{"error": u.Error(), "unresolved_session": u})
+	if marshalErr != nil || len(data) > core.MaxResponseBytes {
+		return nil
+	}
+	return data
+}
+
 func (r reader) readCanonical(q core.HistoryQueryReadSession) (object, error) {
 	id, err := r.resolve(q.SessionID)
 	if err != nil {
 		var u *unresolvedSession
 		if errors.As(err, &u) {
-			return object{"unresolved_session": u}, nil
+			return nil, core.RefusalUnusable(u.Error()).Wrap(u)
 		}
 		return nil, err
 	}

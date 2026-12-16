@@ -2,7 +2,6 @@ package history
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -77,37 +76,34 @@ type actionPosition struct {
 	Key               string
 }
 
-// Use the same tuple for ordering and seeking. A separate presence bit
-// puts missing measurements last without treating zero as missing.
+// SQLite orders NULL last for DESC. Keep the default ordering identical
+// to idx_history_actions_started and seek through its undated tail by key.
 func actionOrder(f *filter, sort *string, pos actionPosition) string {
-	dir, op := " DESC", "<"
-	var cols []string
-	var args []any
-	add := func(field string, v *int64) {
-		present := " IS NOT NULL"
-		if op == ">" {
-			present = " IS NULL"
-		}
-		cols = append(cols, field+present, "coalesce("+field+",0)")
-		var value int64
-		if v != nil {
-			value = *v
-		}
-		args = append(args, (v != nil) == (op == "<"), value)
-	}
 	if sort != nil && *sort == "slowest" {
-		add("a.duration_ms", pos.Duration)
+		return slowestFirst(f, pos)
 	}
+	dir, op := " DESC", "<"
 	if sort != nil && *sort == "oldest" {
 		dir, op = " ASC", ">"
 	}
-	add("a.started_at_ms", pos.Started)
-	cols = append(cols, "a.action_key")
-	args = append(args, pos.Key)
 	if pos.Key != "" {
-		f.add("("+strings.Join(cols, ",")+")"+op+"("+strings.Repeat("?,", len(cols)-1)+"?)", args...)
+		if pos.Started == nil {
+			f.add("a.started_at_ms IS NULL AND a.action_key"+op+"?", pos.Key)
+		} else {
+			f.add("((a.started_at_ms,a.action_key)"+op+"(?,?) OR a.started_at_ms IS NULL)", *pos.Started, pos.Key)
+		}
 	}
-	return " ORDER BY " + strings.Join(cols, dir+",") + dir
+	return " ORDER BY a.started_at_ms" + dir + " NULLS LAST,a.action_key" + dir
+}
+
+func slowestFirst(f *filter, pos actionPosition) string {
+	const duration = "a.duration_ms IS NOT NULL"
+	const started = "a.started_at_ms IS NOT NULL"
+	if pos.Key != "" {
+		f.add("("+duration+",coalesce(a.duration_ms,0),"+started+",coalesce(a.started_at_ms,0),a.action_key)<(?,coalesce(?,0),?,coalesce(?,0),?)",
+			pos.Duration != nil, pos.Duration, pos.Started != nil, pos.Started, pos.Key)
+	}
+	return " ORDER BY a.duration_ms DESC,a.started_at_ms DESC,a.action_key DESC"
 }
 
 const actionFields = `a.action_key,a.session_id,a.message_id,a.tool_name,a.status,a.is_error,a.exit_code,a.signal,a.duration_ms,a.started_at_ms,a.command_preview,a.error_snippet`

@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 )
 
 func historySearch(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
@@ -94,6 +95,9 @@ func historyAnswer(ctx context.Context, state *serverState, query core.HistoryQu
 	}
 	result, err := backend.HistoryQuery(ctx, query)
 	if err != nil {
+		if data := history.ReadFailure(err); data != nil {
+			return JSONResponse(http.StatusBadRequest, data), nil
+		}
 		return nil, err
 	}
 	return JSONResponse(http.StatusOK, result), nil
