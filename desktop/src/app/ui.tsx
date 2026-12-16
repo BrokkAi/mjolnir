@@ -24,9 +24,9 @@ export function withElements(sentence: string, ...elements: ReactNode[]): ReactN
 }
 
 /** One glyph per attention state. Shape carries the meaning as well as colour. */
-export function AttentionGlyph({ attention }: { attention: SessionAttention }) {
+export function AttentionGlyph({ attention, label }: { attention: SessionAttention; label?: string }) {
   const base = 'inline-flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none';
-  const title = ATTENTION_LABEL[attention]();
+  const title = label ?? ATTENTION_LABEL[attention]();
   switch (attention) {
     case 'needs_input':
       return <span title={title} className={`${base} bg-warn text-accent-fg`}>?</span>;

@@ -7,7 +7,7 @@ import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { activeLocale, t, tc, tf, tn } from '@/l10n';
 import { DiffView } from './DiffView';
-import { snippet } from './model';
+import { displayAttention, snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
 import { AttentionGlyph, Button, IconButton, withElements } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
@@ -189,7 +189,7 @@ function SessionLine({ row, label, active }: { row: SessionRow; label: string; a
       onClick={event => open(row.id, event.altKey)}
       className={`flex w-full items-start gap-2 border-b border-line px-3 py-2 text-left hover:bg-raised ${active ? 'bg-raised' : ''}`}
     >
-      <span className="mt-0.5"><AttentionGlyph attention={row.attention} /></span>
+      <span className="mt-0.5"><AttentionGlyph {...displayAttention(row)} /></span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{row.title || row.id}</span>
         <span className="block truncate text-[12px] text-muted">{snippet(row)}</span>

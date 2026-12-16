@@ -11,7 +11,7 @@ import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
 import { bridge, connectionName, MOD, type AppUpdateState } from './bridge';
-import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
+import { displayAttention, effectiveAttention, isSuspending, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -191,7 +191,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const totalSessions = meta?.total_sessions ?? all.length;
   const activityCount = useActivitySinceViewed();
   const decisionCount = useDecisionInbox().count;
-  const working = all.filter(row => row.verdict.working).length;
+  const working = all.filter(row => row.verdict.working && !isSuspending(row)).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
   const quotas = quotaBars(meta?.profiles ?? []);
@@ -393,7 +393,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
               onClick={() => run(command)}
               className={`flex w-full items-center gap-2 px-4 py-1.5 text-left ${i === active ? 'bg-raised' : ''}`}
             >
-              {command.row ? <AttentionGlyph attention={command.row.attention} /> : <span className="w-4 text-center text-muted" aria-hidden>›</span>}
+              {command.row ? <AttentionGlyph {...displayAttention(command.row)} /> : <span className="w-4 text-center text-muted" aria-hidden>›</span>}
               <span className="truncate">{command.label}</span>
               {command.hint && <span className="ml-auto shrink-0 text-[11px] text-muted">{command.hint}</span>}
             </button>

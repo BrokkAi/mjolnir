@@ -41,9 +41,24 @@ export function newestDecisionForSession(
   return cards.find(card => card.session_id === sessionId && countsDecisionCard(card, rows[sessionId]));
 }
 
+/** A suspend in progress is not agent work, even while the daemon reports its transition as working. */
+export function isSuspending(row: SessionRow): boolean {
+  return row.lifecycle === 'suspending' ||
+    row.operation?.kind === 'suspend' ||
+    row.verdict?.transition === 'suspending';
+}
+
 export function effectiveAttention(row: SessionRow, decisionCounts?: ReadonlyMap<string, number>): SessionAttention {
   void decisionCounts;
+  if (isSuspending(row) && row.attention === 'working') return 'inactive';
   return row.attention;
+}
+
+/** The glyph and its tooltip for a row, keeping its suspend status instead of showing Working. */
+export function displayAttention(row: SessionRow): { attention: SessionAttention; label?: string } {
+  const attention = effectiveAttention(row);
+  if (isSuspending(row) && row.attention === 'working') return { attention, label: t('Suspending') };
+  return { attention };
 }
 
 /** What each attention state is called, in the language shown when it is drawn. */
