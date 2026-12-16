@@ -45,7 +45,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	if q.Search != nil {
 		f.add("instr(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet),lower(?))>0", *q.Search)
 	}
-	from := " FROM history_actions a JOIN " + publishedHistory + " s USING(session_id) WHERE 1" + f.sql
+	from := " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE 1" + f.sql
 	if q.SummaryOnly {
 		rows, err := r.db.Query("SELECT tool_name,count(*),sum(is_error),sum(duration_ms),max(duration_ms)"+from+" GROUP BY tool_name ORDER BY count(*) DESC,tool_name", f.args...)
 		if err != nil {

@@ -807,7 +807,7 @@ func TestHistoryDoesNotWriteReplacementUnderDiscoveredIdentity(t *testing.T) {
 	}
 }
 
-func TestNativeHistoryResumesAfterInterruptedAppend(t *testing.T) {
+func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	db := isolatedHistory(t)
 	exec := func(sql string) {
 		t.Helper()
@@ -815,70 +815,51 @@ func TestNativeHistoryResumesAfterInterruptedAppend(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO history_meta VALUES ('live_complete','1'), ('legacy_complete','1');
- CREATE TRIGGER interrupt BEFORE INSERT ON history_messages WHEN new.sort_pos=65
- BEGIN SELECT RAISE(ABORT,'interrupted append'); END`)
 	s := store.HistorySource{ID: store.NativeHistoryID("codex", "append"), Native: "append", Tool: "codex", Harness: "codex", Token: "first"}
 	for i := 0; i < 65; i++ {
 		s.Messages = append(s.Messages, store.HistoryMessage{Key: fmt.Sprint(i), Position: uint64(i + 1), Role: "tool", Text: "tool", Action: &store.HistoryAction{Name: "spawn_agent", Status: "completed", Params: json.RawMessage(`{"instructions":"do the work"}`)}})
 	}
 	refresh := func() error { return store.UpsertPolledNativeSession(t.Context(), &s) }
-	if err := refresh(); err == nil || !strings.Contains(err.Error(), "interrupted append") {
-		t.Fatalf("interrupt: %v", err)
-	}
-	var prefix int
-	var token string
-	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions").Scan(&token, &prefix); err != nil || token == s.Token || prefix == 0 || prefix >= 65 {
-		t.Fatalf("token %q, prefix %d: %v", token, prefix, err)
-	}
-	if err := store.ReconcileNativeSources(t.Context(), []string{s.ID}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if state := queryHistory(t, "query_actions", `{"summary_only":true}`)["index_state"]; state != "backfilling" {
-		t.Fatalf("interrupted index: %v", state)
-	}
-	exec(`DROP TRIGGER interrupt;
- CREATE TRIGGER keep_messages BEFORE UPDATE ON history_messages BEGIN SELECT RAISE(ABORT,'rewrote message'); END;
- CREATE TRIGGER keep_actions BEFORE DELETE ON history_actions BEGIN SELECT RAISE(ABORT,'deleted action'); END`)
 	if err := refresh(); err != nil {
 		t.Fatal(err)
 	}
+	exec(`CREATE TRIGGER keep_messages BEFORE UPDATE ON history_messages BEGIN SELECT RAISE(ABORT,'rewrote message'); END;
+ CREATE TRIGGER keep_actions BEFORE DELETE ON history_actions BEGIN SELECT RAISE(ABORT,'deleted action'); END`)
 	s.Messages = append(s.Messages, store.HistoryMessage{Key: "65", Position: 66, Role: "user", Text: "continue"})
 	s.Token = "second"
 	if err := refresh(); err != nil {
 		t.Fatal(err)
 	}
-	var count int
-	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions").Scan(&token, &count); err != nil || token != "second" || count != 66 {
-		t.Fatalf("token %q, messages %d: %v", token, count, err)
-	}
-	if state := queryHistory(t, "query_actions", `{"summary_only":true}`)["index_state"]; state != "ready" {
-		t.Fatalf("completed index: %v", state)
-	}
-	// A replacement can correct metadata at every position without
-	// changing a single word in the full-text index.
-	exec(`DROP TRIGGER keep_messages;
- CREATE TRIGGER interrupt BEFORE UPDATE ON history_messages WHEN new.sort_pos=65
+	exec(`DROP TRIGGER keep_messages; DROP TRIGGER keep_actions;
+ CREATE TRIGGER interrupt BEFORE INSERT ON history_actions WHEN new.is_error=1
  BEGIN SELECT RAISE(ABORT,'interrupted replacement'); END`)
-	for i := range s.Messages[:65] {
+	s.Messages = s.Messages[:65]
+	for i := range s.Messages {
 		s.Messages[i].Action.Status = "failed"
 	}
 	s.Token = "replacement"
 	if err := refresh(); err == nil || !strings.Contains(err.Error(), "interrupted replacement") {
 		t.Fatalf("replacement: %v", err)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE is_error=1").Scan(&count); err != nil || count == 0 || count >= 65 {
-		t.Fatalf("replacement did not yield: %d %v", count, err)
+	if err := store.ReconcileNativeSources(t.Context(), []string{s.ID}, nil); err != nil {
+		t.Fatal(err)
 	}
-	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["index_state"] != "backfilling" || result["total"] != float64(0) {
+	var count int
+	var token string
+	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions WHERE archived_at_ms IS NOT NULL").Scan(&token, &count); err != nil || token != "second" || count != 66 {
+		t.Fatalf("archived token %q, messages %d: %v", token, count, err)
+	}
+	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["total"] != float64(65) || result["failed"] != float64(0) {
 		t.Fatalf("mixed snapshots: %v", result)
 	}
 	exec("DROP TRIGGER interrupt")
 	if err := refresh(); err != nil {
 		t.Fatal(err)
 	}
-	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["index_state"] != "ready" || result["failed"] != float64(65) {
+	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["failed"] != float64(65) {
 		t.Fatalf("replacement lost: %v", result)
 	}
-
+	if err := db.QueryRow("SELECT count(*) FROM history_messages").Scan(&count); err != nil || count != 65 {
+		t.Fatalf("replacement retained tail: %d %v", count, err)
+	}
 }

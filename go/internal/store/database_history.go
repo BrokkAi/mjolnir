@@ -249,13 +249,9 @@ func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
 		s := string(a.Params)
 		params = &s
 	}
-	// Native calls have no stable ID. A changed call at the same position
-	// gets a new key without deleting and reindexing the message text.
 	_, err = q.Exec(`INSERT INTO history_actions(action_key,session_id,message_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,started_at_ms,command_preview,error_snippet,params_json)
  VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,coalesce(?,''),?,?,?,?,?)
- ON CONFLICT(message_id) DO UPDATE SET
- action_key=CASE WHEN excluded.stable_id='' THEN excluded.action_key ELSE history_actions.action_key END,
- stable_id=excluded.stable_id,tool_name=excluded.tool_name,status=excluded.status,is_error=excluded.is_error,
+ ON CONFLICT(message_id) DO UPDATE SET stable_id=excluded.stable_id,tool_name=excluded.tool_name,status=excluded.status,is_error=excluded.is_error,
  exit_code=excluded.exit_code,signal=excluded.signal,duration_ms=excluded.duration_ms,started_at_ms=excluded.started_at_ms,
  command_preview=excluded.command_preview,error_snippet=excluded.error_snippet,params_json=excluded.params_json`,
 		id, messageID, a.StableID, a.Name, a.Status, a.Status == "failed", a.Exit, a.Signal, a.Duration, m.Created, a.Preview, a.Snippet, params)

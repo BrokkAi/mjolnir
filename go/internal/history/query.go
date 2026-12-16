@@ -74,9 +74,7 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 			return err
 		}
 		var ready bool
-		if err = db.QueryRow(`SELECT count(*)=2 AND NOT EXISTS(
- SELECT 1 FROM history_sessions WHERE ` + store.NativeHistoryPending + `)
- FROM history_meta WHERE key IN ('live_complete','legacy_complete')`).Scan(&ready); err != nil {
+		if err = db.QueryRow("SELECT count(*)=2 FROM history_meta WHERE key IN ('live_complete','legacy_complete')").Scan(&ready); err != nil {
 			return err
 		}
 		if relay {
@@ -107,7 +105,7 @@ func (r reader) resolve(input string) (string, error) {
 	if id == "" {
 		return "", errors.New("empty session ID")
 	}
-	rows, err := r.db.Query(`SELECT session_id,title,started_at_ms,ended_at_ms FROM `+publishedHistory+` WHERE session_id=?1 OR (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id=?1 DESC LIMIT 2`, id)
+	rows, err := r.db.Query(`SELECT session_id,title,started_at_ms,ended_at_ms FROM history_sessions WHERE session_id=?1 OR (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id=?1 DESC LIMIT 2`, id)
 	if err != nil {
 		return "", err
 	}
@@ -300,8 +298,6 @@ type searchCursor struct {
 	Key      string
 }
 
-const publishedHistory = `(SELECT * FROM history_sessions WHERE NOT (` + store.NativeHistoryPending + `))`
-
 // Read live labels from their owner. The retained copy is authoritative
 // only for native and archived sessions.
 const sessions = `(SELECT h.session_id,h.tool,h.source,h.source_key,h.sort_at_ms,h.started_at_ms,h.ended_at_ms,h.archived_at_ms,
@@ -309,7 +305,7 @@ const sessions = `(SELECT h.session_id,h.tool,h.source,h.source_key,h.sort_at_ms
  coalesce(CAST(l.project_directory AS TEXT),nullif(h.project,''),c.bundle_id,'') project,
  coalesce(l.harness_kind,h.harness) harness,coalesce(l.last_profile,h.profile) profile,
  coalesce(l.target_template_id,h.target) target,coalesce(l.native_session_id,h.native_id) native_id
- FROM ` + publishedHistory + ` h LEFT JOIN sessions l USING(session_id) LEFT JOIN session_contexts c USING(session_id)) s`
+ FROM history_sessions h LEFT JOIN sessions l USING(session_id) LEFT JOIN session_contexts c USING(session_id)) s`
 
 func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	var f filter

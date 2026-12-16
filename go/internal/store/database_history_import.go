@@ -84,18 +84,13 @@ func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
 	return owned, err
 }
 
-// Native poll tokens are decimal timestamps, optionally followed by a size.
-// A partial replacement may contain rows from both versions until the next
-// successful poll. Keep it out of results, even after archival.
-const pendingNativeToken = "pending"
-const NativeHistoryPending = "source='native' AND change_token='" + pendingNativeToken + "'"
-
 // The single native poller owns these rows until adoption. Diff on a read
 // snapshot so an append never makes the writer walk the whole transcript.
 // A later result can change an earlier action even in an append-only file.
-func nativeChanges(ctx context.Context, s *HistorySource) (changes []HistoryMessage, err error) {
+func nativeChanges(ctx context.Context, s *HistorySource) (string, error) {
+	var changes []HistoryMessage
 	unchanged := make([]bool, len(s.Messages))
-	err = WithHistoryReadTx(ctx, func(q Queryer) error {
+	err := WithHistoryReadTx(ctx, func(q Queryer) error {
 		rows, err := q.Query(`SELECT m.item_key,m.sort_pos,m.role,m.created_at_ms,m.text,
  a.message_id IS NOT NULL,coalesce(a.stable_id,''),coalesce(a.tool_name,''),coalesce(a.status,''),a.exit_code,
  nullif(a.signal,''),a.duration_ms,coalesce(a.command_preview,''),coalesce(a.error_snippet,''),a.params_json
@@ -127,14 +122,23 @@ func nativeChanges(ctx context.Context, s *HistorySource) (changes []HistoryMess
 		return rows.Err()
 	})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	for i, m := range s.Messages {
-		if !unchanged[i] {
-			changes = append(changes, m)
+		if unchanged[i] {
+			continue
 		}
+		if strings.TrimSpace(m.Text) == "" {
+			m.Text = ""
+			m.Action = nil
+		}
+		changes = append(changes, storedMessage(m))
 	}
-	return changes, nil
+	if len(changes) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(changes)
+	return string(raw), err
 }
 
 func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
@@ -142,43 +146,47 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 	if err != nil {
 		return err
 	}
-	// Inserts, edits and removals share the same writer budget. Publish the
-	// real token only when every changed position is committed.
-	for first := true; ; first = false {
-		n := min(len(changes), historyBatchSize)
-		done := n == len(changes)
-		var owned bool
-		err := historyWrite(ctx, "index native history", func(q Queryer) error {
-			var err error
-			owned, err = nativeOwned(q, s)
-			if err != nil {
-				return err
-			}
-			if owned {
-				_, err = q.Exec("DELETE FROM history_sessions WHERE session_id=? AND source='native'", s.ID)
-				return err
-			}
-			if first || done {
-				parent := *s
-				if !done {
-					parent.Token = pendingNativeToken
-				}
-				if err := importParent(q, &parent, "native"); err != nil {
-					return err
-				}
-			}
-			for _, m := range changes[:n] {
-				if err := writeHistoryMessage(q, s.ID, m); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil || owned || done {
+	return historyWrite(ctx, "index native history", func(q Queryer) error {
+		owned, err := nativeOwned(q, s)
+		if err != nil {
 			return err
 		}
-		changes = changes[n:]
-	}
+		if owned {
+			_, err = q.Exec("DELETE FROM history_sessions WHERE session_id=? AND source='native'", s.ID)
+			return err
+		}
+		if err := importParent(q, s, "native"); err != nil || changes == "" {
+			return err
+		}
+		// Bulk statements keep SQLite from flushing the FTS5
+		// index at per-message statement savepoints. Publish the source token,
+		// messages and action identities atomically, even on replacement.
+		if _, err := q.Exec(`DELETE FROM history_messages WHERE session_id=?1 AND item_key IN
+ (SELECT value->>'Key' FROM json_each(?2) WHERE value->>'Text'='')`, s.ID, changes); err != nil {
+			return err
+		}
+		if _, err := q.Exec(`INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
+ SELECT ?1,value->>'Key',value->>'Position',value->>'Role',value->>'Created',value->>'Text'
+ FROM json_each(?2) WHERE value->>'Text'<>''
+ ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,
+ created_at_ms=excluded.created_at_ms,text=excluded.text`, s.ID, changes); err != nil {
+			return err
+		}
+		// Native keys are positions. A changed position may be a new call.
+		if _, err := q.Exec(`DELETE FROM history_actions WHERE message_id IN (
+ SELECT m.id FROM json_each(?2) d CROSS JOIN history_messages m
+ WHERE m.session_id=?1 AND m.item_key=d.value->>'Key')`, s.ID, changes); err != nil {
+			return err
+		}
+		_, err = q.Exec(`INSERT INTO history_actions(action_key,session_id,message_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,started_at_ms,command_preview,error_snippet,params_json)
+ SELECT lower(hex(randomblob(16))),?1,m.id,d.value->>'$.Action.StableID',d.value->>'$.Action.Name',
+ d.value->>'$.Action.Status',(d.value->>'$.Action.Status')='failed',d.value->>'$.Action.Exit',
+ coalesce(d.value->>'$.Action.Signal',''),d.value->>'$.Action.Duration',m.created_at_ms,
+ d.value->>'$.Action.Preview',d.value->>'$.Action.Snippet',d.value->>'$.Action.Params'
+ FROM json_each(?2) d CROSS JOIN history_messages m WHERE m.session_id=?1 AND m.item_key=d.value->>'Key'
+ AND json_type(d.value,'$.Action')='object'`, s.ID, changes)
+		return err
+	})
 }
 
 // ReconcileNativeSources acts on identities after all readers have
