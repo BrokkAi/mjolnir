@@ -301,9 +301,15 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 
 	preview := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["/my tools/git","-C","my repo","status"]}`)})
 	operator := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["./build&debug","status"]}`)})
-	dsh := ToolCommandPreview(&unstable.ToolCall{Title: "run_command", RawInput: json.RawMessage(`{"command":"/my tools/cargo","args":["test","unretained"]}`)})
+	call := &unstable.ToolCall{Title: "run_command", Kind: new(unstable.ToolKindExecute), RawInput: json.RawMessage(`{"command":"/my tools/cargo","args":["test","unretained"]}`)}
+	dsh := ToolCommandPreview(call)
 	if dsh == nil || strings.Contains(*dsh, "unretained") {
 		t.Fatal("unexpected DSH preview")
+	}
+	full := ToolCallPresentation(call)
+	update := UpdateToolCallPresentation(nil, call.Title, call.Kind, call.RawInput, nil)
+	if full.Summary != "cargo" || update.Summary != full.Summary {
+		t.Fatalf("DSH summary %q, partial update %q", full.Summary, update.Summary)
 	}
 	if preview == nil || operator == nil {
 		t.Fatal("missing argv preview")

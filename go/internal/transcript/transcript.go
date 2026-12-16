@@ -681,6 +681,22 @@ func UpdateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 	return presentationFromTitle(title, nextKind)
 }
 
+// commandValue distinguishes scripts from literal argv forms. DSH provides
+// a separate args array. Only its executable belongs to the retained command.
+func commandValue(object jsonvalue.Object) (any, bool) {
+	command, ok := object.Get("command")
+	if !ok {
+		command, ok = object.Get("cmd")
+	}
+	if executable, literal := command.(string); literal {
+		args, _ := object.Get("args")
+		if _, separate := args.([]any); separate {
+			return []any{executable}, true
+		}
+	}
+	return command, ok
+}
+
 // commandSource reads the command a raw input or output names. nil is none.
 func commandSource(raw json.RawMessage) toolSummarySource {
 	if raw == nil {
@@ -694,10 +710,7 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	if !ok {
 		return nil
 	}
-	command, ok := object.Get("command")
-	if !ok {
-		command, ok = object.Get("cmd")
-	}
+	command, ok := commandValue(object)
 	if !ok {
 		return nil
 	}
@@ -748,17 +761,8 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 		return nil
 	}
 	var preview string
-	for i, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
+	for _, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
 		if source := commandSource(raw); source != nil {
-			// DSH sends a literal executable with a separate args array.
-			// Keep the existing preview scope, without retaining those arguments.
-			if script, ok := source.(toolSummarySourceShell); ok && i == 0 {
-				obj, _ := rawInput.(jsonvalue.Object)
-				args, _ := obj.Get("args")
-				if _, ok := args.([]any); ok {
-					source = toolSummarySourceArgv{executable: script.script}
-				}
-			}
 			switch source := source.(type) {
 			case toolSummarySourceShell:
 				preview = source.script
@@ -903,6 +907,9 @@ func wrappedShellScript(command string) (string, bool) {
 // in a row, such as `"rg '"'^fn'"' src"`, so a word is the text of its pieces.
 // A double-quoted piece keeps its expansions as written.
 func shellLiteralText(word *syntax.Word, source string) (string, bool) {
+	// Decode quoted components even on drive paths, where unquoted
+	// backslashes separate directories instead of escaping characters.
+	drivePath := core.IsWindowsAbsolute(wordText(word, source))
 	var joined strings.Builder
 	for _, part := range word.Parts {
 		switch part := part.(type) {
@@ -911,7 +918,10 @@ func shellLiteralText(word *syntax.Word, source string) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			joined.WriteString(unescapeWord(raw))
+			if !drivePath {
+				raw = unescapeWord(raw)
+			}
+			joined.WriteString(raw)
 		case *syntax.SglQuoted:
 			if part.Dollar {
 				return "", false

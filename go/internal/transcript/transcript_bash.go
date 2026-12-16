@@ -9,8 +9,6 @@ import (
 
 	"mvdan.cc/sh/v3/pattern"
 	"mvdan.cc/sh/v3/syntax"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // parseShell parses source as bash. On a syntax error the file holds the
@@ -55,10 +53,6 @@ func shellExecutable(word *syntax.Word, source string) (string, bool) {
 		if lit, ok := part.(*syntax.Lit); ok && pattern.HasMeta(lit.Value, 0) {
 			return "", false
 		}
-	}
-	if core.IsWindowsAbsolute(raw) {
-		// Preserve unquoted drive paths before shell unescaping removes separators.
-		return raw, true
 	}
 	name, ok := shellLiteralText(word, source)
 	return name, ok && name != ""

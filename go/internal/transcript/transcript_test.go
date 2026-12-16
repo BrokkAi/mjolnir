@@ -509,6 +509,8 @@ func TestShellExecutableAcrossSummaries(t *testing.T) {
 		{`./build[ab] now`, "Bash", ""},
 		{`./tools/\[local\]/'g'it status`, "git status", "git"},
 		{`C:/tools\git.exe status`, "git.exe status", "git"},
+		{`C:/tools/'GIT.EXE' status`, "GIT.EXE", "git"},
+		{`C:/tools/'gi'"t".exe status`, "git.exe status", "git"},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			call := newTranscriptTestCall("shared", "Bash").kind(acp.ToolKindExecute).rawInput(transcriptCommand(tc.source)).build()

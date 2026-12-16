@@ -312,11 +312,10 @@ func githubInputCommands(call *acp.ToolCall) [][]string {
 	input, hasInput := githubJSONValue(call.RawInput)
 	var command any
 	found := false
-	if hasInput {
-		for _, key := range []string{"command", "cmd", "CommandLine"} {
-			if command, found = githubJSONGet(input, key); found {
-				break
-			}
+	if object, ok := input.(jsonvalue.Object); hasInput && ok {
+		command, found = commandValue(object)
+		if !found {
+			command, found = object.Get("CommandLine")
 		}
 	}
 	if !found {
