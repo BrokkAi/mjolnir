@@ -612,10 +612,14 @@ func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 		end := int64(i + 1)
 		id := fmt.Sprintf("row-%d", i)
 		row := store.HistorySource{ID: id, Harness: "codex", Native: fmt.Sprintf("Custom-Thread-%d", i), Tool: "codex", End: &end, Messages: []store.HistoryMessage{{Key: "a", Position: 1, Role: "user", Text: text}}}
+		if i == 0 {
+			row.ID += "-older"
+			row.Native += "-older"
+		}
 		row.Messages = append(row.Messages, store.HistoryMessage{Key: "b", Position: 2, Role: "assistant", Text: "a weaker match for needle at the end of the transcript"})
 		if i == 1 {
 			row.Title, row.Project = "quoted", "elsewhere"
-			row.Messages = append(row.Messages, store.HistoryMessage{Key: "c", Position: 3, Role: "user", Text: "see row-0 and Custom-Thread-0"})
+			row.Messages = append(row.Messages, store.HistoryMessage{Key: "c", Position: 3, Role: "user", Text: "see row-0-older and Custom-Thread-0-older"})
 		}
 		if err := store.UpsertPolledNativeSession(t.Context(), &row); err != nil {
 			t.Fatal(err)
@@ -626,14 +630,18 @@ func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 		userOnly, recent bool
 		want, snippet    string
 	}{
-		{"needle", false, false, "row-0", texts[0]},
+		{"needle", false, false, "row-0-older", texts[0]},
 		{"needle", false, true, "row-1", texts[1]},
-		{"row-0", false, false, "row-0", ""},
-		{"row-0", false, true, "row-0", ""},
-		{"custom-thread-0", false, false, "row-0", ""},
-		{"custom-thread-0", false, true, "row-0", ""},
-		{"row-0", true, false, "row-1", "see row-0 and Custom-Thread-0"},
-		{"custom-thread-0", true, true, "row-1", "see row-0 and Custom-Thread-0"},
+		{"row-0", false, false, "row-0-older", ""},
+		{"row-0", false, true, "row-0-older", ""},
+		{"CUSTOM-thread-0", false, false, "row-0-older", ""},
+		{"CUSTOM-thread-0", false, true, "row-0-older", ""},
+		{"row-0-older", false, false, "row-0-older", ""},
+		{"row-0-older", false, true, "row-0-older", ""},
+		{"custom-thread-0-older", false, false, "row-0-older", ""},
+		{"custom-thread-0-older", false, true, "row-0-older", ""},
+		{"row-0-older", true, false, "row-1", "see row-0-older and Custom-Thread-0-older"},
+		{"custom-thread-0-older", true, true, "row-1", "see row-0-older and Custom-Thread-0-older"},
 		{"quoted", true, false, "", ""},
 		{"elsewhere", true, true, "", ""},
 		{"row-1", true, false, "", ""},
