@@ -32,7 +32,7 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 - [x] Milestone 3: Implement, test and review durable `review_runs` and `decision_cards.review_id`.
 - [x] Published M3 as 38bd9dbfb3 after the user approved the verified baseline failures in #2165 and #2166.
 - [x] Milestone 4: Implement Ask, update translations, rebuild the web viewer and exercise the focused checks and deterministic browser suite.
-- [ ] Complete integrated validation and publish M4 after M3.
+- [x] (2026-12-16 02:20Z) Completed integrated validation and published M4 through 6724d06581 after clean review, with the user-approved baseline failures in #2165 and #2166.
 
 ## Surprises & Discoveries
 
@@ -82,6 +82,8 @@ M2 uses the worker relay’s protocol boundary to limit committed-tree capture t
 M3 passed review and the store and reviewhost suites. The user approved publication with the existing TestTurnStatusCorpus failure ([#2165](https://github.com/BrokkAi/mjolnir/issues/2165)). All 90 discrepancies also occur on an unmodified archive of d78cffc678. M3 reuses one per-root record for logging and storage. The acknowledged save carries override counts only after the worker records the ref. Both single-card and open-card reads already use readDecision.
 
 M4 uses the existing card append sequence and mailbox transaction for questions. The terminal and web use a single read-only draft while awaiting acknowledgement. After a failure, retrying unchanged text reuses its request ID. Editing starts a new question. This removes the terminal’s separate list of failed question IDs and the need to recover displaced drafts on decision cards. Ordinary notification replies keep their existing recovery behavior. Web validation passed 624 component tests, 8 unit tests and 35 deterministic browser cases, including Ask on a phone viewport. The Priority browser expectations now include unanswered questions already counted in Decisions. The Go catalog refresh also required the missing Work Complete translations and marking the idle-suspend refusal for translation. The full CLI run reproduced [#2166](https://github.com/BrokkAi/mjolnir/issues/2166), which failed three times on the unmodified d78cffc678 archive. The full daemon run matched all 90 discrepancies from #2165.
+
+M4 shipped after the full terminal suite, web tests, translation checks, build, vet, sumcheck and lint passed. The daemon streamed a single card larger than an 8 MiB runtime frame intact. Tests exercised the draft through lost acknowledgements, remounting, retry and editing. The terminal also verified both action labels in a 22-column French pane and sent a question from the visible continuation after scrolling.
 
 ## Context and Orientation
 
