@@ -8,8 +8,8 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 
-export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, showSession = true, showHeadline = true }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; showSession?: boolean; showHeadline?: boolean;
+export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation = false, showSession = !conversation, showHeadline = true }: {
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: boolean; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -82,14 +82,16 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       <h3 className="font-semibold">{t('You asked')}</h3>
       <p className="whitespace-pre-wrap break-words">{item.question}</p>
     </section>)}
-    <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
+    {!conversation && <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
       <input aria-label={t('Quick Reply')} className="min-w-0 grow basis-40 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
       {checkin && <button type="button" className={button} disabled={card.suspended || pending || !draft.trim()} onClick={() => void respond('ask')}>{t('Ask (keep paused)')}</button>}
       <button type="submit" className={button} disabled={card.suspended || pending || !draft.trim()}>{checkin ? t('Steer & resume') : t('Send')}</button>
       {checkin && <span className="w-full text-xs text-muted">{t('Enter sends your reply and resumes review.')}</span>}
-    </form>
+    </form>}
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>{t('Dismiss')}</button>}
-      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button>{onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}</div>
+      {!conversation && <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button>}
+      {!conversation && onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}
+    </div>
   </ActionCardShell>;
 }

@@ -8,6 +8,7 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
+import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
 import { actionablePriorityEntries, priorityDestination } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
@@ -117,6 +118,9 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
 
 export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'main' | 'split' }) {
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
+  const cards = useSessionStore(state => state.decisionCards);
+  const serverTime = useSessionStore(state => state.meta?.server_time_ms);
+  const decisions = cards.filter(card => card.session_id === sessionId && card.status === 'open');
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailError = useSessionStore(state => selectDetailError(state, sessionId));
@@ -240,7 +244,15 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
             scroll={scroll}
             streamingKey={streamingKey}
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
-          />
+          >
+            {decisions.length > 0 && (
+              <div className="mx-3 mt-3 space-y-3">
+                {decisions.map(card => (
+                  <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation />
+                ))}
+              </div>
+            )}
+          </TranscriptFeed>
         ) : cached.error ? (
           <ErrorCard message={combinedError} onRetry={retry} />
         ) : detailError ? (

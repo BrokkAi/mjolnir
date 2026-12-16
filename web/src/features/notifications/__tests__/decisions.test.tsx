@@ -5,6 +5,7 @@ import { attentionCount } from '../../../stores/selectors';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, snapshot } from '../../../test-utils';
+import { DecisionCardItem } from '../DecisionCardItem';
 import NotificationsView from '../NotificationsView';
 
 const card: DecisionCard = { decision_id: 'd1', session_id: 's1', status: 'open', created_at_ms: 1, updated_at_ms: 1, headline: 'Choose direction', options: [{ id: 'a', label: 'Alpha', recommended: true, consequence: 'Fast' }], evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }], context_qa: [{ id: 'q', question: 'Why?', answer: 'Because', citation: 'Source' }] };
@@ -66,6 +67,23 @@ it('confirms choices, expands evidence and sends note or dismissal through decis
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'respond-decision', session_id: 's1', decision_id: 'd1', kind: 'note', note: 'My note' }));
   fireEvent.click(screen.getAllByText('Dismiss')[0]);
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'respond-decision', session_id: 's1', decision_id: 'd1', kind: 'dismiss' }));
+});
+
+it('shares a pending answer across the conversation and Priority without sending the hidden draft', async () => {
+  const dispatch = vi.fn().mockReturnValue(new Promise(() => {}));
+  useSessionStore.setState({ dispatchAction: dispatch });
+  const item = <DecisionCardItem card={card} row={row} now={10} />;
+  const { rerender } = render(item);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'Still drafting' } });
+  fireEvent.click(screen.getByText(/1\. Alpha/));
+  rerender(<DecisionCardItem card={card} row={row} now={10} conversation />);
+  expect(screen.queryByLabelText('Quick Reply')).toBeNull();
+  expect(screen.queryByText(/Skip|Open Session/)).toBeNull();
+  fireEvent.click(screen.getByText('Confirm selection'));
+  expect(dispatch).toHaveBeenCalledWith({ action: 'respond-decision', session_id: 's1', decision_id: 'd1', kind: 'option', option_id: 'a' });
+  rerender(item);
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('Still drafting');
+  expect(screen.getByText('Confirm selection')).toBeDisabled();
 });
 
 it('retains a draft after conflict and disables answers while suspended', async () => {

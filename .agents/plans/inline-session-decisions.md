@@ -1,0 +1,61 @@
+# Answer open decisions in the session transcript
+
+Maintain this living plan per `.agents/PLANS.md`.
+
+## Purpose / Big Picture
+
+A person reading a session can choose and confirm an answer there. Open cards appear inset with borders at the end of the scrolling conversation in Electron and between transcript and input in the terminal. Priority keeps its editor and queue navigation. Mobile stays unchanged.
+
+## Progress
+
+- [x] (2026-12-16 04:11Z) Located the shared decision feed, renderers and transcript scroll owners.
+- [x] (2026-12-16 04:13Z) Render and verify Electron cards.
+- [ ] Render and verify terminal cards.
+
+## Surprises & Discoveries
+
+The terminal's temporary rows after the transcript cannot be scrolled individually. A long card needs a position in the scroll calculations. Both clients already receive decisions muted in Priority.
+
+## Decision Log
+
+On 2026-12-16 Codex chose to show open cards for the current session regardless of notification muting, since muting controls Priority. Keep selection and submission state shared. Omit the redundant session link, Skip and Quick Reply. Never send hidden draft text. Use the existing decision response in history after the card closes.
+
+## Context and Orientation
+
+Priority is the inbox. Its terminal renderer is streamContext.addDecisionCard in go/internal/tui/priority_cards.go. It produces rows that paint and register clickable controls when visible. Electron uses the web inbox's DecisionCardItem component in web/src/features/notifications/DecisionCardItem.tsx. Both have the session ID and decision ID from the live feed.
+
+## Plan of Work
+
+First give web/src/features/conversation/TranscriptFeed.tsx optional children inside the scrolling content. Supply them from desktop/src/app/Conversation.tsx using DecisionCardItem in conversation mode. Verify shared response state and the absence of queue actions with the web tests.
+
+Next use the space above the composer or elicitation (a blocking agent question) in go/internal/chat/chat_active_render.go. Supply the dashboard decision pane from go/internal/tui/combined.go through chat.ChatRegions. Use the existing question layout rule to size the pane. Paint only visible rows with the existing Priority renderer, and dispatch its controls in go/internal/tui/decision_cards.go without changing focus. Verify scrolling and a rendered fixture.
+
+## Concrete Steps
+
+Run from the repository root with Go, Node and the locked npm dependencies installed in desktop and web.
+
+    npm --prefix desktop run typecheck
+    npm --prefix web test -- decisions.test.tsx
+    TZ=UTC go/scripts/go-dev test ./internal/chat ./internal/tui -run 'Decision|Golden|Transcript'
+
+## Validation and Acceptance
+
+Expect passing tests. Check that a card longer than the viewport scrolls within its pane, its options work, and the composer remains available. Priority should keep Quick Reply and Skip. Check removal and isolation across session switches.
+
+## Idempotence and Recovery
+
+These steps can run repeatedly. The changes only affect display and reuse existing actions. No migration or daemon install is required.
+
+## Artifacts and Notes
+
+Inspect the terminal golden (a saved complete frame) to check card placement and borders.
+
+## Interfaces and Dependencies
+
+Use React children and the existing session store on desktop. Pass a frame-local layout callback to chat in Go so chat can scroll arbitrary rows without importing the dashboard. Keep the existing daemon protocol.
+
+## Outcomes & Retrospective
+
+Electron typecheck and 17 decision tests passed, including a pending response shared across views.
+
+Revised 2026-12-16 after user feedback to put terminal decisions between the transcript and input. This preserves the existing transcript scroll position.
