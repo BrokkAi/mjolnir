@@ -100,19 +100,29 @@ func migrateActivityResponses(c *Connection) error {
 	return tx.Commit()
 }
 
-// A watch may coalesce the commits that open and close an input request.
-// Queue the prompt in the transaction that publishes the native summary.
-// Replaying an existing request or updating its text is not an arrival.
-func recordNativeArrival(tx *Transaction, old, next *core.NativeAgentSummary, through int64) (int64, error) {
-	if next == nil || !next.PendingInput || next.PendingInputRequestID == nil || next.Agent.State != core.NativeAgentStateRunning {
+// The native store publishes complete snapshots, including on unrelated
+// changes. Emit each request when its ID first enters the pending set.
+// Closing the newest request cannot re-emit another one still pending.
+func recordNativeArrivals(tx *Transaction, old, next *core.NativeAgentSummary, through int64) (int64, error) {
+	if next == nil || len(next.PendingInputs) == 0 || next.Agent.State != core.NativeAgentStateRunning {
 		return through, nil
 	}
-	if old != nil && old.GenerationOrdinal == next.GenerationOrdinal && committedOptionalEqual(old.PendingInputRequestID, next.PendingInputRequestID) && committedOptionalEqual(old.PendingInputRaisedAtMs, next.PendingInputRaisedAtMs) {
-		return through, nil
+	held := map[string]bool{}
+	if old != nil && old.GenerationOrdinal == next.GenerationOrdinal {
+		for _, input := range old.PendingInputs {
+			held[input.ID] = true
+		}
 	}
-	err := tx.QueryRow(`INSERT INTO activity_native_arrivals(owner,source,generation,request,raised,message) VALUES(?,?,?,?,?,?) RETURNING seq`,
-		next.Agent.OwnerSessionID, next.Agent.ViewID(), next.GenerationOrdinal, *next.PendingInputRequestID, next.PendingInputRaisedAtMs, next.PendingInputMessage).Scan(&through)
-	return through, err
+	for _, input := range next.PendingInputs {
+		if held[input.ID] {
+			continue
+		}
+		if err := tx.QueryRow(`INSERT INTO activity_native_arrivals(owner,source,generation,request,raised,message) VALUES(?,?,?,?,?,?) RETURNING seq`,
+			next.Agent.OwnerSessionID, next.Agent.ViewID(), next.GenerationOrdinal, input.ID, input.RaisedAtMs, input.Message).Scan(&through); err != nil {
+			return through, err
+		}
+	}
+	return through, nil
 }
 
 type NativeArrival struct {

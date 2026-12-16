@@ -706,8 +706,9 @@ type DashboardActionMarkAllRead struct {
 }
 
 type DashboardActionDismissNotification struct {
-	SessionID string
-	Target    core.NotificationDismissal
+	OpenSession DashboardAction // Go to Session also acknowledges this work episode.
+	SessionID   string
+	Target      core.NotificationDismissal
 }
 
 type DashboardActionDismissNotifications struct {

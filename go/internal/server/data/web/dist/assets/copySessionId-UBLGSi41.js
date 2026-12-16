@@ -1,4 +1,4 @@
-import{c as e,u as s}from"./main-BOGqepgW.js";import{t as r,a}from"./client-Bc_wYeHO.js";/**
+import{c as e,u as s}from"./main-CDbbGsKO.js";import{t as r,a}from"./client-Bc_wYeHO.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.

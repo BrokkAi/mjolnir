@@ -505,3 +505,26 @@ test('Activity shows user choices and dismissals as read-only events on a phone'
     await context.close();
   }
 });
+
+test('Work Complete skips Decisions for the conversation already on screen', async ({ browser }) => {
+  const active = liveSession('s1', { title: 'Visible work' });
+  const other = liveSession('s2', { title: 'Other work' });
+  server.setSnapshot(snapshot({ sessions: [active, other] }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    await openConversation(page, 'Visible work');
+    await expect(page.getByTestId('composer')).toBeVisible();
+    const complete = row => ({
+      ...row,
+      verdict: { ...row.verdict, work_complete: { episode_id: 'done-' + row.id, completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } },
+    });
+    server.publishDelta({ sessions: { s1: complete(active), s2: complete(other) } });
+    await expect.poll(() => postedActions(server).filter(body => body.action === 'dismiss-notification')).toEqual([
+      { action: 'dismiss-notification', session_id: 's1', target: { work_complete: { episode_id: 'done-s1' } } },
+    ]);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});

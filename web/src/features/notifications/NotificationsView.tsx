@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { DecisionCard, SessionRow } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkComplete, useSessionStore } from '../../stores/useSessionStore';
 import { getPriorityActivityEntries, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -614,7 +614,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                       ) : (
                         <button
                           type="button"
-                          onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
+                          onClick={() => {
+                            if (group.entries.some(entry => entry.kind === 'work_complete')) acknowledgeWorkComplete(row);
+                            navigate({ name: 'conversation', sessionId: row.id, from: 'priority' });
+                          }}
                           className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
                         >
                           {t('Open Session ↗')}

@@ -3,7 +3,7 @@ import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
-import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { watchViewedWorkComplete, refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
@@ -141,10 +141,12 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
+  const viewing = Boolean(detail && cached?.hasLoaded);
+  useEffect(() => viewing ? watchViewedWorkComplete(sessionId) : undefined, [viewing, sessionId]);
   const scroll = useConversationScroll({
     sessionId,
     // The transcript scroller only mounts once detail and the first page exist.
-    enabled: Boolean(detail && cached?.hasLoaded),
+    enabled: viewing,
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
     prependVersion: cached?.olderPrepends ?? 0,

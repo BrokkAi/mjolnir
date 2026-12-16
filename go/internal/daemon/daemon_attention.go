@@ -627,6 +627,11 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				}
 			}
 		})
+		for _, input := range native.PendingInputs {
+			if native.PendingInputRequestID == nil || input.ID != *native.PendingInputRequestID {
+				addForm(display, owner, wiretypes.CardFormNative(source, native.GenerationOrdinal, input.ID, input.RaisedAtMs, input.Message))
+			}
+		}
 		if native.PendingInputRequestID != nil {
 			addForm(display, owner, form)
 		}

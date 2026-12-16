@@ -2,7 +2,7 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import type { SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { t } from '../../l10n';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkComplete, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { elicitationTimestamp, priorityDestination, relativeTime } from './notificationsLogic';
@@ -51,7 +51,10 @@ export function FollowUpCard({ row, entryKey, kind, now, onSkip, active, workspa
       {kind === 'work_complete' && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: row.id })}>{t('Suspend')}</button>}
       {canDismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('dismiss')}>{t('Dismiss')}</button>}
       {canDismiss && onSkip && row.verdict.work_complete?.can_ignore && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('ignore')}>{t('Ignore')}</button>}
-      <button type="button" className={CARD_BUTTON_CLASS} onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
+      <button type="button" className={CARD_BUTTON_CLASS} onClick={() => {
+        if (canDismiss) acknowledgeWorkComplete(row);
+        navigate(priorityDestination(row));
+      }}>{t('Open Session ↗')}</button>
       {onSkip && <button type="button" className={CARD_BUTTON_CLASS} onClick={onSkip}>{t('Skip')}</button>}
     </div>
   </ActionCardShell>;

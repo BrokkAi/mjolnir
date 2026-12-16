@@ -2085,6 +2085,10 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		if !d.ViewingPriority() {
 			d.focus = FocusPrompt
 		}
+		if target, work := card.Target.(core.NotificationDismissalWorkComplete); work && !d.notificationTargetPending(card.SessionID, target) {
+			d.submitNotificationTarget(card.SessionID, target)
+			return DashboardActionDismissNotification{SessionID: card.SessionID, Target: target, OpenSession: action}
+		}
 		return action
 	case command == CommandIdNotificationRestore:
 		return DashboardActionNone{}

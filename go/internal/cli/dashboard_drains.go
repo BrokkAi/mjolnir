@@ -579,7 +579,17 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetTargetStorage(update.Storage)
 	c.dashboard.SetContainerCapacities(update.ContainerCapacities)
 	c.selectWorkspace(next)
-	c.dashboard.SetSessionVerdicts(update.Verdicts)
+	var visible []string
+	if c.shutdownRequestedAt == nil && !c.dashboard.ModalOpen() {
+		for _, id := range c.conversationsOnScreen() {
+			if c.chats[id] != nil {
+				visible = append(visible, id)
+			}
+		}
+	}
+	for _, action := range c.dashboard.SetSessionVerdicts(update.Verdicts, visible...) {
+		spawnNotificationDismissal(c, action)
+	}
 	c.applyRuntimeRecords(
 		update.Records,
 		update.Sessions,

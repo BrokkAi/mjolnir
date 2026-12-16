@@ -264,6 +264,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.openSubagents(action.ParentID)
 	case tui.DashboardActionDismissNotification:
 		spawnNotificationDismissal(c, action)
+		if action.OpenSession != nil {
+			return applyDashboardAction(ctx, c, action.OpenSession)
+		}
 	case tui.DashboardActionDismissNotifications:
 		// Every dismissal is sent at once with its own deadline, so a slow
 		// session cannot discard the others' results; all come back in one

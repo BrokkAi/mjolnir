@@ -34,6 +34,7 @@ type runtimeHistory struct {
 	// at which the SQLite writer consumes publications.
 	launchArrivals  []core.ActivityFeedEntry
 	pendingActivity []wiretypes.RuntimeProjection
+	lastActivity    []core.ActivityFeedEntry
 
 	workCompleteLoaded    bool
 	workCompleteStoreRev  uint64

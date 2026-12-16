@@ -99,13 +99,29 @@ func (d *DashboardState) ChatInputAvailable(sessionID string) bool {
 // dashboardVerdictEqual is SessionVerdict's PartialEq for snapshot maps.
 func dashboardVerdictEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(*b) }
 
-func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, wiretypes.SessionVerdict]) {
+// Only newly arrived episodes in conversations already on screen are
+// acknowledged. Selecting a session elsewhere leaves older cards alone.
+func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, wiretypes.SessionVerdict], visible ...string) []DashboardActionDismissNotification {
+	var dismissals []DashboardActionDismissNotification
 	if !d.sessionVerdicts.Get().Equal(verdicts, dashboardVerdictEqual) {
+		for _, id := range visible {
+			v, ok := verdicts.Get(id)
+			if !ok || v.WorkComplete == nil {
+				continue
+			}
+			old := d.verdict(id).WorkComplete
+			if old == nil || old.EpisodeID != v.WorkComplete.EpisodeID {
+				target := core.NotificationDismissalWorkComplete{EpisodeID: v.WorkComplete.EpisodeID}
+				d.submitNotificationTarget(id, target)
+				dismissals = append(dismissals, DashboardActionDismissNotification{SessionID: id, Target: target})
+			}
+		}
 		d.sessionVerdicts.Set(verdicts)
 		d.pruneSkippedCards()
 		d.SetState(*d.state.Get())
 		d.RebuildResumeRows()
 	}
+	return dismissals
 }
 
 // setSessionVerdict is a test helper (Rust #[cfg(test)]).

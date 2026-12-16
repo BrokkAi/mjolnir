@@ -566,6 +566,19 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Follow-up input clears the worker stack before the writer runs.
+	for _, revision := range []uint64{3, 4} {
+		v := readyStartupView()
+		live := *v.Snapshot.Operational.Get()
+		live.NotificationStack.Revision = revision
+		if revision == 3 {
+			live.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 3, CompletedAtMs: 100, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
+		}
+		v.Snapshot.Operational = core.NewSharedSnapshot(live)
+		if err := state.publishSession(t.Context(), record.ID, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The first alert is displaced from the live browser list before
 	// either a dashboard or the Activity writer has seen any of them.
 	for i := range maxBrowserLaunchFailures + 1 {
@@ -585,7 +598,7 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 		state.activity.publish(s)
 	}
 	entries := state.activity.current.Load().feed.Entries
-	if len(entries) != maxBrowserLaunchFailures+3 {
+	if len(entries) != maxBrowserLaunchFailures+4 {
 		t.Fatalf("arrivals: %+v", entries)
 	}
 	for i, want := range []string{"First", "Second"} {
@@ -594,7 +607,10 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 			t.Fatalf("form %d: %+v", i, e)
 		}
 	}
-	if e := entries[2]; e.Kind != core.ActivityLaunch || e.LaunchID != "0" || e.Headline != "failure 0" || e.LaunchWorkspaceID != "project" {
+	if e := entries[2]; e.Completion == nil || e.Completion.CompletedOrdinal != 3 {
+		t.Fatalf("lost a reply before follow-up: %+v", e)
+	}
+	if e := entries[3]; e.Kind != core.ActivityLaunch || e.LaunchID != "0" || e.Headline != "failure 0" || e.LaunchWorkspaceID != "project" {
 		t.Fatalf("displaced alert: %+v", e)
 	}
 }
@@ -639,6 +655,15 @@ func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.activity.publish(persisted)
+	withOwner(state, func(o *runtimeStateOwner) struct{} {
+		o.installRelaySessions(map[string]struct{}{owner.ID: {}})
+		return struct{}{}
+	})
+	live := readyStartupView()
+	live.Snapshot.Materialized = core.MaterializedSessionEmpty(owner.ID)
+	if err := state.publishSession(t.Context(), owner.ID, live); err != nil {
+		t.Fatal(err)
+	}
 	view := nativeAgentTestView("child", 1, 1)
 	publish := func(requests ...core.ElicitationRequest) {
 		view.Projection.PendingElicitations = requests
@@ -654,22 +679,44 @@ func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	publish(attnRequest("first", "Which region?"))
-	publish()
-	publish(attnRequest("second", "Which color?"))
+	first := attnRequest("first", "Which region?")
+	second := attnRequest("second", "Which color?")
+	third := attnRequest("third", "Which size?")
+	// All requests share a timestamp. Closing the second one exposes
+	// the first again without issuing it a second time.
+	publish(first)
+	publish(first, second)
+	publish(first)
+	publish(first, third)
 	for range 2 {
 		if err := state.drainActivity(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var forms []core.ActivityFeedEntry
-	for _, e := range state.activity.current.Load().feed.Entries {
-		if e.Native {
-			forms = append(forms, e)
+	nativeForms := func() []core.ActivityFeedEntry {
+		var forms []core.ActivityFeedEntry
+		for _, e := range state.activity.current.Load().feed.Entries {
+			if e.Native {
+				forms = append(forms, e)
+			}
+		}
+		return forms
+	}
+	forms := nativeForms()
+	if len(forms) != 3 {
+		t.Fatalf("native requests: %+v", forms)
+	}
+	for i, request := range []core.ElicitationRequest{first, second, third} {
+		if forms[i].Historical != (i == 1) || forms[i].FormMessage == nil || *forms[i].FormMessage != request.Message {
+			t.Fatalf("native request %d: %+v", i, forms[i])
 		}
 	}
-	if len(forms) != 2 || !forms[0].Historical || forms[1].Historical || *forms[0].FormMessage != "Which region?" || *forms[1].FormMessage != "Which color?" {
-		t.Fatalf("native requests: %+v", forms)
+	publish(first)
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	if entries := nativeForms(); len(entries) != 3 || entries[0].Historical || !entries[2].Historical {
+		t.Fatalf("re-exposed request moved or duplicated: %+v", entries)
 	}
 	if pending, err := store.LoadNativeArrivals(0, state.activity.current.Load().state.NativeSeq); err != nil || len(pending) != 0 {
 		t.Fatalf("consumed native requests: %+v %v", pending, err)

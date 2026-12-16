@@ -70,73 +70,16 @@ func activityKey(e core.ActivityFeedEntry) string {
 	panic("unknown Activity kind")
 }
 
-func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
-	var keys []string
-	result := map[string]store.ActivityRow{}
-	add := func(e core.ActivityFeedEntry, muted bool) {
-		state := store.ActivityRetained
-		if muted {
-			state = store.ActivitySuppressed
-		}
-		key := activityKey(e)
-		if _, ok := result[key]; !ok {
-			keys = append(keys, key)
-		}
-		result[key] = store.ActivityRow{ActivityFeedEntry: e, State: state}
-	}
-	for _, launch := range p.ActivityLaunches {
-		// Launches without a session (including a rolled-back provisional
-		// record) still belong in the browser. Muted launches use no slot.
-		record := p.Records.GetShared(launch.SessionID)
-		if record == nil || !record.NotificationsIgnored && !record.Archived {
-			add(launch, false)
-		}
-	}
-	formStart := len(keys)
-	for _, form := range p.ActivityForms {
-		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
-			add(form, record.NotificationsIgnored)
-		}
-	}
-	// Keep committed arrivals ahead of still-open requests when timestamps
-	// tie. Only the latest occurrence of a reused request ID can be live.
-	liveForms := keys[formStart:]
-	keys = keys[:formStart:formStart]
-	lastNative := map[string]int{}
-	for i, event := range arrivals {
-		if event.Native {
-			lastNative[activityKey(event)] = i
-		}
-	}
-	// The live projection can add actions but cannot reorder or erase a
-	// committed arrival. It also seeds cards already open at upgrade.
-	for i, event := range arrivals {
-		if event.Kind == core.ActivityForm {
-			// A native request can both open and close between publications.
-			// A live match already has a slot. Only missing occurrences need a
-			// new historical row, with a temporary key until assigned a sequence.
-			key := activityKey(event)
-			if live, ok := result[key]; ok && lastNative[key] == i && !replacedActivity(store.ActivityRow{ActivityFeedEntry: event}, live) {
-				continue
-			}
-			if record := p.Records.GetShared(event.SessionID); record != nil && !record.Archived && !record.NotificationsIgnored {
-				key := fmt.Sprintf("arrival:%d", i)
-				event.Historical = true
-				keys = append(keys, key)
-				result[key] = store.ActivityRow{ActivityFeedEntry: event, State: store.ActivityRetained}
-			}
-			continue
-		}
-		if record := p.Records.GetShared(event.SessionID); record != nil && !record.Archived {
-			muted := record.NotificationsIgnored && !event.ReviewCheckin
-			if !muted || event.Kind != core.ActivityResponse {
-				add(event, muted)
-			}
-		}
-	}
-	keys = append(keys, liveForms...)
+// liveActivity is the only inventory of events exposed by the runtime.
+// Capture and the writer use the same rows, so a new kind cannot be visible
+// in a dashboard but accidentally omitted from the queue.
+func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
+	var events []core.ActivityFeedEntry
+	add := func(e core.ActivityFeedEntry) { events = append(events, e) }
+	events = append(events, p.ActivityLaunches...)
+	events = append(events, p.ActivityForms...)
 	for _, c := range p.DecisionCards.All() {
-		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
+		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs})
 	}
 	for id, record := range p.Records.All() {
 		if record.Archived {
@@ -161,13 +104,13 @@ func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.Activity
 			if record.LastError != nil {
 				detail = *record.LastError
 			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail}, muted)
+			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail})
 		}
 		if w, ok := p.ActivityWork[id]; ok && muted {
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs}, true)
+			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs})
 		} else if v := p.Verdicts.GetShared(id); v != nil && v.WorkComplete != nil {
 			w := v.WorkComplete
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs}, muted)
+			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs})
 		}
 		card := p.ActivityMutedCards.GetShared(id)
 		if card == nil && p.Metadata.NotificationCards != nil {
@@ -184,8 +127,66 @@ func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.Activity
 			if _, locating := e.Message.(core.EntryMessageLocating); locating || e.Message == nil {
 				e.Message = core.EntryMessageNone{}
 			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: id, CreatedAtMs: e.CompletedAtMs, Completion: &e}, muted)
+			add(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: id, CreatedAtMs: e.CompletedAtMs, Completion: &e})
 		}
+	}
+	return events
+}
+
+// Durable arrivals reserve their place first. A live projection can
+// refresh the payload at that position but cannot move it to the end.
+func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
+	live := liveActivity(p)
+	result := map[string]store.ActivityRow{}
+	var keys []string
+	add := func(event core.ActivityFeedEntry) {
+		record := p.Records.GetShared(event.SessionID)
+		if record == nil && event.Kind != core.ActivityLaunch || record != nil && record.Archived {
+			return
+		}
+		state := store.ActivityRetained
+		if record != nil && record.NotificationsIgnored && !event.ReviewCheckin {
+			if event.Kind == core.ActivityLaunch || event.Historical {
+				return
+			}
+			state = store.ActivitySuppressed
+		}
+		if event.Kind == core.ActivityDecision {
+			if card := p.DecisionCards.GetShared(event.DecisionID); card != nil && card.HiddenInPriority {
+				state = store.ActivitySuppressed
+			}
+		}
+		key := activityKey(event)
+		if event.Historical {
+			key = fmt.Sprintf("arrival:%d", len(keys))
+		}
+		if _, ok := result[key]; !ok {
+			keys = append(keys, key)
+		}
+		result[key] = store.ActivityRow{ActivityFeedEntry: event, State: state}
+	}
+	// Only one occurrence of any request can own its live control. Older
+	// occurrences remain ordinary FIFO entries, even when the ID is reused.
+	controls := map[string]bool{}
+	for _, event := range live {
+		if event.Native {
+			controls[activityKey(event)] = true
+		}
+	}
+	for i := len(arrivals) - 1; i >= 0; i-- {
+		event := &arrivals[i]
+		if event.Native {
+			key := activityKey(*event)
+			event.Historical = !controls[key]
+			delete(controls, key)
+		}
+	}
+	for _, event := range arrivals {
+		event.Historical = event.Historical || event.Kind == core.ActivityResponse
+		add(event)
+	}
+	for _, event := range live {
+		add(event)
 	}
 	return result, keys
 }
@@ -389,8 +390,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 		r := fresh[key]
 		s.HighWaterSeq++
 		r.Seq = s.HighWaterSeq
-		if r.Kind == core.ActivityResponse || r.Historical {
-			r.Historical = true
+		if r.Historical {
 			key = activityKey(r.ActivityFeedEntry)
 		}
 		s.Rows[key] = r
@@ -508,10 +508,10 @@ func (h *runtimeHistory) recordActivityTransitions(next *wiretypes.RuntimeProjec
 	if next.ActivityFeed == nil {
 		return
 	}
-	if len(next.ActivityLaunches) != 0 || !reflect.DeepEqual(h.full.ActivityForms, next.ActivityForms) ||
-		!snapshotMapUnchanged(h.full.ActivityFailureTimes, next.ActivityFailureTimes) ||
-		!maps.Equal(h.full.ActivityWork, next.ActivityWork) {
+	events := liveActivity(next)
+	if !reflect.DeepEqual(h.lastActivity, events) {
 		h.pendingActivity = append(h.pendingActivity, *next)
+		h.lastActivity = events
 	}
 }
 

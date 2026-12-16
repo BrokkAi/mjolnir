@@ -822,7 +822,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 				old = children.GetShared(child)
 			}
 			if !committedRecordEqual(old, summary) {
-				nativeSeq, err = recordNativeArrival(transaction, old, summary, nativeSeq)
+				nativeSeq, err = recordNativeArrivals(transaction, old, summary, nativeSeq)
 				if err != nil {
 					return nil, err
 				}

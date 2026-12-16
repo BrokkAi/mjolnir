@@ -10,7 +10,7 @@ import { useConversationScroll } from '@/features/conversation/useConversationSc
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
 import { actionablePriorityEntries, priorityDestination } from '@/features/notifications/notificationsLogic';
-import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { watchViewedWorkComplete, refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -181,9 +181,11 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
+  const viewing = Boolean(detail && cached?.hasLoaded);
+  useEffect(() => viewing ? watchViewedWorkComplete(sessionId) : undefined, [viewing, sessionId]);
   const scroll = useConversationScroll({
     sessionId,
-    enabled: Boolean(detail && cached?.hasLoaded),
+    enabled: viewing,
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
     prependVersion: cached?.olderPrepends ?? 0,
