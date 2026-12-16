@@ -206,7 +206,7 @@ func TestWikiSyncEpisodeStopsOnWatchLossRefusalOrEpochChange(t *testing.T) {
 		}()
 		var states []client.WikiSyncStatus
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		result := followWikiSync(ctx, api, func(state client.WikiSyncStatus) {
+		result := followWikiSync(ctx, api, false, func(state client.WikiSyncStatus) {
 			states = append(states, state)
 		})
 		timedOut := ctx.Err() != nil

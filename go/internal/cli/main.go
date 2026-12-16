@@ -1302,6 +1302,12 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandUpdate:
 		return runUpdate(ctx, parsed.args)
 	case commandImport:
+		if parsed.args.historyOnly {
+			_, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
+				return unit(indexNativeHistory(ctx, api))
+			})
+			return err
+		}
 		workspaceID, err := resolveStoreWorkspace(ctx, parsed.args.workspace().or(requestedWorkspace))
 		if err != nil {
 			return err

@@ -201,8 +201,12 @@ func (c *HttpDaemonClient) SessionGitStatus(ctx context.Context, id string) (cor
 	return HttpGetJSON[core.SessionGitStatus](ctx, c, path)
 }
 
-func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context) (WikiSyncStatus, error) {
-	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
+func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context, native bool) (WikiSyncStatus, error) {
+	path := "/api/v1/wiki/sync"
+	if native {
+		path += "?native=true"
+	}
+	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, path)
 }
 
 func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (WikiSyncStatus, error) {

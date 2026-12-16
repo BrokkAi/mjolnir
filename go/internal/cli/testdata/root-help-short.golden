@@ -14,7 +14,7 @@ Commands:
   acp                Serve the Agent Client Protocol on standard input and output, running each session it creates through this daemon
   doctor             Diagnose platform and configuration prerequisites
   ec2                Create, list, or destroy persistent EC2 hosts with rootless Podman
-  import             Adopt a native coding-agent session as a stopped Mjolnir session
+  import             Adopt one native session or index native history with --all --history-only
   recover            Find, adopt, or explicitly destroy managed workers missing from state
   move               Move a session to another configured profile and/or target
   upgrade-container  Preview or explicitly queue a storage-preserving container upgrade

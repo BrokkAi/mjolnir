@@ -1,6 +1,6 @@
-Adopt a native coding-agent session as a stopped Mjolnir session
+Adopt one native session or index native history with --all --history-only
 
-Usage: mj import [OPTIONS] <COMMAND>
+Usage: mj import [OPTIONS] [COMMAND]
 
 Commands:
   claude       Import a session created by vanilla Claude Code
@@ -14,6 +14,8 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
+      --all              Scan all enabled profiles on the daemon host once (requires --history-only)
   -i, --instance <NAME>  Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --history-only     Index native sessions for search without creating managed sessions (requires --all)
       --no-splash        Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
   -h, --help             Print help

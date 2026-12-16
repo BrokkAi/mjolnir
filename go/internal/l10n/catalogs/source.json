@@ -4230,7 +4230,7 @@
         "internal/tui/notifications_pane.go"
       ]
     },
-    "Adopt a native coding-agent session as a stopped Mjolnir session": {
+    "Adopt one native session or index native history with --all --history-only": {
       "in": [
         "internal/cli/root.go"
       ]
@@ -9507,8 +9507,14 @@
         "internal/tui/resume.go"
       ]
     },
+    "Index native sessions for search without creating managed sessions (requires --all)": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Index sync failed: %s": {
       "in": [
+        "internal/cli/import.go",
         "internal/tui/wiki_sync.go"
       ]
     },
@@ -11083,6 +11089,16 @@
       ]
     },
     "Native session UUID to import": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Native session history indexed.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Native session indexing did not finish successfully.": {
       "in": [
         "internal/cli/import.go"
       ]
@@ -14959,6 +14975,11 @@
         "internal/tui/setup_form.go"
       ]
     },
+    "Scan all enabled profiles on the daemon host once (requires --history-only)": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Scan failed for %s": {
       "in": [
         "internal/tui/resume.go"
@@ -14971,6 +14992,7 @@
     },
     "Scanning native sessions…": {
       "in": [
+        "internal/cli/import.go",
         "internal/tui/resume.go"
       ]
     },
@@ -17323,6 +17345,11 @@
     "The daemon accepted the operation for %s; check session status for its result": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The daemon changed while indexing. Retry the sync.": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "The daemon connection ended during login or harness preparation; retry Login.": {
@@ -24425,11 +24452,6 @@
         "internal/daemon/server_runtime_api_subagent_input.go"
       ]
     },
-    "session index daemon changed; reopen to sync again": {
-      "in": [
-        "internal/cli/dashboard_io_spawn.go"
-      ]
-    },
     "session is closing; retry Resume after close completes": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -25128,7 +25150,8 @@
     },
     "the argument '%s' cannot be used with '%s'": {
       "in": [
-        "internal/cli/clapparse.go"
+        "internal/cli/clapparse.go",
+        "internal/cli/import.go"
       ]
     },
     "the argument '%s' cannot be used with:": {

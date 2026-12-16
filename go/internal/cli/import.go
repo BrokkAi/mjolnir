@@ -35,11 +35,11 @@ const importCancelledMessage l10n.Text = "Import cancelled; no Mjolnir files wer
 
 const dirtyImportWarning l10n.Text = "These Git checkouts have uncommitted changes:"
 
-// importArgs are the arguments of `mj import`: the harness is the
-// subcommand.
+// A history-only scan has no harness subcommand or workspace.
 type importArgs struct {
-	harness core.HarnessKind
-	args    nativeImportArgs
+	historyOnly bool
+	harness     core.HarnessKind
+	args        nativeImportArgs
 }
 
 // workspace is the workspace named with the command.
@@ -86,6 +86,9 @@ type nativeImportArgs struct {
 // bind declares the import subcommands on cmd; run runs the parsed command.
 func (args *importArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
+	var all bool
+	meta.flag(&all, "all", "Scan all enabled profiles on the daemon host once (requires --history-only)", requires("history_only"))
+	meta.flag(&args.historyOnly, "history_only", "Index native sessions for search without creating managed sessions (requires --all)", requires("all"))
 	for _, harness := range []struct {
 		name    string
 		about   l10n.Text
@@ -107,11 +110,38 @@ func (args *importArgs) bind(cmd *cobra.Command, run func() error) {
 		meta.subcommand(harnessCmd)
 		native.bind(harnessCmd)
 		leaf(harnessCmd, func() error {
+			if args.historyOnly {
+				return &UsageError{
+					Kind: ErrorKindArgumentConflict, Command: cmd,
+					Message: l10n.F("the argument '%s' cannot be used with '%s'", "--all --history-only", harness.name),
+				}
+			}
 			args.harness, args.args = harness.kind, native
 			return run()
 		})
 	}
-	group(cmd, true, nil)
+	group(cmd, false, func() error {
+		if !args.historyOnly {
+			return &helpRequested{command: cmd}
+		}
+		return run()
+	})
+}
+
+func indexNativeHistory(ctx context.Context, api *client.HttpDaemonClient) error {
+	fmt.Fprintln(os.Stderr, l10n.T("Scanning native sessions…"))
+	var status client.WikiSyncStatus
+	if err := followWikiSync(ctx, api, true, func(s client.WikiSyncStatus) { status = s }); err != nil {
+		return err
+	}
+	if status.Successful < *status.Target {
+		if failed, ok := status.Outcome.(client.WikiSyncOutcomeFailed); ok {
+			return l10n.Errorf("Index sync failed: %s", failed.Reason)
+		}
+		return l10n.Errorf("Native session indexing did not finish successfully.")
+	}
+	fmt.Println(l10n.T("Native session history indexed."))
+	return nil
 }
 
 // bind declares the shared import options on cmd.
