@@ -216,10 +216,10 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
     body = (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <>
         {detailError && <ConversationErrorBanner message={detailError} onRetry={retry} />}
         {loading(t('Loading conversation…'))}
-      </div>
+      </>
     );
   } else {
     // Include a detail error even while the stream still holds a full row,
@@ -229,7 +229,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     const combinedError = combineConversationErrors(detailError, cached.error);
     const fullRowError = cached.hasLoaded ? combinedError : '';
     body = (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <>
         {cached.blocked && (
           <p role="status" className="border-b border-line bg-raised/60 px-3 py-1.5 text-[12px] text-muted">
             {cached.blocked === 'transitioning'
@@ -253,7 +253,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         ) : (
           loading(cached.loading ? t('Loading conversation…') : t('Waiting for the transcript…'))
         )}
-      </div>
+      </>
     );
   }
 
@@ -274,7 +274,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         </button>
       )}
       <div className="flex min-h-0 flex-1 flex-col">
-        {body}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{body}</div>
         {session && decisions.length > 0 && (
           <section key={sessionId} aria-label={t('Decisions')} className="max-h-1/2 min-h-0 overflow-y-auto overscroll-contain">
             <div className="mx-auto max-w-3xl space-y-3 p-3">
