@@ -39,7 +39,7 @@ func CommandPatternKey(source string) (string, bool) {
 			words = skipOptions(words, name)
 			continue
 		case "git", "gh", "go", "go-dev", "cargo", "docker", "podman", "kubectl", "npm", "pnpm", "yarn", "uv", "pip", "mj", "aws", "gcloud", "az", "systemctl", "mise", "nix", "brew", "apt", "apt-get", "helm", "terraform", "jj", "hg":
-			rest := skipOptions(words, "")
+			rest := skipOptions(words, name)
 			if len(rest) > 0 && subcommand.MatchString(rest[0]) {
 				return name + " " + rest[0], true
 			}
@@ -49,7 +49,7 @@ func CommandPatternKey(source string) (string, bool) {
 	return "", false
 }
 
-func skipOptions(words []string, wrapper string) []string {
+func skipOptions(words []string, name string) []string {
 	for len(words) > 0 {
 		flag := words[0]
 		// Redaction may replace the option together with its argument.
@@ -65,7 +65,7 @@ func skipOptions(words []string, wrapper string) []string {
 			break
 		}
 		var value bool
-		switch wrapper {
+		switch name {
 		case "sudo":
 			switch flag {
 			case "-u", "-g", "-C", "-p", "-h", "-D", "-R", "-T", "--user", "--group", "--chdir":
@@ -77,10 +77,21 @@ func skipOptions(words []string, wrapper string) []string {
 			value = flag == "-n" || flag == "--adjustment"
 		case "time":
 			value = flag == "-f" || flag == "-o"
-		case "":
-			switch flag {
-			case "-C", "-n", "-f", "-p", "--namespace", "--context", "--config":
+		default:
+			// Never take an unknown option's argument for a subcommand.
+			if strings.Contains(flag, "=") {
+				continue
+			}
+			switch name + " " + flag {
+			case "git -C", "git -c", "git --git-dir", "git --work-tree", "git --namespace",
+				"gh -R", "gh --repo", "go -C", "go-dev -C", "aws --profile", "aws --region",
+				"docker --context", "docker -c", "docker --config", "docker -H", "docker --host",
+				"kubectl -n", "kubectl --namespace", "kubectl --context", "kubectl --kubeconfig":
 				value = true
+			case "git -p", "git -P", "git --no-pager", "git --paginate", "git --no-optional-locks":
+				continue
+			default:
+				return nil
 			}
 		}
 		if value && len(words) > 0 {

@@ -2467,11 +2467,11 @@ func rustLines(text string) []string {
 func HistoryToolName(call *acp.ToolCall) (string, bool) {
 	var envelope struct{ Server, Tool string }
 	if len(call.RawInput) > 0 && json.Unmarshal(call.RawInput, &envelope) == nil && envelope.Server != "" && core.IsToolNameToken(envelope.Tool) {
-		return historyMCPName(envelope.Server, envelope.Tool)
+		return envelope.Tool, core.IsProtectedMjolnirMCPServer(envelope.Server)
 	}
 	for _, s := range []string{stringValue(call.Name), call.Title} {
 		if tool, _, ok := core.ParseMjolnirMCPToolTitle(s); ok {
-			return historyMCPName(tool.Server, tool.Tool)
+			return tool.Tool, core.IsProtectedMjolnirMCPServer(tool.Server)
 		}
 		if core.IsProtectedMjolnirMCPToolName(s) {
 			return "unknown", true
@@ -2482,9 +2482,6 @@ func HistoryToolName(call *acp.ToolCall) (string, bool) {
 	}
 	for _, s := range []string{stringValue(call.Name), call.Title} {
 		if token, _, _, ok := core.ToolTitleToken(s); ok && core.IsToolNameToken(token) {
-			if strings.HasPrefix(token, "mcp__") {
-				return externalMCPName(token[strings.LastIndex(token, "__")+2:]), false
-			}
 			if i := strings.LastIndex(token, "__"); i >= 0 {
 				token = token[i+2:]
 			}
@@ -2492,17 +2489,4 @@ func HistoryToolName(call *acp.ToolCall) (string, bool) {
 		}
 	}
 	return string(toolCallKind(call)), false
-}
-
-// Only the tool leaf was retained in v3. Preserve the fact that a call
-// used MCP without indexing another field from the raw envelope.
-func historyMCPName(server, tool string) (string, bool) {
-	if core.IsProtectedMjolnirMCPServer(server) {
-		return tool, true
-	}
-	return externalMCPName(tool), false
-}
-
-func externalMCPName(tool string) string {
-	return "mcp__" + core.RedactHistorySecrets(tool)
 }
