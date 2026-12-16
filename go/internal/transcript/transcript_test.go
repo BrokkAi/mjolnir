@@ -501,6 +501,10 @@ func TestShellExecutableAcrossSummaries(t *testing.T) {
 	var parser CommandParser
 	for _, tc := range []struct{ source, summary, group string }{
 		{`./tools/\[local\]/git status`, "git status", "git"},
+		{`~/bin/git status`, "git status", "git"},
+		{`~other/bin/git status`, "git status", "git"},
+		{`~other status`, "Bash", ""},
+		{`~/bin/g*t status`, "Bash", ""},
 		{`'build\debug' status`, `build\debug`, `build\debug`},
 		{`./build\* now`, "build*", "build*"},
 		{`./build\? now`, "build?", "build?"},

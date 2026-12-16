@@ -16,6 +16,16 @@ type CommandParser struct {
 // CommandPatternKey only attributes a complete first statement. A later
 // statement may be clipped without changing the identity of the first.
 func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
+	name, ok := p.executable(source, source)
+	if !ok {
+		return "", false
+	}
+	return commandBasename(name)
+}
+
+// Parse the original syntax because masking a header can consume a closing
+// quote. Accept only an executable outside the masked part of the command.
+func (p *CommandParser) executable(source, masked string) (string, bool) {
 	if p.parser == nil {
 		p.parser = syntax.NewParser(syntax.Variant(syntax.LangBash))
 	}
@@ -50,8 +60,15 @@ func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
 	if !ok || len(call.Args) == 0 {
 		return "", false
 	}
-	name, ok := shellExecutable(call.Args[0], source)
-	if !ok || strings.HasSuffix(name, "…") || strings.Contains(name, "[redacted:") {
+	word := call.Args[0]
+	if !strings.HasPrefix(masked, source[:word.End().Offset()]) {
+		return "", false
+	}
+	return shellExecutable(word, source)
+}
+
+func commandBasename(name string) (string, bool) {
+	if name == "" || strings.HasSuffix(name, "…") || strings.Contains(name, "[redacted:") {
 		return "", false
 	}
 	base := executableBasename(name)

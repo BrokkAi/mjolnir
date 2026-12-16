@@ -42,7 +42,7 @@ func wordText(word *syntax.Word, source string) string {
 // matching files. A bracket pattern can span several quoted and unquoted parts.
 func shellExecutable(word *syntax.Word, source string) (string, bool) {
 	raw := wordText(word, source)
-	if raw == "" || strings.HasPrefix(raw, "~") || isDynamicWord(word) {
+	if raw == "" || isDynamicWord(word) {
 		return "", false
 	}
 	// SplitBraces replaces the word's parts when it finds an expansion.
@@ -54,7 +54,21 @@ func shellExecutable(word *syntax.Word, source string) (string, bool) {
 	if !ok || name == "" {
 		return "", false
 	}
-	glob, err := expand.Pattern(nil, word)
+	// A home directory can change the parent, but not a literal basename.
+	// Never look up a target user on the machine reading the transcript.
+	var config *expand.Config
+	if strings.HasPrefix(raw, "~") {
+		if !strings.Contains(raw, "/") {
+			return "", false
+		}
+		config = &expand.Config{Env: expand.FuncEnviron(func(key string) string {
+			if key == "HOME" || strings.HasPrefix(key, "HOME ") {
+				return "/"
+			}
+			return ""
+		})}
+	}
+	glob, err := expand.Pattern(config, word)
 	if err != nil || pattern.HasMeta(glob, 0) {
 		return "", false
 	}

@@ -750,9 +750,12 @@ func sensitiveCommandPreview(name string) string {
 	if name == "" || core.RedactHistorySecrets(name) != name || core.SanitizeTerminalText(name) != name {
 		return credentialMarker
 	}
-	base := executableBasename(name)
+	base, ok := commandBasename(name)
+	if !ok {
+		return credentialMarker
+	}
 	quoted, err := syntax.Quote(base, syntax.LangBash)
-	if err != nil || base == "" || strings.Contains(base, "[redacted:") {
+	if err != nil {
 		return credentialMarker
 	}
 	preview := quoted + " " + credentialMarker
@@ -837,10 +840,9 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 	}
 	if masked := core.RedactHistorySecrets(preview); masked != preview {
 		var name string
-		// Only inspect redacted source, before display clipping can split a call.
-		if shell && len(masked) <= toolSummarySourceBytes {
+		if shell && len(preview) <= toolSummarySourceBytes {
 			var parser CommandParser
-			name, _ = parser.CommandPatternKey(masked)
+			name, _ = parser.executable(preview, masked)
 		}
 		preview = sensitiveCommandPreview(name)
 	}
