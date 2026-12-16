@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -673,6 +676,84 @@ func guardianStats(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, err
 	}
 	return JSONResponse(http.StatusOK, stats), nil
+}
+
+func usageRollup(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, ApiFailureBadRequest(err.Error())
+	}
+	query := core.UsageRollupQuery{Top: 5}
+	for key, entries := range values {
+		if len(entries) != 1 {
+			return nil, ApiFailureBadRequestf("duplicate usage parameter %s", key)
+		}
+		value := entries[0]
+		if value == "" {
+			return nil, ApiFailureBadRequestf("empty usage parameter %s", key)
+		}
+		switch key {
+		case "project":
+			query.Project = &value
+		case "workspace":
+			query.Workspace = &value
+		case "provider":
+			query.Provider = &value
+		case "profile":
+			query.Profile = &value
+		case "since":
+			query.Since = &value
+		case "until":
+			query.Until = &value
+		case "top":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 {
+				return nil, ApiFailureBadRequestf("invalid top")
+			}
+			query.Top = n
+		case "active_only":
+			if value != "true" && value != "false" {
+				return nil, ApiFailureBadRequestf("invalid active_only")
+			}
+			query.ActiveOnly = value == "true"
+		case "details":
+			if value != "true" && value != "false" {
+				return nil, ApiFailureBadRequestf("invalid details")
+			}
+			query.Details = value == "true"
+		default:
+			return nil, ApiFailureBadRequestf("unknown usage parameter %s", key)
+		}
+	}
+	if query.Since != nil {
+		t, err := core.ParseHistoryTimeBound(*query.Since, false)
+		if err != nil {
+			return nil, ApiFailureBadRequestf("invalid since")
+		}
+		query.SinceTime = &t
+	}
+	if query.Until != nil {
+		t, err := core.ParseHistoryTimeBound(*query.Until, true)
+		if err != nil {
+			return nil, ApiFailureBadRequestf("invalid until")
+		}
+		query.UntilTime = &t
+	}
+	if query.SinceTime != nil && query.UntilTime != nil && query.SinceTime.After(*query.UntilTime) {
+		return nil, ApiFailureBadRequestf("since is after until")
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	report, err := backend.UsageRollup(ctx, query)
+	if err != nil {
+		if errors.Is(err, store.ErrAmbiguousProjectPath) {
+			return nil, ApiFailureBadRequest(err.Error())
+		}
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, report), nil
 }
 
 // usageReport is `GET /api/v1/usage/report`. Extractors:

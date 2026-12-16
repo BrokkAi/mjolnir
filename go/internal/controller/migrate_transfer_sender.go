@@ -1119,9 +1119,7 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 		for _, suffix := range []string{"", "-wal", "-shm"} {
 			excluded[sessionwikiDb+suffix] = struct{}{}
 		}
-		if core.HostPathEqual(sessionwikiDb, core.PathPush(dataDir, "sessionwiki/index.db")) {
-			excluded[core.PathPush(dataDir, "sessionwiki")] = struct{}{}
-		}
+		excluded[core.PathPush(dataDir, "sessionwiki")] = struct{}{}
 		err := scanLayout(dataDir, TransferScopeData, func(relative string) bool {
 			if relative == "mj.sqlite3" || relative == "mj.sqlite3-wal" || relative == "mj.sqlite3-shm" {
 				return false

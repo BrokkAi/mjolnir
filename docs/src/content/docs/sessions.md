@@ -572,92 +572,48 @@ Edited non-Git or scratch directories are omitted. An interactive CLI or dashboa
 
 ## Session history
 
-Mjolnir’s Session History keeps a full-text history index of sessions across
-Claude Code, Codex, and other harnesses. It uses the interoperable index format
-from [SessionWiki](https://github.com/jbellis/sessionwiki), a separate tool.
-Indexing is always on. The one setting is how long a suspended
-session is kept before Mjolnir's own copy is removed:
+Mjolnir stores searchable history in this instance’s `mj.sqlite3`. It indexes
+top-level sessions as messages and tool calls finish. It keeps no child
+transcripts or child tool records. Usage totals include child sessions.
+
+On upgrade, Mjolnir reads archived conversations from the old SessionWiki
+`index.db` once and leaves the file untouched. Search results may be incomplete
+during import. Mjolnir also checks native harness sessions at startup and
+every five minutes. These checks are best effort. A session can be missing
+if its files are unavailable or the harness hasn’t written them yet.
+
+Open the session dialog with `prefix+g` to search by title, project, ID or
+transcript text. From the command line, replace `SESSION` with a session ID
+or unique prefix and `ACTION` with an action ID from the results.
+
+```sh
+mj history search "migration"
+mj history read SESSION --begin=-5
+mj history summary SESSION
+mj history actions --failed
+mj history action ACTION --input
+mj usage --project my-project --top 5
+```
+
+The read example returns the last five messages. Apply `--role user` to
+select the last five prompts. The slice starts at `--begin` and stops before
+`--end`. Add `--json` for structured results.
+
+After compaction or deletion, tool records keep a short command preview
+and any known exit status, duration and error excerpt. Full output may expire.
+For `spawn_*` calls, `--input` returns all recorded parameters with secrets
+redacted, even after the original detail expires.
+
+Resuming a Mjolnir session preserves action IDs. When Mjolnir reindexes a
+changed native transcript, run `mj history actions` again to get its new IDs.
+
+Set the age threshold in `config.toml`. Session History in Settings estimates
+how much disk space the change would reclaim.
 
 ```toml
 [sessionwiki]
 archive_after_days = 30
 ```
-
-The Settings screen's Session History page shows how much disk your sessions use and,
-while you type a value for **Archive after (days)**, an estimate of what that
-value would reclaim. The estimate covers checkpoints and image attachments, and
-it counts every aged suspended session whether or not the index has caught up
-with it yet, so it describes the policy rather than the next hourly pass.
-
-### What gets indexed, and when
-
-A running session is indexed from the transcript the daemon holds, and a suspended
-one from its checkpoint, so a session is searchable before it has ever been
-closed. The daemon indexes when it starts, when a session reaches the suspended
-state, once an hour, when Session History opens, and when text is first entered
-in the Sessions filter. The first build walks every tool's store and can take
-many minutes on a large corpus. Searches stay usable during the build and show
-sync progress; the current query runs again when its requested pass finishes.
-In the terminal dialog, `/` or a click moves the keyboard focus to search.
-What is stored is the conversation: the prompts,
-the agent's replies, the titles of the tool calls, the session title, and the
-project directory. Native histories for Codex, Claude Code, Kimi Code, Grok
-Build, Muse Code, OpenCode, DSH, and Antigravity are indexed when Mjolnir can
-read their native stores. Each Mjolnir instance indexes only its
-own sessions, and all of them share the tool name `mjolnir`, so one search
-covers every instance:
-
-```sh
-sessionwiki search "flaky migration test"
-sessionwiki list --tool mjolnir
-```
-
-Search finds the session; two commands read inside one, which is how an agent
-works through a hit without pulling a whole transcript into its context.
-`sessionwiki grep --json "<text>" <id>` prints one JSON line per matching
-message, each with its index and a bounded window of text around the match.
-`sessionwiki show <id> --jsonl` prints the whole session as one JSON object per
-message, in order, so `sed` and `jq` can select and truncate the part worth
-reading.
-
-### Session metadata in the index
-
-Mjolnir tags each of its own indexed sessions with the target template it ran
-on, the harness profile it last used, and the harness kind, as
-`mj-target:<target>`, `mj-profile:<profile>` and `mj-harness:<harness>`. The
-tags are written on every sync and replaced when a session moves or changes
-profile, and `sessionwiki list` and `sessionwiki tags` show them like any other
-tag. They exist because the archive job destroys Mjolnir's own record of a
-session, so without them nothing would be left to say where an archived session
-ran. The Archived tab reads them for its PROFILE and TARGET columns, and Restore
-opens on the same profile and target. A target that has since been removed from
-`config.toml` is shown exactly as it was recorded, and Restore falls back to the
-first profile and target.
-
-### Searching the session dialog
-
-On the **Live** tab the search box matches running sessions by name, ID, and
-workspace immediately from the dashboard's own state. It also searches the
-index in the background so the other tabs show their match counts before you
-switch tabs. On the three history tabs the index supplies the results. With the
-box empty,
-each tab lists what it always lists. With a query, each tab lists only the
-sessions the index returned, in the order the index ranked them, and each row
-carries the text the search matched. That includes text that appears only inside
-a transcript, and a title or project the index knows, so a session you remember
-only by something said inside it is findable.
-
-Opening the dialog starts an index sync. Its results title shows the tool being
-scanned, then a progress bar and session counts. You can search while it runs;
-the current query runs again when that sync finishes, so recent messages appear
-without retyping. The Sessions filter works the same way: its first text starts
-a sync, with progress below the create/open/filter row. Clearing the filter
-ends that search episode. A failed sync or interrupted connection shows its error
-in the same place. Reopen Session History, or clear and re-enter the filter, to try again.
-
-Only an index written by a newer SessionWiki closes the Session History search box
-(see [Match the `sessionwiki` version](#match-the-sessionwiki-version)). The
-tabs and row navigation keep working while the index builds.
 
 ### The Archived tab
 
@@ -694,34 +650,6 @@ checkpoint. Older linked-worktree sessions retain their branch under the legacy
 rule. A session with a
 sub-agent child that is not ready to be archived waits for the next pass. Leave
 `archive_after_days` unset to keep every session forever.
-
-### Match the `sessionwiki` version
-
-Mjolnir carries its own port of SessionWiki and writes into your ordinary
-SessionWiki index. The `sessionwiki` command-line tool you install must be the same version.
-SessionWiki rebuilds its search cache when the file's schema version differs
-from the one the program expects. Your tags, notes, summaries and archived
-sessions survive a rebuild, but re-indexing takes tens of minutes on a large
-corpus.
-
-When an older SessionWiki wrote the index, Mjolnir rebuilds it at its own
-version and shows sync progress while that finishes. A `sessionwiki`
-command older than 0.34.1 rebuilds it back the next time it runs, so the two
-take turns re-indexing everything until you upgrade the command. When a newer
-SessionWiki wrote the index, Mjolnir leaves it alone and search stays closed
-until you upgrade Mjolnir.
-
-This build's port follows the `brokk-sessionwiki` crate, version 0.34.30. Install
-the matching tool with:
-
-```sh
-cargo install --locked brokk-sessionwiki@0.34.30
-```
-
-If you installed the `sessionwiki` package for an earlier Mjolnir build, remove
-it first with `cargo uninstall sessionwiki` or
-`npm uninstall --global @youdie006/sessionwiki`. Both packages install a command
-named `sessionwiki`.
 
 ## Recover an orphaned worker
 

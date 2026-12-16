@@ -615,12 +615,10 @@ func scanStoredTranscriptItem(scan func(dest ...any) error, sessionID string) (*
 	if err := scan(&item.StableID, &item.Position, &item.LatestContentEventOrdinal, &item.CreatedAtMs, &item.LastChangedAtMs, &body); err != nil {
 		return nil, err
 	}
-	decoded, err := decodeTranscriptBody(body, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	item.Body = decoded
-	return item, nil
+	// A failed decode still has a valid row key for resumable scans.
+	var err error
+	item.Body, err = decodeTranscriptBody(body, sessionID)
+	return item, err
 }
 
 // queryStoredTranscriptItems decodes every row of a query selecting the transcript
@@ -1342,6 +1340,7 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 	}
 	defer statement.Close()
 	var context []core.TranscriptItem
+	var decodeErr error
 	for _, id := range slices.Sorted(maps.Keys(idSet)) {
 		var body string
 		err := statement.QueryRow(sessionID, id).Scan(&body)
@@ -1353,11 +1352,17 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 		}
 		decoded, err := decodeTranscriptBody(body, sessionID)
 		if err != nil {
-			return err
+			decodeErr = err
+			continue
 		}
 		context = append(context, core.TranscriptItem{StableID: id, Body: decoded})
 	}
 	outputs := core.TerminalOutputsOf(append(derefTranscriptItems(items), context...))
+	applyTerminalOutputs(items, outputs)
+	return decodeErr
+}
+
+func applyTerminalOutputs(items []*core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) {
 	for i, item := range items {
 		tool, ok := item.Body.(core.TranscriptBodyTool)
 		if !ok {
@@ -1368,7 +1373,6 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 		copied.Body = tool
 		items[i] = &copied
 	}
-	return nil
 }
 
 const filteredTranscriptMatch = `session_id = ?1 AND update_ordinal > ?2
@@ -1899,20 +1903,16 @@ func hydrateFullToolTerminalOutputs(connection Queryer, dataDir string, sessionI
 		var terminalBody core.TranscriptBody
 		if offset != nil && length != nil {
 			terminalBody, err = ReadToolDetail(dataDir, sessionID, id, *offset, *length)
-			if err != nil {
-				reason := err.Error()
-				return &reason, nil
-			}
 		} else {
-			inline, err := decodeTranscriptBody(inlineJSON, sessionID)
-			if err != nil {
-				return nil, err
-			}
-			if core.TranscriptBodyHasTrimmedDetail(inline) {
-				reason := "full referenced terminal detail is not stored locally"
-				return &reason, nil
-			}
-			terminalBody = inline
+			terminalBody, err = decodeTranscriptBody(inlineJSON, sessionID)
+		}
+		if err != nil {
+			reason := err.Error()
+			return &reason, nil
+		}
+		if core.TranscriptBodyHasTrimmedDetail(terminalBody) {
+			reason := "full referenced terminal detail is not stored locally"
+			return &reason, nil
 		}
 		context = append(context, core.TranscriptItem{StableID: id, Body: terminalBody})
 	}
@@ -3497,6 +3497,7 @@ func (p *ProjectionPage) Flush() error {
 			}
 		}
 	}
+	projectHistoryPage(p)
 	if p.pending.QueuedPrompts != nil {
 		p.reportChanged = true
 		if err := replaceMaterializedQueue(tx, sessionID, *p.pending.QueuedPrompts); err != nil {
@@ -3794,6 +3795,8 @@ func advanceViewedThroughEventOrdinalTo(path string, sessionID string, through u
 	return receipt, nil
 }
 
+var errTranscriptDecode = errors.New("parse materialized transcript body")
+
 // decodeTranscriptBody decodes a stored transcript body, merging runs of
 // streamed text chunks.
 //
@@ -3803,7 +3806,7 @@ func advanceViewedThroughEventOrdinalTo(path string, sessionID string, through u
 func decodeTranscriptBody(bodyJSON string, sessionID string) (core.TranscriptBody, error) {
 	body, err := core.DecodeTranscriptBody([]byte(bodyJSON))
 	if err != nil {
-		return nil, fmt.Errorf("parse materialized transcript body for session %s: %w", sessionID, err)
+		return nil, fmt.Errorf("%w for session %s: %w", errTranscriptDecode, sessionID, err)
 	}
 	switch decoded := body.(type) {
 	case core.TranscriptBodyAgent:

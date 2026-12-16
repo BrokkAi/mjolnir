@@ -16,6 +16,7 @@ func TestWorkCompleteForwardMigration(t *testing.T) {
 	schemaTestMust(t, SaveSessionTo(path, &existing))
 	schemaTestExec(t, conn, `DROP TABLE session_work_complete; DELETE FROM schema_migrations WHERE version > ?`, descendantInterruptsRevision)
 	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version = %d", descendantInterruptsRevision))
+	schemaTestExec(t, conn, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	schemaTestMust(t, migrateSchema(conn, nil))
 	schemaTestExpectState(t, schemaTestState(t, conn), schemaVersion, minimumCompatibleVersion)
 	if got := schemaTestInt(t, conn, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_work_complete'`); got != 1 {

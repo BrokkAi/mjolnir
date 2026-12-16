@@ -20,7 +20,6 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -221,10 +220,6 @@ func TestSuspendingAParentStopsItsSubAgentsAndListsThemOnTheParent(t *testing.T)
 	oracleRelation := runtimeTestSubagent(oracleID, parentID)
 	oracleRelation.Kind = core.SubagentKindOracle
 	liveMust(t, store.SaveSubagentSession(&oracle, &oracleRelation))
-	// The index exists but has not seen either child yet.
-	index, err := brokksessionwiki.Open()
-	liveMust(t, err)
-	liveMust(t, index.Close())
 
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.SuspendSession(liveTimeout(t, 60*time.Second), parentID)

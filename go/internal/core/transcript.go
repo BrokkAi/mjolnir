@@ -259,10 +259,15 @@ type ToolCallPresentation struct {
 	// (transcript.ToolErrorSnippet of the full output: an envelope's
 	// unwrapped message or error, whitespace-collapsed and capped).
 	// nil when the call did not fail or printed nothing.
-	ErrorSnippet  *string           `json:"error_snippet,omitempty"`
-	OutputIsError *bool             `json:"output_is_error,omitempty"`
-	EditSnippets  []ToolEditSnippet `json:"edit_snippets,omitempty"`
-	DetailTrimmed bool              `json:"detail_trimmed,omitempty"`
+	ErrorSnippet   *string           `json:"error_snippet,omitempty"`
+	OutputIsError  *bool             `json:"output_is_error,omitempty"`
+	EditSnippets   []ToolEditSnippet `json:"edit_snippets,omitempty"`
+	DetailTrimmed  bool              `json:"detail_trimmed,omitempty"`
+	ExitCode       *int64            `json:"exit_code,omitempty"`
+	Signal         *string           `json:"signal,omitempty"`
+	DurationMs     *int64            `json:"duration_ms,omitempty"`
+	CommandPreview *string           `json:"command_preview,omitempty"`
+	RetainedParams json.RawMessage   `json:"retained_params,omitempty"`
 }
 
 // DefaultToolCallPresentation is Rust's ToolCallPresentation::default: an

@@ -1,11 +1,3 @@
-// Port of the worker_history tests of
-// mj-session-runtime/src/session_manager/tests.rs:
-// worker_history_poll_aborts_only_requests_the_worker_no_longer_lists,
-// worker_history_poll_executes_real_index_queries_without_delegation and
-// worker_search_history_excludes_the_controller_bound_caller_session. The last
-// two run sessionwiki's HistoryExecute on a real index from the tags test
-// fixtures (sessionwiki.TagsTesting*).
-
 //go:build unix
 
 package sessionruntime
@@ -22,9 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -46,7 +37,7 @@ func TestWorkerHistoryPollAbortsOnlyRequestsTheWorkerNoLongerLists(t *testing.T)
 		t.Fatal(err)
 	}
 	defer session.Close()
-	session.SetHistoryExecutor(sessionwiki.HistoryExecute)
+	session.SetHistoryExecutor(history.Execute)
 	// Written after connecting so the connection's own first poll cannot run it.
 	encoded, err := core.SerdeJSON(core.HistoryRequest{
 		RequestID: "keep",
@@ -105,20 +96,19 @@ func TestWorkerHistoryPollAbortsOnlyRequestsTheWorkerNoLongerLists(t *testing.T)
 	}
 }
 
-// smSkipUntilSessionwikiIndexExists skips the test, in the process that would
-// start its isolated child, while brokksessionwiki (another unit of the port)
-// cannot open an index yet; a skip in the child alone would read as a pass.
-func smSkipUntilSessionwikiIndexExists(t *testing.T) {
+func seedHistory(t *testing.T, id, text string) {
 	t.Helper()
-	t.Setenv(core.SessionIndexEnv, t.TempDir())
-	func() {
-		defer sessionwiki.SkipWhileBrokkSessionwikiUnported(t)
-		connection, err := brokksessionwiki.Open()
-		if err != nil {
-			t.Fatalf("open a probe index: %v", err)
-		}
-		connection.Close()
-	}()
+	db, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("INSERT INTO history_sessions(session_id,source,tool) VALUES(?,'mjolnir','mjolnir')", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES(?,'1',1,'user',?)", id, text); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // smAwaitHistoryResult runs the worker's sync until the relay stand-in has
@@ -154,22 +144,15 @@ func smAwaitHistoryResult(t *testing.T, session *StandaloneSession, relayRoot st
 func TestWorkerHistoryPollExecutesRealIndexQueriesWithoutDelegation(t *testing.T) {
 	const child = "MJ_TEST_HISTORY_POLL_CHILD"
 	if !smIsChild(child) {
-		smSkipUntilSessionwikiIndexExists(t)
 		smRunInIsolatedChild(t, child, "TestWorkerHistoryPollExecutesRealIndexQueriesWithoutDelegation")
 		return
 	}
-	defer sessionwiki.SkipWhileBrokkSessionwikiUnported(t)
 	ctx := context.Background()
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	sessionwiki.TagsTestingLock(t)
-	connection := sessionwiki.TagsTestingIsolatedIndex(t)
-	sessionwiki.TagsTestingIndexRow(t, connection, "history-session", "mjolnir")
 	text := strings.Repeat("é🙂", 30_000)
-	if _, err := connection.Exec("INSERT INTO messages(session_id, role, text) VALUES ('history-session', 'user', ?1)", text); err != nil {
-		t.Fatal(err)
-	}
+	seedHistory(t, "history-session", text)
 	relayRoot := smRelayRoot(t)
 	encoded, err := core.SerdeJSON(core.HistoryRequest{
 		RequestID: "read-history",
@@ -195,7 +178,7 @@ func TestWorkerHistoryPollExecutesRealIndexQueriesWithoutDelegation(t *testing.T
 		t.Fatal(err)
 	}
 	defer session.Close()
-	session.SetHistoryExecutor(sessionwiki.HistoryExecute)
+	session.SetHistoryExecutor(history.Execute)
 	result := smAwaitHistoryResult(t, session, relayRoot)
 	if result.IsError {
 		t.Fatalf("the history query failed: %s", result.Value)
@@ -224,25 +207,15 @@ func TestWorkerHistoryPollExecutesRealIndexQueriesWithoutDelegation(t *testing.T
 func TestWorkerSearchHistoryExcludesTheControllerBoundCallerSession(t *testing.T) {
 	const child = "MJ_TEST_SEARCH_HISTORY_CALLER_CHILD"
 	if !smIsChild(child) {
-		smSkipUntilSessionwikiIndexExists(t)
 		smRunInIsolatedChild(t, child, "TestWorkerSearchHistoryExcludesTheControllerBoundCallerSession")
 		return
 	}
-	defer sessionwiki.SkipWhileBrokkSessionwikiUnported(t)
 	ctx := context.Background()
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	sessionwiki.TagsTestingLock(t)
-	connection := sessionwiki.TagsTestingIsolatedIndex(t)
-	for _, session := range []string{core.LeasedRelaySession, "other-session"} {
-		sessionwiki.TagsTestingIndexRow(t, connection, session, "mjolnir")
-		if _, err := connection.Exec("INSERT INTO messages(session_id, role, text) VALUES (?1, 'user', 'quokka habitat')", session); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := connection.Exec("INSERT INTO msgs(msgs) VALUES ('rebuild')"); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{core.LeasedRelaySession, "other-session"} {
+		seedHistory(t, id, "quokka habitat")
 	}
 	relayRoot := smRelayRoot(t)
 	encoded, err := core.SerdeJSON(core.HistoryRequest{
@@ -271,7 +244,7 @@ func TestWorkerSearchHistoryExcludesTheControllerBoundCallerSession(t *testing.T
 		t.Fatal(err)
 	}
 	defer session.Close()
-	session.SetHistoryExecutor(sessionwiki.HistoryExecute)
+	session.SetHistoryExecutor(history.Execute)
 	result := smAwaitHistoryResult(t, session, relayRoot)
 	if result.IsError {
 		t.Fatalf("the history query failed: %s", result.Value)

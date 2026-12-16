@@ -395,7 +395,7 @@ func TestSessionMirrorDestroyRemovesArchivesAndOnlyItsMirror(t *testing.T) {
 	current := managed(sessionID, 400, 'b')
 	other := managed(otherID, 317, 'c')
 	session := store.CheckpointTestSession(sessionID)
-	session.State = core.SessionStateProvisioning
+	session.State = core.SessionStateStopped
 	session.Target = nil
 	checkpointCopy := current
 	session.Checkpoint = &checkpointCopy
@@ -404,7 +404,38 @@ func TestSessionMirrorDestroyRemovesArchivesAndOnlyItsMirror(t *testing.T) {
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 
 	PersistControllerFixture(&controller)
-	err := store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+	// A lost checkpoint has no transcript to retain. Its absence must
+	// not prevent ordinary stopped-session cleanup.
+	missing := current
+	missing.ArchivePath = filepath.Join(t.TempDir(), "missing.hel.zip")
+	requireNoError(t, retainHistoryBeforeDestroy(sessionID, &missing, false))
+
+	// The archive is the only copy. A failed write must leave the session
+	// resumable, including its environment.
+	db, err := store.OpenConnection(store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	_, err = db.Exec("CREATE TRIGGER reject_seed BEFORE INSERT ON history_sessions BEGIN SELECT RAISE(ABORT,'reject seed'); END")
+	requireNoError(t, err)
+	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+		return controller.DestroySessionControlled(ctx, sessionID, core.ProcessExecutor{})
+	})
+	if err == nil || !strings.Contains(err.Error(), "reject seed") {
+		t.Fatalf("checkpoint retention error = %v", err)
+	}
+	if err := retainHistoryBeforeDestroy(sessionID, &current, true); err == nil || !strings.Contains(err.Error(), "reject seed") {
+		t.Fatalf("forced checkpoint retention error = %v", err)
+	}
+	environments, err := store.WorkerEnvironments(sessionID)
+	requireNoError(t, err)
+	if len(environments) != 1 || environments[0].Phase == store.EnvironmentPhaseReclaimed {
+		t.Fatalf("environment lost after failed retention: %+v", environments)
+	}
+	_, err = os.Stat(current.ArchivePath)
+	requireNoError(t, err)
+	_, err = db.Exec("DROP TRIGGER reject_seed")
+	requireNoError(t, err)
+	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
 		_, err := controller.forceDestroySessionWith(ctx, sessionID, core.ProcessExecutor{}, BranchDispositionDelete, func(string) error { return nil })
 		return err
 	})

@@ -25,14 +25,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -567,13 +566,8 @@ func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
 	parentID := "11111111111111111111111111111111"
 	childID := "22222222222222222222222222222222"
 	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
-	archive := filepath.Join(root, "checkpoint.zip")
-	resumeMust(t, os.WriteFile(archive, []byte("recovery"), 0o666))
-	parent.Checkpoint = &core.CheckpointMetadata{
-		ArchivePath: archive,
-		Sha256:      strings.Repeat("a", 64),
-		CreatedAt:   "2026-01-01T00:00:00Z",
-	}
+	current := controller.WriteCheckpointGateArchive(root, parentID, 1)
+	parent.Checkpoint = &current
 	resumeSaveSession(t, &parent)
 	child := runtimeTestSession(childID, workspace.ID, core.SessionStateRunning)
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, parentID), false)
@@ -583,8 +577,8 @@ func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
 	resumeSaveLifecycleSession(t, &child)
 	state := testRuntimeStateLoadingTheStore(t)
 	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
-	if recovered, err := os.ReadFile(archive); err != nil || string(recovered) != "recovery" {
-		t.Fatalf("the parent's archive = %q, %v", recovered, err)
+	if verified, err := checkpoint.VerifyArchiveStreaming(current.ArchivePath); err != nil || verified.ArchiveSha256 != current.Sha256 {
+		t.Fatalf("the parent's archive digest = %q, %v", verified.ArchiveSha256, err)
 	}
 	if resumeDurableRecord(t, parentID) == nil {
 		t.Fatal("the parent was archived before its child")
@@ -594,7 +588,7 @@ func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
 	if resumeDurableRecord(t, parentID) != nil {
 		t.Fatal("the parent was not archived after its child")
 	}
-	if _, err := os.Stat(archive); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(current.ArchivePath); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the archived parent's checkpoint still exists: %v", err)
 	}
 }
@@ -961,7 +955,7 @@ func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T)
 	if stored.Sessions.ContainsKey(parentID) || stored.Sessions.ContainsKey(childID) {
 		t.Fatalf("an archived session kept its record: %v", slices.Collect(stored.Sessions.Keys()))
 	}
-	rows, err := sessionwiki.QueryRows(ctx, "quokka", 10, func(string) bool { return false }, nil, nil, true, false, false, "", nil)
+	rows, err := history.QueryRows(ctx, "quokka", 10, func(string) bool { return false }, nil, nil, true, false, false, "", history.NativeScope{})
 	resumeMust(t, err)
 	var ids []string
 	for _, row := range rows {
@@ -1033,11 +1027,6 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 		})
 	}
 	resumeMust(t, store.SaveMaterializedSession(&conversation))
-	// The index exists but has not seen this session: the state between two
-	// sync passes.
-	index, err := brokksessionwiki.Open()
-	resumeMust(t, err)
-	resumeMust(t, index.Close())
 
 	state := testRuntimeStateLoadingTheStore(t)
 	resumeMust(t, state.ForceDestroySession(ctx, sessionID, controller.BranchDispositionKeep))

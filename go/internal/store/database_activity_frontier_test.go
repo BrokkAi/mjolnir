@@ -19,6 +19,7 @@ func TestActivityFeedMigrationAndRestart(t *testing.T) {
 	schemaTestMust(t, SaveSessionTo(path, &s))
 	schemaTestExec(t, c, fmt.Sprintf(`DROP TABLE activity_read_frontier; DROP TABLE session_activity_cutoffs; DROP TABLE activity_feed_entries;
  DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;`, activityFrontierRevision-1))
+	schemaTestExec(t, c, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	schemaTestMust(t, migrateSchema(c, nil))
 	before, err := loadActivityState(c)
 	schemaTestMust(t, err)

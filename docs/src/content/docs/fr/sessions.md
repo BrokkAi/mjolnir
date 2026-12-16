@@ -573,92 +573,50 @@ Les répertoires non Git ou temporaires modifiés sont omis. Une importation int
 
 ## Historique des sessions
 
-L'Historique des sessions de Mjolnir conserve un index de recherche plein texte des sessions de
-Claude Code, Codex et des autres harness. Il utilise le format d'index interopérable
-de [SessionWiki](https://github.com/jbellis/sessionwiki), un outil distinct.
-L'indexation est toujours active. Le seul paramètre est la durée pendant laquelle une session
-suspendue est conservée avant que la copie propre à Mjolnir ne soit supprimée :
+Mjolnir conserve l’historique dans le fichier `mj.sqlite3` de cette instance.
+Il indexe les messages et les appels d’outils terminés des sessions principales.
+Il exclut les transcriptions et appels des sessions enfants, mais leur
+consommation entre dans les totaux.
+
+À la mise à niveau, Mjolnir lit une seule fois les conversations archivées dans
+l’ancien fichier `index.db` de SessionWiki et le laisse intact. Les résultats
+peuvent être incomplets pendant l’importation. Au démarrage puis toutes les
+cinq minutes, Mjolnir recherche aussi les sessions natives. Certaines peuvent
+manquer si leurs fichiers sont inaccessibles ou encore en attente d’écriture.
+
+Ouvrez la boîte de dialogue des sessions avec `prefix+g` pour rechercher un titre,
+un projet, un identifiant ou du texte. Remplacez `SESSION` par l’identifiant de
+session ou un préfixe unique et `ACTION` par l’identifiant d’une action trouvée.
+
+```sh
+mj history search "migration"
+mj history read SESSION --begin=-5
+mj history summary SESSION
+mj history actions --failed
+mj history action ACTION --input
+mj usage --project my-project --top 5
+```
+
+La commande de lecture affiche les cinq derniers messages. Ajoutez `--role user`
+pour voir les cinq dernières demandes. La plage inclut `--begin` et exclut
+`--end`. Ajoutez `--json` pour obtenir des résultats structurés.
+
+Après compactage ou suppression, les appels conservent un aperçu de la commande,
+le code de sortie, la durée et un extrait de l’erreur si disponibles. La sortie
+complète peut expirer. Pour les appels `spawn_*`, `--input` fournit tous les
+paramètres enregistrés en masquant les secrets, même après expiration des détails.
+
+La reprise d’une session Mjolnir conserve les identifiants des actions. Une fois
+que Mjolnir a réindexé une transcription native modifiée, relancez
+`mj history actions` pour obtenir les nouveaux identifiants.
+
+Réglez le délai dans `config.toml`. L’historique des sessions dans les paramètres
+estime l’espace disque que vous récupéreriez.
 
 ```toml
 [sessionwiki]
 archive_after_days = 30
 ```
-
-La page Historique des sessions de l'écran Paramètres indique l'espace disque qu'utilisent vos sessions et,
-pendant que vous saisissez une valeur pour **Archiver après (jours)**, une estimation de ce que cette
-valeur libérerait. L'estimation couvre les points de contrôle et les images jointes, et
-elle compte chaque session suspendue ancienne, que l'index l'ait déjà rattrapée
-ou non : elle décrit donc la politique plutôt que le prochain passage horaire.
-
-### Ce qui est indexé, et quand
-
-Une session en cours d'exécution est indexée à partir de la transcription que détient le démon, et une session suspendue
-à partir de son point de contrôle : une session peut donc être trouvée par recherche avant même d'avoir été
-fermée. Le démon indexe à son démarrage, lorsqu'une session atteint l'état suspendu,
-une fois par heure, à l'ouverture de l'Historique des sessions et lors de la première saisie de texte
-dans le filtre de Sessions. La première construction parcourt le stockage de chaque outil et peut prendre
-de nombreuses minutes sur un corpus volumineux. Les recherches restent utilisables pendant la construction et affichent
-la progression de la synchronisation ; la requête courante s'exécute de nouveau lorsque le passage qu'elle a demandé se termine.
-Dans la boîte de dialogue du terminal, `/` ou un clic place le focus du clavier sur la recherche.
-Ce qui est stocké, c'est la conversation : les prompts,
-les réponses de l'agent, les titres des appels d'outils, le titre de la session et le
-répertoire du projet. Les historiques natifs de Codex, Claude Code, Kimi Code, Grok
-Build, Muse Code, OpenCode, DSH et Antigravity sont indexés lorsque Mjolnir peut
-lire leurs stockages natifs. Chaque instance de Mjolnir n'indexe que ses
-propres sessions, et toutes partagent le nom d'outil `mjolnir` : une seule recherche
-couvre donc toutes les instances :
-
-```sh
-sessionwiki search "flaky migration test"
-sessionwiki list --tool mjolnir
-```
-
-La recherche trouve la session ; deux commandes lisent à l'intérieur d'une session, ce qui permet à un agent
-d'exploiter un résultat sans charger toute une transcription dans son contexte.
-`sessionwiki grep --json "<text>" <id>` affiche une ligne JSON par message
-correspondant, chacune avec son index et une fenêtre de texte bornée autour de la correspondance.
-`sessionwiki show <id> --jsonl` affiche toute la session sous la forme d'un objet JSON par
-message, dans l'ordre, afin que `sed` et `jq` puissent sélectionner et tronquer la partie qui vaut la peine
-d'être lue.
-
-### Métadonnées des sessions dans l'index
-
-Mjolnir étiquette chacune de ses propres sessions indexées avec le modèle de cible sur lequel elle s'est
-exécutée, le profil de harness qu'elle a utilisé en dernier et le type de harness, sous la forme
-`mj-target:<target>`, `mj-profile:<profile>` et `mj-harness:<harness>`. Les
-étiquettes sont écrites à chaque synchronisation et remplacées lorsqu'une session est déplacée ou change de
-profil, et `sessionwiki list` et `sessionwiki tags` les affichent comme n'importe quelle autre
-étiquette. Elles existent parce que la tâche d'archivage détruit l'enregistrement propre à Mjolnir d'une
-session : sans elles, plus rien n'indiquerait où une session archivée s'est
-exécutée. L'onglet Archivées les lit pour ses colonnes PROFIL et CIBLE, et Restaurer
-ouvre sur le même profil et la même cible. Une cible qui a depuis été retirée de
-`config.toml` est affichée exactement telle qu'elle a été enregistrée, et Restaurer se replie sur le
-premier profil et la première cible.
-
-### Rechercher dans la boîte de dialogue des sessions
-
-Dans l'onglet **Actives**, la zone de recherche fait correspondre immédiatement les sessions en cours d'exécution par nom, ID et
-espace de travail, à partir de l'état propre au tableau de bord. Elle recherche aussi dans
-l'index en arrière-plan, afin que les autres onglets affichent leur nombre de correspondances avant que vous
-ne changiez d'onglet. Dans les trois onglets d'historique, c'est l'index qui fournit les résultats. Lorsque la
-zone est vide,
-chaque onglet liste ce qu'il liste toujours. Avec une requête, chaque onglet ne liste que les
-sessions renvoyées par l'index, dans l'ordre de classement de l'index, et chaque ligne
-porte le texte auquel la recherche a correspondu. Cela inclut le texte qui n'apparaît que dans
-une transcription, ainsi qu'un titre ou un projet que l'index connaît : une session dont vous ne vous souvenez
-que par quelque chose qui y a été dit peut donc être retrouvée.
-
-Ouvrir la boîte de dialogue lance une synchronisation de l'index. Le titre de ses résultats affiche l'outil en cours
-d'analyse, puis une barre de progression et des nombres de sessions. Vous pouvez rechercher pendant qu'elle s'exécute ;
-la requête courante s'exécute de nouveau à la fin de cette synchronisation, de sorte que les messages récents apparaissent
-sans avoir à les saisir de nouveau. Le filtre de Sessions fonctionne de la même façon : son premier texte lance
-une synchronisation, avec la progression sous la ligne créer/ouvrir/filtrer. Effacer le filtre
-met fin à cet épisode de recherche. Une synchronisation en échec ou une connexion interrompue affiche son erreur
-au même endroit. Rouvrez l'Historique des sessions, ou effacez puis saisissez de nouveau le filtre, pour réessayer.
-
-Seul un index écrit par un SessionWiki plus récent ferme la zone de recherche de l'Historique des sessions
-(consultez [Faire correspondre la version de `sessionwiki`](#faire-correspondre-la-version-de-sessionwiki)). Les
-onglets et la navigation entre les lignes continuent de fonctionner pendant la construction de l'index.
 
 ### L'onglet Archivées
 
@@ -695,34 +653,6 @@ point de contrôle. Les anciennes sessions à arbre de travail lié conservent l
 règle. Une session ayant un
 sous-agent enfant qui n'est pas prêt à être archivé attend le passage suivant. Laissez
 `archive_after_days` non défini pour conserver toutes les sessions indéfiniment.
-
-### Faire correspondre la version de `sessionwiki`
-
-Mjolnir embarque son propre portage de SessionWiki et écrit dans votre index
-SessionWiki ordinaire. L'outil en ligne de commande `sessionwiki` que vous installez doit être de la même version.
-SessionWiki reconstruit son cache de recherche lorsque la version de schéma du fichier diffère
-de celle qu'attend le programme. Vos étiquettes, notes, résumés et sessions
-archivées survivent à une reconstruction, mais la réindexation prend plusieurs dizaines de minutes sur un corpus
-volumineux.
-
-Lorsqu'un SessionWiki plus ancien a écrit l'index, Mjolnir le reconstruit dans sa propre
-version et affiche la progression de la synchronisation pendant cette opération. Une commande `sessionwiki`
-antérieure à 0.34.1 le reconstruit à l'inverse la prochaine fois qu'elle s'exécute : les deux
-réindexent donc tout à tour de rôle jusqu'à ce que vous mettiez à niveau la commande. Lorsqu'un SessionWiki
-plus récent a écrit l'index, Mjolnir n'y touche pas et la recherche reste fermée
-jusqu'à ce que vous mettiez à niveau Mjolnir.
-
-Le portage de ce build suit le crate `brokk-sessionwiki`, version 0.34.30. Installez
-l'outil correspondant avec :
-
-```sh
-cargo install --locked brokk-sessionwiki@0.34.30
-```
-
-Si vous avez installé le paquet `sessionwiki` pour un build antérieur de Mjolnir, supprimez-le
-d'abord avec `cargo uninstall sessionwiki` ou
-`npm uninstall --global @youdie006/sessionwiki`. Les deux paquets installent une commande
-nommée `sessionwiki`.
 
 ## Récupérer un worker orphelin
 

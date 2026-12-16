@@ -12,8 +12,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -141,7 +141,7 @@ func (r *RuntimeState) ReplaceResumeRepositoryOrigin(ctx context.Context, reques
 // Rust: `RepositoriesOperations::archive_space_preview`.
 func (r *RuntimeState) ArchiveSpacePreview(ctx context.Context, request client.ArchiveSpacePreviewRequest) (core.ArchiveSpacePreview, error) {
 	return terminalBlocking(ctx, func() (core.ArchiveSpacePreview, error) {
-		return sessionwiki.ArchiveSpacePreview(request.OlderThanDays, func(config *core.Config, state *core.StateState, now time.Time, days uint32) ([]string, error) {
+		return history.ArchiveSpacePreview(request.OlderThanDays, func(config *core.Config, state *core.StateState, now time.Time, days uint32) ([]string, error) {
 			held := controller.Controller{Config: *config, State: *state}
 			selection, err := runtimeStateArchiveSelection(&held, now, days)
 			if err != nil {

@@ -132,6 +132,10 @@ import (
 //	/wiki/sessions/{wiki_id}/brief => GET wiki_brief
 //	/wiki/sessions/{wiki_id}/hits => GET wiki_hits
 //	/wiki/sessions/{wiki_id}/restore => POST wiki_restore
+//	/history/search => POST history_search
+//	/history/read => POST history_read
+//	/history/actions => POST history_actions
+//	/history/actions/{action_id} => GET history_action
 //	/prove => GET prove_http_identity
 func router(state *serverState) *Router {
 	const (
@@ -213,6 +217,7 @@ func router(state *serverState) *Router {
 		Route(get, "/subagent-options", subagentOptions).
 		Route(get, "/options", options).
 		Route(get, "/usage/report", usageReport).
+		Route(get, "/usage/rollup", usageRollup).
 		Route(get, "/guardian/stats", guardianStats).
 		Route(patch, "/sessions/{session_id}/config", setConfig).
 		Route(get, "/workspaces", listWorkspaces).
@@ -272,6 +277,10 @@ func router(state *serverState) *Router {
 		Route(get, "/wiki/sessions/{wiki_id}", wikiSession).
 		Route(get, "/wiki/sessions/{wiki_id}/brief", wikiBrief).
 		Route(get, "/wiki/sessions/{wiki_id}/hits", wikiHits).
+		Route(post, "/history/search", historySearch).
+		Route(post, "/history/read", historyRead).
+		Route(post, "/history/actions", historyActions).
+		Route(get, "/history/actions/{action_id}", historyAction).
 		Route(post, "/wiki/sessions/{wiki_id}/restore", wikiRestore).
 		RouteLayer(requireAPIAuth).
 		Merge(settings).

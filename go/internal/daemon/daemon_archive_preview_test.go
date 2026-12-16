@@ -73,9 +73,6 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 		_, _ = runtimeStateArchiveSelection(new(controller.Controller), time.Time{}, 0)
 		ctx := t.Context()
 		state := testRuntimeStateLoadingTheStore(t)
-		if err := state.Wiki().SyncNow(ctx, true); err != nil {
-			t.Fatal(err)
-		}
 		older := uint32(1)
 		request := client.ArchiveSpacePreviewRequest{OlderThanDays: &older}
 		blocked, err := state.ArchiveSpacePreview(ctx, request)

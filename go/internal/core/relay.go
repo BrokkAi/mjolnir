@@ -367,7 +367,8 @@ const (
 	// RelaySessionTerminalInputProtocol carries a viewer attachment identity
 	// and sequence on terminal writes so a retried write is applied once.
 	RelaySessionTerminalInputProtocol uint32 = 123
-	RelayProtocolVersion              uint32 = RelaySessionTerminalInputProtocol
+	RelayHistoryV3Protocol            uint32 = 124
+	RelayProtocolVersion              uint32 = RelayHistoryV3Protocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

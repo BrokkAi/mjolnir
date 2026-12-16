@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,5 +362,110 @@ func TestDaemonPresenceDropsAPendingHistoryQueryAtTheGrace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHistoryV3ProtocolGate(t *testing.T) {
+	begin := int64(-1)
+	filter := "2026-01-01"
+	project := "/project"
+	before := uint64(10)
+	queries := []struct {
+		name  string
+		query core.HistoryQuery
+		v3    bool
+	}{
+		{"actions", core.HistoryQueryQueryActions{}, true},
+		{"slice", core.HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin}, true},
+		{"aggregate", core.HistoryQueryReadSession{SessionID: "s", Aggregate: true}, true},
+		{"listing", core.HistoryQuerySearchHistory{}, true},
+		{"project", core.HistoryQuerySearchHistory{Query: "x", Project: &project}, true},
+		{"since", core.HistoryQuerySearchHistory{Query: "x", Since: &filter}, true},
+		{"until", core.HistoryQuerySearchHistory{Query: "x", Until: &filter}, true},
+		{"start", core.HistoryQueryReadSession{SessionID: "s", Start: 1, Limit: 10}, false},
+		{"tail", core.HistoryQueryReadSession{SessionID: "s", Tail: true}, false},
+		{"before", core.HistoryQueryReadSession{SessionID: "s", Before: &before}, false},
+		{"search", core.HistoryQuerySearchHistory{Query: "x"}, false},
+	}
+	for _, tc := range queries {
+		for _, version := range []uint32{94, 119, 120, 121, 122, 123, core.RelayHistoryV3Protocol} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, version), func(t *testing.T) {
+				e := defaultHistoryEndpoint()
+				reply := make(chan core.HistoryResult, 1)
+				e.pending["id"] = &historyPending{request: core.HistoryRequest{RequestID: "id", Query: tc.query}, expires: time.Now().Add(time.Minute), reply: reply}
+				listed := e.RequestsForProtocol(version)
+				if tc.v3 && version < core.RelayHistoryV3Protocol {
+					if len(listed) != 0 {
+						t.Fatal("v3 query listed")
+					}
+					result := <-reply
+					if !result.IsError || !strings.Contains(string(result.Value), fmt.Sprintf("requires controller relay protocol %d", core.RelayHistoryV3Protocol)) || !strings.Contains(string(result.Value), "newer daemon") {
+						t.Fatalf("%s", result.Value)
+					}
+				} else if len(listed) != 1 {
+					t.Fatalf("listed %d", len(listed))
+				}
+			})
+		}
+	}
+}
+
+func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
+	for _, tc := range []struct {
+		name, arguments        string
+		version                uint32
+		wantSlice, wantFailure bool
+		wantTail               bool
+	}{
+		{"modern old", `{"session_id":"s"}`, 119, false, false, false},
+		{"modern S3-only", `{"session_id":"s","role":"assistant"}`, 120, false, false, false},
+		{"modern current", `{"session_id":"s","role":"assistant"}`, core.RelayHistoryV3Protocol, true, false, false},
+		{"tail true old", `{"session_id":"s","tail":true}`, 119, false, false, true},
+		{"tail true current", `{"session_id":"s","tail":true}`, core.RelayHistoryV3Protocol, true, false, true},
+		{"tail false old", `{"session_id":"s","tail":false}`, 119, false, false, false},
+		{"tail false current", `{"session_id":"s","tail":false}`, core.RelayHistoryV3Protocol, true, false, false},
+		{"legacy current", `{"session_id":"s","start":0}`, core.RelayHistoryV3Protocol, false, false, false},
+		{"legacy limit current", `{"session_id":"s","limit":20}`, core.RelayHistoryV3Protocol, false, false, false},
+		{"explicit slice old", `{"session_id":"s","slice_begin":0}`, 119, false, true, false},
+		{"explicit slice S3-only", `{"session_id":"s","slice_begin":0}`, 120, false, true, false},
+		{"explicit slice current", `{"session_id":"s","slice_begin":4}`, core.RelayHistoryV3Protocol, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":` + tc.arguments + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query, err = core.DecodeHistoryQuery(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := defaultHistoryEndpoint()
+			reply := make(chan core.HistoryResult, 1)
+			e.pending["id"] = &historyPending{request: core.HistoryRequest{RequestID: "id", Query: query}, expires: time.Now().Add(time.Minute), reply: reply}
+			listed := e.RequestsForProtocol(tc.version)
+			if tc.wantFailure {
+				if len(listed) != 0 || !(<-reply).IsError {
+					t.Fatal("explicit slice was not refused")
+				}
+				return
+			}
+			if len(listed) != 1 {
+				t.Fatalf("listed %d", len(listed))
+			}
+			read := listed[0].Query.(core.HistoryQueryReadSession)
+			if (read.SliceBegin != nil || tc.version >= core.RelayHistoryV3Protocol && read.DefaultReadSlice()) != tc.wantSlice {
+				t.Fatalf("query %#v", read)
+			}
+			if read.Tail != tc.wantTail {
+				t.Fatalf("tail = %t, want %t: %#v", read.Tail, tc.wantTail, read)
+			}
+			if tc.name == "modern current" && (read.Role == nil || *read.Role != "assistant" || !read.DefaultReadSlice()) {
+				t.Fatalf("query %#v", read)
+			}
+		})
 	}
 }
