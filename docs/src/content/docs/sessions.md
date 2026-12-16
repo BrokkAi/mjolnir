@@ -12,11 +12,12 @@ Each terminal session row starts with a fixed status symbol. Symbols stay visibl
 | Symbol | Status |
 | --- | --- |
 | `◐` | Working, including reviews and background commands |
-| `!` | Waiting for your input or a review decision |
+| `?` | Open decision, permission request or input form |
+| `!` | Important update, including a possible question in a reply |
 | `✓` | Idle with unread activity, or a completed clean review |
 | `○` | Idle with no unread activity, including a parked sub-agent (its row reads "Parked") |
 | `·` | Activity not yet available |
-| `?` | Disconnected or unreachable |
+| `×` | Disconnected or unreachable |
 | `×` | Failed or lost |
 | `↑` | Starting |
 | `↻` | Resuming |
@@ -29,8 +30,8 @@ Each terminal session row starts with a fixed status symbol. Symbols stay visibl
 A failure takes precedence over an unreachable worker, which takes precedence over a request for input, which takes precedence over unread activity. Reading a completed session changes its check mark to the idle circle.
 
 With the ASCII symbol set (**Settings → Advanced → Symbols**, or automatically on
-a terminal without UTF-8) the same states read `*` working, `!` waiting, `+`
-unread, `-` idle, `.` unknown, `?` unreachable, `x` failed, `^` starting, `~`
+a terminal without UTF-8) the same states read `*` working, `?` waiting, `!` important, `+`
+unread, `-` idle, `.` unknown, `x` unreachable, `x` failed, `^` starting, `~`
 resuming, `<>` moving, `#` checkpointing, `v` suspending, `=` suspended, and `X`
 destroying.
 
@@ -38,12 +39,13 @@ For notification controls and delivery, see [Notifications](/notifications/).
 
 ## Needs attention
 
-A session needs attention when it is waiting for you rather than working. There are four reasons, from most to least urgent:
+A session needs attention when it is waiting for you rather than working. There are five reasons, from most to least urgent:
 
 1. `×` **Failed**: the session, its last stop or move, or its review failed.
-2. `?` **Unreachable**: the worker cannot be reached, so nothing shown about the session is current.
-3. `!` **Needs input**: the agent asked a question, or a review produced findings to answer.
-4. `✓` **Unread**: the turn finished and nobody has read what it said.
+2. `×` **Unreachable**: the worker cannot be reached, so nothing shown about the session is current.
+3. `?` **Needs input** means you have an explicit request to answer in Decisions.
+4. `!` **Important** clears when you view Activity.
+5. `✓` **Unread**: the turn finished and nobody has read what it said.
 
 A session that is working, starting, suspending, or already read needs no attention.
 
@@ -51,7 +53,7 @@ Each workspace tab carries the most urgent symbol among its own sessions and how
 
 `prefix+o` opens the next session that needs you, in that order, and switches workspace when the next one is on another tab. `prefix+a` marks every session read, which clears only the `✓` reason; questions, failures, and unreachable sessions stay flagged. See [Sessions that need you](/terminal-surface/#sessions-that-need-you).
 
-A stopped session whose failure needs you stays in Sessions until you resume it, dismiss the notification, or destroy it. `prefix+o` selects its row. Enter resumes it, and `.` opens its actions, which include **Dismiss notification** and **Destroy session**.
+A stopped session whose failure needs you stays in Sessions until you resume it, dismiss the failure, or destroy it. `prefix+o` selects its row. Enter resumes it, and `.` opens its actions, which include **Dismiss failure** and **Destroy session**.
 
 ## Create a session
 
@@ -157,7 +159,7 @@ first eight characters.
 Right-clicking a session row in the terminal opens a small menu at the pointer,
 for that row's session and without moving the selection:
 
-- **Dismiss notification**, greyed while the session has nothing to dismiss.
+- **Dismiss failure** appears only for a failure you can dismiss.
 - **Copy session ID**, the same copy as above.
 - **New session with these settings** starts a new top-level session at once,
   with no dialog, using the session's profile, runtime, workspace, project,
@@ -169,12 +171,6 @@ for that row's session and without moving the selection:
   be used, the new session takes another one and the footer says so. If the
   runtime or project can no longer be used, the new-session wizard opens
   instead.
-
-Right-clicking a workspace tab opens **Clear notifications** at the pointer.
-It dismisses each dismissible notification in that workspace, including
-sub-agent sessions; the item is disabled when there is nothing to dismiss.
-Errors and forms have nothing to dismiss and stay flagged, and the notice
-bar reports any dismissal the daemon refuses.
 
 ## Detach and reattach
 

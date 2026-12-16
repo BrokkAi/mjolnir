@@ -1521,9 +1521,8 @@ func TestMarkAllReadLeavesAnotherWorkspacesSessionUnread(t *testing.T) {
 	requireAttention(t, dashboard, "done", AttentionLevelIdle)
 	dashboard.SetSessionAttentionFor("done", core.SessionAttentionImportant)
 	dashboard.SetNotificationDismissals(dismissals("done", core.NotificationDismissalReadThrough{Value: 5}))
-	requireDashboardAction(t, chord(dashboard, CommandIdMarkAllRead), DashboardActionMarkAllRead{
-		Receipts: []wiretypes.DaemonPair[string, uint64]{receipt("done", 5)},
-	})
+	requireDashboardAction(t, chord(dashboard, CommandIdMarkAllRead), DashboardActionNone{})
+	requireAttention(t, dashboard, "done", AttentionLevelImportant)
 }
 
 func liveSessionsState(count int) core.StateState {
@@ -1648,10 +1647,10 @@ func TestRightClickOnASessionRowOpensItsContextMenu(t *testing.T) {
 	}
 	lines := drawn(dashboard, 120, 40)
 	var rows []int
-	for _, label := range []string{"Dismiss notification", "Copy session ID", "New session with these settings"} {
+	for _, label := range []string{"Copy session ID", "New session with these settings"} {
 		rows = append(rows, point(lines, label).Y)
 	}
-	if !slices.IsSorted(rows) || rows[0] == rows[1] || rows[1] == rows[2] {
+	if !slices.IsSorted(rows) || rows[0] == rows[1] || anyLineContains(lines, "Dismiss failure") {
 		t.Fatalf("%v", rows)
 	}
 	if index, ok := dashboard.selectedVisibleIndex(); ok != hadSelection || index != selected {
@@ -1665,6 +1664,23 @@ func holders(pairs ...[2]string) core.SnapshotMap[string, string] {
 		holders.Insert(pair[0], pair[1])
 	}
 	return holders
+}
+
+func TestParentFailureAndChildQuestionHaveIndependentActions(t *testing.T) {
+	dashboard, parent := dashboardWithOneSubagent()
+	dashboard.SetFormHolders(holders([2]string{parent, "child-session"}))
+	failure := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: core.SessionStateError}}
+	dashboard.SetNotificationDismissals(dismissals(parent, failure))
+	dashboard.beginSessionRowMenu(parent, uv.Pos(1, 1))
+	lines := drawn(dashboard, 120, 40)
+	if !anyLineContains(lines, "Open sub-agent question") {
+		t.Fatal("missing child question")
+	}
+	action := paletteClickAt(dashboard, point(lines, "Dismiss failure"))
+	requireDashboardAction(t, action, DashboardActionDismissNotification{SessionID: parent, Target: failure})
+	if child, ok := dashboard.waitingChildOf(parent); !ok || child != "child-session" {
+		t.Fatal("dismissing the parent failure cleared the child question")
+	}
 }
 
 // Hard-won: 91244ea: an unopened child held the approval behind a disabled Dismiss row.
@@ -1685,7 +1701,7 @@ func TestRowMenuOpensServedHolderWithoutChildDetailsAndRechecksOnActivation(t *t
 	if !anyLineContains(lines, "Open sub-agent question") {
 		t.Fatalf("%#v", lines)
 	}
-	if anyLineContains(lines, "Dismiss notification") {
+	if anyLineContains(lines, "Dismiss failure") {
 		t.Fatalf("%#v", lines)
 	}
 	dashboard.SetFormHolders(core.NewSnapshotMap[string, string]())
@@ -1710,7 +1726,7 @@ func TestRowMenuOpensServedHolderWithoutChildDetailsAndRechecksOnActivation(t *t
 	}
 	dashboard.beginSessionRowMenu(parent, uv.Pos(1, 1))
 	lines = drawn(dashboard, 120, 40)
-	if !anyLineContains(lines, "Dismiss notification") {
+	if anyLineContains(lines, "Dismiss failure") {
 		t.Fatalf("%#v", lines)
 	}
 }
@@ -2409,10 +2425,10 @@ func TestMarkingAllReadClearsTheUnreadBadgeButLeavesAQuestionFlagged(t *testing.
 	for _, pair := range markAllRead.Receipts {
 		receipts[pair.First] = pair.Second
 	}
-	if !reflect.DeepEqual(receipts, map[string]uint64{"asks": 6, "done": 4}) {
+	if !reflect.DeepEqual(receipts, map[string]uint64{"asks": 4, "done": 4}) {
 		t.Fatalf("receipts %v", receipts)
 	}
-	if viewed := viewedThrough(dashboard, "asks"); viewed != 6 {
+	if viewed := viewedThrough(dashboard, "asks"); viewed != 4 {
 		t.Fatalf("asks viewed through %d", viewed)
 	}
 	if dashboard.AttentionLevel("asks") != AttentionLevelWaiting {
@@ -2457,6 +2473,14 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 	serveAttention(stopped, []string{"quiet"}, core.SessionAttentionFailed)
 	stopped.SelectActiveSession("quiet")
 	appendAttentionState(&output, "stopped failure remains a row", stopped, 140, 40)
+
+	if strings.Contains(stopped.stoppedFailureGuidance("quiet"), "Dismiss failure") {
+		t.Fatal("offered dismissal without a failure target")
+	}
+	stopped.SetNotificationDismissals(dismissals("quiet", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: record.State}}))
+	if !strings.Contains(stopped.stoppedFailureGuidance("quiet"), "Dismiss failure") {
+		t.Fatal("missing dismissal for a recorded failure")
+	}
 
 	urgent := dashboardWithAttentionMix()
 	urgent.SetActiveWorkspace(workspaceID("default"))

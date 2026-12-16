@@ -411,6 +411,12 @@ func (v *NativeAgentView) ApplyActivity(recordedAtMs int64, pendingElicitations 
 	v.Projection.LastActivityAtMs = &recordedAtMs
 }
 
+// NativeInput is the information needed to retain a prompt in Activity.
+type NativeInput struct {
+	ID, Message string
+	RaisedAtMs  int64
+}
+
 // NativeAgentSummary is the transcript-free identity published by the
 // controller runtime feed.
 type NativeAgentSummary struct {
@@ -426,6 +432,9 @@ type NativeAgentSummary struct {
 	// PendingInputRaisedAtMs is when the current request first appeared in
 	// the native projection.
 	PendingInputRaisedAtMs *int64 `json:"pending_input_raised_at_ms,omitempty"`
+	// The wire summary presents the newest request. Activity receives
+	// the whole ordered list without exposing the rest of the projection.
+	PendingInputs []NativeInput `json:"-"`
 }
 
 func NativeAgentSummaryOf(view *NativeAgentView) NativeAgentSummary {
@@ -439,18 +448,19 @@ func NativeAgentSummaryOf(view *NativeAgentView) NativeAgentSummary {
 	if len(pending) == 0 {
 		return summary
 	}
-	request := pending[len(pending)-1]
-	summary.PendingInput = true
-	message, id := request.Message, request.ID
-	summary.PendingInputMessage = &message
-	summary.PendingInputRequestID = &id
-	if len(view.PendingInputTimes) == 0 {
-		if view.Projection.LastActivityAtMs != nil {
-			raised := *view.Projection.LastActivityAtMs
-			summary.PendingInputRaisedAtMs = &raised
+	for _, request := range pending {
+		raised := view.PendingInputTimes[request.ID]
+		if len(view.PendingInputTimes) == 0 && view.Projection.LastActivityAtMs != nil {
+			raised = *view.Projection.LastActivityAtMs
 		}
-	} else if raised, ok := view.PendingInputTimes[request.ID]; ok {
-		summary.PendingInputRaisedAtMs = &raised
+		summary.PendingInputs = append(summary.PendingInputs, NativeInput{ID: request.ID, Message: request.Message, RaisedAtMs: raised})
+	}
+	last := &summary.PendingInputs[len(pending)-1]
+	summary.PendingInput = true
+	summary.PendingInputMessage = &last.Message
+	summary.PendingInputRequestID = &last.ID
+	if _, ok := view.PendingInputTimes[last.ID]; ok || len(view.PendingInputTimes) == 0 && view.Projection.LastActivityAtMs != nil {
+		summary.PendingInputRaisedAtMs = &last.RaisedAtMs
 	}
 	return summary
 }

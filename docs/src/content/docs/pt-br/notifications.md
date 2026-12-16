@@ -1,10 +1,22 @@
 ---
 title: Prioridade e cartões de decisão
 description: Fazer a triagem dos cartões de decisão e das notificações na Prioridade, com suporte a Web Push e ao modo ausente.
-sourceHash: "01f06d609a98"
+sourceHash: "ec910180715e"
 ---
 
-O Mjolnir reúne as decisões e a atenção das sessões na **Prioridade**, no dashboard do terminal e na [interface web](/pt-br/web-viewer/). **Atividade** é um fluxo cronológico e rolável, com os itens mais recentes primeiro, de cartões de decisão totalmente expandidos, notificações, formulários, atualizações importantes e falhas; em caso de empate, os cartões de decisão vêm antes das notificações. **Decisões** mostra os cartões de decisão abertos, totalmente expandidos e agrupados por sessão, com as setas Anterior e Próxima para passar de um a outro. Perguntas em prosa não relacionadas continuam visíveis ao lado dos cartões abertos.
+**Prioridade → Atividade** mostra até 1.000 eventos na ordem em que o daemon os recebe. Os novos aparecem no fim da lista e substituem os mais antigos quando a lista está cheia.
+
+Atividade registra o que o daemon publica. Se uma solicitação abrir e fechar enquanto o daemon estiver desconectado do processo de trabalho e ele nunca a receber, ela não aparecerá em Atividade após a reconexão.
+
+O terminal, o aplicativo de desktop, a [interface web](/pt-br/web-viewer/) e o telefone compartilham o contador. Abrir Atividade marca os eventos até o último exibido como vistos em todos os dispositivos. As respostas importantes continuam visíveis mesmo após uma reinicialização. Abrir uma conversa limpa apenas seu indicador de mensagens não lidas.
+
+Perguntas, solicitações de entrada, trabalhos concluídos e falhas ficam na Atividade quando os controles desaparecem. Ao responder a um cartão de decisão, você adiciona um registro com o título, sua escolha e qualquer observação. Dispensar um cartão também adiciona um registro.
+
+**Decisões** agrupa cartões abertos, solicitações e trabalhos concluídos por sessão. O sinal `?` indica uma solicitação explícita, inclusive de um subagente. Respostas que parecem perguntas recebem um `!` até você abrir Atividade. A tela de ausência mostra as sessões de Decisões que aguardam você.
+
+Abrir a sessão pelo aviso de conclusão do trabalho dispensa apenas esse aviso. O evento permanece em Atividade.
+
+Silenciar uma sessão remove suas atualizações. Ao reativar as notificações, só aparecem as novas. As consultas de revisão continuam visíveis.
 
 ## Cartões de decisão
 
@@ -16,9 +28,9 @@ Em uma consulta de revisão, **Perguntar (manter pausa)** envia sua resposta rá
 
 ## Prioridade no terminal e na interface web
 
-A Prioridade fica fixada no topo da lista Sessões do terminal, com uma contagem de itens em espera. A visualização de altura total dela permite rolar o fluxo Atividade ou Decisões, responder em linha ou ir para a sessão. No terminal, `Alt+a` alterna entre as abas e `Alt+[` / `Alt+]` percorrem as decisões. A navegação da interface web abre a **Prioridade** em `/#priority`; `/#notifications` e `/#notifications/<id>` continuam como aliases transparentes para favoritos e URLs do Web Push. Os formulários continuam pendentes até serem respondidos; as notificações elegíveis podem ser dispensadas. As confirmações de leitura dos clientes são separadas.
+A Prioridade fica fixada no topo da lista Sessões do terminal. Clique no contador para abrir **Atividade** e zerá-lo ou na prévia das decisões para abrir **Decisões**. A visualização de altura total dela permite rolar o fluxo Atividade ou Decisões, responder em linha ou ir para a sessão. No terminal, `Alt+a` alterna entre as abas e `Alt+[` / `Alt+]` percorrem os eventos da aba atual. A navegação da interface web abre a **Prioridade** em `/#priority`; `/#notifications` e `/#notifications/<id>` continuam como aliases transparentes para favoritos e URLs do Web Push. Use **Dispensar a falha** para remover uma falha sem responder a uma solicitação pendente.
 
-O percurso de atenção de `prefix+o` seleciona primeiro as falhas, depois as sessões inacessíveis, as sessões aguardando entrada e as respostas não lidas em todos os espaços de trabalho. **Configurações → Avançado → Ordem das sessões → Prioridade** é um layout separado da lista de sessões.
+O percurso de atenção de `prefix+o` seleciona primeiro as falhas, depois as sessões inacessíveis, as sessões aguardando entrada, as atualizações importantes e as respostas não lidas em todos os espaços de trabalho. **Configurações → Avançado → Ordem das sessões → Prioridade** é um layout separado da lista de sessões.
 
 ## Alertas do terminal
 
@@ -54,7 +66,7 @@ Uma notificação push abre a sessão correspondente na interface web. Se a inte
 
 ## Supressão, privacidade e solução de problemas
 
-`[notify]` controla os alertas do cliente de terminal. Ele não liga nem desliga o Web Push. A ativação do Web Push e a permissão do navegador são por dispositivo. `mj new --ignore-notifications` (também disponível como **Iniciar com as notificações ignoradas** ao criar uma sessão) suprime as notificações dessa sessão; isso não suspende a sessão nem a impede de pedir uma entrada. A interface web e o terminal também permitem dispensar uma notificação específica ou marcar como lidas as respostas concluídas. As dispensas são sincronizadas pelo daemon; as confirmações de leitura são por cliente. Nenhuma das duas equivale a silenciar todas as notificações futuras.
+`[notify]` controla os alertas do cliente de terminal. Ele não liga nem desliga o Web Push. A ativação do Web Push e a permissão do navegador são por dispositivo. `mj new --ignore-notifications` (também disponível como **Iniciar com as notificações ignoradas** ao criar uma sessão) suprime as notificações dessa sessão; isso não suspende a sessão nem a impede de pedir uma entrada.
 
 O daemon cria e armazena a chave privada de assinatura VAPID no diretório de dados local dele. Ele armazena o endpoint do Web Push e as chaves de criptografia de cada navegador no banco de dados local dele, para poder entregar mensagens push criptografadas. O payload criptografado contém um título, um corpo de mensagem curto, um link para a sessão na interface web e identificadores usados para atualizar a notificação correspondente. O serviço de push do navegador vê o endpoint de destino e os metadados de entrega; o payload do Web Push é criptografado para a assinatura do navegador. Trate o banco de dados do daemon e a assinatura do navegador como dados sensíveis. Os limites de confiança e os fluxos de dados completos estão descritos em [Segurança](/pt-br/security/).
 

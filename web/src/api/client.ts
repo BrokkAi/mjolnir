@@ -348,6 +348,11 @@ export const getConversation = (id: string, query: ConversationQuery = {}, signa
     signal,
   });
 
+export const markActivityRead = (through_seq: number, incarnation: string) =>
+  apiFetch<{ read_through_seq: number; high_water_seq: number }>('/api/v1/activity/read', {
+    method: 'POST', json: { through_seq, incarnation },
+  });
+
 export const markConversationRead = (id: string, through: number) =>
   apiFetch<void>(`/api/v1/conversations/${seg(id)}/read`, { method: 'POST', json: { through } });
 

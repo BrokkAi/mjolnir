@@ -136,6 +136,31 @@ func (g *runtimeEventDrainGuard) release() {
 type RuntimeEventSender struct {
 	queue *runtimeEventQueue
 	gate  *runtimeEventGate
+	// Guarded by gate.mu. Only the retiring bridge loses admission.
+	retired bool
+}
+
+// Each bridge shares the worker's queue and admission count, but has its
+// own lifetime. Terminal cleanup and the next bridge keep the worker sender.
+func (s *RuntimeEventSender) forBridge() *RuntimeEventSender {
+	return &RuntimeEventSender{queue: s.queue, gate: s.gate}
+}
+
+// retireIfDrained runs on the relay writer after checking the applied work.
+// Either an earlier reservation blocks retirement or this sender is sealed
+// before a later callback can reserve a slot.
+func (s *RuntimeEventSender) retireIfDrained() bool {
+	gate := s.gate
+	if gate == nil {
+		return false
+	}
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if gate.queued != 0 || gate.quiesced || gate.draining || s.retired {
+		return false
+	}
+	s.retired = true
+	return true
 }
 
 // runtimeEventReceiver is the coordinator's side of the channel.
@@ -186,7 +211,7 @@ func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, 
 	for {
 		changed := gate.changedCh()
 		gate.mu.Lock()
-		if gate.quiesced {
+		if gate.quiesced || s.retired {
 			gate.mu.Unlock()
 			return nil, async.ErrChannelClosed
 		}
@@ -207,7 +232,7 @@ func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, 
 			return nil, err
 		}
 		gate.mu.Lock()
-		if gate.quiesced {
+		if gate.quiesced || s.retired {
 			gate.mu.Unlock()
 			permit.Drop()
 			return nil, async.ErrChannelClosed
@@ -251,7 +276,7 @@ func (s *RuntimeEventSender) TrySend(event core.RuntimeEvent) error {
 	}
 	if gate := s.gate; gate != nil {
 		gate.mu.Lock()
-		if gate.quiesced {
+		if gate.quiesced || s.retired {
 			gate.mu.Unlock()
 			permit.Drop()
 			return async.ErrChannelClosed

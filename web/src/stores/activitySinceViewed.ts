@@ -1,3 +1,5 @@
+import type { ActivityFeed, RuntimeCursor } from '../api/types';
+import { activityDeck, activityReader } from './activityFeed';
 import { create } from 'zustand';
 import {
   activityDecisionId,
@@ -18,6 +20,8 @@ import { useSessionStore } from './useSessionStore';
 
 const useActivityState = create<{ count: number; entries: ActivityEntry[] | null }>(() => ({ count: 0, entries: null }));
 let viewing = false;
+let rendered: ActivityFeed | undefined;
+let renderedCards: RuntimeCursor | null = null;
 let refresh: (() => void) | null = null;
 
 /** Number of retained Activity events this client has not viewed. */
@@ -35,13 +39,16 @@ export function getPriorityActivityEntries(): readonly ActivityEntry[] {
   const tracked = useActivityState.getState().entries;
   if (tracked) return tracked;
   const state = useSessionStore.getState();
+  if (state.meta?.activity_feed) return activityDeck(state, state.meta.activity_feed).entries;
   const failures = visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds);
   const published = projectActivity(Object.values(state.sessionsById), state.decisionCards, failures);
   return retainActivity(filterAcceptedActivity(published, state.acceptedDismissals, state.acceptedWorkCompleteDismissals)).entries;
 }
 
 /** Called by the displayed Activity view, including when it unmounts. */
-export function setActivityViewing(value: boolean): void {
+export function setActivityViewing(value: boolean, feed?: ActivityFeed, cards: RuntimeCursor | null = null): void {
+  rendered = feed;
+  renderedCards = cards;
   viewing = value;
   refresh?.();
 }
@@ -53,9 +60,14 @@ export function installActivitySinceViewed(): () => void {
   let episodes = new Map<string, ActivityFallbackEpisode>();
   let nextOccurrence = 0;
   let mutedSessions = new Set<string>();
+  const reader = activityReader(() => update());
+  const covered = () => Boolean(document.querySelector('[role="dialog"], dialog[open], [aria-modal="true"]'));
+  let obscured = covered();
   const update = () => {
+    if (viewing) obscured = covered();
     const session = useSessionStore.getState();
     if (session.auth === 'signed_out') {
+      reader.reset();
       seen = new Set();
       queue = undefined;
       episodes = new Map();
@@ -68,6 +80,13 @@ export function installActivitySinceViewed(): () => void {
       useActivityState.setState({ count: 0, entries: null });
       return;
     }
+    if (session.meta.activity_feed) {
+      useActivityState.setState(reader.project(session, session.meta.activity_feed,
+        viewing && rendered === session.meta.activity_feed && renderedCards === session.decisionCardsCursor &&
+        document.visibilityState === 'visible' && !obscured));
+      return;
+    }
+    // Snapshots from before the daemon owned Activity.
     const rows = Object.values(session.sessionsById);
     const next = new Map<string, ActivityFallbackEpisode>();
     for (const row of rows) {
@@ -129,9 +148,15 @@ export function installActivitySinceViewed(): () => void {
     for (const id of ids) if (!seen.has(id)) count++;
     useActivityState.setState({ count, entries });
   };
+  const observer = new MutationObserver(() => {
+    if (!viewing || obscured === covered()) return;
+    update();
+  });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal'] });
   refresh = update;
   const offSessions = useSessionStore.subscribe((state, previous) => {
-    if (state.meta !== previous.meta || state.auth !== previous.auth ||
+    if (state.decisionCardsCursor !== previous.decisionCardsCursor || state.cursor !== previous.cursor ||
+        state.meta !== previous.meta || state.auth !== previous.auth ||
         state.sessionsById !== previous.sessionsById || state.decisionCards !== previous.decisionCards ||
         state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds ||
         state.acceptedDismissals !== previous.acceptedDismissals ||
@@ -140,6 +165,8 @@ export function installActivitySinceViewed(): () => void {
   document.addEventListener('visibilitychange', update);
   update();
   return () => {
+    reader.reset();
+    observer.disconnect();
     offSessions();
     document.removeEventListener('visibilitychange', update);
     refresh = null;

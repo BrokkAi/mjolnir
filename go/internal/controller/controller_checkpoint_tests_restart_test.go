@@ -54,7 +54,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 			core.LatchRelaySession,
 			barrierID,
 			checkpointBarrierTimeout,
-			barrierBusyPolicyInterruptWhileRunning,
+			interruptWhileRunning,
 			controller.State.Sessions.GetShared(core.LatchRelaySession).HarnessKind,
 		)
 		requireNoError(t, err)

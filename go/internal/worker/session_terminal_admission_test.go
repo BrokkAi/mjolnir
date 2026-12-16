@@ -1,9 +1,12 @@
 package worker
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"weak"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -99,7 +102,30 @@ func TestIdleSuspendAndTerminalInputShareAdmission(t *testing.T) {
 	if reserve("during-write").Refused == nil {
 		t.Fatal("idle suspend admitted while terminal input was in flight")
 	}
+	events, receiver := newRuntimeEventChannel(2)
+	owner := weak.Make(cell)
+	bridge := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
+	if bridge.tryRetireBridge(core.MovePurposeQuotaRetry) {
+		t.Fatal("quota Move retired the bridge during terminal input")
+	}
 	release()
+	if !bridge.tryRetireBridge(core.MovePurposeQuotaRetry) {
+		t.Fatal("released input blocked bridge retirement")
+	}
+	late := core.RuntimeEventNativeAgent{Event: core.NativeAgentEventSpawned{SessionID: "late"}}
+	if err := bridge.events.TrySend(late); !errors.Is(err, async.ErrChannelClosed) {
+		t.Fatalf("late event from retired bridge: %v", err)
+	}
+	if err := bridge.events.Send(t.Context(), late); !errors.Is(err, async.ErrChannelClosed) {
+		t.Fatalf("late reservation from retired bridge: %v", err)
+	}
+	if err := events.TrySend(core.RuntimeEventBridgeRetired{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := events.forBridge().TrySend(late); err != nil {
+		t.Fatal(err)
+	}
+	receiver.closeReceiver()
 	if reply := reserve("after-write"); reply.Ordinal == nil {
 		t.Fatalf("released input blocked idle suspend: %#v", reply)
 	}

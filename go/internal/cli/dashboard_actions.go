@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -264,42 +263,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.openSubagents(action.ParentID)
 	case tui.DashboardActionDismissNotification:
 		spawnNotificationDismissal(c, action)
-	case tui.DashboardActionDismissNotifications:
-		// Every dismissal is sent at once with its own deadline, so a slow
-		// session cannot discard the others' results; all come back in one
-		// update.
-		guard := c.criticalOperations.Begin(l10n.T("notification dismissals"))
-		updates := c.dashboardIoTx
-		dismissals := action.Dismissals
-		core.Spawn(func() struct{} {
-			results := make([]notificationDismissalResult, len(dismissals))
-			var group sync.WaitGroup
-			for index, dismissal := range dismissals {
-				group.Add(1)
-				go func() {
-					defer group.Done()
-					deadline := 30 * time.Second
-					requestCtx, cancel := context.WithTimeout(context.Background(), deadline)
-					defer cancel()
-					ordinal, err := requestNotificationDismissal(requestCtx, dismissal.First, dismissal.Second)
-					if err != nil && errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
-						err = l10n.Errorf("the daemon did not acknowledge the dismissal within %d seconds; it may still complete", int(deadline.Seconds()))
-					}
-					results[index] = notificationDismissalResult{sessionID: dismissal.First, target: dismissal.Second, ordinal: ordinal, err: err}
-				}()
-			}
-			group.Wait()
-			for _, result := range results {
-				if result.err != nil {
-					slog.Error("notification dismissal was not confirmed", "session_id", result.sessionID, "error", result.err)
-				}
-			}
-			if err := updates.Send(dashboardIoUpdateNotificationsDismissed{results: results}); err != nil {
-				slog.Warn("notification dismissal results receiver closed", "error", err)
-			}
-			guard.Release()
-			return struct{}{}
-		})
+		if action.OpenSession != nil {
+			return applyDashboardAction(ctx, c, action.OpenSession)
+		}
 	case tui.DashboardActionInterruptAll:
 		updates := c.dashboardIoTx
 		sessionID := action.SessionID
@@ -1725,8 +1691,6 @@ func spawnNotificationDismissal(c *dashboardContext, action tui.DashboardAction)
 		})
 }
 
-// requestNotificationDismissal asks the daemon to dismiss one session's
-// notification; the single and the workspace-wide dismissal both send it.
 func requestNotificationDismissal(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {
 	return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (uint64, error) {
 		return api.DismissNotification(ctx, sessionID, target)

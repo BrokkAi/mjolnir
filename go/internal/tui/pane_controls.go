@@ -62,17 +62,14 @@ type PaneOperationSessionCommand struct {
 // session's settings.
 type PaneOperationNewSessionLike string
 
-type PaneOperationClearWorkspaceNotifications string
-
-func (PaneOperationCommand) isPaneOperation()                     {}
-func (PaneOperationInformation) isPaneOperation()                 {}
-func (PaneOperationWorkspace) isPaneOperation()                   {}
-func (PaneOperationRefreshProfile) isPaneOperation()              {}
-func (PaneOperationProfileUsage) isPaneOperation()                {}
-func (PaneOperationSetPreferredProfile) isPaneOperation()         {}
-func (PaneOperationSessionCommand) isPaneOperation()              {}
-func (PaneOperationNewSessionLike) isPaneOperation()              {}
-func (PaneOperationClearWorkspaceNotifications) isPaneOperation() {}
+func (PaneOperationCommand) isPaneOperation()             {}
+func (PaneOperationInformation) isPaneOperation()         {}
+func (PaneOperationWorkspace) isPaneOperation()           {}
+func (PaneOperationRefreshProfile) isPaneOperation()      {}
+func (PaneOperationProfileUsage) isPaneOperation()        {}
+func (PaneOperationSetPreferredProfile) isPaneOperation() {}
+func (PaneOperationSessionCommand) isPaneOperation()      {}
+func (PaneOperationNewSessionLike) isPaneOperation()      {}
 
 // paneMenuEntry is one row of a pane menu: its label and what it does.
 type paneMenuEntry struct {
@@ -275,15 +272,15 @@ func (d *DashboardState) beginSessionRowMenu(sessionID string, at uv.Position) {
 	if d.IsNativeAgent(sessionID) || !d.state.Get().Sessions.ContainsKey(sessionID) {
 		return
 	}
-	label, command := l10n.T("Dismiss notification"), CommandIdDismissNotification
+	var entries []paneMenuEntry
 	if _, waiting := d.waitingChildOf(sessionID); waiting {
-		label, command = l10n.T("Open sub-agent question"), CommandIdOpenWaitingQuestion
+		entries = append(entries, paneMenuEntry{l10n.T("Open sub-agent question"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdOpenWaitingQuestion}})
 	}
-	entries := []paneMenuEntry{
-		{label, PaneOperationSessionCommand{SessionID: sessionID, ID: command}},
-		{l10n.T("Copy session ID"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdCopySessionId}},
-		{l10n.T("New session with these settings"), PaneOperationNewSessionLike(sessionID)},
+	if _, hidden := dismissNotificationAvailableFor(d, sessionID).(AvailabilityHidden); !hidden {
+		entries = append(entries, paneMenuEntry{l10n.T("Dismiss failure"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdDismissNotification}})
 	}
+	entries = append(entries, paneMenuEntry{l10n.T("Copy session ID"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdCopySessionId}},
+		paneMenuEntry{l10n.T("New session with these settings"), PaneOperationNewSessionLike(sessionID)})
 	firstEnabled := max(slices.IndexFunc(entries, func(entry paneMenuEntry) bool {
 		return d.paneOperationEnabled(entry.operation)
 	}), 0)
@@ -292,31 +289,6 @@ func (d *DashboardState) beginSessionRowMenu(sessionID string, at uv.Position) {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		menu.anchor = &anchor
 		menu.form.SetSelected(0, firstEnabled)
-	}
-}
-
-// dismissibleSessionsIn is the sessions in workspaceID whose notification
-// "Dismiss notification" could dismiss now. The workspace menu draws its row
-// and runs it from this one answer.
-func (d *DashboardState) dismissibleSessionsIn(workspaceID string) []string {
-	ids := []string{}
-	for _, session := range d.state.Get().Sessions.All() {
-		if session.WorkspaceID != workspaceID {
-			continue
-		}
-		if _, ready := dismissNotificationAvailableFor(d, session.ID).(AvailabilityReady); ready {
-			ids = append(ids, session.ID)
-		}
-	}
-	return ids
-}
-
-func (d *DashboardState) beginWorkspaceRowMenu(workspaceID string, at uv.Position) {
-	entries := []paneMenuEntry{{l10n.T("Clear notifications"), PaneOperationClearWorkspaceNotifications(workspaceID)}}
-	d.showPaneMenu(l10n.T("Workspace"), entries)
-	if d.paneMenu != nil {
-		anchor := uv.Rect(at.X, at.Y, 1, 1)
-		d.paneMenu.anchor = &anchor
 	}
 }
 
@@ -338,8 +310,6 @@ func (d *DashboardState) paneOperationEnabled(operation PaneOperation) bool {
 		}
 	case PaneOperationNewSessionLike:
 		return d.state.Get().Sessions.ContainsKey(string(operation))
-	case PaneOperationClearWorkspaceNotifications:
-		return len(d.dismissibleSessionsIn(string(operation))) > 0
 	default:
 		return true
 	}
@@ -425,17 +395,6 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 		return d.runSessionCommand(operation.SessionID, operation.ID)
 	case PaneOperationNewSessionLike:
 		return d.beginNewSessionLike(string(operation))
-	case PaneOperationClearWorkspaceNotifications:
-		dismissals := []wiretypes.DaemonPair[string, core.NotificationDismissal]{}
-		for _, sessionID := range d.dismissibleSessionsIn(string(operation)) {
-			if target, ok := d.submitNotificationDismissal(sessionID); ok {
-				dismissals = append(dismissals, wiretypes.DaemonPair[string, core.NotificationDismissal]{First: sessionID, Second: target})
-			}
-		}
-		if len(dismissals) == 0 {
-			return DashboardActionNone{}
-		}
-		return DashboardActionDismissNotifications{Dismissals: dismissals}
 	case PaneOperationWorkspace:
 		if slices.Contains(d.workspaceIDs(), string(operation)) {
 			return DashboardActionSelectWorkspace{WorkspaceID: string(operation)}

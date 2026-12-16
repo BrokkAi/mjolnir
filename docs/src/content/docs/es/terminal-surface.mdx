@@ -1,7 +1,7 @@
 ---
 title: Interfaz del terminal
 description: Recorrer el tablero de Mjolnir, cambiar el tamaño de los paneles, redactar prompts, ejecutar comandos y usar la paleta de comandos.
-sourceHash: "286d9b745e16"
+sourceHash: "6f07dc60d117"
 ---
 
 import { Image } from 'astro:assets';
@@ -216,7 +216,9 @@ Entre 60 y 79 columnas, como en un teléfono por SSH, no hay sitio para una barr
 
 ## Prioridad y la vista de la sesión
 
-**Prioridad** está fijada en la fila 0 de Sesiones en todos los espacios de trabajo, con un recuento en vivo de lo que está en espera. Su pestaña **Actividad**, a altura completa, es un flujo cronológico desplazable de notificaciones, preguntas, fallos y tarjetas de decisión completamente desplegados. **Decisiones** es un flujo desplazable de tarjetas de decisión completamente desplegadas y agrupadas bajo los encabezados de sus sesiones. Ambas muestran las opciones y la respuesta rápida en línea. Usa `Alt+a` para cambiar de pestaña y `Alt+[` / `Alt+]` (Anterior / Siguiente, `‹` / `›`) para pasar de una decisión a otra. Usa `Alt+1`–`Alt+9` para resaltar una opción y `Alt+q` seguido de `1`–`9` para mostrar u ocultar las preguntas y respuestas de contexto. Envía una respuesta rápida o elige **Ir a la sesión**, **Descartar** u **Omitir** donde estén disponibles.
+**Prioridad** está fijada en la parte superior de Sesiones en todos los espacios de trabajo. Haz clic en el contador para abrir **Actividad**. Cuenta las decisiones y demás eventos desde tu última visita y permanece en cero mientras miras. Haz clic en la vista previa de decisiones para abrir **Decisiones**. Actividad muestra hasta 1000 resúmenes, con los más recientes abajo. Los eventos consecutivos de una misma sesión comparten encabezado. Al quedar fuera de la vista, el nombre de la sesión aparece en el borde del panel. Selecciona un resumen para desplegarlo. Al final del flujo ves las novedades a medida que llegan. Desplázate hacia arriba para leer a tu ritmo.
+
+**Decisiones** agrupa las tarjetas de decisión y las preguntas abiertas por sesión. Ambas pestañas ofrecen opciones y respuesta rápida en línea. Usa `Alt+a` para cambiar de pestaña y `Alt+[` / `Alt+]` (Anterior / Siguiente, `‹` / `›`) para recorrer los eventos de la pestaña actual. Tras desplazarte por los resúmenes contraídos, la navegación por teclado empieza en un evento visible. Usa `Alt+1`–`Alt+9` para resaltar una opción y `Alt+q` seguido de `1`–`9` para mostrar u ocultar las preguntas y respuestas de contexto. Envía una respuesta rápida o elige **Ir a la sesión**, **Descartar** u **Omitir** donde estén disponibles.
 
 Selecciona una sesión para ver su conversación en la misma vista principal. Su borde tiene una etiqueta **N en espera** en la que se puede hacer clic; `prefix+shift+p` también vuelve directamente a Prioridad, conservando la selección, el desplazamiento, el filtro y los borradores sin enviar. Las sesiones siguen trabajando mientras decides. Consulta [Prioridad y tarjetas de decisión](/es/notifications/).
 
@@ -258,7 +260,7 @@ Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el
 | `prefix+shift+d` | Cerrar el espacio de trabajo actual |
 | `prefix+q` | Desconectar este terminal mientras el daemon y las sesiones continúan |
 
-Una sesión detenida cuyo fallo te necesita permanece en Sesiones hasta que la reanudas, descartas la notificación o la destruyes. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, entre ellas **Descartar la notificación** y **Destruir la sesión**.
+Una sesión detenida cuyo fallo te necesita permanece en Sesiones hasta que la reanudas, descartas el fallo o la destruyes. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, entre ellas **Descartar el fallo** y **Destruir la sesión**.
 
 `Esc` no es una tecla para desconectarse. Cierra un cuadro de diálogo o, desde la conversación, cancela el turno activo del agente o el comando de shell. `prefix+shift+c` es distinto: cancela una operación del ciclo de vida, como un inicio o una reanudación. Usa `prefix+shift+x` o **Suspender la sesión** en la paleta de comandos para guardar una copia de recuperación y liberar el entorno. La suspensión pide confirmación cuando hay un turno en curso o un subagente sigue trabajando, porque suspender detiene sus subagentes. Reiniciar, Mover, Destruir la sesión, la configuración del contenedor y la gestión de perfiles o destinos no tienen tecla predeterminada.
 
@@ -277,13 +279,11 @@ El recorrido continúa desde la sesión seleccionada cuando está en la lista,
 vuelve al principio al llegar a cualquiera de los extremos y atraviesa las pestañas de espacios de trabajo, desplegando por
 el camino un proyecto plegado. Cuando no hay nada en espera, la barra inferior lo indica. Mientras haya algo, la
 barra inferior nombra la tecla con la misma insignia que llevan las pestañas, por ejemplo
-`o next (!2)`.
+`o next (?2)`.
 
 Una insignia es el símbolo del nivel más urgente seguido del número de sesiones
-de ese nivel: `×1` para un fallo no visto, `!2` para dos preguntas, `✓3` para
-tres respuestas no leídas. Ver la explicación de una sesión con fallo borra su
-aviso de fallo en el terminal actual; la fila de la sesión sigue mostrando que
-falló. Un error que cambia u otro fallo después de la recuperación se vuelve a señalar.
+de ese nivel: `×1` para un fallo no visto, `?2` para dos solicitudes, `!2` para dos actualizaciones importantes, `✓3` para
+tres respuestas no leídas. Usa **Descartar el fallo** para quitar el aviso de fallo. Un error que cambia u otro fallo después de la recuperación se vuelve a señalar.
 El rojo significa que algo se ha roto; el
 color de atención significa que algo solo te está esperando. Cada pestaña de espacio de trabajo
 lleva la insignia de sus propias sesiones, el encabezado de un proyecto plegado lleva una
@@ -345,7 +345,7 @@ Usa `↑` / `↓` o `Ctrl+P` / `Ctrl+N` para seleccionar un comando, `Enter` par
 
 Pulsa **Crear**, `n`, `N` o `prefix+c` para abrir el asistente completo de creación
 de sesiones. Pide el perfil, luego el destino, luego el proyecto,
-y termina en un paso de revisión con las opciones de inicio, incluidos los subagentes, el oráculo,
+y termina en un paso de revisión con las opciones de inicio, incluidos los subagentes,
 los orquestadores, el esfuerzo y la copia de trabajo aislada cuando están disponibles. El paso del destino se omite
 cuando solo hay un destino disponible y no tiene tamaño que ajustar. A continuación, el asistente
 aprovisiona la sesión en el espacio de trabajo seleccionado. La nueva fila aparece

@@ -41,7 +41,7 @@ func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests
 
 func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests *commandChannel, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen) (SessionRestart, error) {
 	guardian := guardianForLaunch(&spec, nil)
-	terminals, err := NewTerminalRegistry()
+	terminals, err := NewTerminalRegistry(RuntimeEventSenderFrom(events))
 	if err != nil {
 		return nil, err
 	}

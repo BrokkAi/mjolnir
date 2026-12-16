@@ -263,11 +263,11 @@ func TestAConversationBehindPriorityIsNotOnScreen(t *testing.T) {
 	cards.Insert("session-1", card)
 	dashboard.SetNotificationCards(&cards)
 	waiting := func() bool {
-		dashboard.SetConversationsOnScreen(context.conversationsOnScreen())
+
 		return dashboard.HasNotificationForSession("session-1")
 	}
 
-	if got := context.conversationsOnScreen(); len(got) != 1 || got[0] != "session-1" || waiting() {
+	if got := context.conversationsOnScreen(); len(got) != 1 || got[0] != "session-1" || !waiting() {
 		t.Fatalf("a shown conversation is read: on screen %v, card waiting %v", got, waiting())
 	}
 	dashboard.ShowPriority()
@@ -281,7 +281,7 @@ func TestAConversationBehindPriorityIsNotOnScreen(t *testing.T) {
 		t.Fatal("the hidden conversation still suppresses its card")
 	}
 	dashboard.ShowSession()
-	if got := context.conversationsOnScreen(); len(got) != 1 || waiting() {
+	if got := context.conversationsOnScreen(); len(got) != 1 || !waiting() {
 		t.Fatalf("showing the session restores it: on screen %v", got)
 	}
 

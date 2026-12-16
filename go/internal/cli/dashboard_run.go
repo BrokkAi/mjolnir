@@ -1151,6 +1151,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	dashboard.SetWorkspaceNames(workspaceNames)
 	dashboard.SetLaunchRecency(loaded.launchRecency)
 	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
+	dashboard.SetActivityFeed(bootstrap.Projection.ActivityFeed)
 	dashboard.SetNotificationCards(bootstrap.Projection.Metadata.NotificationCards)
 	dashboard.SetFormHolders(bootstrap.Projection.Metadata.FormHolders)
 	dashboard.SetUnreadFrontiers(bootstrap.Projection.Metadata.UnreadFrontiers)

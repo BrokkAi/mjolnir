@@ -482,7 +482,7 @@ func TestIdleSuspendDrainsBorrowersOnlyAtCheckpoint(t *testing.T) {
 	}
 	borrower := spawnMarkedChild(t, id)
 	capture := core.SuspendCapture{Operation: "op", Checkout: checkout, ChildSessions: []string{id}}
-	request := core.SuspendRequest{Operation: capture.Operation, Checkout: checkout, ChildSessions: capture.ChildSessions, IdleSuspend: true}
+	request := core.SuspendRequest{Operation: capture.Operation, Checkout: checkout, ChildSessions: capture.ChildSessions, ParentFirst: true}
 	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
 		t.Fatal(err)
 	}

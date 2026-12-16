@@ -69,7 +69,7 @@ attention levels: asks=Waiting, remote=Waiting, done=Unread, quiet=Idle, missing
 │  │                                         ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Session stopped ───────────────────────────────────────────────────────────────────────────╮
-│                                            ││In Sessions, Enter resumes it; . opens its actions: Dismiss notification or Destroy session.│
+│                                            ││Sessions · Enter Resume · . Session actions…                                                │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮

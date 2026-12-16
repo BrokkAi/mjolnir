@@ -906,7 +906,8 @@ func (d *elicitationDialog) minimumHeight(width int) int {
 func (d *elicitationDialog) naturalHeight(width int) int {
 	contentWidth := max(width-2, 1)
 	focusRows := elicitationFocusContent(d).wrappedHeight(contentWidth)
-	messageRows := max(min(NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).LineCount(contentWidth), math.MaxUint16), 1)
+	_, prompt := d.promptText(contentWidth)
+	messageRows := max(min(NewParagraph(prompt).WithWrap(Wrap{Trim: true}).LineCount(contentWidth), math.MaxUint16), 1)
 	// The framed header, borders, footer and wrapped actions surround the body.
 	return min(2+1+1+len(d.actionRows(contentWidth))+messageRows+focusRows, math.MaxUint16)
 }
@@ -1570,12 +1571,39 @@ func (d *elicitationDialog) promptHeadingAndBody() (string, string) {
 	return "", d.req.Message
 }
 
-func (d *elicitationDialog) promptText() string {
+// The pinned field title and the confirmation controls are literal UI.
+// Render the prompt once for layout, preview, painting and selection.
+func (d *elicitationDialog) promptText(width int) (string, Text) {
 	heading, body := d.promptHeadingAndBody()
-	if heading == "" {
-		return body
+	if d.confirmingUnanswered || d.req.ToolPermission != nil {
+		if heading != "" {
+			body = heading + "\n" + body
+		}
+		return heading, RawText(body)
 	}
-	return heading + "\n" + body
+	lines := MarkdownLines(body, width, Style{})
+	prompt := TextFrom()
+	if heading != "" {
+		prompt.Lines = append(prompt.Lines, RawLine(heading))
+		if strings.HasPrefix(body, "\n") && body != "\n" {
+			prompt.Lines = append(prompt.Lines, Line{})
+		}
+	}
+	for _, line := range lines {
+		prompt.Lines = append(prompt.Lines, line.Line)
+	}
+	return heading, prompt
+}
+
+func promptLogicalText(prompt Text) string {
+	var text strings.Builder
+	for i, line := range prompt.Lines {
+		if i > 0 {
+			text.WriteByte('\n')
+		}
+		text.WriteString(line.String())
+	}
+	return text.String()
 }
 
 // scrollablePromptText is the prompt text the message pane scrolls. When a
@@ -2424,17 +2452,16 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	if !inert {
 		naturalFocusHeight = focus.wrappedHeight(inner.Dx())
 	}
-	prompt := ""
-	heading, bodyText := "", ""
+	var prompt Text
+	var heading string
 	headingRows := 0
 	naturalMessageHeight := 0
 	if !inert {
-		prompt = dialog.promptText()
-		heading, bodyText = dialog.promptHeadingAndBody()
+		heading, prompt = dialog.promptText(inner.Dx())
 		if heading != "" {
 			headingRows = min(NewParagraph(RawText(heading)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16)
 		}
-		naturalMessageHeight = max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
+		naturalMessageHeight = max(min(NewParagraph(prompt).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
 	}
 	rows := dialog.actionRows(inner.Dx())
 	bodyHeight, buttonsHeight, footerHeight := dialog.bodyPartition(inner.Dy(), inner.Dx())
@@ -2493,17 +2520,17 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		// room for both. A one-row message pane keeps the whole prompt on
 		// its title row and cannot scroll that title away.
 		split := heading != "" && messageHeight > 1
-		scrollText := prompt
-		display := NewParagraph(RawText(scrollText)).WithWrap(Wrap{Trim: true})
+
 		headingHeight := 0
 		bodyArea := chunks[0]
 		if split {
 			headingHeight = min(headingRows, messageHeight-1)
 			bodyArea = uv.Rect(chunks[0].Min.X, chunks[0].Min.Y+headingHeight, width, messageHeight-headingHeight)
-			scrollText = bodyText
-			display = NewParagraph(RawText(scrollText)).WithWrap(Wrap{Trim: true})
+			prompt.Lines = prompt.Lines[1:]
 			frame.RenderWidget(NewParagraph(RawText(heading)).WithWrap(Wrap{Trim: true}), uv.Rect(chunks[0].Min.X, chunks[0].Min.Y, width, headingHeight))
 		}
+		scrollText := promptLogicalText(prompt)
+		display := NewParagraph(prompt).WithWrap(Wrap{Trim: true})
 		totalLines = min(display.LineCount(width), math.MaxUint16)
 		maximumScroll = max(totalLines-bodyArea.Dy(), 0)
 		if !split && messageHeight == 1 && heading != "" {

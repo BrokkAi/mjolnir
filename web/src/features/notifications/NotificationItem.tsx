@@ -16,7 +16,7 @@ import {
   badgeTone,
   entrySelector,
   formSelector,
-  dismissalTarget,
+  failureDismissalTarget,
   notificationsIgnored,
   priorityDestination,
   relativeTime,
@@ -79,7 +79,7 @@ export function LazyMessage({
 
   const renderMessage = () => {
     if (!visible) return <div className="h-5" />;
-    if (summary && !expanded && text !== null) return <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-[13px] text-fg">{text || t('Message not available.')}</p>;
+    if (summary && !expanded && text !== null) return <MarkdownContent compact className="mt-1 line-clamp-2" text={text || t('Message not available.')} />;
     if (error) {
       return (
         <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 p-2">
@@ -152,15 +152,14 @@ export interface NotificationItemProps {
   part: 'entry' | 'form' | 'fallback';
   completion?: NotificationStackEntry;
   showHeader?: boolean;
-  showDismiss?: boolean;
 }
 
-export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, part, completion, showHeader = true, showDismiss = true }: NotificationItemProps) {
+export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, part, completion, showHeader = true }: NotificationItemProps) {
   const navigate = useUiStore(state => state.navigate);
   const { row, timestamp } = item;
   const badge = completion?.kind ?? (part === 'form' ? 'needs_input' : item.badge);
   const card = row.notification_card;
-  const target = dismissalTarget(row);
+  const target = part === 'fallback' ? failureDismissalTarget(row) : null;
   const [busy, setBusy] = useState<'dismiss' | 'mute' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -199,7 +198,6 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
   const formSelectorValue = formSelector(row);
   const fallbackPreview = row.launch_error || row.question_message || row.activity || '';
   const failure = part === 'fallback' && (badge === 'failed' || badge === 'unreachable');
-  const showActions = showDismiss || failure;
 
   return (
     <article
@@ -223,7 +221,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
           {form && part === 'form' && (
             <div className="min-w-0">
               <div className="flex min-w-0 items-start gap-2">
-                {!expanded && <p className="min-w-0 flex-1 line-clamp-2 break-words text-[13px] text-fg">{form.message}</p>}
+                {!expanded && <MarkdownContent compact className="flex-1 line-clamp-2" text={form.message} />}
                 <button
                   type="button"
                   onClick={toggle}
@@ -246,9 +244,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
             </div>
           )}
           {part === 'fallback' && fallbackPreview && (
-            <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
-              {fallbackPreview}
-            </p>
+            <MarkdownContent compact className="line-clamp-3" text={fallbackPreview} />
           )}
           {part === 'fallback' && !fallbackPreview && (showHeader || !failure) && (
             <p className="text-[13px] text-muted">
@@ -262,7 +258,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
 
       {error && <p role="alert" className="mt-2 break-words text-[13px] font-medium text-danger">{error}</p>}
 
-      {showActions && <details className="mt-1">
+      <details className="mt-1">
         <summary className="cursor-pointer text-xs font-semibold text-muted">{t('Actions')}</summary>
         <div className="mt-1 flex flex-wrap items-center gap-2">
           <button
@@ -272,13 +268,13 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
           >
             {destination.name === 'resume' ? t('Resume session') : t('Open conversation')}
           </button>
-          {showDismiss && <button
+          {target && <button
             type="button"
             onClick={() => void dismiss()}
-            disabled={!target || busy !== null}
+            disabled={busy !== null}
             className="min-h-8 rounded border border-line bg-raised px-2 text-xs font-semibold text-fg disabled:opacity-40"
           >
-            {busy === 'dismiss' ? t('Dismissing…') : t('Dismiss')}
+            {busy === 'dismiss' ? t('Dismissing…') : t('Dismiss failure')}
           </button>}
           <button
             type="button"
@@ -295,7 +291,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
                 : t('Mute')}
           </button>
         </div>
-      </details>}
+      </details>
     </article>
   );
 }

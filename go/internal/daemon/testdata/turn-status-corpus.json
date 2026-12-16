@@ -2398,7 +2398,7 @@
   },
   {
     "name": "parent-notification-needs-input",
-    "description": "An unread parent has a needs input notification while its child works.",
+    "description": "An inferred question on an unread parent is important while its child works.",
     "sessions": [
       {
         "id": "parent",
@@ -2477,7 +2477,7 @@
     "committed_subagent_holds": [],
     "expected": {
       "parent": {
-        "attention": "needs_input",
+        "attention": "important",
         "working": true,
         "idle": true,
         "working_children": 1,

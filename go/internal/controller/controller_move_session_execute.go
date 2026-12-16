@@ -328,7 +328,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	// needs no staged reload, so the gate waits until the hold
 	// shows a reload still has to be sent (below).
 	if !operation.InPlaceState.IsFenced() && !operation.InPlaceState.HandoffComplete() {
-		if err := EnsureWorkerSupportsInPlaceMove(id, protocolVersion, operation.QuotaStopReason != nil); err != nil {
+		if err := EnsureWorkerSupportsInPlaceMove(id, protocolVersion, idleMovePurpose(operation)); err != nil {
 			return err
 		}
 	}
@@ -672,8 +672,8 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	}
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
-			// New reloads require protocol 93; already-started legacy holds settle above.
-			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, operation.QuotaStopReason != nil); err != nil {
+			// Already-started legacy holds settle above.
+			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, idleMovePurpose(operation)); err != nil {
 				return err
 			}
 			sourceHarness := state.destProfile.Kind
@@ -685,20 +685,14 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				return err
 			}
 			if operation.QuotaStopReason != nil {
-				check := operational
-				check.QueuedPrompts = nil
-				purpose := QuotaMovePurpose(c.State.Subagents.ContainsKey(id))
-				if purpose == core.MovePurposeQuotaRetry && check.Facts().QuotaMoveWorkInFlight() {
+				if operational.QuotaMoveWorkInFlight() {
 					return ErrQuotaMoveBusy
 				}
-				if !check.SafeToMove(sourceHarness, purpose) {
+				if !operational.SafeToMove(sourceHarness, core.MovePurposeQuotaRetry) {
 					return errors.New("automatic quota Move aborted because the session is working")
 				}
 			} else if !operation.AcknowledgeInterruption {
-				check := operational
-				check.QueuedPrompts = nil
-				check.CheckpointBarrier = nil
-				if !(check.SafeToMove(sourceHarness, core.MovePurposeManual) && !inPlaceRestartBlockedByWork(&operational)) {
+				if !(operational.SafeToMove(sourceHarness, core.MovePurposeManual) && !inPlaceRestartBlockedByWork(&operational)) {
 					return errors.New("active work started after preparation; confirm Move again with interruption acknowledgement")
 				}
 			} else if inPlaceRestartBlockedByWork(&operational) {
@@ -883,6 +877,18 @@ func (c *Controller) executeInPlaceQuiesce(ctx context.Context, executor core.Co
 	}
 }
 
+// Both kinds of Move carry the accepted interruption decision through to
+// the worker. An automatic retry never has permission to interrupt.
+func idleMovePurpose(operation *core.MoveOperation) core.MovePurpose {
+	if operation.QuotaStopReason != nil {
+		return core.MovePurposeQuotaRetry
+	}
+	if !operation.AcknowledgeInterruption {
+		return core.MovePurposeManual
+	}
+	return ""
+}
+
 // Stage the replacement profile as a reload candidate, ask the worker to
 // restart its harness in place, and settle the outcome. Rust: the `else`
 // branch of `if reload_progress == Started` in the `post_hold` block.
@@ -934,10 +940,14 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
 	}
+	reload := core.RelayRequestRestartHarnessInPlace{
+		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
+		LaunchConfig: launchConfig, CandidateID: &candidate, IdleFor: idleMovePurpose(operation),
+	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,
 		func(ctx context.Context, client *sessionruntime.RelayClient) (struct{}, error) {
-			return struct{}{}, client.RestartHarnessInPlace(ctx, operation.OperationID, state.expectedStoreID, &launchConfig, &candidate)
+			return struct{}{}, client.RestartHarnessInPlace(ctx, reload)
 		})
 	stopWatching()
 	resumed := executor.EndResumableWork("in-place Move reload")
@@ -992,6 +1002,11 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	case isRejected && rejected.Err.Code == core.RelayErrorCodeInvalidState && rejected.Err.Detail == nil:
 		*state.reloadProgress = inPlaceReloadProgressBeforeCommit
 		c.State.Sessions.Insert(id, *previousSession)
+		// Only a retryable pre-commit refusal leaves the same quota
+		// assessment waiting for work. Committed reloads have typed details.
+		if operation.QuotaStopReason != nil && rejected.Err.Retryable {
+			return ErrQuotaMoveBusy
+		}
 	case reloadInProgress:
 		*state.reloadProgress = inPlaceReloadProgressUnknown
 		c.State.Sessions.Insert(id, *previousSession)
@@ -1030,16 +1045,20 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	}
 	if core.CrossTargetMoveCapturesSource(state) && !retained &&
 		operation.DestinationTarget == nil {
-		// Cross-target Move stops child sessions before source capture.
-		if err := executor.BeginResumableWork(); err != nil {
-			return err
-		}
-		stoppedChildren := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
-		if err := executor.EndResumableWork("start Move source capture"); err != nil {
-			return err
-		}
-		if stoppedChildren != nil {
-			return stoppedChildren
+		// An interrupting Move can recover the source with a checkpoint-only
+		// worker immediately. For an idle Move the parent must accept its
+		// stop first, so the shared checkpoint path stops the borrowers.
+		if idleMovePurpose(operation) == "" {
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			stoppedChildren := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+			if err := executor.EndResumableWork("start Move source capture"); err != nil {
+				return err
+			}
+			if stoppedChildren != nil {
+				return stoppedChildren
+			}
 		}
 		if executor.CancellationRequested() {
 			return core.OperationCancelled("Move cancelled before source interruption")

@@ -93,8 +93,8 @@ func TestResumeValidatesTheWorkspaceAgainstTheStoreNotThePublishedList(t *testin
 	}
 }
 
-func TestNotificationMessageReadsOnlyEntriesOnTheCurrentCard(t *testing.T) {
-	if !inIsolatedStore(t, "TestNotificationMessageReadsOnlyEntriesOnTheCurrentCard") {
+func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
+	if !inIsolatedStore(t, "TestNotificationMessageReadsOnlyCurrentOrRetainedEntries") {
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -163,6 +163,14 @@ func TestNotificationMessageReadsOnlyEntriesOnTheCurrentCard(t *testing.T) {
 				{CompletedOrdinal: 11, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageLocating{}},
 			},
 		}
+		row := snapshot.Sessions.Rows.GetMut("session-1")
+		entries := row.NotificationCard.Entries
+		snapshot.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{
+			{Kind: core.ActivityCompletion, SessionID: "session-1", Completion: &entries[0]},
+			{Kind: core.ActivityCompletion, SessionID: "session-1", Completion: &entries[1]},
+			{Kind: core.ActivityCompletion, SessionID: "other", Completion: &core.NotificationStackEntry{CompletedOrdinal: 8, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}},
+		}}
+		row.NotificationCard.Entries = entries[2:]
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	text := func(value string) *string { return &value }
@@ -176,7 +184,7 @@ func TestNotificationMessageReadsOnlyEntriesOnTheCurrentCard(t *testing.T) {
 		{"through=9", true, nil},
 		{"through=11", true, nil},
 		{"message_id=agent%3A7", false, nil},
-		{"through=2", false, nil},
+		{"through=2", true, text("exact")},
 		{"through=8", false, nil},
 	} {
 		response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?"+test.query, cookieHeader(cookie), "")
@@ -218,8 +226,9 @@ func TestNotificationMessageReadsOnlyEntriesOnTheCurrentCard(t *testing.T) {
 		t.Fatalf("status = %d, want 200", response.Code)
 	}
 	snapshot := jsonBody(t, response)
-	card := snapshot["sessions"].([]any)[0].(map[string]any)["notification_card"].(map[string]any)
-	message := card["entries"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	feed := snapshot["activity_feed"].(map[string]any)
+	completion := feed["entries"].([]any)[0].(map[string]any)["completion"].(map[string]any)
+	message := completion["message"].(map[string]any)
 	if message["found"] != "agent:1" {
 		t.Fatalf("message = %v, want found agent:1", message)
 	}

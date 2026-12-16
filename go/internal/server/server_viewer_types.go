@@ -163,6 +163,7 @@ func takeViewerSessionScanVisits() int {
 // ViewerSnapshot is the public projection of controller state, redacted for
 // a browser. Rust: deny_unknown_fields.
 type ViewerSnapshot struct {
+	ActivityFeed *core.ActivityFeed `json:"activity_feed,omitempty" serde:"default"`
 	// OperatorAway is the daemon's operator presence. OperatorAwayRevision
 	// counts its changes, so a client that asked to leave an AFK period can
 	// tell a stale "away" from a new period.

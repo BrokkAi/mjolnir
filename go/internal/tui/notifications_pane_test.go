@@ -603,7 +603,7 @@ func publishedDashboard() *DashboardState {
 // receipt this client already holds; a card for a conversation the user is
 // reading must not appear in that gap, and a republished stale card must not
 // bring it back.
-func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
+func TestPublishedCardUnaffectedByConversationReceipt(t *testing.T) {
 	entry := func(ordinal uint64, kind core.NotificationKind, at int64) core.NotificationStackEntry {
 		return core.NotificationStackEntry{
 			CompletedAtMs:    at,
@@ -664,30 +664,9 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 	q1 := state.Sessions.GetMut("q1")
 	q1.ViewedThroughEventOrdinal = 5
 	dashboard.SetState(state)
-	expected := []shownCard{{"q1", 1, 20}}
-	if got := shown(dashboard); !slices.Equal(got, expected) {
-		t.Fatalf("the read Important entry is gone, the NeedsInput entry stays, and since_ms follows the entry that stays: %+v", got)
-	}
-
-	// The daemon has not saved the receipt yet and republishes the old cards.
 	dashboard.SetNotificationCards(cards())
-	dashboard.SetState(state)
-	if got := shown(dashboard); !slices.Equal(got, expected) {
-		t.Fatalf("shown %+v, want %+v", got, expected)
-	}
-
-	// The conversations are on screen but their chats have not yet received
-	// the events, so the receipts are still behind: a drawn conversation
-	// counts as read through everything.
-	behind := notificationsPaneDashboard()
-	behind.SetNotificationCards(cards())
-	behind.SetConversationsOnScreen([]string{"i1", "q1"})
-	if got := shown(behind); !slices.Equal(got, expected) {
-		t.Fatalf("shown %+v, want %+v", got, expected)
-	}
-	behind.SetConversationsOnScreen(nil)
-	if got, want := shown(behind), []shownCard{{"q1", 2, 10}, {"q1", 2, 10}, {"i1", 1, 10}}; !slices.Equal(got, want) {
-		t.Fatalf("returning entries append after the survivor: %+v", got)
+	if got, want := shown(dashboard), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+		t.Fatalf("conversation receipt changed Activity: %+v", got)
 	}
 }
 
@@ -962,63 +941,20 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		dashboard.HandleKey(altKey('['))
 	}
 	notificationsSkipTo(t, dashboard, "q1")
-	dismissal, ok := dashboard.notificationAction(CommandIdNotificationClear).(DashboardActionDismissNotification)
-	if !ok {
-		t.Fatal("dismissal action")
+	for _, id := range []string{"q1", "i1"} {
+		notificationsSkipTo(t, dashboard, id)
+		requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
 	}
-	if dismissal.SessionID != "q1" {
-		t.Fatalf("dismissed %q", dismissal.SessionID)
+	if len(dashboard.priorityDeck()) != 3 {
+		t.Fatal("ordinary Activity entries must remain visible")
 	}
-	if level := dashboard.AttentionLevel("q1"); level != AttentionLevelIdle {
-		t.Fatalf("q1 attention %v", level)
+	// A failure of a dismissal already in flight during upgrade restores the entry.
+	target, _ := dashboard.notificationDismissalTarget("q1")
+	dashboard.submitNotificationTarget("q1", target)
+	dashboard.NotificationDismissalFinished("q1", target, 0, errors.New("Worker disconnected"))
+	if dashboard.notifications.errors["q1"] != "Worker disconnected" || dashboard.AttentionLevel("q1") != AttentionLevelWaiting {
+		t.Fatal("legacy dismissal error lost")
 	}
-	if front(dashboard) != "q2" {
-		t.Fatal("q2 leads after the dismissal")
-	}
-	dashboard.NotificationDismissalFinished(dismissal.SessionID, dismissal.Target, 0, errors.New("Worker disconnected"))
-	if !slices.ContainsFunc(dashboard.priorityDeck(), func(entry NotificationEntry) bool { return entry.sessionID == "q1" }) {
-		t.Fatal("a failed dismissal restores the card")
-	}
-	if dashboard.notifications.errors["q1"] != "Worker disconnected" {
-		t.Fatalf("error %q", dashboard.notifications.errors["q1"])
-	}
-	if level := dashboard.AttentionLevel("q1"); level != AttentionLevelWaiting {
-		t.Fatalf("q1 attention %v", level)
-	}
-	notificationsSkipTo(t, dashboard, "i1")
-	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionDismissNotification{
-		SessionID: "i1",
-		Target:    core.NotificationDismissalReadThrough{Value: 5},
-	})
-	allWaiting := func() bool {
-		return !slices.ContainsFunc(dashboard.priorityDeck(), func(entry NotificationEntry) bool {
-			return entry.level != AttentionLevelWaiting
-		})
-	}
-	if len(dashboard.priorityDeck()) != 2 || !allWaiting() {
-		t.Fatal("only the two questions remain")
-	}
-	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelIdle {
-		t.Fatalf("i1 attention %v", level)
-	}
-	dashboard.NotificationDismissalFinished("i1", core.NotificationDismissalReadThrough{Value: 5}, 5, nil)
-	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelIdle {
-		t.Fatalf("i1 attention %v", level)
-	}
-	// A new served dismissal target invalidates the same cached attention
-	// projection without needing another session-record change.
-	dashboard.notificationDismissals.Mut().Insert("i1", core.NotificationDismissalReadThrough{Value: 6})
-	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelImportant {
-		t.Fatalf("i1 attention %v", level)
-	}
-	dashboard.notificationDismissals.Mut().Insert("i1", core.NotificationDismissalReadThrough{Value: 5})
-	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelIdle {
-		t.Fatalf("i1 attention %v", level)
-	}
-	if !allWaiting() {
-		t.Fatal("only questions remain")
-	}
-
 	// An update after the press may replace the card or just its target.
 	// Release always carries the pressed identity, never a recomputed top.
 	for _, label := range []string{"Go to Session", "Send"} {

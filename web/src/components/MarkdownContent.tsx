@@ -152,6 +152,22 @@ const COMPONENTS: Components = {
   },
 };
 
+// A heading, disclosure or button can contain emphasis and code, but
+// must not acquire a nested link, code-copy button or block element.
+export const InlineMarkdown = memo(function InlineMarkdown({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      rehypePlugins={[[rehypeSanitize, SANITIZE_SCHEMA]]}
+      components={COMPONENTS}
+      allowedElements={['strong', 'em', 'del', 'code', 'br']}
+      unwrapDisallowed
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export const MarkdownContent = memo(function MarkdownContent({
   text,
   className = '',

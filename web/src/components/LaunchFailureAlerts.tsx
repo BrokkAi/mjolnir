@@ -5,6 +5,7 @@
 import { TriangleAlert, X } from 'lucide-react';
 import type { SessionRow, ViewerLaunchFailure } from '../api/types';
 import { t } from '../l10n';
+import { MarkdownContent } from './MarkdownContent';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useUiStore } from '../stores/useUiStore';
 import { useVisibleLaunchFailures } from './shell/useSessionSelectors';
@@ -25,17 +26,18 @@ export function LaunchFailureAlerts({
   );
 }
 
-export function LaunchFailureAlert({ failure, rows, from, showHeader = true }: {
+export function LaunchFailureAlert({ failure, rows, from, showHeader = true, historical = false }: {
   failure: ViewerLaunchFailure;
   rows: Record<string, SessionRow>;
   from?: 'priority';
   showHeader?: boolean;
+  historical?: boolean;
 }) {
   const dismiss = useSessionStore(state => state.dismissLaunchFailure);
   const navigate = useUiStore(state => state.navigate);
   return (
     <div
-      role="alert"
+      role={historical ? undefined : 'alert'}
       className="flex min-w-0 items-start gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3"
     >
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
@@ -48,10 +50,13 @@ export function LaunchFailureAlert({ failure, rows, from, showHeader = true }: {
         <p className={from === 'priority' && !showHeader ? 'sr-only' : 'break-words text-[13px] font-semibold text-fg'}>
           {t('A session could not be started')}
         </p>
-        <p className="mt-0.5 break-words text-[13px] text-fg">
-          {failure.error ||
-            t('Check the project and target, then retry. Details are in the daemon logs.')}
-        </p>
+        {from === 'priority' && failure.error ? (
+          <MarkdownContent text={failure.error} compact className="mt-0.5" />
+        ) : (
+          <p className="mt-0.5 break-words text-[13px] text-fg">
+            {failure.error || t('Check the project and target, then retry. Details are in the daemon logs.')}
+          </p>
+        )}
       </div>
       {failure.session_id && rows[failure.session_id] && (
         <button
@@ -64,14 +69,14 @@ export function LaunchFailureAlert({ failure, rows, from, showHeader = true }: {
           {t('Open')}
         </button>
       )}
-      <button
+      {!historical && <button
         type="button"
         aria-label={t('Dismiss launch failure')}
         onClick={() => dismiss(failure.id)}
         className="inline-flex size-11 shrink-0 items-center justify-center rounded text-muted hover:text-fg"
       >
         <X className="size-4" aria-hidden />
-      </button>
+      </button>}
     </div>
   );
 }

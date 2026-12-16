@@ -2277,7 +2277,6 @@
     "%ds ago": {
       "in": [
         "internal/core/text.go",
-        "internal/tui/priority_cards.go",
         "internal/tui/render_footer.go"
       ],
       "other": "%ds ago"
@@ -4053,6 +4052,7 @@
     },
     "Activity": {
       "in": [
+        "internal/cli/dashboard_io_spawn.go",
         "internal/tui/priority.go"
       ]
     },
@@ -5643,27 +5643,10 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Clear notifications": {
-      "in": [
-        "internal/tui/pane_controls.go"
-      ]
-    },
     "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": {
       "in": [
         "internal/tui/actions.go"
       ]
-    },
-    "Cleared %d notification.": {
-      "in": [
-        "internal/tui/ingest.go"
-      ],
-      "other": "Cleared %d notifications."
-    },
-    "Cleared %d notification; could not dismiss %d: %s": {
-      "in": [
-        "internal/tui/ingest.go"
-      ],
-      "other": "Cleared %d notifications; could not dismiss %d: %s"
     },
     "Cleared the stale container daemon record in %s.": {
       "in": [
@@ -6404,12 +6387,6 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "Could not dismiss %d notification: %s": {
-      "in": [
-        "internal/tui/ingest.go"
-      ],
-      "other": "Could not dismiss %d notifications: %s"
-    },
     "Could not dismiss notification: %s": {
       "in": [
         "internal/tui/ingest.go"
@@ -6799,6 +6776,7 @@
     "Could not save read status for %s: %s": {
       "in": [
         "internal/cli/dashboard.go",
+        "internal/cli/dashboard_io_spawn.go",
         "internal/cli/dashboard_run.go"
       ]
     },
@@ -7167,6 +7145,11 @@
     "Daemon stderr:": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Decision": {
+      "in": [
+        "internal/tui/notifications_pane.go"
       ]
     },
     "Decisions": {
@@ -7681,7 +7664,7 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Dismiss notification": {
+    "Dismiss failure": {
       "in": [
         "internal/tui/actions.go",
         "internal/tui/pane_controls.go"
@@ -7692,7 +7675,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "Dismiss this notification without sending input or granting approval.": {
+    "Dismiss this session’s failure.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -7702,7 +7685,12 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Dismissing notification": {
+    "Dismissed": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Dismissing failure": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -9432,26 +9420,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "In Sessions, %s opens its actions: Dismiss notification or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
-    "In Sessions, %s resumes it; %s opens its actions: Dismiss notification or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
-    "In Sessions, %s resumes it; its actions menu has: Dismiss notification or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
-    "In Sessions, its actions menu has: Dismiss notification or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
       "in": [
         "internal/setup/doctor_sshd.go"
@@ -9552,6 +9520,11 @@
     "Input arguments": {
       "in": [
         "internal/chat/chat_transcript_render.go"
+      ]
+    },
+    "Input request": {
+      "in": [
+        "internal/tui/notifications_pane.go"
       ]
     },
     "Inside the container": {
@@ -11393,11 +11366,6 @@
     "No detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"
-      ]
-    },
-    "No dismissible notification is active": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "No harness profiles are configured.": {
@@ -14213,6 +14181,7 @@
     },
     "Resume": {
       "in": [
+        "internal/tui/dashboard_standby.go",
         "internal/tui/priority_cards.go",
         "internal/tui/resume.go",
         "internal/tui/wizards_render.go"
@@ -15445,6 +15414,7 @@
     "Session failed": {
       "in": [
         "internal/tui/combined.go",
+        "internal/tui/notifications_pane.go",
         "internal/tui/notify.go"
       ]
     },
@@ -15568,6 +15538,7 @@
       "in": [
         "internal/client/settings_page.go",
         "internal/tui/actions.go",
+        "internal/tui/dashboard_standby.go",
         "internal/tui/render_sessions.go",
         "internal/tui/resume.go",
         "internal/tui/ui_requests.go"
@@ -18458,6 +18429,7 @@
     "Unreachable": {
       "in": [
         "internal/chat/chat_transcript_render.go",
+        "internal/tui/notifications_pane.go",
         "internal/tui/render_sessions.go"
       ]
     },
@@ -19076,6 +19048,7 @@
     },
     "Work complete": {
       "in": [
+        "internal/tui/notifications_pane.go",
         "internal/tui/priority_cards.go"
       ]
     },
@@ -19168,11 +19141,6 @@
     "Working…": {
       "in": [
         "internal/chat/components_dialog_core.go"
-      ]
-    },
-    "Workspace": {
-      "in": [
-        "internal/tui/pane_controls.go"
       ]
     },
     "Workspace deleted.": {
@@ -19316,6 +19284,11 @@
     "Your daemon runs over SSH on %s, which must also be updated to %s to connect.": {
       "in": [
         "internal/cli/update_command.go"
+      ]
+    },
+    "Your decision": {
+      "in": [
+        "internal/tui/notifications_pane.go"
       ]
     },
     "ZONE": {
@@ -20814,7 +20787,7 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "d: dismiss notification": {
+    "d: dismiss failure": {
       "in": [
         "internal/tui/resume.go"
       ]
@@ -22897,17 +22870,7 @@
         "internal/cli/main.go"
       ]
     },
-    "notification card not found": {
-      "in": [
-        "internal/server/server_handlers.go"
-      ]
-    },
     "notification dismissal": {
-      "in": [
-        "internal/cli/dashboard_actions.go"
-      ]
-    },
-    "notification dismissals": {
       "in": [
         "internal/cli/dashboard_actions.go"
       ]
@@ -25269,11 +25232,6 @@
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "the daemon did not acknowledge the dismissal within %d seconds; it may still complete": {
-      "in": [
-        "internal/cli/dashboard_actions.go"
       ]
     },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {

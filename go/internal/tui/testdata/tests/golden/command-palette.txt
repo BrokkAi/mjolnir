@@ -1,18 +1,17 @@
 === prefix+? alias (120x40) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Suspend session…                                                  ctrl+b shift+x ▐│                │
 │  Priority — n  │  Restart agent                                                                    ▐│                │
 │                │  Rename session                                                    ctrl+b shift+t ▐│                │
 │hel ──────────  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│› · ACP pretty  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│  Idle  podman  │  Ignore notifications                                                             ▐│                │
-│  │ No message  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│  │             │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
-│                │  Session actions…                                                    . / ctrl+b . ▐│                │
+│› · ACP pretty  │  Ignore notifications                                                             ▐│                │
+│  Idle  podman  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│  │ No message  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│  │             │  Session actions…                                                    . / ctrl+b . ▐│                │
 │                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
 │                │  Container settings                                                               ▐│                │
 │                │  Change workspace… — There is no other workspace.                                 ▐│                │
@@ -20,20 +19,21 @@
 │                │  Copy session ID                                                                  ▐│                │
 │                │  Destroy session…                                                                 ▐│                │
 │                │  Sessions pane  ───────────────────────────────────────────────────────────────── ▐│                │
-│                │  Open session                                                               Enter ││                │
+│                │  Open session                                                               Enter ▐│                │
 │                │  Create session                                                  n / N / ctrl+b c ││                │
 │                │  Mark all read                                                           ctrl+b a ││                │
 │                │  Search sessions                                                                / ││                │
-│                │  Fold project                                                               Space ││  ──────────────╯
-│                │  Panes  ───────────────────────────────────────────────────────────────────────── ││  ──────────────╮
-│                │  Next pane                                                       Tab / ctrl+b tab ││                │
+│                │  Fold project                                                               Space ││                │
+│                │  Panes  ───────────────────────────────────────────────────────────────────────── ││  ──────────────╯
+│                │  Next pane                                                       Tab / ctrl+b tab ││  ──────────────╮
 │                │  Previous pane                                                   ctrl+b shift+tab ││                │
-│                │  Pane size                                                         ctrl+b shift+z ││  ──────────────╯
-│                │  Pane preset                                                             ctrl+b b ││  ─────── ▁   ▄ ╮
-│                │  Settings  ────────────────────────────────────────────────────────────────────── ││    Add machine │
-│                │  Manage agent profiles                                                            ││  ──────────────╯
-│                │  Add machine                                                                      ││  ─────── ▁   ▄ ╮
-│                │  Manage machines                                                                   │                │
+│                │  Pane size                                                         ctrl+b shift+z ││                │
+│                │  Pane preset                                                             ctrl+b b ││  ──────────────╯
+│                │  Settings  ────────────────────────────────────────────────────────────────────── ││  ─────── ▁   ▄ ╮
+│                │  Manage agent profiles                                                            ││    Add machine │
+│                │  Add machine                                                                      ││  ──────────────╯
+│                │  Manage machines                                                                  ││  ─────── ▁   ▄ ╮
+│                │  Manage runtimes                                                                   │                │
 │                │Save a recovery copy and release the environment. Resume this session later.        │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
@@ -42,18 +42,17 @@ Enter open · /                                                                 
 === prefix+: alias (120x40) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Suspend session…                                                  ctrl+b shift+x ▐│                │
 │  Priority — n  │  Restart agent                                                                    ▐│                │
 │                │  Rename session                                                    ctrl+b shift+t ▐│                │
 │hel ──────────  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│› · ACP pretty  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│  Idle  podman  │  Ignore notifications                                                             ▐│                │
-│  │ No message  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│  │             │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
-│                │  Session actions…                                                    . / ctrl+b . ▐│                │
+│› · ACP pretty  │  Ignore notifications                                                             ▐│                │
+│  Idle  podman  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│  │ No message  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│  │             │  Session actions…                                                    . / ctrl+b . ▐│                │
 │                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
 │                │  Container settings                                                               ▐│                │
 │                │  Change workspace… — There is no other workspace.                                 ▐│                │
@@ -61,20 +60,21 @@ Enter open · /                                                                 
 │                │  Copy session ID                                                                  ▐│                │
 │                │  Destroy session…                                                                 ▐│                │
 │                │  Sessions pane  ───────────────────────────────────────────────────────────────── ▐│                │
-│                │  Open session                                                               Enter ││                │
+│                │  Open session                                                               Enter ▐│                │
 │                │  Create session                                                  n / N / ctrl+b c ││                │
 │                │  Mark all read                                                           ctrl+b a ││                │
 │                │  Search sessions                                                                / ││                │
-│                │  Fold project                                                               Space ││  ──────────────╯
-│                │  Panes  ───────────────────────────────────────────────────────────────────────── ││  ──────────────╮
-│                │  Next pane                                                       Tab / ctrl+b tab ││                │
+│                │  Fold project                                                               Space ││                │
+│                │  Panes  ───────────────────────────────────────────────────────────────────────── ││  ──────────────╯
+│                │  Next pane                                                       Tab / ctrl+b tab ││  ──────────────╮
 │                │  Previous pane                                                   ctrl+b shift+tab ││                │
-│                │  Pane size                                                         ctrl+b shift+z ││  ──────────────╯
-│                │  Pane preset                                                             ctrl+b b ││  ─────── ▁   ▄ ╮
-│                │  Settings  ────────────────────────────────────────────────────────────────────── ││    Add machine │
-│                │  Manage agent profiles                                                            ││  ──────────────╯
-│                │  Add machine                                                                      ││  ─────── ▁   ▄ ╮
-│                │  Manage machines                                                                   │                │
+│                │  Pane size                                                         ctrl+b shift+z ││                │
+│                │  Pane preset                                                             ctrl+b b ││  ──────────────╯
+│                │  Settings  ────────────────────────────────────────────────────────────────────── ││  ─────── ▁   ▄ ╮
+│                │  Manage agent profiles                                                            ││    Add machine │
+│                │  Add machine                                                                      ││  ──────────────╯
+│                │  Manage machines                                                                  ││  ─────── ▁   ▄ ╮
+│                │  Manage runtimes                                                                   │                │
 │                │Save a recovery copy and release the environment. Resume this session later.        │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
@@ -101,14 +101,13 @@ Enter open · /                                                                 
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
-│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
+│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
 │                │Search commands…                                                                    │                │
 │                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Suspend session…                                                  ctrl+b shift+x  │                │
 │                │  Restart agent                                                                     │                │
 │                │  Rename session                                                    ctrl+b shift+t  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │  Ignore notifications                                                              │                │
 │                │  Interrupt turn — No turn is running.                                    ctrl+b i  │                │
 │                │  Interrupt all — No turn is running here or in its sub-agents.                     │                │
@@ -166,6 +165,7 @@ Enter open · /                                                                 
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
@@ -197,14 +197,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │                                   ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
-│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
+│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
 │                │Search commands…                                                                    │                │
 │                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Suspend session…                                                  ctrl+b shift+x  │                │
 │                │  Restart agent                                                                     │                │
 │                │  Rename session                                                    ctrl+b shift+t  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │  Ignore notifications                                                              │                │
 │                │  Interrupt turn — No turn is running.                                    ctrl+b i  │                │
 │                │  Interrupt all — No turn is running here or in its sub-agents.                     │                │
@@ -257,8 +256,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │Save a recovery copy and release the environment. Resume this session later.        │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                                                                                                                      │
 │                                                                                                        ──────────────╯
-│                                                                                                        ──────────────╮
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -429,18 +429,17 @@ Enter open                                                                      
 === non-container session commands (120x44) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 47 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 46 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Restart agent                                                                    ▐│                │
 │  Priority — n  │  Rename session                                                    ctrl+b shift+t ▐│                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│hel ──────────  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│› ■ ACP pretty  │  Ignore notifications                                                             ▐│                │
-│  Stopped  loc  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│  │ No message  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
-│  │             │  Session actions…                                                    . / ctrl+b . ▐│                │
-│                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
+│hel ──────────  │  Ignore notifications                                                             ▐│                │
+│› ■ ACP pretty  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│  Stopped  loc  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│  │ No message  │  Session actions…                                                    . / ctrl+b . ▐│                │
+│  │             │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
 │                │  Change workspace… — There is no other workspace.                                 ▐│                │
 │                │  Copy session ID                                                                  ▐│                │
 │                │  Destroy session…                                                                 ▐│                │
@@ -454,18 +453,19 @@ Enter open                                                                      
 │                │  Next pane                                                       Tab / ctrl+b tab ▐│                │
 │                │  Previous pane                                                   ctrl+b shift+tab ▐│                │
 │                │  Pane size                                                         ctrl+b shift+z ▐│                │
-│                │  Pane preset                                                             ctrl+b b ││                │
+│                │  Pane preset                                                             ctrl+b b ▐│                │
 │                │  Settings  ────────────────────────────────────────────────────────────────────── ││                │
-│                │  Manage agent profiles                                                            ││  ──────────────╯
-│                │  Add machine                                                                      ││  ──────────────╮
-│                │  Manage machines                                                                  ││                │
+│                │  Manage agent profiles                                                            ││                │
+│                │  Add machine                                                                      ││  ──────────────╯
+│                │  Manage machines                                                                  ││  ──────────────╮
 │                │  Manage runtimes                                                                  ││                │
-│                │  Open settings                                                           ctrl+b s ││  ──────────────╯
-│                │  Next spinner style                                                               ││  ─────── ▁   ▄ ╮
-│                │  Anywhere  ────────────────────────────────────────────────────────────────────── ││    Add machine │
-│                │  Show Priority                                                     ctrl+b shift+p ││  ──────────────╯
-│                │  Go AFK                                                                           ││  ─────── ▁   ▄ ╮
-│                │  Rename workspace…                                                 ctrl+b shift+w  │                │
+│                │  Open settings                                                           ctrl+b s ││                │
+│                │  Next spinner style                                                               ││  ──────────────╯
+│                │  Anywhere  ────────────────────────────────────────────────────────────────────── ││  ─────── ▁   ▄ ╮
+│                │  Show Priority                                                     ctrl+b shift+p ││    Add machine │
+│                │  Go AFK                                                                           ││  ──────────────╯
+│                │  Rename workspace…                                                 ctrl+b shift+w ││  ─────── ▁   ▄ ╮
+│                │  Delete workspace…                                                 ctrl+b shift+d  │                │
 │                │Restart the worker and harness inside the existing environment.                     │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │

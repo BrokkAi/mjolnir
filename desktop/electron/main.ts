@@ -759,15 +759,9 @@ function validTarget(value: unknown): value is DeepLinkTarget {
   return value.kind === 'priority' && (value.tab === null || value.tab === 'activity' || value.tab === 'decisions') && (value.decisionId === null || id(value.decisionId));
 }
 
-function validDismissal(value: unknown): boolean {
-  if (!isRecord(value) || typeof value.card !== 'boolean' || !isRecord(value.target)) return false;
-  const target = value.target;
-  if (Object.keys(target).length !== 1) return false;
-  if ('read_through' in target) return Number.isSafeInteger(target.read_through) && (target.read_through as number) >= 0;
-  if ('stack' in target) return isRecord(target.stack) && Number.isSafeInteger(target.stack.revision) && (target.stack.revision as number) >= 0;
-  if ('question' in target) return isRecord(target.question) && typeof target.question.turn_id === 'string' && Number.isSafeInteger(target.question.completed_ordinal);
-  if ('failure' in target) return isRecord(target.failure) && Number.isSafeInteger(target.failure.generation) && typeof target.failure.state === 'string' && (target.failure.last_error === undefined || target.failure.last_error === null || typeof target.failure.last_error === 'string');
-  return false;
+function validFailure(value: unknown): boolean {
+  return isRecord(value) && Number.isSafeInteger(value.generation) && typeof value.state === 'string' &&
+    (value.last_error == null || typeof value.last_error === 'string');
 }
 
 function validOffer(value: unknown): value is NotificationOffer & { foregroundRelevant: boolean } {
@@ -776,7 +770,7 @@ function validOffer(value: unknown): value is NotificationOffer & { foregroundRe
     || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean'
     || !['decision', 'ready', 'completed'].includes(String(value.category))
     || (value.canMute !== undefined && typeof value.canMute !== 'boolean')
-    || (value.dismissal !== undefined && !validDismissal(value.dismissal))) return false;
+    || (value.failure !== undefined && !validFailure(value.failure))) return false;
   if (value.decision !== undefined) {
     if (!isRecord(value.decision) || typeof value.decision.decisionId !== 'string' || !value.decision.decisionId
       || typeof value.decision.canReply !== 'boolean'
@@ -851,7 +845,7 @@ function setupSystemIntegration(): void {
   });
   notificationsReady = NotificationManager.create(Notification, process.platform, () => ({
       urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), completedSessions: t('Completed sessions'),
-      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), muteSession: t('Mute session'), reply: t('Reply'),
+      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), dismissFailure: t('Dismiss failure'), muteSession: t('Mute session'), reply: t('Reply'),
     }), {
       onOpen: (connectionId, target) => {
         void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));

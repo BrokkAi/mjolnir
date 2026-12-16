@@ -3,15 +3,19 @@ title: Priority and Decision Cards
 description: Triage Decision Cards and notifications in Priority, with Web Push and AFK support.
 ---
 
-In the terminal dashboard, desktop app and [Web UI](/web-viewer/), **Priority → Activity** shows up to 1,000 current events across sessions. Each update has its own summary. Consecutive events from the same session share a heading. If another session posts in between, the next update gets a fresh heading.
+**Priority → Activity** shows up to 1,000 events in the order the daemon receives them. New events appear at the bottom. When the feed fills up, each new event replaces the oldest one.
 
-New events appear at the bottom in the order your dashboard receives them. If a session goes offline after hours of inactivity, its failure notice appears at the bottom even if the last message is hours old. Refreshing an existing summary keeps it in place. When the feed is full, the next arrival pushes the first event out.
+Activity records what the daemon publishes. If a request opens and closes while the worker is disconnected and the daemon never sees it, it won’t appear in Activity after reconnection.
 
-The Activity count shows events still in the feed that you haven't seen since you last viewed Activity in that dashboard. It stays at zero while you're watching. Each new dashboard starts with its own count. Viewing Activity leaves conversation read receipts alone. Reading a conversation, dismissing an update or answering a question can remove it from the feed. Removing an event won't bring back an older one that the feed dropped.
+The terminal, desktop app, [Web UI](/web-viewer/) and phone share one Activity count. Viewing Activity marks updates through the latest displayed event as seen on all devices. Important replies stay in the feed after you read them, even after a restart. Opening a conversation clears its unread marker independently.
 
-Muting a session removes its summaries from Activity. When your dashboard sees that the session is unmuted, it treats all summaries in that first update as history, even if one just arrived. Only later arrivals appear in Activity and count toward the badge. You can still read earlier messages in the conversation.
+Questions, input requests, work completions and failures stay in Activity when their controls go away. Answering a Decision Card adds a separate entry with the headline, your choice and any note. Dismissing a card also adds an entry.
 
-**Decisions** groups open Decision Cards and questions by session. Its count still shows everything awaiting a decision, even if you already saw it in Activity. Use Previous and Next to step between them.
+**Decisions** groups open cards, input requests and work completions by session. A `?` marks an explicit request, including one from a child session. A reply that looks like a question gets an `!` until you view Activity. The AFK screen’s **Waiting for you** list follows Decisions.
+
+**Go to Session** in the terminal and **Open Session** in the Web UI or desktop app dismiss the Work Complete notice you opened. The event stays in Activity.
+
+Muting a session removes its updates from Activity. Unmuting it shows only new updates. Review check-ins remain visible.
 
 ## Decision Cards
 
@@ -23,9 +27,9 @@ On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question
 
 ## Priority in the terminal and Web UI
 
-Priority is pinned at the top of the terminal Sessions list. Click the update count to open **Activity** and clear the count. Click the decision preview below it to open **Decisions**. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between events on the current tab. The Web UI opens **Priority** at `/#priority`. Bookmarks and Web Push URLs using `/#notifications` and `/#notifications/<id>` still work. Forms stay open until answered. You can dismiss eligible notifications. Client read receipts are separate.
+Priority is pinned at the top of the terminal Sessions list. Click the update count to open **Activity** and clear the count. Click the decision preview below it to open **Decisions**. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between events on the current tab. The Web UI opens **Priority** at `/#priority`. Bookmarks and Web Push URLs using `/#notifications` and `/#notifications/<id>` still work. Use **Dismiss failure** to clear a reported failure without answering an open request.
 
-The `prefix+o` attention walk selects failures first, then unreachable sessions, sessions waiting for input, and unread answers across workspaces. **Settings → Advanced → Session order → Priority** is a separate session list layout.
+The `prefix+o` attention walk selects failures first, then unreachable sessions, sessions waiting for input, important updates, and unread answers across workspaces. **Settings → Advanced → Session order → Priority** is a separate session list layout.
 
 ## Terminal alerts
 
@@ -61,7 +65,7 @@ A push notification opens the matching session in the Web UI. If the Web UI is a
 
 ## Suppression, privacy, and troubleshooting
 
-`[notify]` controls alerts from the terminal client. It does not turn Web Push on or off. Web Push enablement and browser permission are per device. `mj new --ignore-notifications` (also available as **Start with notifications ignored** when creating a session) suppresses notifications for that session; it does not suspend the session or prevent it from asking for input. The Web UI and terminal also let you dismiss a particular notification or mark completed replies read. Dismissals are synchronized through the daemon; read receipts are per client. Neither is equivalent to muting all future notifications.
+`[notify]` controls alerts from the terminal client. It does not turn Web Push on or off. Web Push enablement and browser permission are per device. `mj new --ignore-notifications` (also available as **Start with notifications ignored** when creating a session) suppresses notifications for that session; it does not suspend the session or prevent it from asking for input.
 
 The daemon creates and stores its VAPID signing private key in its local data directory. It stores each browser's Web Push endpoint and encryption keys in its local database so it can deliver encrypted push messages. The encrypted payload contains a title, a short message body, a link to the session in the Web UI, and identifiers used to update the corresponding notification. The browser push service sees the destination endpoint and delivery metadata; the Web Push payload is encrypted for the browser subscription. Treat the daemon database and browser subscription as sensitive. The full trust boundaries and data flows are described in [Security](/security/).
 

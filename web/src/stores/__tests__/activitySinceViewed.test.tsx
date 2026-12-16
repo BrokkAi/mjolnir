@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { metadata, liveRow } from '../../test-utils';
+import { metadata, liveRow, cursor, mockFetch, jsonResponse, flush } from '../../test-utils';
 import type { DecisionCard, ViewerLaunchFailure } from '../../api/types';
 import { getPriorityActivityEntries, installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../activitySinceViewed';
 import { useSessionStore } from '../useSessionStore';
@@ -165,9 +165,9 @@ it('suppresses muted history on unmute, including delayed decisions, but shows l
   act(() => useSessionStore.setState({ sessionsById: { s: { ...active, notification_card: card(1002) }, other: liveRow('other') } }));
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
   expect(result.current.count).toBe(0);
-  // An accepted card may temporarily hide the same IDs; clearing it must not
+  // Clearing a concurrent accepted failure must not
   // resurrect the history suppressed at unmute.
-  act(() => useSessionStore.setState({ acceptedDismissals: { s: { card: true, target: JSON.stringify({ read_through: 1002 }) } } }));
+  act(() => useSessionStore.setState({ acceptedDismissals: { s: JSON.stringify({ failure: { generation: 1 } }) } }));
   act(() => useSessionStore.setState({ acceptedDismissals: {} }));
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:gate', 'decision:other']);
   // Decision visibility changes arrive after the unmute row.
@@ -269,4 +269,148 @@ it('suppresses a muted work-complete episode hidden by a decision card across un
   expect(result.current.entries).toEqual([]);
   expect(result.current.count).toBe(0);
   act(() => { setActivityViewing(false); stop(); });
+});
+
+it('acknowledges the rendered daemon deck only after cards sync and the covering dialog closes', async () => {
+  const { calls } = mockFetch({ '/api/v1/activity/read': () => jsonResponse({ read_through_seq: 12, high_water_seq: 12 }) });
+  const feed = { incarnation: 'daemon-1', revision: 5, read_through_seq: 0, high_water_seq: 12, entries: [{
+    kind: 'completion' as const, seq: 12, session_id: 's', created_at_ms: 100,
+    completion: { completed_ordinal: 7, kind: 'important' as const, message: { found: 'answer' } },
+  }] };
+  const current = cursor(3);
+  useSessionStore.setState({ auth: 'signed_in', cursor: current, snapshotIncarnation: current.incarnation,
+    meta: metadata({ activity_feed: feed }), sessionsById: { s: liveRow('s', { notification_card: null }) } });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => useActivitySinceViewed());
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  try {
+    act(() => setActivityViewing(true, feed));
+    expect(result.current).toBe(1);
+    document.body.appendChild(dialog);
+    act(() => {
+      useSessionStore.setState({ decisionCardsCursor: current });
+      setActivityViewing(true, feed, current);
+    });
+    expect(calls).toHaveLength(0);
+    await act(async () => { dialog.remove(); await flush(); });
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ through_seq: 12, incarnation: 'daemon-1' });
+    expect(result.current).toBe(0);
+    act(() => setActivityViewing(false));
+    act(() => useSessionStore.setState({ meta: metadata({ activity_feed: { ...feed, read_through_seq: 12 } }) }));
+    expect(getPriorityActivityEntries()[0]).toMatchObject({ completion: { message: { found: 'answer' } } });
+  } finally {
+    dialog.remove();
+    act(() => { setActivityViewing(false); stop(); });
+  }
+});
+
+it('keeps both requests in FIFO order around a different session’s update', () => {
+  const feed = { incarnation: 'stream', revision: 1, read_through_seq: 0, high_water_seq: 3, entries: [
+    { kind: 'form' as const, seq: 1, session_id: 's', holder: 's', created_at_ms: 10, request_id: 'a', form_message: 'First' },
+    { kind: 'completion' as const, seq: 2, session_id: 'other', created_at_ms: 20,
+      completion: { completed_ordinal: 5, kind: 'important' as const, message: 'none' as const } },
+    { kind: 'form' as const, seq: 3, session_id: 's', holder: 's', created_at_ms: 30, request_id: 'b', form_message: 'Second' },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed }),
+    sessionsById: { s: liveRow('s', { notification_card: null }), other: liveRow('other') } });
+  const stop = installActivitySinceViewed();
+  try {
+    const entries = getPriorityActivityEntries();
+    expect(entries.map(entry => entry.sessionId)).toEqual(['s', 'other', 's']);
+    expect(entries.map(entry => entry.kind === 'notification' && entry.item.row.notification_card?.form?.message))
+      .toEqual(['First', undefined, 'Second']);
+  } finally {
+    stop();
+  }
+});
+
+it('interleaves browser launch failures without reordering the shared FIFO by timestamp', () => {
+  const launches = ['3', '1', '2', '0', 'unpublished'].map(id => ({ id, workspace_id: 'w' }));
+  const feed = { incarnation: 'stream', revision: 1, read_through_seq: 5, high_water_seq: 6,
+    entries: ['0', null, '1', '2', null, '3'].map((id, i) => id === null ? {
+      kind: 'completion' as const, seq: i + 1, session_id: 's', created_at_ms: 10 - i,
+      completion: { completed_ordinal: i + 1, kind: 'important' as const, message: 'none' as const },
+    } : { kind: 'launch' as const, launch_id: id, seq: i + 1, session_id: '', created_at_ms: 0 }) };
+  const { calls } = mockFetch({});
+  const current = cursor(3);
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed, launch_failures: launches }),
+    sessionsById: { s: liveRow('s') }, decisionCards: [], cursor: current, decisionCardsCursor: current });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => useActivitySinceViewed());
+  try {
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual([
+      'launch-failure:0', 'completion:s:2', 'launch-failure:1', 'launch-failure:2', 'completion:s:5', 'launch-failure:3',
+    ]);
+    // The terminal read through 5 but does not display browser alerts.
+    expect(result.current).toBe(4);
+    act(() => setActivityViewing(true, feed, current));
+    expect(result.current).toBe(0);
+    expect(calls).toHaveLength(0);
+  } finally {
+    act(() => { setActivityViewing(false); stop(); });
+  }
+});
+
+it('renders a decision event even after its live card is gone', () => {
+  const feed = { incarnation: 'events', revision: 1, read_through_seq: 0, high_water_seq: 1, entries: [
+    { kind: 'decision' as const, seq: 1, session_id: 's', created_at_ms: 10, decision_id: 'open', headline: 'Which region?' },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed }),
+    sessionsById: { s: liveRow('s', { attention: 'failed' }) }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  try {
+    expect(getPriorityActivityEntries()).toMatchObject([{ kind: 'history', headline: 'Which region?' }]);
+  } finally {
+    stop();
+  }
+});
+
+it('keeps prior requests, work and failures as text beside a new live request', () => {
+  const prior = { session_id: 's', created_at_ms: 10, historical: true };
+  const form = { ...prior, kind: 'form' as const, holder: 's', request_id: 'slot', form_message: 'First' };
+  const feed = { incarnation: 'history', revision: 1, read_through_seq: 0, high_water_seq: 4, entries: [
+    { ...form, seq: 1 },
+    { ...prior, seq: 2, kind: 'work_complete' as const, episode_id: 'done' },
+    { ...prior, seq: 3, kind: 'failure' as const, headline: 'Worker stopped' },
+    { ...form, seq: 4, historical: false, form_message: 'Second' },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed }),
+    sessionsById: { s: liveRow('s') }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  try {
+    expect(getPriorityActivityEntries()).toMatchObject([
+      { kind: 'history', headline: 'First' },
+      { kind: 'history', label: 'Work complete' },
+      { kind: 'history', headline: 'Worker stopped' },
+      { kind: 'notification', part: 'form' },
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+it('retains dismissed and displaced launch errors and muted review answers in FIFO order', () => {
+  const feed = { incarnation: 'session', revision: 1, read_through_seq: 0, high_water_seq: 4, entries: [
+    { kind: 'launch' as const, launch_id: 'missing', launch_workspace_id: 'project', headline: 'Disk full', session_id: '', seq: 1, created_at_ms: 1 },
+    { kind: 'launch' as const, launch_id: 'dismissed', headline: 'No space', session_id: '', seq: 2, created_at_ms: 2 },
+    { kind: 'decision' as const, session_id: 's', review_checkin: true, decision_id: 'gate', seq: 3, created_at_ms: 3, headline: 'Continue?' },
+    { kind: 'response' as const, session_id: 's', review_checkin: true, decision_id: 'gate', seq: 4, created_at_ms: 4, response: { choice: 'Yes' } },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed,
+    launch_failures: [{ id: 'dismissed', workspace_id: 'project', error: 'No space' }] }),
+    sessionsById: { s: liveRow('s', { notifications_ignored: true }) }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  try {
+    act(() => useSessionStore.getState().dismissLaunchFailure('dismissed'));
+    expect(getPriorityActivityEntries()).toMatchObject([
+      { kind: 'launch', historical: true, failure: { error: 'Disk full', workspace_id: 'project' } },
+      { kind: 'launch', historical: true, failure: { error: 'No space' } },
+      { kind: 'history', headline: 'Continue?' },
+      { kind: 'history', response: { choice: 'Yes' } },
+    ]);
+  } finally {
+    stop();
+  }
 });

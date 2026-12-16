@@ -106,3 +106,15 @@ func TestBackgroundRecordsPreserveReadPositionsWithoutResurrectingSessions(t *te
 		t.Fatal("a removed session was resurrected")
 	}
 }
+
+func TestActivityReadResetsAndRejectsOldAcknowledgement(t *testing.T) {
+	c := dashboardContext{dashboard: populatedDashboard()}
+	c.setActivityFeed(&core.ActivityFeed{Incarnation: "old", HighWaterSeq: 10})
+	sent := uint64(10)
+	c.activityRead = receipt{saved: 8, desired: 10, inFlight: &sent}
+	c.setActivityFeed(&core.ActivityFeed{Incarnation: "new", HighWaterSeq: 2})
+	c.finishActivityRead(dashboardIoUpdateActivityRead{sent: &sent, through: 10})
+	if c.activityRead != (receipt{}) {
+		t.Fatalf("stale receipt: %+v", c.activityRead)
+	}
+}

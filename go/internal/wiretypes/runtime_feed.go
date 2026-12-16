@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -282,8 +283,19 @@ type DashboardIdleSnapshot struct {
 }
 
 type RuntimeProjection struct {
-	DashboardIdle   core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
-	SubagentParents SortedStringSet                                 `json:"subagent_parents"`
+	ActivityNativeSeq    int64                                           `json:"-"`
+	ActivityLaunches     []core.ActivityFeedEntry                        `json:"-"`
+	ActivityFailureTimes core.SnapshotMap[string, int64]                 `json:"-"`
+	ActivityForms        []core.ActivityFeedEntry                        `json:"-"`
+	ActivityDecisionSeq  int64                                           `json:"-"`
+	ActivityOpenCards    core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
+	LegacyImportant      map[string]uint64                               `json:"-"`
+	ActivityMutedCards   core.SnapshotMap[string, NotificationCard]      `json:"-"`
+	ActivityWork         map[string]core.WorkCompleteNotice              `json:"-"`
+	ActivityFeed         *core.ActivityFeed                              `json:"activity_feed,omitempty"`
+	ActivityCutoffs      map[string]uint64                               `json:"-"`
+	DashboardIdle        core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
+	SubagentParents      SortedStringSet                                 `json:"subagent_parents"`
 	// Revision is the legacy ordering shared with one-shot management
 	// responses.
 	Revision          uint64                                            `json:"revision"`
@@ -326,7 +338,7 @@ func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
 
 // Equal is Rust's derived PartialEq.
 func (p *RuntimeProjection) Equal(other *RuntimeProjection) bool {
-	return maps.Equal(p.SubagentParents, other.SubagentParents) && p.Revision == other.Revision &&
+	return reflect.DeepEqual(p.ActivityFeed, other.ActivityFeed) && maps.Equal(p.SubagentParents, other.SubagentParents) && p.Revision == other.Revision &&
 		p.Records.Equal(other.Records, feedJSONEqual[core.SessionRecord]) &&
 		p.EnvironmentOwners.Equal(other.EnvironmentOwners, feedComparableEqual[string]) &&
 		p.Subagents.Equal(other.Subagents, feedJSONEqual[core.SubagentMetadata]) &&
@@ -405,7 +417,7 @@ type scopeSelection struct {
 	// from one selection to the next by the cards that changed, never by
 	// walking them all.
 	decisionCounts core.SnapshotMap[string, int]
-	// operations is the sessions with an active lifecycle or move operation.
+	// operations includes lifecycle, move and retained Activity references.
 	operations map[string]struct{}
 	// ancestors is the opened parents and all of their ancestors.
 	ancestors map[string]struct{}
@@ -425,6 +437,13 @@ func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scop
 // an operation and the opened families' ancestors.
 func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
 	operations := map[string]struct{}{}
+	if full.ActivityFeed != nil {
+		for _, entry := range full.ActivityFeed.Entries {
+			if entry.Kind != core.ActivityLaunch {
+				operations[entry.SessionID] = struct{}{}
+			}
+		}
+	}
 	for _, operation := range full.Metadata.Lifecycles {
 		operations[operation.SessionID] = struct{}{}
 	}
@@ -503,6 +522,21 @@ func keepsRelation(full *RuntimeProjection, id string, rowKept bool) bool {
 	return record != nil && !record.Archived
 }
 
+// Browser launch alerts never cross the terminal wire. Preserve gaps in
+// the shared sequence so both clients acknowledge the same session events.
+func terminalActivity(feed *core.ActivityFeed) *core.ActivityFeed {
+	if feed == nil {
+		return nil
+	}
+	launch := func(e core.ActivityFeedEntry) bool { return e.Kind == core.ActivityLaunch }
+	if !slices.ContainsFunc(feed.Entries, launch) {
+		return feed
+	}
+	terminal := *feed
+	terminal.Entries = slices.DeleteFunc(slices.Clone(feed.Entries), launch)
+	return &terminal
+}
+
 // NewScopedProjection scopes full to the families parents opened.
 func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) ScopedProjection {
 	if parents == nil {
@@ -510,6 +544,7 @@ func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) S
 	}
 	selection := scopeSelectionOf(full, parents)
 	result := *full
+	result.ActivityFeed = terminalActivity(full.ActivityFeed)
 	result.Records = full.Records.Filtered(func(id string, _ *core.SessionRecord) bool {
 		return selection.keeps(full, parents, id)
 	})
@@ -577,6 +612,9 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	}
 	result := s.Projection
 	result.Revision = after.Revision
+	if before.ActivityFeed != after.ActivityFeed {
+		result.ActivityFeed = terminalActivity(after.ActivityFeed)
+	}
 	result.Metadata = after.Metadata
 	result.DecisionCards = after.DecisionCards
 
@@ -1840,6 +1878,7 @@ func (c *KeyedTranscriptChange) UnmarshalJSON(data []byte) error {
 
 // RuntimeDelta is what changed between two feed versions.
 type RuntimeDelta struct {
+	ActivityFeed      *core.ActivityFeed                  `json:"activity_feed,omitempty"`
 	Revision          *uint64                             `json:"revision"`
 	Records           KeyChanges[core.SessionRecord]      `json:"records"`
 	EnvironmentOwners KeyChanges[string]                  `json:"environment_owners,omitempty"`
@@ -2002,6 +2041,9 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 		SessionCPU:        changes(before.SessionCPU, after.SessionCPU, feedJSONEqual[SessionCpuView]),
 		DecisionCards:     changes(before.DecisionCards, after.DecisionCards, feedJSONEqual[core.DecisionCard]),
 	}
+	if after.ActivityFeed != nil && (before.ActivityFeed == nil || before.ActivityFeed.Revision != after.ActivityFeed.Revision) {
+		delta.ActivityFeed = after.ActivityFeed
+	}
 	if before.Revision != after.Revision {
 		revision := after.Revision
 		delta.Revision = &revision
@@ -2029,13 +2071,16 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 }
 
 func (d *RuntimeDelta) IsEmpty() bool {
-	return d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
+	return d.ActivityFeed == nil && d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
 		len(d.Subagents) == 0 && len(d.Sessions) == 0 && len(d.Verdicts) == 0 &&
 		len(d.Moves) == 0 && len(d.NativeAgents) == 0 && len(d.SessionCPU) == 0 &&
 		d.Metadata == nil && len(d.Transcripts) == 0 && len(d.DecisionCards) == 0 && !d.DecisionCardsDeferred
 }
 
 func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
+	if d.ActivityFeed != nil {
+		projection.ActivityFeed = d.ActivityFeed
+	}
 	if d.Revision != nil {
 		projection.Revision = *d.Revision
 	}

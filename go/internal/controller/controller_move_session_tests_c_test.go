@@ -715,7 +715,9 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	launch, err := fixture.Controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 	requireNoError(t, err)
 	conn := controllerRelayLeaseConnectionMut(&relay.v0)
-	requireNoError(t, conn.Client.RestartHarnessInPlace(ctx, operation.OperationID, storeID, &launch, &candidate))
+	requireNoError(t, conn.Client.RestartHarnessInPlace(ctx, core.RelayRequestRestartHarnessInPlace{
+		OperationID: operation.OperationID, ExpectedStoreID: storeID, LaunchConfig: launch, CandidateID: &candidate,
+	}))
 	status, err := conn.Client.Status(ctx)
 	requireNoError(t, err)
 	if status.InPlaceMoveHold == nil {

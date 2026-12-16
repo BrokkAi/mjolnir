@@ -1,7 +1,8 @@
+import { MarkdownContent } from '../../components/MarkdownContent';
 import type { SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { t } from '../../l10n';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkComplete, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { elicitationTimestamp, priorityDestination, relativeTime } from './notificationsLogic';
@@ -43,14 +44,17 @@ export function FollowUpCard({ row, entryKey, kind, now, onSkip, active, workspa
   return <ActionCardShell active={active}>
     <div className="flex gap-2 text-xs text-muted"><ActionCardBadge tone="accent">{kind === 'native' ? t('Needs input') : t('Work complete')}</ActionCardBadge><span>{row.title || row.id}</span>{workspaceName && <span>{workspaceName}</span>}{timestamp != null && <span>{relativeTime(timestamp, now)}</span>}</div>
     <h2 className="mt-3 font-semibold">{kind === 'native' ? t('Waiting for your input') : t('Agent has finished its work')}</h2>
-    {kind === 'native' && <p>{row.notification_card?.form?.message}</p>}
+    {kind === 'native' && <MarkdownContent compact text={row.notification_card?.form?.message ?? ''} />}
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); void send(); }}><input aria-label={t('Quick Reply')} placeholder={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={text} onChange={event => setDraft(draftKey, { draft: event.target.value, error: null })} /><button className={CARD_BUTTON_CLASS} disabled={!text.trim() || pending}>{t('Send')}</button></form>
     {error && <p role="alert">{error}</p>}
     <div className="mt-3 flex flex-wrap gap-2">
       {kind === 'work_complete' && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: row.id })}>{t('Suspend')}</button>}
       {canDismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('dismiss')}>{t('Dismiss')}</button>}
       {canDismiss && onSkip && row.verdict.work_complete?.can_ignore && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('ignore')}>{t('Ignore')}</button>}
-      <button type="button" className={CARD_BUTTON_CLASS} onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
+      <button type="button" className={CARD_BUTTON_CLASS} onClick={() => {
+        if (canDismiss) acknowledgeWorkComplete(row);
+        navigate(priorityDestination(row));
+      }}>{t('Open Session ↗')}</button>
       {onSkip && <button type="button" className={CARD_BUTTON_CLASS} onClick={onSkip}>{t('Skip')}</button>}
     </div>
   </ActionCardShell>;

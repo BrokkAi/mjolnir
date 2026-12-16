@@ -383,15 +383,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			if activity {
 				drawActivityHeaderBand(frame, row)
 			}
-			now := uint64(max(c.now.Unix(), 0))
-			recencySeconds := entry.recency / 1_000
 			age := l10n.T("age unknown")
-			if !entry.unstamped && recencySeconds != 0 {
-				var elapsed uint64
-				if now > recencySeconds {
-					elapsed = now - recencySeconds
-				}
-				age = l10n.Count(elapsed, "%ds ago", "%ds ago", elapsed)
+			if !entry.unstamped && entry.recency >= 1_000 {
+				age = decisionAge(c.now.UnixMilli(), int64(entry.recency))
 			}
 			prefix := entry.marker()
 			if entry.workComplete != nil {
@@ -412,13 +406,13 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		})
 	}
 
-	markedContinuation := activity && chained
+	prefix := ""
+	if activity && chained {
+		prefix = entry.marker() + " "
+	}
 	if activity && !active {
 		text := dashboard.selectedNotificationText(entry)
-		if markedContinuation {
-			text = entry.marker() + " " + text
-		}
-		c.addNotificationPreview(stream, index, entry.key(), text)
+		c.addNotificationPreview(stream, index, entry.key(), prefix, text)
 		return -1
 	}
 
@@ -445,10 +439,7 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		c.addFormBlock(stream, index, entry, dashboard.notificationFormDestination(entry), formHeight)
 	} else {
 		text := c.notificationCardText(entry, active, false, formOpen, true)
-		if markedContinuation {
-			text = entry.marker() + " " + text
-		}
-		c.addWrappedText(stream, index, entry.key(), text)
+		c.addWrappedText(stream, index, entry.key(), prefix, text)
 	}
 
 	replyRow := -1
@@ -463,8 +454,6 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	}
 	if entry.workComplete != nil {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSuspend), l10n.T("Suspend"), true})
-	}
-	if entry.workComplete != nil || (dashboard.entryIsGlideQuestion(entry) && entry.target != nil) {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
 	}
 	if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
@@ -583,7 +572,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			rows = rows[:len(rows)-1]
 			status, after = c.formStatusText(sessionID, true, formOpen)
 			if !after {
-				c.addWrappedText(stream, index, entry.key(), status)
+				c.addWrappedText(stream, index, entry.key(), "", status)
 			}
 		}
 		for _, row := range rows {
@@ -591,10 +580,10 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			stream.appendRow(row)
 		}
 		if active && after {
-			c.addWrappedText(stream, index, entry.key(), status)
+			c.addWrappedText(stream, index, entry.key(), "", status)
 		}
 	} else {
-		c.addWrappedText(stream, index, entry.key(), c.notificationCardText(entry, active, false, formOpen, false))
+		c.addWrappedText(stream, index, entry.key(), "", c.notificationCardText(entry, active, false, formOpen, false))
 	}
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		// Go to Session leads: the row draws only the buttons that fit, and it
@@ -665,8 +654,8 @@ func (c *streamContext) addActivityPreview(stream *priorityStream, card int, gro
 	}
 }
 
-func (c *streamContext) addNotificationPreview(stream *priorityStream, card int, key priorityCardKey, text string) {
-	wrapped := c.dashboard.wrappedNotificationText(key, text, c.width)
+func (c *streamContext) addNotificationPreview(stream *priorityStream, card int, key priorityCardKey, prefix, text string) {
+	wrapped := c.dashboard.wrappedNotificationText(key, prefix, text, c.width)
 	var groups []activityPreviewGroup
 	remaining := 5
 	for i, part := range wrapped.parts {
@@ -680,8 +669,8 @@ func (c *streamContext) addNotificationPreview(stream *priorityStream, card int,
 }
 
 // addWrappedText uses the cached layout for both paint and selection.
-func (c *streamContext) addWrappedText(stream *priorityStream, card int, key priorityCardKey, text string) {
-	wrapped := c.dashboard.wrappedNotificationText(key, text, c.width)
+func (c *streamContext) addWrappedText(stream *priorityStream, card int, key priorityCardKey, prefix, text string) {
+	wrapped := c.dashboard.wrappedNotificationText(key, prefix, text, c.width)
 	for group, part := range wrapped.parts {
 		for index, line := range part.Rows() {
 			row := streamRow{card: card, continuation: index > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
@@ -868,8 +857,12 @@ func (c *streamContext) drawNotificationReply(
 
 // wrappedRows is text as the rows a selection copies from, wrapped to width.
 func wrappedRows(text string, width int) []chat.Line {
-	rows := chat.NewSelectableText(text, width)
-	return rows.Rows()
+	var rows []chat.Line
+	for _, line := range chat.MarkdownLines(text, width, chat.Style{}) {
+		part := chat.NewSelectableStyledText(line.Line, width, line.ContinuationIndent)
+		rows = append(rows, part.Rows()...)
+	}
+	return rows
 }
 
 // inlineDecisionPane owns the viewport and visible card identity. The inbox and session

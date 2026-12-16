@@ -472,3 +472,7 @@ func (*profileBackend) AskDecisionQuestion(context.Context, store.AskDecisionQue
 func (*profileBackend) RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
 	panic("unexpected RespondDecision")
 }
+
+func (b *profileBackend) MarkActivityRead(ctx context.Context, through uint64, incarnation string) (client.ActivityRead, error) {
+	panic("not implemented")
+}

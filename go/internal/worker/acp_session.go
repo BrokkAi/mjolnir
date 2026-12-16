@@ -1249,6 +1249,22 @@ func (s *servedSession) serve() (SessionRestart, error) {
 	}
 }
 
+// Decide on the relay writer. An earlier event is either in the verdict or
+// still counted at the gate. Success seals this bridge's sender for good.
+func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
+	if s.spec.TerminalOwner == nil {
+		return false
+	}
+	owner := s.spec.TerminalOwner.Value()
+	if owner == nil {
+		return false
+	}
+	retired, err := RelayTryReadValue(owner, func(r *DurableRelay) bool {
+		return r.safeToMove(s.spec.Harness, purpose, nil, nil) && s.events.retireIfDrained()
+	})
+	return err == nil && retired
+}
+
 // command handles one command while no prompt runs. done says the session
 // ends with restart.
 func (s *servedSession) command(request CommandRequest) (restart SessionRestart, done bool, err error) {
@@ -1383,6 +1399,10 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, request.Target, request.Resolved)
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
+		if request.IdleFor != "" && !s.tryRetireBridge(request.IdleFor) {
+			request.refuseBusy()
+			return nil, false, nil
+		}
 		var resumeSession *string
 		if request.LaunchConfig.NativeSessionID != nil {
 			nativeSessionID := *request.LaunchConfig.NativeSessionID
@@ -2265,7 +2285,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestStopBackgroundTask:
 				resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, command.Target, command.Resolved)
 			case CommandRequestReloadLaunchConfig:
-				command.refuse("cannot reload launch configuration while a turn is active")
+				command.refuseBusy()
 			}
 		case turnModeRestored:
 			modeRestoration = nil

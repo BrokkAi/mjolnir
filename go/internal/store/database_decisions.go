@@ -223,7 +223,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if checkin {
 				reviewRoot, reviewRound = root, round
 			}
-			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round,review_id) VALUES (?1,?2,'open',?3,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13,NULLIF(?15,''))`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind, out.Card.ReviewID)
+			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,created_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round,review_id) VALUES (?1,?2,'open',?3,?11,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13,NULLIF(?15,''))`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind, out.Card.ReviewID)
 			if err != nil {
 				return out, err
 			}

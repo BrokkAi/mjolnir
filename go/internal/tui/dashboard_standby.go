@@ -5,6 +5,7 @@ package tui
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -202,27 +203,24 @@ func (d *DashboardState) stoppedNotificationRow(sessionID string) bool {
 		d.isListedTopLevelSession(session, session.WorkspaceID)
 }
 
-// stoppedFailureGuidance is what a person can do with a stopped row: resume
-// it with Enter when the record can be resumed, and dismiss or destroy it
-// from its actions menu.
+// The actions menu can be available even when a configuration failure
+// has no recorded failure to dismiss.
 func (d *DashboardState) stoppedFailureGuidance(sessionID string) string {
-	unresumable := false
-	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
-		_, unresumable = unresumableReason(session.State)
-	}
+	hints := []string{l10n.T("Sessions")}
 	enter := d.keyLabels(CommandIdOpenSession)
-	resumes := !unresumable && len(enter) > 0
-	keys := d.keyLabels(CommandIdSessionActions)
-	switch {
-	case resumes && len(keys) > 0:
-		return l10n.F("In Sessions, %s resumes it; %s opens its actions: Dismiss notification or Destroy session.", enter[0], keys[0])
-	case resumes:
-		return l10n.F("In Sessions, %s resumes it; its actions menu has: Dismiss notification or Destroy session.", enter[0])
-	case len(keys) > 0:
-		return l10n.F("In Sessions, %s opens its actions: Dismiss notification or Destroy session.", keys[0])
-	default:
-		return l10n.T("In Sessions, its actions menu has: Dismiss notification or Destroy session.")
+	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil && len(enter) > 0 {
+		if _, blocked := unresumableReason(session.State); !blocked {
+			hints = append(hints, enter[0]+" "+l10n.T("Resume"))
+		}
 	}
+	actions := spec(CommandIdSessionActions).label.T()
+	if keys := d.keyLabels(CommandIdSessionActions); len(keys) > 0 {
+		actions = keys[0] + " " + actions
+	}
+	if _, ready := dismissNotificationAvailableFor(d, sessionID).(AvailabilityReady); ready {
+		actions += " " + chat.ThemeGlyphs().Navigate + " " + spec(CommandIdDismissNotification).label.T()
+	}
+	return strings.Join(append(hints, actions), chat.FooterSeparator())
 }
 
 // NoticeNamingWorkspace makes a daemon notice about a session in another

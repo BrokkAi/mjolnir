@@ -1638,8 +1638,10 @@ func TestAConfidentUnneededJudgmentReleasesTheLeftoverTasksUntilTheEvidenceMoves
 				t.Errorf("%s replacement %v: %#v", stage, replacement, verdict)
 			}
 		}
-		if move := state.SafeToMove(core.HarnessKindClaude, core.MovePurposeManual); move != wantIdle {
-			t.Errorf("%s manual move = %t, want %t", stage, move, wantIdle)
+		for _, purpose := range []core.MovePurpose{core.MovePurposeManual, core.MovePurposeQuotaRetry} {
+			if move := state.SafeToMove(core.HarnessKindClaude, purpose); move != wantIdle {
+				t.Errorf("%s move %v = %t, want %t", stage, purpose, move, wantIdle)
+			}
 		}
 		command := "suspend-" + stage
 		request := core.RelayRequestReserveSuspendIdle{CommandID: command}

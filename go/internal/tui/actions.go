@@ -514,16 +514,11 @@ func dismissNotificationAvailableFor(dashboard *DashboardState, sessionID string
 	if !dashboard.state.Get().Sessions.ContainsKey(sessionID) {
 		return AvailabilityHidden{}
 	}
-	// A child's open form is answered in the child, never dismissed here:
-	// Open sub-agent question takes this row's place.
-	if _, ok := dashboard.waitingChildOf(sessionID); ok {
+	if _, ok := dashboard.failureTarget(sessionID); !ok {
 		return AvailabilityHidden{}
 	}
 	if dashboard.notificationDismissalPending(sessionID) {
-		return AvailabilityBlocked{Reason: l10n.T("Dismissing notification")}
-	}
-	if _, ok := dashboard.notificationDismissalTarget(sessionID); !ok {
-		return AvailabilityBlocked{Reason: l10n.T("No dismissible notification is active")}
+		return AvailabilityBlocked{Reason: l10n.T("Dismissing failure")}
 	}
 	return AvailabilityReady{}
 }
@@ -1432,8 +1427,8 @@ func commandTable() []CommandSpec {
 		},
 		{
 			id:          CommandIdDismissNotification,
-			label:       "Dismiss notification",
-			description: "Dismiss this notification without sending input or granting approval.",
+			label:       "Dismiss failure",
+			description: "Dismiss this session’s failure.",
 			scope:       ScopeSession,
 			paneKeys:    nil,
 			footer:      noFooter,
@@ -2061,16 +2056,14 @@ func notificationRestoreAvailable(dashboard *DashboardState) Availability {
 	return AvailabilityHidden{}
 }
 
-// notificationClearAvailable is Dismiss: only a Decision Card can be
-// dismissed, as an explicit answer that selects no option. Ordinary
-// Activity cards are a feed and clear nothing.
+// Dismiss applies to eligible Decision Cards and Work Complete notices.
 func notificationClearAvailable(dashboard *DashboardState) Availability {
 	entry := dashboard.activeNotification()
 	if entry == nil {
 		return AvailabilityHidden{}
 	}
 	if entry.decision == nil {
-		if (entry.workComplete != nil || dashboard.entryIsGlideQuestion(entry)) && entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target) {
+		if entry.workComplete != nil && entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target) {
 			return AvailabilityReady{}
 		}
 		return AvailabilityHidden{}

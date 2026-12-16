@@ -1395,9 +1395,13 @@ func (s *RelayOperationalState) SafeToReplaceFor(harness HarnessKind, replacemen
 func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleVerdict {
 	adjusted := *context
 	adjusted.PreparationFailed = s.HarnessPreparationFailed()
-	adjusted.ActiveMonitors = max(adjusted.ActiveMonitors, BackgroundCommandMonitorCount(s.BackgroundCommands))
+	monitors := BackgroundCommandMonitorCount(s.BackgroundCommands)
+	adjusted.ActiveMonitors = max(adjusted.ActiveMonitors, monitors)
 	facts := s.Facts()
 	adjusted.nativeAgents = s.NativeAgentCount
+	// Activity counts native agents and monitors in the total. IdleFor gives
+	// each its own blocker, independent of the judgment on leftover commands.
+	facts.BackgroundCommands = len(s.BackgroundCommands) - monitors
 	if adjusted.Suspend {
 		adjusted.reviewOpen = s.ReviewOpen
 		// Suspend must still protect accepted work in a closed projection.
@@ -1412,7 +1416,7 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleV
 			adjusted.suspendTurn = "steering is settling"
 		case s.AuthenticationRetryIntent != nil:
 			adjusted.suspendTurn = "an authentication retry is waiting"
-		case s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
+		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
 			adjusted.suspendTurn = "a quota recovery is armed"
 		}
 	}
@@ -1438,16 +1442,8 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 		result.State = DashboardIdleIdle
 		return result
 	}
-	allUnknown := func(blockers []SuspendBusyReason) bool {
-		for _, blocker := range blockers {
-			if _, ok := blocker.(SuspendBusyReasonUnknownBackgroundWork); !ok {
-				return false
-			}
-		}
-		return true
-	}
-	unknownOnly := len(verdict.blockers) > 0 && allUnknown(verdict.blockers)
-	if unknownOnly && activity.IsIdle() && !pending {
+	knownWork := verdict.hasKnownWork()
+	if !knownWork && activity.IsIdle() && !pending {
 		result.State = DashboardIdleUnknown
 		return result
 	}
@@ -1465,13 +1461,13 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 		}
 		result.Blockers = append(result.Blockers, reason)
 	}
-	if (allUnknown(verdict.blockers) && activity.IsIdle() && pending) || facts.ActiveUserShells > 0 {
+	if (!knownWork && activity.IsIdle() && pending) || facts.ActiveUserShells > 0 {
 		noShell := facts
 		noShell.ActiveUserShells = 0
 		withoutShell := *s
 		withoutShell.ActiveUserShells = nil
 		shellFreeActivity := Classify(&noShell)
-		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && allUnknown(withoutShell.IdleFor(&ctx, nowMs).blockers) && shellFreeActivity.IsIdle() {
+		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && !withoutShell.IdleFor(&ctx, nowMs).hasKnownWork() && shellFreeActivity.IsIdle() {
 			result.AgentBusy = false
 		}
 	}
@@ -1480,14 +1476,34 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 
 // SafeToMove is Move's purpose-specific interruption decision.
 func (s *RelayOperationalState) SafeToMove(harness HarnessKind, purpose MovePurpose) bool {
-	if purpose == MovePurposeManual {
-		return s.SafeToReplace(harness)
-	}
-	if s.HarnessPreparationFailed() || (s.Steering != nil && s.Steering.HoldsQueue()) {
+	return s.SafeToMoveIn(NewMoveIdleContext(harness, purpose))
+}
+
+// SafeToMoveIn includes any additional admissions held by the worker.
+func (s *RelayOperationalState) SafeToMoveIn(ctx IdleContext) bool {
+	switch ctx.movePurpose {
+	case MovePurposeManual:
+	case MovePurposeQuotaRetry:
+		if s.Execution == RelayExecutionStateClosed || s.CheckpointOnly || s.HarnessPreparationFailed() || (s.Steering != nil && s.Steering.HoldsQueue()) {
+			return false
+		}
+	default:
 		return false
 	}
-	facts := s.Facts()
-	return SafeToMove(&facts, harness, purpose)
+	return s.IdleFor(&ctx, EpochMillis()).IsIdle()
+}
+
+// QuotaMoveWorkInFlight decides when to retry the same quota assessment.
+// Only observable work can finish. A foreign barrier or unknown provider
+// inventory still fails admission, but is not a job to wait for.
+func (s *RelayOperationalState) QuotaMoveWorkInFlight() bool {
+	if !s.NativeSessionIsReady() || s.HarnessPreparationFailed() {
+		return false
+	}
+	// The harness only adds inventory checks, which cannot signal completion.
+	ctx := NewMoveIdleContext("", MovePurposeQuotaRetry)
+	ctx.IgnoreCheckpointBarrier = true
+	return s.IdleFor(&ctx, EpochMillis()).hasKnownWork()
 }
 
 // HarnessPreparationFailed: terminal startup failure; this worker cannot

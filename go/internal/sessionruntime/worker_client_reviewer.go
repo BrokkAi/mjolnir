@@ -451,13 +451,8 @@ func (c *RelayClient) ReleaseInPlaceMoveDispatchChecked(ctx context.Context, ope
 	return errors.New("relay returned an unexpected response to ReleaseInPlaceMoveDispatch")
 }
 
-func (c *RelayClient) RestartHarnessInPlace(ctx context.Context, operationID string, expectedStoreID string, launchConfig *core.WorkerLaunchConfig, candidateID *string) error {
-	payload, err := c.Call(ctx, core.RelayRequestRestartHarnessInPlace{
-		CandidateID:     candidateID,
-		OperationID:     operationID,
-		ExpectedStoreID: expectedStoreID,
-		LaunchConfig:    *launchConfig,
-	})
+func (c *RelayClient) RestartHarnessInPlace(ctx context.Context, request core.RelayRequestRestartHarnessInPlace) error {
+	payload, err := c.Call(ctx, request)
 	if err != nil {
 		return err
 	}

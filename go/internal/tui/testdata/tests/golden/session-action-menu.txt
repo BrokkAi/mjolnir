@@ -14,7 +14,6 @@
 │  │             │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -24,16 +23,17 @@
 │                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
 │                │  Container settings                                                                │                │
 │                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
+│                │  Suspend…                                                          ctrl+b shift+x  │                │
+│                │  Restart                                                                           │  ──────────────╯
+│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │  ──────────────╮
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
-│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │    Add machine │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │                │
+│                │attention state still renders.                                                      │  ──────────────╯
+│                │                                                                                    │  ─────── ▁   ▄ ╮
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
+│                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -44,18 +44,18 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open                                                                                                        │
+│ Create   Open   Filter: _____________││                                                                              │
 │                                                                                                                      │
-│  Priority — n  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│                │                                                                   Copy session ID  │                │
-│hel ──────────  │  codex-1                                                                           │                │
-│› · ACP pretty  │  Sub-agents Mjolnir                                                                │                │
-│  Idle  podman  │  CPU        no CPU data yet                                                        │                │
-│  │ No message  │  Container  4 CPUs · 8 GiB memory                                                  │                │
-│  │             │                                                                                    │                │
+│  Priority — n                                                                                                        │
+│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│hel ──────────  │                                                                   Copy session ID  │                │
+│› · ACP pretty  │  codex-1                                                                           │                │
+│  Idle  podman  │  Sub-agents Mjolnir                                                                │                │
+│  │ No message  │  CPU        no CPU data yet                                                        │                │
+│  │             │  Container  4 CPUs · 8 GiB memory                                                  │                │
+│                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -85,18 +85,18 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open                                                                                                        │
+│ Create   Open   Filter: _____________││                                                                              │
 │                                                                                                                      │
-│  Priority — n  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│                │                                                                   Copy session ID  │                │
-│hel ──────────  │  codex-1                                                                           │                │
-│› · ACP pretty  │  Sub-agents Native · 0 of 1 working                                                │                │
-│  Idle  podman  │  CPU        2.0%+ hourly / 3.0%+ recent                                            │                │
-│  │ No message  │             (tree of 2; process tree 3.0%, 1 of 2 measured)                        │                │
-│  │             │                                                                                    │                │
+│  Priority — n                                                                                                        │
+│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│hel ──────────  │                                                                   Copy session ID  │                │
+│› · ACP pretty  │  codex-1                                                                           │                │
+│  Idle  podman  │  Sub-agents Native · 0 of 1 working                                                │                │
+│  │ No message  │  CPU        2.0%+ hourly / 3.0%+ recent                                            │                │
+│  │             │             (tree of 2; process tree 3.0%, 1 of 2 measured)                        │                │
+│                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -137,7 +137,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │             │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -147,16 +146,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
 │                │  Container settings                                                                │                │
 │                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
+│                │  Suspend…                                                          ctrl+b shift+x  │                │
+│                │  Restart                                                                           │  ──────────────╯
+│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │  ──────────────╮
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
-│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │    Add machine │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │                │
+│                │attention state still renders.                                                      │  ──────────────╯
+│                │                                                                                    │  ─────── ▁   ▄ ╮
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
+│                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -178,7 +178,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │             │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -188,16 +187,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
 │                │  Container settings                                                                │                │
 │                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
+│                │  Suspend…                                                          ctrl+b shift+x  │                │
+│                │  Restart                                                                           │  ──────────────╯
+│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │  ──────────────╮
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
-│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │    Add machine │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │                │
+│                │attention state still renders.                                                      │  ──────────────╯
+│                │                                                                                    │  ─────── ▁   ▄ ╮
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
+│                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -215,9 +215,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │ ╭Session──────────────────────────╮  ││                               ✦  M J O L N I R                               │
-│ │Dismiss notification             │  ││                                                                              │
-│ │Copy session ID                  │  ││                  Select a session to open its conversation.                  │
-│ │New session with these settings  │  ││                                                                              │
+│ │Copy session ID                  │  ││                                                                              │
+│ │New session with these settings  │  ││                  Select a session to open its conversation.                  │
 │ ╰─────────────────────────────────╯  ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -229,6 +228,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
@@ -244,9 +244,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-disabled context Dismiss click: None
-disabled context Dismiss click: None
-disabled context Dismiss digit: None
 context menu Enter opens on Copy: CopySessionId { session_id: "session-1" }
 === after the context menu copy (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -254,47 +251,6 @@ context menu Enter opens on Copy: CopySessionId { session_id: "session-1" }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│                                      ││                                                                              │
-│  Priority — nothing needs you        ││                                                                              │
-│                                      ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-=== workspace menu, no dismissible notifications (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ default                            ≡ ││                                                                              │
-╰╭Workspace────────────╮───────────────╯│                                                                              │
-╭│Clear notifications  │──── ▁   ▄   □ ╮│                                                                              │
-│╰─────────────────────╯: _____________││                                                                              │
 │                                      ││                                                                              │
 │  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
@@ -346,7 +302,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │             │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -356,16 +311,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
 │                │  Container settings                                                                │                │
 │                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
+│                │  Suspend…                                                          ctrl+b shift+x  │                │
+│                │  Restart                                                                           │  ──────────────╯
+│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │  ──────────────╮
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
-│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │    Add machine │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │                │
+│                │attention state still renders.                                                      │  ──────────────╯
+│                │                                                                                    │  ─────── ▁   ▄ ╮
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
+│                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -413,97 +369,9 @@ action: CopySessionId { session_id: "session-1" }
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-keyboard selection after skipping disabled Dismiss: Some(RenameSession)
-disabled Dismiss mouse-down action: None
-disabled Dismiss mouse-up action: None
-selection after disabled click: Some(RenameSession)
-=== disabled Dismiss remains open (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ default                            ≡ ││                                                                              │
-╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
-│                                                                                                                      │
-│  Priority — n                                                                                                        │
-│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│hel ──────────  │                                                                   Copy session ID  │                │
-│› · ACP pretty  │  codex-1                                                                           │                │
-│  Idle  podman  │  Sub-agents Native                                                                 │                │
-│  │ No message  │  CPU        no CPU data yet                                                        │                │
-│  │             │                                                                                    │                │
-│                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
-│                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
-│                │  Ignore                                                                            │                │
-│                │                                                                                    │                │
-│                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
-│                │› Rename…                                                           ctrl+b shift+t  │                │
-│                │  Change Workspace › — There is no other workspace.                                 │                │
-│                │                                                                                    │                │
-│                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
-│                │  Container settings                                                                │                │
-│                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
-│                │  Destroy…                                                                          │                │
-│                │Give the selected session your own title.                                           │  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
-│                                                                                                        ──────────────╯
-│                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-=== workspace menu, dismissible notification (120x40) ===
+=== row context menu, failed session (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
-│ default ?1                         ≡ ││                                                                              │
-╰╭Workspace────────────╮───────────────╯│                                                                              │
-╭│Clear notifications  │──── ▁   ▄   □ ╮│                                                                              │
-│╰─────────────────────╯: _____________││                                                                              │
-│                                      ││                                                                              │
-│  Priority  1 update                  ││                                                                              │
-│                                      ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
-│› ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ Waiting on you to choose a target.││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-workspace clear notifications: DismissNotifications { dismissals: [("session-1", Question(InferredQuestion { turn_id: "prompt-1", completed_ordinal: 3 }))] }
-notice after a refused workspace clear: Some("Could not dismiss 1 notification: daemon refused")
-=== row context menu, dismissible notification (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
-│ default ?1                         ≡ ││                                                                              │
+│ default ×1                         ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -511,9 +379,9 @@ notice after a refused workspace clear: Some("Could not dismiss 1 notification: 
 │  Priority  1 update                  ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› ? ACP pretty name                 ⋯ ││                                                                              │
+│› × ACP pretty name                 ⋯ ││                                                                              │
 │ ╭Session──────────────────────────╮  ││                               ✦  M J O L N I R                               │
-│ │Dismiss notification             │t.││                                                                              │
+│ │Dismiss failure                  │  ││                                                                              │
 │ │Copy session ID                  │  ││                  Select a session to open its conversation.                  │
 │ │New session with these settings  │  ││                                                                              │
 │ ╰─────────────────────────────────╯  ││                                                                              │
@@ -542,9 +410,9 @@ notice after a refused workspace clear: Some("Could not dismiss 1 notification: 
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-=== active prose question (120x40) ===
+=== retry after a failed dismissal (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
-│ default ?1                         ≡ ││                                                                              │
+│ default ×1                         ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -552,98 +420,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority  1                                                                                                         │
 │                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │hel ──────────  │                                                                   Copy session ID  │                │
-│› ? ACP pretty  │  codex-1                                                                           │                │
-│  Question  po  │  Sub-agents Native                                                                 │                │
-│  │ Waiting on  │  CPU        no CPU data yet                                                        │                │
+│› × ACP pretty  │  codex-1                                                                           │                │
+│  Idle  podman  │  Sub-agents Native                                                                 │                │
+│  │ No message  │  CPU        no CPU data yet                                                        │                │
 │  │             │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │› Dismiss notification                                                              │                │
+│                │› Dismiss failure                                                                   │                │
 │                │  Ignore                                                                            │                │
-│                │                                                                                    │                │
-│                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
-│                │  Rename…                                                           ctrl+b shift+t  │                │
-│                │  Change Workspace › — There is no other workspace.                                 │                │
-│                │                                                                                    │                │
-│                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
-│                │  Container settings                                                                │                │
-│                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)…                                              │                │
-│                │  Destroy…                                                                          │                │
-│                │Dismiss this notification without sending input or granting approval.               │  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
-│                                                                                                        ──────────────╯
-│                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-dismiss exact question: DismissNotification { session_id: "session-1", target: Question(InferredQuestion { turn_id: "prompt-1", completed_ordinal: 3 }) }
-=== dismissal in flight (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ default                            ≡ ││                                                                              │
-╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
-│                                                                                                                      │
-│  Priority — n                                                                                                        │
-│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│hel ──────────  │                                                                   Copy session ID  │                │
-│› ○ ACP pretty  │  codex-1                                                                           │                │
-│  Idle  podman  │  Sub-agents Native                                                                 │                │
-│  │ Waiting on  │  CPU        no CPU data yet                                                        │                │
-│  │             │                                                                                    │                │
-│                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
-│                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — Dismissing notification.                                   │                │
-│                │› Ignore                                                                            │                │
-│                │                                                                                    │                │
-│                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
-│                │  Rename…                                                           ctrl+b shift+t  │                │
-│                │  Change Workspace › — There is no other workspace.                                 │                │
-│                │                                                                                    │                │
-│                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
-│                │  Container settings                                                                │                │
-│                │  Move…                                                                             │                │
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
-│                │  Restart                                                                           │  ──────────────╮
-│                │  Interrupt all (parent + sub-agents)…                                              │                │
-│                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
-│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │    Add machine │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
-│                                                                                                        ─────── ▁   ▄ ╮
-│                                                                                                                      │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-dismissal failure: Some("Could not dismiss notification: Worker disconnected")
-=== question dismissed (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ default                            ≡ ││                                                                              │
-╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
-│                                                                                                                      │
-│  Priority — n                                                                                                        │
-│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│hel ──────────  │                                                                   Copy session ID  │                │
-│› ○ ACP pretty  │  codex-1                                                                           │                │
-│  Idle  podman  │  Sub-agents Native                                                                 │                │
-│  │ Waiting on  │  CPU        no CPU data yet                                                        │                │
-│  │             │                                                                                    │                │
-│                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
-│                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
-│                │› Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
 │                │  Rename…                                                           ctrl+b shift+t  │                │
@@ -656,19 +440,17 @@ dismissal failure: Some("Could not dismiss notification: Worker disconnected")
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
-│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │    Add machine │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
+│                │Dismiss this session’s failure.                                                     │  ──────────────╯
+│                │                                                                                    │  ─────── ▁   ▄ ╮
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
+│                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Notification dismissed.
-publication before acknowledgement: Some("Notification dismissed.")
-unread dismissed: Some("Notification dismissed.")
+Could not dismiss notification: Worker disconnected
 === row context menu, sub-agent approval (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
 │ default ?1                         ≡ ││                                                                              │

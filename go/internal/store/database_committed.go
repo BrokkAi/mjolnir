@@ -8,8 +8,7 @@
 // commits we read the changed rows through it, refuse the commit if they do
 // not make a valid state, and publish only actual differences once the
 // operation returns. A rolled-back transaction therefore cannot publish a
-// change, and an invalid change cannot commit. Nothing is added to the
-// durable schema.
+// change, and an invalid change cannot commit.
 
 package store
 
@@ -395,6 +394,7 @@ func (o *writerOperation) finish(connection *Connection) (*CommittedState, commi
 }
 
 type CommittedState struct {
+	NativeArrivalSeq            int64
 	Sequence                    uint64
 	State                       core.StateState
 	RetiredContainerAllocations RetiredContainerAllocations
@@ -650,6 +650,10 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	for _, operation := range operations {
 		moves.Insert(operation.Selection.SessionID, operation)
 	}
+	var nativeSeq int64
+	if err := transaction.QueryRow("SELECT coalesce(max(seq),0) FROM activity_native_arrivals").Scan(&nativeSeq); err != nil {
+		return nil, err
+	}
 	nativeAgents, err := committedNativeAgents(transaction)
 	if err != nil {
 		return nil, err
@@ -664,6 +668,7 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		State:                       state,
 		Moves:                       moves,
 		NativeAgents:                nativeAgents,
+		NativeArrivalSeq:            nativeSeq,
 		StartupGroups:               startupGroups,
 		SubagentReports:             subagentReports,
 		Turns:                       turns,
@@ -740,6 +745,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	// before its first edit.
 	policiesOwned := false
 	moves := previous.Moves
+	nativeSeq := previous.NativeArrivalSeq
 	nativeAgents := previous.NativeAgents
 	startupGroups := previous.StartupGroups
 	subagentReports := previous.SubagentReports
@@ -816,6 +822,10 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 				old = children.GetShared(child)
 			}
 			if !committedRecordEqual(old, summary) {
+				nativeSeq, err = recordNativeArrivals(transaction, old, summary, nativeSeq)
+				if err != nil {
+					return nil, err
+				}
 				if summary != nil {
 					children, _ := nativeAgents.Get(owner)
 					children.Insert(child, *summary)
@@ -1171,6 +1181,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		State:                       state,
 		Moves:                       moves,
 		NativeAgents:                nativeAgents,
+		NativeArrivalSeq:            nativeSeq,
 		StartupGroups:               startupGroups,
 		SubagentReports:             subagentReports,
 		Turns:                       turns,

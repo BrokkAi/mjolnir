@@ -1,10 +1,22 @@
 ---
 title: Prioridad y tarjetas de decisión
 description: Clasificar las tarjetas de decisión y las notificaciones en Prioridad, con Web Push y el modo ausente.
-sourceHash: "01f06d609a98"
+sourceHash: "ec910180715e"
 ---
 
-Mjolnir reúne las decisiones y la atención de las sesiones en **Prioridad**, en el tablero del terminal y en la [interfaz web](/es/web-viewer/). **Actividad** es un flujo cronológico desplazable, con lo más reciente primero, de tarjetas de decisión, notificaciones, formularios, actualizaciones importantes y fallos, todos completamente desplegados; en caso de empate, las tarjetas de decisión van antes que las notificaciones. **Decisiones** muestra las tarjetas de decisión abiertas completamente desplegadas y agrupadas por sesión, con las flechas Anterior y Siguiente para pasar de una a otra. Las preguntas en prosa no relacionadas siguen visibles junto a las tarjetas abiertas.
+**Prioridad → Actividad** muestra hasta 1.000 eventos en el orden en que los recibe el daemon. Los nuevos aparecen al final y desplazan los más antiguos cuando se llena la lista.
+
+Actividad registra lo que publica el daemon. Si una solicitud se abre y se cierra mientras el daemon está desconectado del proceso de trabajo y nunca llega a verla, no aparecerá en Actividad al restablecerse la conexión.
+
+El terminal, la aplicación de escritorio, la [interfaz web](/es/web-viewer/) y el teléfono comparten el contador. Al abrir Actividad, los eventos hasta el último que se muestra se marcan como vistos en todos los dispositivos. Las respuestas importantes siguen visibles incluso después de reiniciar. Abrir una conversación solo borra su propia marca de mensajes sin leer.
+
+Las preguntas, las solicitudes de información, los trabajos terminados y los fallos siguen en Actividad cuando desaparecen sus controles. Al responder a una tarjeta de decisión, se añade una entrada con el título, tu elección y cualquier nota. Descartar una tarjeta también añade una entrada.
+
+**Decisiones** agrupa por sesión las tarjetas abiertas, las solicitudes y el trabajo terminado. El signo `?` indica una solicitud explícita, incluso de un subagente. Las respuestas que parecen preguntas llevan un `!` hasta que abras Actividad. La pantalla de ausencia muestra las sesiones de Decisiones que te esperan.
+
+Al abrir la sesión desde un aviso de trabajo terminado, se descarta solo ese aviso. El evento permanece en Actividad.
+
+Al silenciar una sesión se retiran sus actualizaciones. Al reactivar los avisos solo aparecen las nuevas. Las consultas de revisión siguen visibles.
 
 ## Tarjetas de decisión
 
@@ -16,9 +28,9 @@ En una consulta de revisión, **Preguntar (mantener la pausa)** envía tu respue
 
 ## Prioridad en el terminal y en la interfaz web
 
-Prioridad está fijada en la parte superior de la lista Sesiones del terminal, con un recuento de lo que está en espera. Su vista a altura completa te permite desplazar el flujo Actividad o Decisiones, responder en línea o ir a la sesión. En el terminal, `Alt+a` cambia de pestaña y `Alt+[` / `Alt+]` pasan de una decisión a otra. La navegación de la interfaz web abre **Prioridad** en `/#priority`; `/#notifications` y `/#notifications/<id>` siguen siendo alias transparentes para los marcadores y las URL de Web Push. Los formularios siguen pendientes hasta que se responden; las notificaciones que lo permiten se pueden descartar. Las confirmaciones de lectura de los clientes son independientes.
+Prioridad está fijada en la parte superior de la lista Sesiones del terminal. Haz clic en el contador para abrir **Actividad** y ponerlo a cero o en la vista previa de decisiones para abrir **Decisiones**. Su vista a altura completa te permite desplazar el flujo Actividad o Decisiones, responder en línea o ir a la sesión. En el terminal, `Alt+a` cambia de pestaña y `Alt+[` / `Alt+]` recorren los eventos de la pestaña actual. La navegación de la interfaz web abre **Prioridad** en `/#priority`; `/#notifications` y `/#notifications/<id>` siguen siendo alias transparentes para los marcadores y las URL de Web Push. Usa **Descartar el fallo** para quitar un fallo sin responder a una solicitud pendiente.
 
-El recorrido de atención de `prefix+o` selecciona primero los fallos, y luego las sesiones inaccesibles, las sesiones que esperan una entrada y las respuestas no leídas de todos los espacios de trabajo. **Configuración → Avanzado → Orden de las sesiones → Prioridad** es una disposición distinta de la lista de sesiones.
+El recorrido de atención de `prefix+o` selecciona primero los fallos, y luego las sesiones inaccesibles, las sesiones que esperan una entrada, las actualizaciones importantes y las respuestas no leídas de todos los espacios de trabajo. **Configuración → Avanzado → Orden de las sesiones → Prioridad** es una disposición distinta de la lista de sesiones.
 
 ## Alertas del terminal
 
@@ -54,7 +66,7 @@ Una notificación push abre la sesión correspondiente en la interfaz web. Si la
 
 ## Silenciamiento, privacidad y solución de problemas
 
-`[notify]` controla las alertas del cliente de terminal. No activa ni desactiva Web Push. La activación de Web Push y el permiso del navegador son por dispositivo. `mj new --ignore-notifications` (también disponible como **Iniciar con las notificaciones ignoradas** al crear una sesión) suprime las notificaciones de esa sesión; no suspende la sesión ni le impide pedir una entrada. La interfaz web y el terminal también te permiten descartar una notificación concreta o marcar como leídas las respuestas completadas. Los descartes se sincronizan a través del daemon; las confirmaciones de lectura son por cliente. Ninguna de las dos cosas equivale a silenciar todas las notificaciones futuras.
+`[notify]` controla las alertas del cliente de terminal. No activa ni desactiva Web Push. La activación de Web Push y el permiso del navegador son por dispositivo. `mj new --ignore-notifications` (también disponible como **Iniciar con las notificaciones ignoradas** al crear una sesión) suprime las notificaciones de esa sesión; no suspende la sesión ni le impide pedir una entrada.
 
 El daemon crea y guarda su clave privada de firma VAPID en su directorio de datos local. Guarda el endpoint de Web Push y las claves de cifrado de cada navegador en su base de datos local para poder entregar mensajes push cifrados. La carga útil cifrada contiene un título, un cuerpo de mensaje breve, un enlace a la sesión en la interfaz web e identificadores que sirven para actualizar la notificación correspondiente. El servicio push del navegador ve el endpoint de destino y los metadatos de entrega; la carga útil de Web Push está cifrada para la suscripción del navegador. Trata la base de datos del daemon y la suscripción del navegador como información sensible. Los límites de confianza y los flujos de datos completos se describen en [Seguridad](/es/security/).
 

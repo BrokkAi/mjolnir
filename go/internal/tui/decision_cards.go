@@ -100,6 +100,7 @@ type decisionBodyCacheEntry struct {
 	blocked  bool
 	theme    core.UiTheme
 	ascii    bool
+	language l10n.Localizer
 	digest   uint64
 	rows     []decisionRow
 }
@@ -581,30 +582,26 @@ func (r *decisionRows) add(spans []chat.Span, indent int, control *SurfaceContro
 	}
 }
 
-// text adds text, one wrapped paragraph per source line.
+// Keep decorations and controls outside the Markdown source. In particular,
+// an option number must not turn its label into a Markdown list.
 func (r *decisionRows) text(text string, style chat.Style, indent int) {
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == "" {
-			r.blank()
-			continue
-		}
-		r.add([]chat.Span{chat.StyledSpan(line, style)}, indent, nil)
-	}
+	r.prose(text, style, indent, nil, nil, nil)
 }
 
-// markdown draws markdown source as wrapped text, headings in bold. It
-// does not interpret the rest of the syntax.
-func (r *decisionRows) markdown(text string) {
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimLeft(line, "#")
-		switch {
-		case strings.TrimSpace(line) == "":
-			r.blank()
-		case trimmed != line && strings.HasPrefix(trimmed, " "):
-			r.add([]chat.Span{chat.StyledSpan(strings.TrimSpace(trimmed), chat.Style{}.Add(chat.ModifierBold))}, 0, nil)
-		default:
-			r.add([]chat.Span{chat.RawSpan(line)}, 2, nil)
+func (r *decisionRows) prose(text string, style chat.Style, indent int, prefix, suffix []chat.Span, control *SurfaceControlDecision) {
+	lines := chat.MarkdownLines(text, r.width-indent, style)
+	for i, line := range lines {
+		spans := line.Spans
+		if i == 0 {
+			spans = append(prefix, spans...)
+		} else if indent > 0 {
+			spans = append([]chat.Span{chat.RawSpan(strings.Repeat(" ", indent))}, spans...)
 		}
+		if i == len(lines)-1 {
+			spans = append(spans, suffix...)
+		}
+		r.add(spans, indent+line.ContinuationIndent, control)
+		control = nil
 	}
 }
 
@@ -792,13 +789,13 @@ func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []deci
 	digest := decisionCardDigest(card)
 	if entry, ok := state.bodyCache[card.DecisionID]; ok &&
 		entry.width == width && entry.selected == selected && entry.expanded == expanded &&
-		entry.blocked == blocked && entry.theme == theme && entry.ascii == ascii && entry.digest == digest {
+		entry.blocked == blocked && entry.theme == theme && entry.ascii == ascii && entry.language == l10n.Current() && entry.digest == digest {
 		return entry.rows
 	}
 	rows := d.buildDecisionBody(card, width)
 	state.bodyCache[card.DecisionID] = decisionBodyCacheEntry{
 		width: width, selected: selected, expanded: expanded, blocked: blocked,
-		theme: theme, ascii: ascii, digest: digest, rows: rows,
+		theme: theme, ascii: ascii, language: l10n.Current(), digest: digest, rows: rows,
 	}
 	return rows
 }
@@ -808,14 +805,14 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)
 	rows.text(card.Headline, bold, 0)
-	if card.Summary != "" {
+	if strings.TrimSpace(card.Summary) != "" {
 		rows.text(card.Summary, chat.Style{}, 0)
 	}
-	if card.Recommendation != "" {
-		rows.add([]chat.Span{
-			chat.StyledSpan(l10n.T("Recommendation:")+" ", chat.Muted()),
-			chat.RawSpan(card.Recommendation),
-		}, 0, nil)
+	if strings.TrimSpace(card.Recommendation) != "" {
+		if strings.TrimSpace(card.Summary) != "" {
+			rows.blank()
+		}
+		rows.prose(card.Recommendation, chat.Style{}, 0, []chat.Span{chat.StyledSpan(l10n.T("Recommendation:")+" ", chat.Muted())}, nil, nil)
 	}
 	for _, block := range card.Evidence {
 		rows.blank()
@@ -834,7 +831,7 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 			if block.Title != "" {
 				rows.text(block.Title, bold, 0)
 			}
-			rows.markdown(block.Text)
+			rows.text(block.Text, chat.Style{}, 0)
 		}
 	}
 	selected := state.selected[card.DecisionID]
@@ -857,14 +854,14 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 			chat.RawSpan(caret),
 			chat.StyledSpan(fmt.Sprintf("%d", index+1), numberStyle),
 			chat.RawSpan("  "),
-			chat.StyledSpan(option.Label, labelStyle),
 		}
+		var suffix []chat.Span
 		if option.Recommended {
-			spans = append(spans, chat.StyledSpan("  "+l10n.Tc("decision option", "recommended"), chat.Muted()))
+			suffix = append(suffix, chat.StyledSpan("  "+l10n.Tc("decision option", "recommended"), chat.Muted()))
 		}
-		rows.add(spans, 5, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlOption, Index: index})
+		rows.prose(option.Label, labelStyle, 5, spans, suffix, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlOption, Index: index})
 		if option.Consequence != "" {
-			rows.add([]chat.Span{chat.RawSpan("     "), chat.StyledSpan(option.Consequence, chat.Muted())}, 5, nil)
+			rows.prose(option.Consequence, chat.Muted(), 5, []chat.Span{chat.RawSpan("     ")}, nil, nil)
 		}
 	}
 	if len(card.ContextQA) > 0 {
@@ -877,15 +874,15 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 		if open {
 			mark = glyphs.Dropup
 		}
-		rows.add([]chat.Span{
+		rows.prose(qa.Question, chat.Style{}, 5, []chat.Span{
 			chat.RawSpan(mark + " "),
 			chat.StyledSpan(fmt.Sprintf("?%d", index+1), chat.Actionable().Add(chat.ModifierBold)),
-			chat.RawSpan(" " + qa.Question),
-		}, 5, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlQA, Index: index})
+			chat.RawSpan(" "),
+		}, nil, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlQA, Index: index})
 		if open {
-			rows.add([]chat.Span{chat.RawSpan("    " + qa.Answer)}, 4, nil)
+			rows.prose(qa.Answer, chat.Style{}, 4, []chat.Span{chat.RawSpan("    ")}, nil, nil)
 			if qa.Citation != "" {
-				rows.add([]chat.Span{chat.StyledSpan("    — "+qa.Citation, chat.Muted())}, 6, nil)
+				rows.prose(qa.Citation, chat.Muted(), 6, []chat.Span{chat.StyledSpan("    — ", chat.Muted())}, nil, nil)
 			}
 		}
 	}

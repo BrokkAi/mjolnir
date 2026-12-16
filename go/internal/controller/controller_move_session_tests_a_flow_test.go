@@ -964,6 +964,8 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	controller.State.Sessions.Insert(session.ID, session)
 
 	operation := SourceRecoveryOperation(&session)
+	// The interrupting path stops borrowers before touching the source.
+	operation.AcknowledgeInterruption = true
 	operation.InPlace = false
 	operation.Phase = core.MovePhaseCapturing
 	requireNoError(t, store.SaveMoveOperation(&operation))

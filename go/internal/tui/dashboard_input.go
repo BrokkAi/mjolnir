@@ -292,13 +292,6 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 				return DashboardActionNone{}
 			}
 		}
-		for _, area := range d.workspaceTabAreas {
-			if rectContains(area.Second, column, row) {
-				d.beginWorkspaceRowMenu(area.First, uv.Pos(column, row))
-				d.recordEventHandled()
-				return DashboardActionNone{}
-			}
-		}
 		// A right-clicked session row opens a small menu for that session,
 		// anchored at the click.
 		for _, area := range d.sessionRowAreas {

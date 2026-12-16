@@ -12,7 +12,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -150,13 +149,17 @@ func TestPaletteCtrlUAndCtrlDEditTheQueryUntilItIsEmpty(t *testing.T) {
 func TestPaletteRowsSetUnavailabilityReasonsApartLikeHelp(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.FocusSessions()
+	sessionID := runningSession().ID
+	target := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}}
+	dashboard.SetNotificationDismissals(dismissals(sessionID, target))
+	dashboard.submitNotificationTarget(sessionID, target)
 	dashboard.beginPalette()
 	paletteTypeQuery(dashboard, "dismiss")
 	joined := strings.Join(drawn(dashboard, 120, 30), "\n")
-	if !strings.Contains(joined, "Dismiss notification — No dismissible notification is active.") {
+	if !strings.Contains(joined, "Dismiss failure — Dismissing failure.") {
 		t.Fatal(joined)
 	}
-	if strings.Contains(joined, "[No dismissible") {
+	if strings.Contains(joined, "[Dismissing") {
 		t.Fatal(joined)
 	}
 }
@@ -540,7 +543,6 @@ func paletteNoticeDebug(notice string, ok bool) string {
 	return combinedOptionString(notice, ok)
 }
 
-// Hard-won: 92684ad3b: dismissing a question must also acknowledge its unread turn.
 func TestGoldenSessionActionMenu(t *testing.T) {
 	var output strings.Builder
 
@@ -581,17 +583,10 @@ func TestGoldenSessionActionMenu(t *testing.T) {
 	dashboard.FocusSessions()
 	lines := paletteRightClickFirstRow(dashboard)
 	paletteGoldenState(&output, "row context menu, nothing to dismiss", 120, 40, lines)
-	dismiss := point(lines, "Dismiss notification")
-	for _, kind := range []tea.MouseMsg{
-		tea.MouseClickMsg{Button: tea.MouseLeft},
-		tea.MouseReleaseMsg{Button: tea.MouseLeft},
-	} {
-		action := dashboard.HandleMouse(mouseAt(kind, dismiss))
-		paletteGoldenValue(&output, "disabled context Dismiss click", combinedActionDebug(action))
+	if anyLineContains(lines, "Dismiss") {
+		t.Fatal("unexpected dismissal without a failure")
 	}
-	action := dashboard.HandleKey(key('1'))
-	paletteGoldenValue(&output, "disabled context Dismiss digit", combinedActionDebug(action))
-	action = dashboard.HandleKey(key(tea.KeyEnter))
+	action := dashboard.HandleKey(key(tea.KeyEnter))
 	paletteGoldenValue(&output, "context menu Enter opens on Copy", combinedActionDebug(action))
 	paletteGoldenState(&output, "after the context menu copy", 120, 40, drawn(dashboard, 120, 40))
 
@@ -600,7 +595,9 @@ func TestGoldenSessionActionMenu(t *testing.T) {
 	drawn(dashboard, 120, 40)
 	workspace := dashboard.workspaceTabAreas[0].Second
 	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, uv.Pos(workspace.Min.X, workspace.Min.Y)))
-	paletteGoldenState(&output, "workspace menu, no dismissible notifications", 120, 40, drawn(dashboard, 120, 40))
+	if dashboard.paneMenu != nil {
+		t.Fatal("unexpected workspace menu")
+	}
 
 	dashboard = dashboardWithSession(runningSession())
 	dashboard.FocusSessions()
@@ -612,198 +609,54 @@ func TestGoldenSessionActionMenu(t *testing.T) {
 	paletteGoldenValue(&output, "action", combinedActionDebug(action))
 	paletteGoldenState(&output, "after copying the session ID", 120, 40, drawn(dashboard, 120, 40))
 
+	sessionID := runningSession().ID
+	for _, target := range []core.NotificationDismissal{
+		core.NotificationDismissalReadThrough{Value: 1},
+		core.NotificationDismissalStack{Revision: 1},
+		core.NotificationDismissalQuestion{Value: core.InferredQuestion{TurnID: "turn", CompletedOrdinal: 1}},
+	} {
+		dashboard = dashboardWithSession(runningSession())
+		dashboard.FocusSessions()
+		dashboard.SetNotificationDismissals(dismissals(sessionID, target))
+		lines = paletteRightClickFirstRow(dashboard)
+		if anyLineContains(lines, "Dismiss") {
+			t.Fatalf("dismissal offered for %T", target)
+		}
+		dashboard.HandleKey(key(tea.KeyEscape))
+		dashboard.beginSessionPalette()
+		if anyLineContains(drawn(dashboard, 120, 40), "Dismiss failure") {
+			t.Fatalf("palette offered dismissal for %T", target)
+		}
+		requireDashboardAction(t, dashboard.DispatchCommand(CommandIdDismissNotification), DashboardActionNone{})
+	}
+
 	dashboard = dashboardWithSession(runningSession())
 	dashboard.FocusSessions()
-	dashboard.beginSessionPalette()
-	lines = drawn(dashboard, 120, 40)
-	dismiss = point(lines, "Dismiss notification")
-	dashboard.HandleKey(key(tea.KeyDown))
-	paletteGoldenValue(&output, "keyboard selection after skipping disabled Dismiss", paletteSelectedCommandDebug(dashboard))
-	down := dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, dismiss))
-	paletteGoldenValue(&output, "disabled Dismiss mouse-down action", combinedActionDebug(down))
-	up := dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, dismiss))
-	paletteGoldenValue(&output, "disabled Dismiss mouse-up action", combinedActionDebug(up))
-	paletteGoldenValue(&output, "selection after disabled click", paletteSelectedCommandDebug(dashboard))
-	paletteGoldenState(&output, "disabled Dismiss remains open", 120, 40, drawn(dashboard, 120, 40))
-
-	session = runningSession()
-	dashboard = dashboardWithSession(session)
-	dashboard.SetSessionActivity(session.ID, client.SessionActivity{DismissQuestionSupported: true})
-	materialized := materializedSessionFor(session.ID, []*core.TranscriptItem{
-		agentMessage(2, "Waiting on you to choose a target."),
-	})
-	materialized.AppliedEventOrdinal = 4
-	materialized.Execution = core.MaterializedExecutionStateIdle{}
-	accepted, start := uint64(1), uint64(1)
-	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{
-		WorkFacts:         nil,
-		AnsweredThrough:   nil,
-		CommandID:         "prompt-1",
-		AcceptedOrdinal:   &accepted,
-		TurnStartPosition: &start,
-		CompletedOrdinal:  3,
-		CompletedAtMs:     100_000,
-		Outcome:           core.TurnOutcomeKindCompleted{StopReason: "EndTurn"},
-		Diagnostic:        nil,
-		Usage:             nil,
-	}
-	assessment := core.TurnAssessmentPending("prompt-1", 3, 100_000, core.CompletionEvidence{StopReason: "EndTurn"})
-	assessment.Status = core.StatusAssessed
-	awaitInput := core.AssessmentActionAwaitInput
-	assessment.Action = &awaitInput
-	serveAttention(dashboard, []string{session.ID}, core.SessionAttentionNeedsInput)
-
-	project := func(dashboard *DashboardState, materialized core.MaterializedSession, assessment core.TurnAssessment) {
-		verdict := dashboard.verdict(materialized.SessionID)
-		verdict.Unfinished = assessment.InferredQuestion() != nil
-		verdict.InterruptAll = verdict.Unfinished
-		verdict.InterruptCount = combinedFlag(verdict.Unfinished)
-		dashboard.setSessionVerdict(materialized.SessionID, verdict)
-		var dismissals core.SnapshotMap[string, core.NotificationDismissal]
-		if question := assessment.InferredQuestion(); question != nil {
-			dismissals.Insert(materialized.SessionID, core.NotificationDismissalQuestion{Value: *question})
-		}
-		dashboard.SetNotificationDismissals(dismissals)
-		dashboard.ApplyPreparedMaterializedSession(PreparedMaterializedSessionDetailFromAssessedMaterialized(
-			materialized,
-			&assessment,
-			0,
-			MaterializedProjectionCache{},
-		))
-	}
-	project(dashboard, materialized, assessment)
-	drawn(dashboard, 120, 40)
-	workspace = dashboard.workspaceTabAreas[0].Second
-	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, uv.Pos(workspace.Min.X, workspace.Min.Y)))
-	paletteGoldenState(&output, "workspace menu, dismissible notification", 120, 40, drawn(dashboard, 120, 40))
-	// Hard-won: workspace Clear notifications: results of dismissals the
-	// batch never marked as submitting were silently discarded.
-	clearAction := dashboard.HandleKey(key(tea.KeyEnter))
-	paletteGoldenValue(&output, "workspace clear notifications", combinedActionDebug(clearAction))
-	clearing, ok := clearAction.(DashboardActionDismissNotifications)
-	if !ok {
-		t.Fatal("Clear notifications dismisses the workspace's notifications")
-	}
-	results := make([]NotificationDismissalResult, 0, len(clearing.Dismissals))
-	for _, dismissal := range clearing.Dismissals {
-		results = append(results, NotificationDismissalResult{
-			SessionID: dismissal.First,
-			Target:    dismissal.Second,
-			Err:       fmt.Errorf("daemon refused"),
-		})
-	}
-	dashboard.NotificationsDismissed(results)
-	paletteGoldenValue(&output, "notice after a refused workspace clear", paletteNoticeDebug(dashboard.notices.Current()))
-	dashboard.ClearNotice()
-	dashboard.FocusSessions()
+	failure := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: core.SessionStateError}}
+	dashboard.SetNotificationDismissals(dismissals(sessionID, failure))
+	serveAttention(dashboard, []string{sessionID}, core.SessionAttentionFailed)
 	lines = paletteRightClickFirstRow(dashboard)
-	paletteGoldenState(&output, "row context menu, dismissible notification", 120, 40, lines)
-	dashboard.HandleKey(key(tea.KeyEscape))
+	paletteGoldenState(&output, "row context menu, failed session", 120, 40, lines)
+	action = paletteClickAt(dashboard, point(lines, "Dismiss failure"))
+	requireDashboardAction(t, action, DashboardActionDismissNotification{SessionID: sessionID, Target: failure})
+	dashboard.NotificationDismissalFinished(sessionID, failure, 0, fmt.Errorf("Worker disconnected"))
 	dashboard.beginSessionPalette()
 	lines = drawn(dashboard, 120, 40)
-	paletteGoldenState(&output, "active prose question", 120, 40, lines)
-	dismiss = point(lines, "Dismiss notification")
-	action = paletteClickAt(dashboard, dismiss)
-	paletteGoldenValue(&output, "dismiss exact question", combinedActionDebug(action))
-	dismissing, ok := action.(DashboardActionDismissNotification)
-	if !ok {
-		t.Fatal("dismissal action")
-	}
-	sessionID, question := dismissing.SessionID, dismissing.Target
-	dashboard.beginSessionPalette()
-	paletteGoldenState(&output, "dismissal in flight", 120, 40, drawn(dashboard, 120, 40))
-	dashboard.NotificationDismissalFinished(sessionID, question, 0, fmt.Errorf("Worker disconnected"))
-	paletteGoldenValue(&output, "dismissal failure", paletteNoticeDebug(dashboard.Notice()))
-	if dashboard.AttentionLevel(sessionID) != AttentionLevelWaiting {
-		t.Fatal("the failed dismissal leaves the question waiting")
-	}
-	if spec(CommandIdDismissNotification).available(dashboard) != Availability(AvailabilityReady{}) {
-		t.Fatal("dismissal is ready again")
-	}
-	if _, ok := dashboard.DispatchCommand(CommandIdDismissNotification).(DashboardActionDismissNotification); !ok {
-		t.Fatal("dismissal dispatches")
-	}
-	dashboard.NotificationDismissalFinished(sessionID, question, 5, nil)
+	paletteGoldenState(&output, "retry after a failed dismissal", 120, 40, lines)
+	action = paletteClickAt(dashboard, point(lines, "Dismiss failure"))
+	requireDashboardAction(t, action, DashboardActionDismissNotification{SessionID: sessionID, Target: failure})
+	dashboard.NotificationDismissalFinished(sessionID, failure, 5, nil)
 	if spec(CommandIdDismissNotification).available(dashboard) == Availability(AvailabilityReady{}) {
-		t.Fatal("an acknowledgement alone must not enable another request before publication")
+		t.Fatal("duplicate dismissal before publication")
 	}
-	assessment.Status = core.StatusSuperseded
-	assessment.Reason = "question_dismissed"
-	materialized.AppliedEventOrdinal = 6
-	serveAttention(dashboard, []string{sessionID}, core.SessionAttentionIdle)
-	dashboard.state.Mut().Sessions.GetMut(sessionID).ViewedThroughEventOrdinal = 3
-	project(dashboard, materialized, assessment)
-	if dashboard.AttentionLevel(sessionID) == AttentionLevelWaiting {
-		t.Fatal("the dismissed question no longer waits")
-	}
-	dashboard.beginSessionPalette()
-	paletteGoldenState(&output, "question dismissed", 120, 40, drawn(dashboard, 120, 40))
-
-	// A later question is eligible again. Its publication can overtake the
-	// acknowledgement without leaving dismissal stuck in flight.
-	outcome := *materialized.LastTurnOutcome
-	outcome.CommandID = "prompt-2"
-	outcome.CompletedOrdinal = 8
-	materialized.LastTurnOutcome = &outcome
-	materialized.AppliedEventOrdinal = 9
-	assessment.TurnID = "prompt-2"
-	assessment.CompletedOrdinal = 8
-	assessment.Status = core.StatusAssessed
-	assessment.Reason = "user_input_required"
-	serveAttention(dashboard, []string{sessionID}, core.SessionAttentionNeedsInput)
-	project(dashboard, materialized, assessment)
-	if spec(CommandIdDismissNotification).available(dashboard) != Availability(AvailabilityReady{}) {
-		t.Fatal("the later question can be dismissed")
-	}
-	next, ok := dashboard.DispatchCommand(CommandIdDismissNotification).(DashboardActionDismissNotification)
-	if !ok {
-		t.Fatal("new dismissal")
-	}
-	dashboard.NotificationDismissalFinished(sessionID, question, 5, nil)
-	if !dashboard.notificationDismissalPending(sessionID) {
-		t.Fatal("an old callback cannot finish the new request")
-	}
-	assessment.Status = core.StatusSuperseded
-	assessment.Reason = "question_dismissed"
-	materialized.AppliedEventOrdinal = 11
-	serveAttention(dashboard, []string{sessionID}, core.SessionAttentionIdle)
-	project(dashboard, materialized, assessment)
-	dashboard.NotificationDismissalFinished(sessionID, next.Target, 10, nil)
-	if dashboard.notificationDismissalPending(sessionID) {
-		t.Fatal("the publication finished the new request")
-	}
-	paletteGoldenValue(&output, "publication before acknowledgement", paletteNoticeDebug(dashboard.Notice()))
-
-	var readThrough core.SnapshotMap[string, core.NotificationDismissal]
-	readThrough.Insert(sessionID, core.NotificationDismissalReadThrough{Value: 12})
-	dashboard.SetNotificationDismissals(readThrough)
-	dashboard.SetSessionAttentionFor(sessionID, core.SessionAttentionUnread)
-	detail := (*dashboard.sessionDetails.Mut())[sessionID]
-	detail.agentMessageLatestContentOrdinals = []uint64{12}
-	detail.unreadAgentMessages = 1
-	if dashboard.AttentionLevel(sessionID) != AttentionLevelUnread {
-		t.Fatal("the unread message shows")
-	}
-	unread, ok := dashboard.DispatchCommand(CommandIdDismissNotification).(DashboardActionDismissNotification)
-	if !ok {
-		t.Fatal("unread dismissal")
-	}
-	if unread.Target != core.NotificationDismissal(core.NotificationDismissalReadThrough{Value: 12}) {
-		t.Fatalf("target %s", combinedDismissalDebug(unread.Target))
-	}
-	// A parked session has no worker projection to clear the request.
-	(*dashboard.sessionDetails.Mut())[sessionID].materializedAppliedEventOrdinal = nil
-	dashboard.NotificationDismissalFinished(sessionID, unread.Target, 12, nil)
-	// Hard-won: 6a0981b02: a read dismissal on a parked session stayed pending forever.
-	if dashboard.notificationDismissalPending(sessionID) {
-		t.Fatal("the parked session's read dismissal finished")
-	}
-	dashboard.SetSessionAttentionFor(sessionID, core.SessionAttentionIdle)
+	next := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 2, State: core.SessionStateError}}
+	dashboard.SetNotificationDismissals(dismissals(sessionID, next))
+	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdDismissNotification), DashboardActionDismissNotification{SessionID: sessionID, Target: next})
 	dashboard.SetNotificationDismissals(core.SnapshotMap[string, core.NotificationDismissal]{})
-	if dashboard.AttentionLevel(sessionID) != AttentionLevelIdle {
-		t.Fatal("the session settles idle")
+	dashboard.NotificationDismissalFinished(sessionID, next, 6, nil)
+	if dashboard.notificationDismissalPending(sessionID) {
+		t.Fatal("dismissal stuck after an early publication")
 	}
-	paletteGoldenValue(&output, "unread dismissed", paletteNoticeDebug(dashboard.Notice()))
 
 	// A parent marked only by its sub-agent's open form has nothing of its
 	// own to dismiss; the row in Dismiss's place goes to the child.

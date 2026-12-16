@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida de las sesiones
 description: Crear, poner en cola, desconectar, guardar puntos de control, detener, reanudar, importar y recuperar sesiones de Mjolnir.
-sourceHash: "2140ff9eafd1"
+sourceHash: "f3e9a4046a05"
 ---
 
 Una sesión de Mjolnir es una conversación duradera más el destino en el que se ejecuta su harness de código. El tablero puede ir y venir: el worker del lado del destino es dueño de la cola de prompts duradera y del diario de eventos, mientras que el daemon de cada usuario se encarga de la conexión, del ciclo de vida y de la orquestación de los puntos de control, además de mantener una proyección local de ese estado.
@@ -13,11 +13,12 @@ Cada fila de sesión del terminal empieza con un símbolo de estado fijo. Los s�
 | Símbolo | Estado |
 | --- | --- |
 | `◐` | Trabajando, incluidas las revisiones y los comandos en segundo plano |
-| `!` | Esperando tu respuesta o una decisión de revisión |
+| `?` | Decisión, solicitud de permiso o formulario pendiente |
+| `!` | Actualización importante, incluida una posible pregunta en una respuesta |
 | `✓` | Inactiva con actividad no leída, o una revisión limpia completada |
 | `○` | Inactiva sin actividad no leída, incluido un subagente en reposo (su fila indica «En reposo») |
 | `·` | Actividad aún no disponible |
-| `?` | Desconectada o inaccesible |
+| `×` | Desconectada o inaccesible |
 | `×` | Fallida o perdida |
 | `↑` | Iniciando |
 | `↻` | Reanudando |
@@ -30,8 +31,8 @@ Cada fila de sesión del terminal empieza con un símbolo de estado fijo. Los s�
 Un fallo tiene prioridad sobre un worker inaccesible, que tiene prioridad sobre una solicitud de respuesta, que a su vez tiene prioridad sobre la actividad no leída. Leer una sesión completada cambia su marca de verificación por el círculo de inactividad.
 
 Con el conjunto de símbolos ASCII (**Configuración → Avanzado → Símbolos**, o automáticamente en
-un terminal sin UTF-8), los mismos estados se leen `*` trabajando, `!` esperando, `+`
-no leída, `-` inactiva, `.` desconocido, `?` inaccesible, `x` fallida, `^` iniciando, `~`
+un terminal sin UTF-8), los mismos estados se leen `*` trabajando, `?` esperando, `!` importante, `+`
+no leída, `-` inactiva, `.` desconocido, `x` inaccesible, `x` fallida, `^` iniciando, `~`
 reanudando, `<>` trasladándose, `#` guardando un punto de control, `v` suspendiéndose, `=` suspendida y `X`
 destruyéndose.
 
@@ -39,12 +40,13 @@ Para los controles y la entrega de las notificaciones, consulta [Notificaciones]
 
 ## Necesita atención
 
-Una sesión necesita atención cuando te está esperando en lugar de trabajar. Hay cuatro motivos, del más urgente al menos urgente:
+Una sesión necesita atención cuando te está esperando en lugar de trabajar. Hay cinco motivos, del más urgente al menos urgente:
 
 1. `×` **Fallida**: la sesión, su última detención o su último traslado, o su revisión fallaron.
-2. `?` **Inaccesible**: no se puede contactar con el worker, así que nada de lo que se muestra sobre la sesión está actualizado.
-3. `!` **Requiere respuesta**: el agente hizo una pregunta, o una revisión produjo hallazgos que hay que responder.
-4. `✓` **No leída**: el turno terminó y nadie ha leído lo que dijo.
+2. `×` **Inaccesible**: no se puede contactar con el worker, así que nada de lo que se muestra sobre la sesión está actualizado.
+3. `?` **Requiere respuesta** indica una solicitud explícita en Decisiones.
+4. `!` **Importante** desaparece al ver Actividad.
+5. `✓` **No leída**: el turno terminó y nadie ha leído lo que dijo.
 
 Una sesión que está trabajando, iniciándose, suspendiéndose o que ya se ha leído no necesita atención.
 
@@ -52,7 +54,7 @@ Cada pestaña de espacio de trabajo lleva el símbolo más urgente entre sus pro
 
 `prefix+o` abre la siguiente sesión que te necesita, en ese orden, y cambia de espacio de trabajo cuando la siguiente está en otra pestaña. `prefix+a` marca todas las sesiones como leídas, lo que solo borra el motivo `✓`; las preguntas, los fallos y las sesiones inaccesibles siguen marcados. Consulta [Sesiones que te necesitan](/es/terminal-surface/#sesiones-que-te-necesitan).
 
-Una sesión detenida cuyo fallo te necesita se queda en Sesiones hasta que la reanudes, descartes la notificación o la destruyas. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, que incluyen **Descartar la notificación** y **Destruir la sesión**.
+Una sesión detenida cuyo fallo te necesita se queda en Sesiones hasta que la reanudes, descartes el fallo o la destruyas. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, que incluyen **Descartar el fallo** y **Destruir la sesión**.
 
 ## Crear una sesión
 
@@ -158,7 +160,7 @@ primeros caracteres del ID.
 Hacer clic derecho en una fila de sesión del terminal abre un pequeño menú junto al puntero,
 para la sesión de esa fila y sin mover la selección:
 
-- **Descartar la notificación**, atenuada mientras la sesión no tiene nada que descartar.
+- **Descartar el fallo** solo aparece si puedes descartar un fallo.
 - **Copiar el ID de la sesión**, la misma copia que arriba.
 - **Crear una sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
   sin cuadro de diálogo, con el perfil, el entorno de ejecución, el espacio de trabajo, el proyecto,
@@ -169,12 +171,6 @@ para la sesión de esa fila y sin mover la selección:
   los proporciona el perfil. Si el perfil o el espacio de trabajo ya no se pueden
   usar, la nueva sesión toma otro y la barra inferior lo indica. Si el
   entorno de ejecución o el proyecto ya no se pueden usar, se abre en su lugar el asistente de nueva sesión.
-
-Hacer clic derecho en una pestaña de espacio de trabajo abre **Borrar las notificaciones** junto al puntero.
-Descarta cada notificación descartable de ese espacio de trabajo, incluidas las de las
-sesiones de subagentes; el elemento está desactivado cuando no hay nada que descartar.
-Los errores y los formularios no tienen nada que descartar y siguen marcados, y la barra
-de avisos informa de cualquier descarte que el daemon rechace.
 
 ## Desconectar y volver a conectar
 

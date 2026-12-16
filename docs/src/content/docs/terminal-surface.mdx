@@ -260,7 +260,7 @@ The commands below run from any dashboard pane and from the composer, once the p
 | `prefix+shift+d` | Close the current workspace |
 | `prefix+q` | Detach this terminal while the daemon and sessions continue |
 
-A stopped session whose failure needs you stays in Sessions until you resume it, dismiss the notification, or destroy it. `prefix+o` selects its row. Enter resumes it, and `.` opens its actions, which include **Dismiss notification** and **Destroy session**.
+A stopped session whose failure needs you stays in Sessions until you resume it, dismiss the failure, or destroy it. `prefix+o` selects its row. Enter resumes it, and `.` opens its actions, which include **Dismiss failure** and **Destroy session**.
 
 `Esc` is not a detach key. It closes a dialog or, from the conversation, cancels the active agent turn or shell command. `prefix+shift+c` is different: it cancels a lifecycle operation such as launch or resume. Use `prefix+shift+x` or **Suspend session** in the command palette to save a recovery copy and release the environment. Suspension asks for confirmation when a turn is running or a sub-agent is still at work, because suspending stops its sub-agents. Restart, Move, Destroy session, container settings, and managing profiles or targets have no default key.
 
@@ -279,13 +279,11 @@ leads. The walk continues from the selected session when it is in the list,
 wraps at either end, and crosses workspace tabs, unfolding a folded project on
 the way. When nothing is waiting, the footer says so. While something is, the
 footer names the key with the same badge the tabs carry, for example
-`o next (!2)`.
+`o next (?2)`.
 
 A badge is the most urgent level's symbol followed by the number of sessions
-at that level: `×1` for one unseen failure, `!2` for two questions, `✓3` for
-three unread answers. Viewing a failed session's explanation clears its
-failure notice in the current terminal; the session row still shows that it
-failed. A changed error or another failure after recovery is flagged again.
+at that level: `×1` for one unseen failure, `?2` for two requests, `!2` for two important updates, `✓3` for
+three unread answers. Use **Dismiss failure** to clear the failure notice. A changed error or another failure after recovery is flagged again.
 Red means something broke; the
 attention colour means something is only waiting on you. Each workspace tab
 carries the badge for its own sessions, a folded project heading carries one

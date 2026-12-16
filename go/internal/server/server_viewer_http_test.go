@@ -111,6 +111,10 @@ func TestNotificationMessageReadsOnlyTheCurrentFormIdentity(t *testing.T) {
 	} {
 		holder, requestID := form.holder, form.requestID
 		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+			old := "Previous occurrence"
+			snapshot.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{
+				{Seq: 1, Kind: core.ActivityForm, Historical: true, SessionID: "session-1", Holder: holder, RequestID: requestID, CreatedAtMs: 42, FormMessage: &old},
+			}}
 			session := snapshot.Sessions.Rows.GetMut("session-1")
 			session.NotificationCard = &wiretypes.NotificationCard{
 				Badge:  core.NotificationKindNeedsInput,
