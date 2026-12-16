@@ -60,11 +60,11 @@ type ActivityState struct {
 
 func LoadActivityState() (*ActivityState, error) {
 	path := DatabasePath()
-	c, err := openReader(path)
+	c, done, err := openReadSnapshot(path)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
+	defer done()
 	return loadActivityState(c)
 }
 
