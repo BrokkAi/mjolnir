@@ -26,7 +26,7 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 - [x] (2026-12-16 15:57Z) Agreed with the user on the five-tool MCP surface (`list_sessions`, `search_history`, `read_session`, `list_actions`, `summarize_actions`), folding action I/O drilldown into `list_actions` via orthogonal `action_ids` + budgeted `include_input`/`include_output` while keeping `list_actions` cross-session and `summarize_actions` separate.
 - [x] (2026-12-16 16:05Z) Authored initial ExecPlan in `.agents/plans/memory-mcp-five-tool-redesign.md`.
 - [x] (2026-12-16 16:28Z) Audited ExecPlan with Oracle (`gpt-6.3-astra`), verified all 10 findings directly against repository source, and incorporated every architectural, protocol-versioning, privacy, pagination, performance, CLI/HTTP, and validation revision into this ExecPlan.
-- [ ] Milestone 1: Narrow history `command_preview` extraction, canonical `ActionCategory`, and `mvdan.cc/sh`-backed `CommandPatternKey` with real-fixture tests.
+- [x] Milestone 1: Narrow history `command_preview` extraction, canonical `ActionCategory`, and `mvdan.cc/sh`-backed `CommandPatternKey` with real-fixture tests.
 - [ ] Milestone 2: Core `HistoryQuery` v4 wire types, `RelayHistoryV4Protocol`, negotiated peer-protocol dispatch (`sessionruntime` -> `daemon` -> `history`), unified `go/internal/history/` engine, faithful v3 compatibility paths, and scaled query/EXPLAIN benchmark.
 - [ ] Milestone 3: `mj-memory` MCP 5-tool surface, `mjolnir_mcp.go` allowlist/privacy, `HistoryGuidance` and 9 golden files, HTTP `/api/v1/history/*` routes with `core.Refusal` 400 errors, `cli/api_client.go` + `client/http_sessions.go`, and `mj history` CLI + l10n catalog updates.
 - [ ] Milestone 4: Isolated-daemon + `mj-worker memory-mcp` end-to-end verification, rolling v3/v4 protocol tests, cross-OS vet/lint/sumcheck/race gates, and user docs updates (`sessions.md`, `profiles.md`, `security.md`, `troubleshooting.md`, `workspaces-bundles.md`, and `configuration.md`).
@@ -103,6 +103,7 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 
 ## Outcomes & Retrospective
+Milestone 1 uses only the adapter keys listed below. The Antigravity capture now yields both cargo commands and the source path. Existing compacted or unchanged cached rows are not rewritten.
 
 Not started yet. Update at completion of each milestone and upon final delivery, recording actual benchmark timings, EXPLAIN plans, test results, and any remaining limitations.
 

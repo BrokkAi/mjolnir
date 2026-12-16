@@ -695,3 +695,36 @@ func (u *HistoryDaemonUnavailable) Result(requestID string) HistoryResult {
 func (u *HistoryDaemonUnavailable) Error() string {
 	return u.errorText()
 }
+
+// ActionCategory groups history rows for discovery. It never decides privacy.
+func ActionCategory(toolName string) string {
+	name := strings.ToLower(toolName)
+	switch name {
+	case "bash", "sh", "shell", "run_command", "exec_command", "shell_command", "exec", "terminal", "execute":
+		return "shell"
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "cat":
+		return "file_read"
+	case "edit", "edit_file", "write", "write_file", "write_to_file", "multiedit", "multi_edit", "notebookedit", "apply_patch", "replace_file_content", "multi_replace_file_content", "str_replace_editor", "str_replace_based_edit_tool", "rename_file", "delete_file":
+		return "file_edit"
+	case "grep", "grep_search", "glob", "find_by_name", "find_files", "search_files", "ripgrep":
+		return "search"
+	case "invoke_subagent", "define_subagent", "manage_subagents", "send_message", "list_agents", "close", "task", "agent", "ask_oracle":
+		return "delegate"
+	case "web_fetch", "webfetch", "web_search", "search_web", "read_url_content":
+		return "web"
+	}
+	if strings.HasPrefix(name, "spawn_") {
+		return "delegate"
+	}
+	if IsLegacyPrivateTool(name) || strings.HasPrefix(name, "mcp_") || strings.HasPrefix(name, "mcp:") || strings.HasPrefix(name, "mcp.") || strings.HasPrefix(name, "mj-") || strings.HasPrefix(name, "mj_") {
+		return "mcp"
+	}
+	return "other"
+}
+func IsValidActionCategory(category string) bool {
+	switch category {
+	case "shell", "file_read", "file_edit", "search", "delegate", "web", "mcp", "other":
+		return true
+	}
+	return false
+}

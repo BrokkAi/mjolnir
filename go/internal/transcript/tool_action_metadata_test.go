@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -258,5 +259,42 @@ func TestHistoryRedactionPreservesErrorShapeAndInstructions(t *testing.T) {
 	}
 	if got := core.RedactHistorySecrets("basic setup and bearer token usage --token abc then continue"); got != "basic setup and bearer token usage [redacted:credential] then continue" {
 		t.Fatal(got)
+	}
+}
+
+// Hard-won: ef7b33f3aa: Antigravity commands and paths disappeared in history.
+func TestAntigravityPreviewCapture(t *testing.T) {
+	data, err := os.ReadFile("../mjimport/nativeparser/testdata/antigravity/agy-1.5.7-linux.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(string(data)) {
+		var row struct {
+			Calls []struct{ Args json.RawMessage } `json:"tool_calls"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range row.Calls {
+			if preview := ToolCommandPreview(&unstable.ToolCall{RawInput: call.Args}); preview != nil {
+				got = append(got, *preview)
+			}
+		}
+	}
+	if strings.Join(got, "|") != "cargo test|/work/example/src/main.rs|cargo test" {
+		t.Fatal(got)
+	}
+}
+
+func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
+	for source, want := range map[string]string{
+		"/bin/bash -lc 'X=y env A=B /usr/bin/git -C repo status | cat'":           "git status",
+		"sudo -u [redacted:credential] go/scripts/go-dev test ./...":              "go-dev test",
+		OneLine("LANG=C gh pr list --search '"+strings.Repeat("界", 300)+"'", 256): "gh pr",
+	} {
+		if got, ok := CommandPatternKey(source); !ok || got != want {
+			t.Errorf("%q: got %q, want %q", source, got, want)
+		}
 	}
 }
