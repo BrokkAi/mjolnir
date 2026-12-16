@@ -101,6 +101,14 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			}
 		}
 	}
+	if previous.ActivityFeed != next.ActivityFeed {
+		for id, ordinal := range next.ActivityCutoffs {
+			if previous.ActivityCutoffs[id] != ordinal {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	next.ActivityMutedCards = previous.ActivityMutedCards
 	if len(ids) == 0 {
 		next.Metadata.UnreadFrontiers = previous.Metadata.UnreadFrontiers
 		next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals
@@ -144,6 +152,11 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 		publishedCards = *previous.Metadata.NotificationCards
 	}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if card, ok := projected.muted[id]; ok {
+			next.ActivityMutedCards.Insert(id, card)
+		} else {
+			next.ActivityMutedCards.Remove(id)
+		}
 		if card, ok := projected.cards[id]; ok {
 			if held := publishedCards.GetShared(id); held == nil || !reflect.DeepEqual(*held, card) {
 				publishedCards.Insert(id, card)
@@ -204,6 +217,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	defer context.AfterFunc(cancellation, cancel)()
 	revisions := state.revisions.subscribe()
 	defer revisions.Close()
+	var previousActivity *activityPublication
 	var previousRecords core.SnapshotMap[string, core.SessionRecord]
 	var previousViews core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	previousClosing := map[string]struct{}{}
@@ -218,6 +232,11 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	tasks := async.NewJoinSet[*fencedPrune]()
 	for {
 		revisions.BorrowAndUpdate()
+		activity := state.activity.current.Load()
+		var cutoffs map[string]uint64
+		if activity != nil {
+			cutoffs = activity.state.Cutoffs
+		}
 		type held struct {
 			records  core.SnapshotMap[string, core.SessionRecord]
 			views    core.SnapshotMap[string, wiretypes.RuntimeSessionView]
@@ -234,6 +253,14 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 				closing[id] = struct{}{}
 			}
 			changedByState := map[string]struct{}{}
+			if previousActivity != activity {
+				for id, ordinal := range cutoffs {
+					if previousActivity == nil || previousActivity.state.Cutoffs[id] != ordinal {
+						changedByState[id] = struct{}{}
+					}
+				}
+				previousActivity = activity
+			}
 			for id := range previousRecords.Changes(records, deepEqualValues[core.SessionRecord]) {
 				changedByState[id] = struct{}{}
 			}
@@ -284,7 +311,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 			record, view := records.GetShared(id), views.GetShared(id)
 			if record != nil && view != nil && view.Operational != nil {
 				live := view.Operational.Get()
-				viewed := record.ViewedThroughEventOrdinal
+				viewed := cutoffs[id]
 				hasReadEntry := slices.ContainsFunc(live.NotificationStack.Entries, func(entry core.NotificationStackEntry) bool {
 					return entry.Kind == core.NotificationKindImportant && entry.CompletedOrdinal <= viewed
 				})
@@ -493,12 +520,6 @@ func failureIdentitiesEqual(a, b *core.FailureIdentity) bool {
 }
 
 func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention) core.NotificationDismissal {
-	if attention == core.SessionAttentionUnread {
-		if frontier, ok := unreadFrontier(runtimeArg, id); ok {
-			return core.NotificationDismissalReadThrough{Value: frontier}
-		}
-		return nil
-	}
 	if attention == core.SessionAttentionFailed {
 		// Configuration, view and review failures are current conditions, not
 		// recorded lifecycle failures. Their owners resolve them.
@@ -514,41 +535,11 @@ func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention cor
 		}
 		return nil
 	}
-	view := runtimeArg.Sessions.GetShared(id)
-	if view == nil || view.Operational == nil {
-		return nil
-	}
-	live := view.Operational.Get()
-	switch attention {
-	case core.SessionAttentionImportant:
-		if live.Assessment == nil {
-			return nil
-		}
-		return core.NotificationDismissalReadThrough{Value: live.Assessment.CompletedOrdinal}
-	case core.SessionAttentionNeedsInput:
-		tail := runtimeArg.Transcripts.GetShared(id)
-		if tail == nil {
-			return nil
-		}
-		if len(tail.Header.PendingElicitations) > 0 {
-			return nil
-		}
-		for _, review := range reviewsOf(runtimeArg, id) {
-			if _, resolved := review.Phase.(core.TurnReviewPhaseResolved); !resolved {
-				return nil
-			}
-		}
-		question, ok := semanticQuestion(runtimeArg, id)
-		if !ok || !supportsQuestionDismissal(live, &question) {
-			return nil
-		}
-		return core.NotificationDismissalQuestion{Value: question}
-	default:
-		return nil
-	}
+	return nil
 }
 
 type attentionProjection struct {
+	muted   map[string]wiretypes.NotificationCard
 	states  map[string]core.SessionAttention
 	targets map[string]core.NotificationDismissal
 	holders map[string]string
@@ -602,13 +593,13 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				break
 			}
 			questions[current] = struct{}{}
-			if needsPublicationOwner && !record.NotificationsIgnored {
+			if needsPublicationOwner {
 				// A session's own request takes precedence over any descendant.
 				selected, held := nativeForms[current]
 				if !held || (current == native.Agent.OwnerSessionID && selected.V1.Agent.OwnerSessionID != current) {
 					nativeForms[current] = nativeForm{V0: source, V1: native}
 				}
-				needsPublicationOwner = false
+				needsPublicationOwner = record.NotificationsIgnored
 			}
 			parent := runtimeArg.Subagents.GetShared(current)
 			if parent == nil {
@@ -659,9 +650,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		if ownsForm {
 			// A form answered here takes precedence over any descendant.
 			waitingHolders[id] = id
-			if !record.NotificationsIgnored {
-				holders[id] = id
-			}
+			holders[id] = id
 		}
 		if !personOwned {
 			continue
@@ -774,6 +763,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			raised := false
 			if !live.SupportsNotificationStack() {
 				question, raised = semanticQuestion(runtimeArg, id)
+				raised = raised && question.CompletedOrdinal > runtimeArg.ActivityCutoffs[id]
 			}
 			activity := live.ActivityState()
 			legacyImportant := false
@@ -782,13 +772,13 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 					tail.Header.LastTurnOutcome != nil &&
 					live.Assessment.AppliesTo(tail.Header.LastTurnOutcome) &&
 					live.Assessment.Attention != nil && *live.Assessment.Attention == core.AssessmentAttentionImportant &&
-					record.ViewedThroughEventOrdinal < live.Assessment.CompletedOrdinal {
+					runtimeArg.ActivityCutoffs[id] < live.Assessment.CompletedOrdinal {
 					legacyImportant = true
 				}
 			}
 			if raised {
 				raisedQuestion = &question
-				state = core.SessionAttentionNeedsInput
+				state = core.SessionAttentionImportant
 			} else if legacyImportant {
 				state = core.SessionAttentionImportant
 			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
@@ -832,14 +822,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		// Waiting state can propagate through several rows. A row with
 		// only inherited state has no notification to publish.
 		if card != nil {
-			allImportant := true
-			for _, entry := range card.Entries {
-				if entry.Kind != core.NotificationKindImportant {
-					allImportant = false
-					break
-				}
-			}
-			if hasQuestion && card.Form == nil && allImportant {
+			if hasQuestion && card.Form == nil {
 				if len(card.Entries) == 0 {
 					attention[id] = state
 					continue
@@ -877,23 +860,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 	}
 	targets := map[string]core.NotificationDismissal{}
 	for id, state := range attention {
-		var target core.NotificationDismissal
-		_, hasQuestion := questions[id]
-		if state == core.SessionAttentionNeedsInput || state == core.SessionAttentionImportant {
-			if card, ok := cards[id]; ok && card.Dismissal != nil {
-				target = card.Dismissal
-			} else {
-				supportsStack := false
-				if view := runtimeArg.Sessions.GetShared(id); view != nil && view.Operational != nil {
-					supportsStack = view.Operational.Get().SupportsNotificationStack()
-				}
-				if !supportsStack && !hasQuestion {
-					target = dismissal(runtimeArg, id, state)
-				}
-			}
-		} else if !hasQuestion {
-			target = dismissal(runtimeArg, id, state)
-		}
+		target := dismissal(runtimeArg, id, state)
 		if target != nil {
 			targets[id] = target
 		}
@@ -924,19 +891,13 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			continue
 		}
 		attention[id] = core.SessionAttentionNeedsInput
-		// Clear any legacy non-NeedsInput dismissal target (such as an unread
-		// reply read_through) so session-level "Dismiss notification" never
-		// clears an older notification while leaving the Decision Card open.
-		if notifCard, ok := cards[id]; !ok || notifCard.Badge != core.NotificationKindNeedsInput || notifCard.Dismissal == nil {
-			delete(targets, id)
-		}
 	}
-	// Muting suppresses publication, but acknowledgement still clears the
-	// visible attention state using the computed card's exact target.
+	muted := map[string]wiretypes.NotificationCard{}
 	for id := range cards {
 		if record := runtimeArg.Records.GetShared(id); record == nil {
 			panic("card for a session without a record: " + id)
 		} else if record.NotificationsIgnored {
+			muted[id] = cards[id]
 			delete(cards, id)
 		}
 	}
@@ -946,7 +907,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			delete(waitingHolders, id)
 		}
 	}
-	return attentionProjection{
+	return attentionProjection{muted: muted,
 		states:  attention,
 		targets: targets,
 		holders: waitingHolders,
@@ -1056,21 +1017,12 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 		live = view.Operational.Get()
 	}
 	var entries []core.NotificationStackEntry
-	var cardDismissal core.NotificationDismissal
 	if live != nil && live.SupportsNotificationStack() {
-		stack := &live.NotificationStack
-		entries = []core.NotificationStackEntry{}
-		for i := range stack.Entries {
-			if stack.Entries[i].IsUnread(record.ViewedThroughEventOrdinal) {
-				entries = append(entries, stack.Entries[i])
+		for _, entry := range live.NotificationStack.Entries {
+			if entry.CompletedOrdinal > runtimeArg.ActivityCutoffs[id] {
+				entry.Kind = core.NotificationKindImportant
+				entries = append(entries, entry)
 			}
-		}
-		if slices.ContainsFunc(entries, func(entry core.NotificationStackEntry) bool {
-			return entry.Kind == core.NotificationKindNeedsInput
-		}) {
-			cardDismissal = core.NotificationDismissalStack{Revision: stack.Revision}
-		} else if len(entries) > 0 {
-			cardDismissal = core.NotificationDismissalReadThrough{Value: entries[len(entries)-1].CompletedOrdinal}
 		}
 	} else {
 		var entry *core.NotificationStackEntry
@@ -1093,7 +1045,7 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 			entry = &core.NotificationStackEntry{
 				CompletedAtMs:    completedAtMs,
 				CompletedOrdinal: raisedQuestion.CompletedOrdinal,
-				Kind:             core.NotificationKindNeedsInput,
+				Kind:             core.NotificationKindImportant,
 				Message:          message,
 			}
 		} else if attention == core.SessionAttentionImportant && live != nil && live.Assessment != nil {
@@ -1107,15 +1059,13 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 		}
 		entries = []core.NotificationStackEntry{}
 		if entry != nil {
-			cardDismissal = dismissal(runtimeArg, id, attention)
+
 			entries = append(entries, *entry)
 		}
 	}
 	var badge core.NotificationKind
 	switch {
-	case attention == core.SessionAttentionNeedsInput || slices.ContainsFunc(entries, func(entry core.NotificationStackEntry) bool {
-		return entry.Kind == core.NotificationKindNeedsInput
-	}):
+	case attention == core.SessionAttentionNeedsInput:
 		badge = core.NotificationKindNeedsInput
 	case len(entries) == 0:
 		return wiretypes.NotificationCard{}, false
@@ -1200,12 +1150,12 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 		}
 	}
 	return wiretypes.NotificationCard{
-		SinceMs:   0,
-		Badge:     badge,
-		Entries:   entries,
-		Dismissal: cardDismissal,
-		Holder:    cardHolder,
-		Form:      form,
+		SinceMs: 0,
+		Badge:   badge,
+		Entries: entries,
+
+		Holder: cardHolder,
+		Form:   form,
 	}, true
 }
 

@@ -633,7 +633,7 @@ type runtimeCaptureInputs struct {
 
 func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
 	x, y := &a.capture.full, &b.capture.full
-	if x.Revision != y.Revision || a.storeRev != b.storeRev || a.dbPath != b.dbPath ||
+	if x.ActivityFeed != y.ActivityFeed || x.Revision != y.Revision || a.storeRev != b.storeRev || a.dbPath != b.dbPath ||
 		a.availability != b.availability || a.capture.committed != b.capture.committed ||
 		!a.capture.browser.sameAs(&b.capture.browser) {
 		return false
@@ -724,6 +724,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		return wiretypes.RuntimeCursor{}, err
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
+	if activity := r.activity.current.Load(); activity != nil {
+		full.ActivityFeed = activity.feed
+		full.ActivityCutoffs = activity.state.Cutoffs
+	}
 	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -892,6 +896,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	source := full
 	update(&history.attentionSource, &full, committed)
+	full.ActivityWork = history.openWorkComplete
 	stampWorkComplete(&full, history.openWorkComplete)
 	// Preserve decorated rows as well as the attention tree across polls.
 	sessions := history.full.Sessions
@@ -928,6 +933,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
 	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
 	source.Metadata.NotificationCards = full.Metadata.NotificationCards
+	source.ActivityMutedCards = full.ActivityMutedCards
 	source.DecisionCards = full.DecisionCards
 	source.Metadata.FormHolders = full.Metadata.FormHolders
 	source.Metadata.SessionAttention = full.Metadata.SessionAttention

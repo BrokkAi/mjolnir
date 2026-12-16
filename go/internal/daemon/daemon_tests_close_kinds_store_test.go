@@ -489,7 +489,7 @@ func TestAttentionPruningRetriesWhenCloseHoldReleases(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := testRuntimeStateWithManager(t, manager)
 	record := runtimeTestSession("session-1", "workspace", core.SessionStateError)
-	record.ViewedThroughEventOrdinal = 5
+	state.activity.publish(&store.ActivityState{Cutoffs: map[string]uint64{"session-1": 5}})
 	view := readyStartupView()
 	operational := *view.Snapshot.Operational.Get()
 	operational.LatestOrdinal = 10
@@ -544,13 +544,7 @@ func TestAttentionPruningRetriesWhenCloseHoldReleases(t *testing.T) {
 	}
 	first.reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 11})
 	hold := state.sessionGate().AcquireCloseKind("session-1", core.CloseKindRestart)
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
-			sessions.GetMut("session-1").ViewedThroughEventOrdinal = 6
-			return nil
-		})
-		return struct{}{}
-	})
+	state.activity.publish(&store.ActivityState{Cutoffs: map[string]uint64{"session-1": 6}})
 	state.publishRevision()
 	idle("no prune is submitted during the hold")
 	hold.Release()
@@ -598,7 +592,7 @@ func TestAttentionPersistentDurableFenceDoesNotSpin(t *testing.T) {
 		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
 			session := sessions.GetMut(core.LatchRelaySession)
 			session.State = core.SessionStateRunning
-			session.ViewedThroughEventOrdinal = 5
+			state.activity.publish(&store.ActivityState{Cutoffs: map[string]uint64{core.LatchRelaySession: 5}})
 			return nil
 		})
 		owner.publishView(core.LatchRelaySession, view)
@@ -627,15 +621,9 @@ func TestAttentionPersistentDurableFenceDoesNotSpin(t *testing.T) {
 	if got := pruneSubmitCount.Load(); got != 2 {
 		t.Fatalf("submissions = %d, want 2", got)
 	}
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
-			sessions.GetMut(core.LatchRelaySession).ViewedThroughEventOrdinal = 6
-			return nil
-		})
-		return struct{}{}
-	})
+	state.activity.publish(&store.ActivityState{Cutoffs: map[string]uint64{core.LatchRelaySession: 6}})
 	state.publishRevision()
-	waitForPrunes(4, "a changed record grants a fresh bounded retry")
+	waitForPrunes(4, "a changed cutoff grants a fresh bounded retry")
 	time.Sleep(150 * time.Millisecond)
 	if got := pruneSubmitCount.Load(); got != 4 {
 		t.Fatalf("submissions = %d, want 4", got)

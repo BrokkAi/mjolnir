@@ -588,6 +588,10 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	if err != nil {
 		return err
 	}
+	activity, err := blockingTask(ctx, "load Activity", store.LoadActivityState)
+	if err != nil {
+		return err
+	}
 	// Start the primary manager after store preparation. Bootstrap failures
 	// below have an awaited epilogue just like failures in the serving loop.
 	delegationTx, delegationUpdates := sessionruntime.DelegationChannel()
@@ -611,6 +615,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	state.activity.publish(activity)
 	go state.Wiki().RunWarm(cancellation)
 	state.launchID = launchID
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
@@ -1232,6 +1237,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation) })
 	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
+	activityTask := resultTask(func() error { return runActivityFeedTracker(ctx, state, cancellation) })
+	var activityOutcome async.Result[struct{}]
+	activityCollected := false
 	workCompleteTask := resultTask(func() error { return runWorkCompleteTracker(ctx, state, cancellation) })
 	var workCompleteOutcome async.Result[struct{}]
 	workCompleteCollected := false
@@ -1362,6 +1370,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				return supervise("loopback HTTP API", apiTask, &apiOutcome, &apiCollected)
 			case <-autoAFK.Done():
 				return supervise("auto AFK service", autoAFK, &autoAFKOutcome, &autoAFKCollected)
+			case <-activityTask.Done():
+				return supervise("Activity service", activityTask, &activityOutcome, &activityCollected)
 			case <-workCompleteTask.Done():
 				return supervise("work-complete service", workCompleteTask, &workCompleteOutcome, &workCompleteCollected)
 			case <-alertTask.Done():
@@ -1555,6 +1565,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	epilogue.record(&outcome, "join mailbox outbox service", serviceResult(&mailboxOutcome, mailboxCollected, mailboxTask, "mailbox outbox service failed"))
 	epilogue.record(&outcome, "shut down Wolf Guardian classifier", errorResult(guardianClassifier.Shutdown(background)))
 	epilogue.record(&outcome, "join GitHub watch service", serviceResult(&githubWatchOutcome, githubWatchCollected, githubWatchTask, "GitHub watch service failed"))
+	epilogue.record(&outcome, "join Activity service", serviceResult(&activityOutcome, activityCollected, activityTask, "Activity service failed"))
 	epilogue.record(&outcome, "join work-complete service", serviceResult(&workCompleteOutcome, workCompleteCollected, workCompleteTask, "work-complete service failed"))
 	epilogue.record(&outcome, "join notification service", serviceResult(&alertOutcome, alertCollected, alertTask, "notification service failed"))
 	// Worker upgrade preparation does not hold up a handoff and may still be

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -95,11 +96,21 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 	if err != nil {
 		return 0, err
 	}
-	switch target.(type) {
-	case core.NotificationDismissalQuestion, core.NotificationDismissalFailure, core.NotificationDismissalStack:
+	// Clients crossing an upgrade may still hold an exact legacy target.
+	// Validate against the worker without advertising a dismissal on new cards.
+	switch legacy := target.(type) {
+	case core.NotificationDismissalQuestion:
+		q, ok := semanticQuestion(&runtimeArg, sessionID)
+		if !ok || q != legacy.Value || !supportsQuestionDismissal(runtimeArg.Sessions.GetShared(sessionID).Operational.Get(), &q) {
+			return 0, core.RefusalPreconditionf("notification is no longer current")
+		}
+	case core.NotificationDismissalStack:
+		v := runtimeArg.Sessions.GetShared(sessionID)
+		if v == nil || v.Operational == nil || v.Operational.Get().NotificationStack.Revision != legacy.Revision || !slices.ContainsFunc(v.Operational.Get().NotificationStack.Entries, func(e core.NotificationStackEntry) bool { return e.Kind == core.NotificationKindNeedsInput }) {
+			return 0, core.RefusalPreconditionf("notification is no longer current")
+		}
+	case core.NotificationDismissalFailure:
 		current, found := runtimeArg.Metadata.NotificationDismissals.Get(sessionID)
-		// Rust compares the derived PartialEq of the exact dismissal; the
-		// variants hold only plain values, so deep equality is the same.
 		if !found || !reflect.DeepEqual(current, target) {
 			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}

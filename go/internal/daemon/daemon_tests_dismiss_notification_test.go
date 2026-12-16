@@ -7,7 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"reflect"
+
 	"strings"
 	"testing"
 	"time"
@@ -34,9 +34,7 @@ func TestDismissNotificationRefusesAStaleTargetBeforeDispatch(t *testing.T) {
 	}
 }
 
-// The whole dismiss seam: a served question target, the daemon operation the
-// web and TUI menus call, and the next view the worker publishes once the
-// command lands. The attention must drop so the card glyph clears.
+// A client crossing an upgrade may still submit a previous dismissal.
 //
 // Hard-won: 8dd7f63840: ignored cards prevented dismissal of visible attention.
 func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
@@ -109,16 +107,13 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if attention, found := served.Metadata.SessionAttention.Get("session-1"); !found || attention != core.SessionAttentionNeedsInput {
-		t.Fatalf("served attention = %q (found %v), want needs input", attention, found)
+	if attention, found := served.Metadata.SessionAttention.Get("session-1"); !found || attention != core.SessionAttentionImportant {
+		t.Fatalf("served attention = %q (found %v), want important", attention, found)
 	}
-	target, found := served.Metadata.NotificationDismissals.Get("session-1")
-	if !found {
-		t.Fatal("a needs-input session serves its dismissal target")
+	if served.Metadata.NotificationDismissals.ContainsKey("session-1") {
+		t.Fatal("inferred question advertised a dismissal")
 	}
-	if want := (core.NotificationDismissalStack{Revision: 9}); !reflect.DeepEqual(target, core.NotificationDismissal(want)) {
-		t.Fatalf("dismissal target = %#v, want %#v", target, want)
-	}
+	var target core.NotificationDismissal = core.NotificationDismissalStack{Revision: 9}
 	hasCard := func(publication wiretypes.RuntimeProjection, id string) bool {
 		if publication.Metadata.NotificationCards == nil {
 			t.Fatal("the daemon publishes no notification cards")
@@ -213,13 +208,10 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyTarget, found := served.Metadata.NotificationDismissals.Get("session-1")
-	if !found {
-		t.Fatal("missing legacy question dismissal")
+	if served.Metadata.NotificationDismissals.ContainsKey("session-1") {
+		t.Fatal("legacy question advertised a dismissal")
 	}
-	if _, ok := legacyTarget.(core.NotificationDismissalQuestion); !ok {
-		t.Fatalf("legacy target: %#v", legacyTarget)
-	}
+	legacyTarget := core.NotificationDismissalQuestion{Value: question}
 	answeredLegacy := make(chan struct{})
 	go func() {
 		defer close(answeredLegacy)
@@ -287,7 +279,7 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	if got := attentionOf(served); got != core.SessionAttentionFailed {
 		t.Fatalf("failed session attention = %q, want failed", got)
 	}
-	target, found = served.Metadata.NotificationDismissals.Get(failed.ID)
+	target, found := served.Metadata.NotificationDismissals.Get(failed.ID)
 	if !found {
 		t.Fatalf("a failed session serves no dismissal target")
 	}

@@ -228,6 +228,14 @@ func (r *RuntimeState) GoStartupSession(ctx context.Context, workspaceID string,
 }
 
 // Rust: `DashboardBackend::dismiss_notification`.
+func (r *RuntimeState) MarkActivityRead(_ context.Context, through uint64) (client.ActivityRead, error) {
+	f, err := r.updateActivity(nil, through)
+	if err != nil {
+		return client.ActivityRead{}, err
+	}
+	return client.ActivityRead{ReadThroughSeq: f.ReadThroughSeq, HighWaterSeq: f.HighWaterSeq}, nil
+}
+
 func (r *RuntimeState) DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {
 	return r.dismissNotification(ctx, sessionID, target)
 }

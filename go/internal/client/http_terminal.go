@@ -208,6 +208,15 @@ func (c *HttpDaemonClient) DismissNotification(ctx context.Context, sessionID st
 	return HttpPostJSON[uint64](ctx, c, path, map[string]any{"target": target})
 }
 
+type ActivityRead struct {
+	ReadThroughSeq uint64 `json:"read_through_seq"`
+	HighWaterSeq   uint64 `json:"high_water_seq"`
+}
+
+func (c *HttpDaemonClient) MarkActivityRead(ctx context.Context, through uint64) (ActivityRead, error) {
+	return HttpPostJSON[ActivityRead](ctx, c, "/api/v1/activity/read", map[string]uint64{"through_seq": through})
+}
+
 func (c *HttpDaemonClient) RecordOperatorActivity(ctx context.Context) error {
 	return c.PostEmptyNoContent(ctx, "/api/v1/operator/activity")
 }

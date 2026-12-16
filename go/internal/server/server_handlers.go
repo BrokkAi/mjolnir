@@ -601,20 +601,24 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
-		if card := session.NotificationCard; card != nil {
-			for i := range card.Entries {
-				candidate := card.Entries[i]
-				switch message := candidate.Message.(type) {
-				case core.EntryMessageFound:
-					if selector == byMessage && *expected.MessageID == message.Value {
-						entry = &candidate
-					}
-				case core.EntryMessageLocating, core.EntryMessageNone:
-					if selector == byCompletion && *expected.Through == candidate.CompletedOrdinal {
-						entry = &candidate
-					}
+		matches := func(candidate *core.NotificationStackEntry) bool {
+			if message, ok := candidate.Message.(core.EntryMessageFound); ok {
+				return selector == byMessage && *expected.MessageID == message.Value
+			}
+			return selector == byCompletion && *expected.Through == candidate.CompletedOrdinal
+		}
+		if feed := snapshot.ActivityFeed; feed != nil {
+			for _, ref := range feed.Entries {
+				if ref.SessionID == sessionID && ref.Completion != nil && matches(ref.Completion) {
+					entry = ref.Completion
+					break
 				}
-				if entry != nil {
+			}
+		}
+		if card := session.NotificationCard; entry == nil && card != nil {
+			for i := range card.Entries {
+				if matches(&card.Entries[i]) {
+					entry = &card.Entries[i]
 					break
 				}
 			}
