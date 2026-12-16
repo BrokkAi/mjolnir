@@ -964,7 +964,27 @@ export interface DecisionCard {
 }
 
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
+export interface ActivityFeed {
+  revision: number;
+  read_through_seq: number;
+  high_water_seq: number;
+  entries: {
+    seq: number;
+    session_id: string;
+    created_at_ms: number;
+    kind: 'completion' | 'decision' | 'failure' | 'form' | 'work_complete';
+    completion?: NotificationStackEntry;
+    decision_id?: string;
+    holder?: string;
+    request_id?: string;
+    episode_id?: string;
+    failure_gen?: number;
+    failure_attention?: SessionAttention;
+  }[];
+}
+
 export interface SnapshotMetadata {
+  activity_feed?: ActivityFeed;
   decision_cards?: DecisionCard[];
   operator_away: boolean;
   /** Counts presence changes; absent from daemons older than this field. */

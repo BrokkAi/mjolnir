@@ -1511,9 +1511,8 @@ func TestMarkAllReadLeavesAnotherWorkspacesSessionUnread(t *testing.T) {
 	requireAttention(t, dashboard, "done", AttentionLevelIdle)
 	dashboard.SetSessionAttentionFor("done", core.SessionAttentionImportant)
 	dashboard.SetNotificationDismissals(dismissals("done", core.NotificationDismissalReadThrough{Value: 5}))
-	requireDashboardAction(t, chord(dashboard, CommandIdMarkAllRead), DashboardActionMarkAllRead{
-		Receipts: []wiretypes.DaemonPair[string, uint64]{receipt("done", 5)},
-	})
+	requireDashboardAction(t, chord(dashboard, CommandIdMarkAllRead), DashboardActionNone{})
+	requireAttention(t, dashboard, "done", AttentionLevelImportant)
 }
 
 func liveSessionsState(count int) core.StateState {
@@ -2388,10 +2387,10 @@ func TestMarkingAllReadClearsTheUnreadBadgeButLeavesAQuestionFlagged(t *testing.
 	for _, pair := range markAllRead.Receipts {
 		receipts[pair.First] = pair.Second
 	}
-	if !reflect.DeepEqual(receipts, map[string]uint64{"asks": 6, "done": 4}) {
+	if !reflect.DeepEqual(receipts, map[string]uint64{"asks": 4, "done": 4}) {
 		t.Fatalf("receipts %v", receipts)
 	}
-	if viewed := viewedThrough(dashboard, "asks"); viewed != 6 {
+	if viewed := viewedThrough(dashboard, "asks"); viewed != 4 {
 		t.Fatalf("asks viewed through %d", viewed)
 	}
 	if dashboard.AttentionLevel("asks") != AttentionLevelWaiting {

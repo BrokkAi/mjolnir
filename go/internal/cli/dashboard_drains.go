@@ -568,6 +568,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetLaunchRecency(update.LaunchRecency)
 	c.dashboard.SetSessionAttention(update.SessionAttention)
 	c.dashboard.SetFormHolders(update.FormHolders)
+	c.dashboard.SetActivityFeed(update.ActivityFeed)
 	c.dashboard.SetNotificationCards(update.NotificationCards)
 	c.dashboard.SetUnreadFrontiers(update.UnreadFrontiers)
 	c.dashboard.SetNotificationDismissals(update.NotificationDismissals)

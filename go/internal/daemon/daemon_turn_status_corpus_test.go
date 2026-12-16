@@ -1,6 +1,4 @@
-// Port of mj-daemon/src/daemon/turn_status_corpus_tests.rs. The fixture
-// testdata/turn-status-corpus.json is a byte-identical copy of
-// mj-daemon/tests/fixtures/turn-status-corpus.json.
+// The turn-status corpus covers dashboard and API projections of the same runtime.
 
 package daemon
 

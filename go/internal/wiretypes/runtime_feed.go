@@ -272,6 +272,8 @@ type DashboardIdleSnapshot struct {
 }
 
 type RuntimeProjection struct {
+	ActivityOpenCards  core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
+	LegacyImportant    map[string]uint64                               `json:"-"`
 	ActivityMutedCards core.SnapshotMap[string, NotificationCard]      `json:"-"`
 	ActivityWork       map[string]core.WorkCompleteNotice              `json:"-"`
 	ActivityFeed       *core.ActivityFeed                              `json:"activity_feed,omitempty"`

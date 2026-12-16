@@ -22,7 +22,7 @@ func TestActivityFeedMigrationAndRestart(t *testing.T) {
 	schemaTestMust(t, migrateSchema(c, nil))
 	before, err := loadActivityState(c)
 	schemaTestMust(t, err)
-	if before.Cutoffs[s.ID] != 7 || before.ReadThroughSeq != 0 {
+	if before.LegacyImportant[s.ID] != 7 || before.Cutoffs[s.ID] != 0 || before.ReadThroughSeq != 0 {
 		t.Fatalf("upgrade: %+v", before)
 	}
 	after := *before

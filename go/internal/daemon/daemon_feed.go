@@ -727,6 +727,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	if activity := r.activity.current.Load(); activity != nil {
 		full.ActivityFeed = activity.feed
 		full.ActivityCutoffs = activity.state.Cutoffs
+		full.LegacyImportant = activity.state.LegacyImportant
 	}
 	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
 	var availabilityReport *setup.AvailabilityReport
@@ -802,6 +803,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		return wiretypes.RuntimeCursor{}, err
 	}
 	full.DecisionCards = openCards.visible
+	full.ActivityOpenCards = openCards.raw
 	if !history.workCompleteLoaded || history.workCompleteStoreRev != storeRev || history.workCompleteDBPath != dbPath {
 		history.openWorkComplete, err = store.LoadOpenWorkCompleteNotices()
 		if err != nil {

@@ -25,13 +25,37 @@ CREATE TABLE IF NOT EXISTS session_activity_cutoffs (
  session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
  important_read_through_ordinal INTEGER NOT NULL
 ) STRICT;
-INSERT OR IGNORE INTO session_activity_cutoffs SELECT session_id,viewed_through_event_ordinal FROM sessions WHERE viewed_through_event_ordinal>0;
+INSERT OR IGNORE INTO session_activity_cutoffs(session_id,important_read_through_ordinal) SELECT session_id,viewed_through_event_ordinal FROM sessions WHERE viewed_through_event_ordinal>0;
 CREATE TABLE IF NOT EXISTS activity_feed_entries (
  seq INTEGER PRIMARY KEY, state TEXT NOT NULL, event_key TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL
 ) STRICT;
 INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
 PRAGMA user_version=%[1]d;`, activityFrontierRevision))
 	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func migrateLegacyActivityReceipts(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "session_activity_cutoffs", "legacy_important_ordinal")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err = tx.Exec(`ALTER TABLE session_activity_cutoffs ADD COLUMN legacy_important_ordinal INTEGER NOT NULL DEFAULT 0;
+ UPDATE session_activity_cutoffs SET legacy_important_ordinal=(SELECT viewed_through_event_ordinal FROM sessions WHERE sessions.session_id=session_activity_cutoffs.session_id),important_read_through_ordinal=0;
+ INSERT OR IGNORE INTO session_activity_cutoffs SELECT session_id,0,viewed_through_event_ordinal FROM sessions WHERE viewed_through_event_ordinal>0;`); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
+ PRAGMA user_version=%[1]d;`, activityLegacyRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -53,6 +77,7 @@ type ActivityRow struct {
 // ActivityState includes tombstones for live events outside the visible window.
 // The daemon publishes only retained rows. Never mutate a committed snapshot.
 type ActivityState struct {
+	LegacyImportant                                           map[string]uint64
 	Revision, ReadThroughSeq, HighWaterSeq, EvictedThroughSeq uint64
 	Rows                                                      map[string]ActivityRow
 	Cutoffs                                                   map[string]uint64
@@ -69,22 +94,27 @@ func LoadActivityState() (*ActivityState, error) {
 }
 
 func loadActivityState(q Queryer) (*ActivityState, error) {
-	s := &ActivityState{Rows: make(map[string]ActivityRow), Cutoffs: make(map[string]uint64)}
+	s := &ActivityState{LegacyImportant: map[string]uint64{}, Rows: make(map[string]ActivityRow), Cutoffs: make(map[string]uint64)}
 	if err := q.QueryRow("SELECT revision,read_through_seq,high_water_seq,evicted_through_seq FROM activity_read_frontier WHERE id=1").Scan(&s.Revision, &s.ReadThroughSeq, &s.HighWaterSeq, &s.EvictedThroughSeq); err != nil {
 		return nil, err
 	}
-	cutoffs, err := q.Query("SELECT session_id,important_read_through_ordinal FROM session_activity_cutoffs")
+	cutoffs, err := q.Query("SELECT session_id,important_read_through_ordinal,legacy_important_ordinal FROM session_activity_cutoffs")
 	if err != nil {
 		return nil, err
 	}
 	defer cutoffs.Close()
 	for cutoffs.Next() {
 		var id string
-		var ordinal uint64
-		if err := cutoffs.Scan(&id, &ordinal); err != nil {
+		var ordinal, legacy uint64
+		if err := cutoffs.Scan(&id, &ordinal, &legacy); err != nil {
 			return nil, err
 		}
-		s.Cutoffs[id] = ordinal
+		if ordinal > 0 {
+			s.Cutoffs[id] = ordinal
+		}
+		if legacy > 0 {
+			s.LegacyImportant[id] = legacy
+		}
 	}
 	if err := cutoffs.Err(); err != nil {
 		return nil, err
@@ -173,7 +203,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 			continue
 		}
 		// The session may have been removed since the runtime snapshot.
-		if _, err := tx.Exec(`INSERT INTO session_activity_cutoffs SELECT session_id,? FROM sessions WHERE session_id=?
+		if _, err := tx.Exec(`INSERT INTO session_activity_cutoffs(session_id,important_read_through_ordinal) SELECT session_id,? FROM sessions WHERE session_id=?
  ON CONFLICT(session_id) DO UPDATE SET important_read_through_ordinal=excluded.important_read_through_ordinal`, ordinal, id); err != nil {
 			return err
 		}

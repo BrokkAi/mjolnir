@@ -59,7 +59,7 @@ export type AuthState = 'checking' | 'signed_out' | 'signed_in';
 /** `upgrading` overrides the stream status while the daemon hands off. */
 export type ConnectionState = StreamStatus | 'upgrading';
 
-const sameCursor = (a: RuntimeCursor | null, b: RuntimeCursor | null): boolean =>
+export const sameCursor = (a: RuntimeCursor | null, b: RuntimeCursor | null): boolean =>
   Boolean(a && b && a.incarnation === b.incarnation && a.sequence === b.sequence);
 
 interface SessionDetail {

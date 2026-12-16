@@ -1357,16 +1357,6 @@ type workspaceScrollSelection struct {
 // The fields wrapped in Tracked are the inputs the session facts and the
 // Sessions pane's order are derived from (see session_view.go).
 type DashboardState struct {
-	// conversationsOnScreen is the conversations the user is reading, as the
-	// last frame drew them. A card entry for one of these is read even before
-	// its receipt catches up.
-	conversationsOnScreen map[string]struct{}
-	// publishedCards is the daemon's cards as published; nil until the
-	// daemon publishes cards. Readers use notificationCards.
-	publishedCards *core.SnapshotMap[string, wiretypes.NotificationCard]
-	// notificationCards is publishedCards read through this client's own
-	// read frontier (see refreshNotificationCards). Every reader of cards
-	// uses this map.
 	notificationCards      *core.SnapshotMap[string, wiretypes.NotificationCard]
 	formHolders            core.SnapshotMap[string, string]
 	unreadFrontiers        core.SnapshotMap[string, uint64]

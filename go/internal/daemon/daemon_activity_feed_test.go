@@ -128,3 +128,41 @@ func TestActivityFeedReadAndRestart(t *testing.T) {
 		t.Fatalf("pruned: %+v %v", after, err)
 	}
 }
+
+func TestActivityFeedLegacyReceiptCoversOnlyImportant(t *testing.T) {
+	p := attnRuntime()
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack.Entries = []core.NotificationStackEntry{
+		{CompletedOrdinal: 4, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+		{CompletedOrdinal: 5, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageNone{}},
+	}
+	attnSetOperational(&p, "parent", &live)
+	p.LegacyImportant = map[string]uint64{"parent": 7}
+	projected := attnProjectStates(&p, attnIDs("parent"))
+	entries := projected.cards["parent"].Entries
+	if len(entries) != 1 || entries[0].CompletedOrdinal != 5 || entries[0].Kind != core.NotificationKindImportant {
+		t.Fatalf("upgrade: %+v", entries)
+	}
+	p.ActivityCutoffs = map[string]uint64{"parent": 5}
+	if _, exists := attnProjectStates(&p, attnIDs("parent")).cards["parent"]; exists {
+		t.Fatal("read inferred question returned")
+	}
+}
+
+func TestActivityFeedHiddenRequestsKeepIdentity(t *testing.T) {
+	p := attnRuntime()
+	m := core.MaterializedSessionEmpty("parent")
+	m.PendingElicitations = []core.ElicitationRequest{attnRequest("a", "first"), attnRequest("b", "second")}
+	p.Transcripts.Insert("parent", attnTail(&m, 0))
+	p.ActivityOpenCards.Insert("hidden", core.DecisionCard{SessionID: "parent", DecisionID: "hidden"})
+	for _, entry := range []core.ActivityFeedEntry{
+		{Kind: core.ActivityDecision, SessionID: "parent", DecisionID: "hidden"},
+		{Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: "a"},
+	} {
+		if activityResolved(&p, store.ActivityRow{ActivityFeedEntry: entry}) {
+			t.Fatalf("hidden request resolved: %+v", entry)
+		}
+	}
+}

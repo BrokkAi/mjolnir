@@ -76,7 +76,7 @@ func TestActivityStreamMergesEventsAndPreservesTheirTargets(t *testing.T) {
 	}
 }
 
-func TestActivityStreamAppliesEachSessionsReadReceipt(t *testing.T) {
+func TestActivityStreamIgnoresConversationReceipts(t *testing.T) {
 	d := notificationsPaneDashboard()
 	d.SetNotificationCards(activityStreamCards())
 	state := *d.state.Get()
@@ -91,7 +91,7 @@ func TestActivityStreamAppliesEachSessionsReadReceipt(t *testing.T) {
 				got = append(got, e.published.Entries[e.itemIndex].Message.(core.EntryMessageFound).Value)
 			}
 		}
-		if !slices.Equal(got, []string{"third"}) {
+		if !slices.Equal(got, []string{"first", "third"}) {
 			t.Fatalf("q1 events after receipt: %v", got)
 		}
 		count := 0
@@ -911,9 +911,9 @@ func TestActivityUnmuteSuppressesPublishedHistory(t *testing.T) {
 	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = false
 	cards.Insert("q1", card)
 	d.SetNotificationCards(&cards)
-	d.SetConversationsOnScreen([]string{"q1"})
+
 	d.EndPriorityPublication()
-	d.SetConversationsOnScreen(nil)
+
 	oldDecision.HiddenInPriority = false
 	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
 	deck := d.priorityEntries(PriorityTabActivity)
@@ -1246,5 +1246,33 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	d.SetDecisionCards(nil)
 	if title, _, ok := d.newestDecisionPreview(); !ok || title != form.Message {
 		t.Fatalf("expected the native request alone in the preview, got %q", title)
+	}
+}
+
+func TestActivityFeedReadKeepsMessageAfterPrune(t *testing.T) {
+	d := notificationsPaneDashboard()
+	item := core.NotificationStackEntry{CompletedOrdinal: 5, CompletedAtMs: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "retained"}}
+	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 42, Entries: []core.ActivityFeedEntry{{Kind: core.ActivityCompletion, SessionID: "q1", Seq: 42, Completion: &item, CreatedAtMs: 10}}}
+	d.SetActivityFeed(&feed)
+	if d.PriorityWaiting() != 1 {
+		t.Fatalf("unseen = %d", d.PriorityWaiting())
+	}
+	d.SetOperatorPresence(core.OperatorPresence{Away: true, Revision: 1})
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if d.TakeDrawnActivity() != 0 {
+		t.Fatal("acknowledged behind AFK")
+	}
+	d.SetOperatorPresence(core.OperatorPresence{Revision: 2})
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if d.TakeDrawnActivity() != 42 {
+		t.Fatal("missing acknowledgement")
+	}
+	read := feed
+	read.Revision++
+	read.ReadThroughSeq = 42
+	d.SetActivityFeed(&read)
+	deck := d.priorityDeck()
+	if d.PriorityWaiting() != 0 || len(deck) != 1 || d.notificationReadRequest(&deck[0]) == nil {
+		t.Fatal("read removed the retained message or lost its selector")
 	}
 }

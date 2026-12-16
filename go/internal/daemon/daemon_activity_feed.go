@@ -122,14 +122,41 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 	}
 	switch r.Kind {
 	case core.ActivityDecision:
-		return true
+		return !p.ActivityOpenCards.ContainsKey(r.DecisionID)
 	case core.ActivityWorkComplete:
 		return p.ActivityWork[r.SessionID].EpisodeID != r.EpisodeID
 	case core.ActivityCompletion:
 		return false
 	case core.ActivityFailure:
+
 		if r.FailureGen != 0 {
 			return true
+		}
+	case core.ActivityForm:
+		// The visible card is only the newest request on the holder.
+		if tail := p.Transcripts.GetShared(r.Holder); tail != nil {
+			for _, request := range tail.Header.PendingElicitations {
+				if request.ID == r.RequestID {
+					return false
+				}
+			}
+		}
+		for _, review := range p.Metadata.Reviews {
+			for _, q := range review.Questions {
+				if q.Role == r.Holder && q.SessionRequest().ID == r.RequestID {
+					return false
+				}
+			}
+		}
+		for _, native := range p.NativeAgents.All() {
+			if native.Agent.OwnerSessionID == r.Holder && native.PendingInput {
+				return false
+			}
+		}
+		if r.Holder != r.SessionID {
+			if holder := p.Sessions.GetShared(r.Holder); holder != nil && !holder.Connected {
+				return false
+			}
 		}
 	}
 	v := p.Sessions.GetShared(r.SessionID)

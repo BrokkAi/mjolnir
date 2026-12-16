@@ -6423,6 +6423,14 @@ PRAGMA user_version=%[1]d;`, workCompleteIgnoredRevision))
 		}
 	}
 
+	// Before Activity, conversation receipts covered Important only. Preserve
+	// that distinction for workers reconnecting after upgrade.
+	if version < activityLegacyRevision {
+		if err := migrateLegacyActivityReceipts(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

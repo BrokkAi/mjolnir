@@ -340,7 +340,7 @@ func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
 }
 
 func (d *DashboardState) pruneSkippedCards() {
-	published := d.publishedCards
+	published := d.notificationCards
 	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
 		switch skipped := card.(type) {
 		case SkippedCardWorkComplete:
@@ -377,16 +377,17 @@ type NotificationGesture struct {
 }
 
 type NotificationEntry struct {
-	event     priorityEventKey
-	itemIndex int
-	sessionID string
-	level     AttentionLevel
-	title     string
-	project   string
-	recency   uint64
-	unstamped bool
-	target    core.NotificationDismissal
-	published *wiretypes.NotificationCard
+	activitySeq uint64
+	event       priorityEventKey
+	itemIndex   int
+	sessionID   string
+	level       AttentionLevel
+	title       string
+	project     string
+	recency     uint64
+	unstamped   bool
+	target      core.NotificationDismissal
+	published   *wiretypes.NotificationCard
 	// decision is the Decision Card this entry shows; nil for notification
 	// entries.
 	decision     *core.DecisionCard
@@ -915,6 +916,12 @@ type priorityTotals struct {
 }
 
 func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
+	if d.activity.feed != nil {
+		if !d.ModalOpen() && len(deck) > 0 {
+			d.activity.drawn = deck[len(deck)-1].activitySeq
+		}
+		return
+	}
 	if d.viewedActivity == nil {
 		d.viewedActivity = make(map[priorityCardKey]struct{}, len(deck))
 	} else {
@@ -940,7 +947,11 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 	deck := d.activity.events
 	counts.activity = len(deck)
 	for i := range deck {
-		if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
+		if f := d.activity.feed; f != nil {
+			if deck[i].activitySeq > max(f.ReadThroughSeq, d.activity.optimistic) {
+				counts.unseen++
+			}
+		} else if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
 			counts.unseen++
 		}
 	}

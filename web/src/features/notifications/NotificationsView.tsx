@@ -275,10 +275,12 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
+  const feed = useSessionStore(state => state.meta?.activity_feed);
+  const cardsCursor = useSessionStore(state => state.decisionCardsCursor);
   useEffect(() => {
-    setActivityViewing(tab === 'activity');
+    setActivityViewing(tab === 'activity', feed, cardsCursor);
     return () => setActivityViewing(false);
-  }, [tab]);
+  }, [tab, feed, cardsCursor]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);

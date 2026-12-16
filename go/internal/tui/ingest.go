@@ -8,7 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
-	"math"
+
 	"reflect"
 	"slices"
 	"strings"
@@ -714,7 +714,7 @@ func (d *DashboardState) sessionDetailEntry(sessionID string) *SessionDetail {
 }
 
 func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, wiretypes.NotificationCard]) {
-	if ingestNotificationCardsEqual(d.publishedCards, cards) {
+	if ingestNotificationCardsEqual(d.notificationCards, cards) {
 		return
 	}
 	// Rust moves the map in; keep a copy so a caller that edits its own
@@ -722,62 +722,6 @@ func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, wi
 	if cards != nil {
 		copied := *cards
 		cards = &copied
-	}
-	d.publishedCards = cards
-	d.refreshNotificationCards()
-}
-
-// SetConversationsOnScreen records the conversations the last frame drew;
-// it reports whether that changed the cards readers see.
-func (d *DashboardState) SetConversationsOnScreen(sessions []string) bool {
-	onScreen := make(map[string]struct{}, len(sessions))
-	for _, session := range sessions {
-		onScreen[session] = struct{}{}
-	}
-	if maps.Equal(d.conversationsOnScreen, onScreen) {
-		return false
-	}
-	d.conversationsOnScreen = onScreen
-	return d.refreshNotificationCards()
-}
-
-// refreshNotificationCards derives the cards every reader sees from the
-// published ones and this client's read frontier. The daemon drops an
-// Important entry once the session's receipt passes it; this client's
-// receipt is usually ahead of the daemon's, so it applies the same rule
-// (NotificationStackEntry.IsUnread) to its own frontier instead of showing a
-// card for a conversation it has already read. Call after anything that
-// changes either input. It reports whether the cards readers see changed.
-func (d *DashboardState) refreshNotificationCards() bool {
-	var cards *core.SnapshotMap[string, wiretypes.NotificationCard]
-	if published := d.publishedCards; published != nil {
-		derived := *published
-		sessions := d.state.Get().Sessions
-		for id, card := range published.All() {
-			// A conversation being read is read through everything, even
-			// before the chat has received and acknowledged the event.
-			var viewedThrough uint64
-			if _, onScreen := d.conversationsOnScreen[id]; onScreen {
-				viewedThrough = math.MaxUint64
-			} else if session := sessions.GetShared(id); session != nil {
-				viewedThrough = session.ViewedThroughEventOrdinal
-			}
-			unread, changed, ok := card.UnreadThrough(viewedThrough)
-			switch {
-			case !ok:
-				derived.Remove(id)
-			case changed:
-				derived.Insert(id, *unread)
-			}
-		}
-		cards = &derived
-	}
-	// A skip follows the daemon's card, not this client's filtered view: a
-	// card hidden only while its conversation is on screen keeps its place
-	// behind the others.
-	d.pruneSkippedCards()
-	if ingestNotificationCardsEqual(d.notificationCards, cards) {
-		return false
 	}
 	if cards != nil {
 		for id, detail := range *d.sessionDetails.Mut() {
@@ -810,7 +754,7 @@ func (d *DashboardState) refreshNotificationCards() bool {
 		}
 	}
 	d.notificationCards = cards
-	return true
+	d.pruneSkippedCards()
 }
 
 // ingestNotificationCardsEqual compares two optional card publications as
@@ -1080,7 +1024,6 @@ func (d *DashboardState) SetState(state core.StateState) {
 	d.clampSelections()
 	d.leaveSubagentsStoppedBySuspend(stoppedBySuspend)
 	d.presentedRecords = d.state.Get().Sessions
-	d.refreshNotificationCards()
 }
 
 // SetMoveOperations replaces the daemon's complete durable Move projection.
@@ -1643,8 +1586,6 @@ func (d *DashboardState) submitNotificationTarget(sessionID string, target core.
 
 func (d *DashboardState) NotificationDismissalFinished(sessionID string, target core.NotificationDismissal, ordinal uint64, err error) {
 	applied, ok := d.applyNotificationDismissal(sessionID, target, ordinal, err)
-	// A read dismissal advanced the local receipt.
-	d.refreshNotificationCards()
 	switch {
 	case !ok:
 	case applied == nil:
@@ -1670,8 +1611,6 @@ func (d *DashboardState) NotificationsDismissed(results []NotificationDismissalR
 			failures = append(failures, applied.Error())
 		}
 	}
-	// A read dismissal advanced local receipts.
-	d.refreshNotificationCards()
 	switch {
 	case len(failures) == 0 && cleared == 0:
 	case len(failures) == 0:

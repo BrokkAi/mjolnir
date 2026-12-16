@@ -3118,8 +3118,7 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 		Message:    "New question",
 	}
 	cards.Insert("q1", q1Card)
-	dashboard.publishedCards = &cards
-	dashboard.pruneSkippedCards()
+
 	dashboard.SetNotificationCards(&cards)
 	afterNewReq := dashboard.priorityEntries(PriorityTabDecisions)
 	if len(afterNewReq) != 2 || afterNewReq[1].sessionID != "q1" {

@@ -562,6 +562,13 @@ type dashboardIoUpdateTerminalDraft struct {
 	err       error
 }
 
+type dashboardIoUpdateActivityRead struct {
+	through uint64
+	err     error
+}
+
+func (dashboardIoUpdateActivityRead) isDashboardIoUpdate() {}
+
 type dashboardIoUpdateReadReceipt struct {
 	sessionID string
 	through   uint64
@@ -1766,6 +1773,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		c.finishWorkspaceDraftSaves(update.sessionID, update.revision, update.err)
 		c.flushComposerDraft(update.sessionID, false)
+	case dashboardIoUpdateActivityRead:
+		c.finishActivityRead(update)
 	case dashboardIoUpdateReadReceipt:
 		c.finishReadReceipt(update.sessionID, update.through, update.err)
 	case dashboardIoUpdateCreatedBundle:

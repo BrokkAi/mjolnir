@@ -1,0 +1,70 @@
+package tui
+
+import (
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func (d *DashboardState) SetActivityFeed(feed *core.ActivityFeed) {
+	q := &d.activity
+	if q.feed != nil && (feed == nil || feed.HighWaterSeq < q.feed.HighWaterSeq) {
+		q.optimistic, q.drawn = 0, 0
+	}
+	q.feed = feed
+}
+
+func (d *DashboardState) TakeDrawnActivity() uint64 {
+	q := &d.activity
+	through := q.drawn
+	q.drawn = 0
+	if q.feed == nil || through <= max(q.feed.ReadThroughSeq, q.optimistic) {
+		return 0
+	}
+	return through
+}
+
+func (d *DashboardState) SetActivityReadPending(through uint64) {
+	d.activity.optimistic = through
+}
+
+// The live deck supplies interactive payloads. A completion is independent
+// of its worker once retained and uses the normal lazy transcript reader.
+func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]NotificationEntry) []NotificationEntry {
+	refs := d.activity.feed.Entries
+	result := make([]NotificationEntry, 0, len(refs))
+	for _, ref := range refs {
+		id := ref.SessionID
+		key := priorityCardKey{sessionID: id}
+		switch ref.Kind {
+		case core.ActivityDecision:
+			key.decisionID = ref.DecisionID
+		case core.ActivityWorkComplete:
+			key.episodeID = ref.EpisodeID
+		case core.ActivityForm:
+			key.event = priorityEventKey{kind: priorityEventForm, holder: ref.Holder, requestID: ref.RequestID, raisedAtMs: ref.CreatedAtMs}
+		case core.ActivityFailure:
+			episode, ok := d.notifications.failureEpisodes[id]
+			if !ok || episode.event.kind == priorityEventRecordedFailure && episode.event.ordinal != ref.FailureGen {
+				continue
+			}
+			key.event = episode.event
+		case core.ActivityCompletion:
+			if ref.Completion == nil {
+				continue
+			}
+			card := &wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: ref.CreatedAtMs, Entries: []core.NotificationStackEntry{*ref.Completion}}
+			if entry := d.notificationEntry(id, AttentionLevelImportant, nil, card); entry != nil {
+				entry.activitySeq = ref.Seq
+				entry.event = priorityEventKey{kind: priorityEventCompletion, ordinal: ref.Completion.CompletedOrdinal}
+				entry.unstamped = ref.CreatedAtMs <= 0
+				result = append(result, *entry)
+			}
+			continue
+		}
+		if entry, ok := live[key]; ok {
+			entry.activitySeq = ref.Seq
+			result = append(result, entry)
+		}
+	}
+	return result
+}

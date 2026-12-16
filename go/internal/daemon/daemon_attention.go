@@ -312,6 +312,9 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 			if record != nil && view != nil && view.Operational != nil {
 				live := view.Operational.Get()
 				viewed := cutoffs[id]
+				if activity != nil {
+					viewed = max(viewed, activity.state.LegacyImportant[id])
+				}
 				hasReadEntry := slices.ContainsFunc(live.NotificationStack.Entries, func(entry core.NotificationStackEntry) bool {
 					return entry.Kind == core.NotificationKindImportant && entry.CompletedOrdinal <= viewed
 				})
@@ -772,7 +775,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 					tail.Header.LastTurnOutcome != nil &&
 					live.Assessment.AppliesTo(tail.Header.LastTurnOutcome) &&
 					live.Assessment.Attention != nil && *live.Assessment.Attention == core.AssessmentAttentionImportant &&
-					runtimeArg.ActivityCutoffs[id] < live.Assessment.CompletedOrdinal {
+					max(runtimeArg.ActivityCutoffs[id], runtimeArg.LegacyImportant[id]) < live.Assessment.CompletedOrdinal {
 					legacyImportant = true
 				}
 			}
@@ -1019,7 +1022,7 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	var entries []core.NotificationStackEntry
 	if live != nil && live.SupportsNotificationStack() {
 		for _, entry := range live.NotificationStack.Entries {
-			if entry.CompletedOrdinal > runtimeArg.ActivityCutoffs[id] {
+			if entry.CompletedOrdinal > runtimeArg.ActivityCutoffs[id] && (entry.Kind == core.NotificationKindNeedsInput || entry.CompletedOrdinal > runtimeArg.LegacyImportant[id]) {
 				entry.Kind = core.NotificationKindImportant
 				entries = append(entries, entry)
 			}

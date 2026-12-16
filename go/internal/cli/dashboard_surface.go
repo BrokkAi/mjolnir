@@ -205,8 +205,11 @@ func (c *dashboardContext) drawFrame() (bool, error) {
 	} else {
 		c.drawnChatSessions = drawn
 	}
-	onScreen := c.conversationsOnScreen()
-	cardsChanged := c.dashboard.SetConversationsOnScreen(onScreen)
+	through := c.dashboard.TakeDrawnActivity()
+	cardsChanged := false
+	if !loginOpen && through != 0 && c.shutdownRequestedAt == nil {
+		cardsChanged = c.acknowledgeActivity(through)
+	}
 	c.dashboard.AcknowledgeRender()
 	if !loginOpen {
 		for _, action := range c.dashboard.TakeDrawnFailureDismissals() {

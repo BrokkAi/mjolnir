@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { metadata, liveRow } from '../../test-utils';
+import { metadata, liveRow, cursor, mockFetch, jsonResponse, flush } from '../../test-utils';
 import type { DecisionCard, ViewerLaunchFailure } from '../../api/types';
 import { getPriorityActivityEntries, installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../activitySinceViewed';
 import { useSessionStore } from '../useSessionStore';
@@ -269,4 +269,39 @@ it('suppresses a muted work-complete episode hidden by a decision card across un
   expect(result.current.entries).toEqual([]);
   expect(result.current.count).toBe(0);
   act(() => { setActivityViewing(false); stop(); });
+});
+
+it('acknowledges the rendered daemon deck only after cards sync and the covering dialog closes', async () => {
+  const { calls } = mockFetch({ '/api/v1/activity/read': () => jsonResponse({ read_through_seq: 12, high_water_seq: 12 }) });
+  const feed = { revision: 5, read_through_seq: 0, high_water_seq: 12, entries: [{
+    kind: 'completion' as const, seq: 12, session_id: 's', created_at_ms: 100,
+    completion: { completed_ordinal: 7, kind: 'important' as const, message: { found: 'answer' } },
+  }] };
+  const current = cursor(3);
+  useSessionStore.setState({ auth: 'signed_in', cursor: current, snapshotIncarnation: current.incarnation,
+    meta: metadata({ activity_feed: feed }), sessionsById: { s: liveRow('s', { notification_card: null }) } });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => useActivitySinceViewed());
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  try {
+    act(() => setActivityViewing(true, feed));
+    expect(result.current).toBe(1);
+    document.body.appendChild(dialog);
+    act(() => {
+      useSessionStore.setState({ decisionCardsCursor: current });
+      setActivityViewing(true, feed, current);
+    });
+    expect(calls).toHaveLength(0);
+    await act(async () => { dialog.remove(); await flush(); });
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ through_seq: 12 });
+    expect(result.current).toBe(0);
+    act(() => setActivityViewing(false));
+    act(() => useSessionStore.setState({ meta: metadata({ activity_feed: { ...feed, read_through_seq: 12 } }) }));
+    expect(getPriorityActivityEntries()[0]).toMatchObject({ completion: { message: { found: 'answer' } } });
+  } finally {
+    dialog.remove();
+    act(() => { setActivityViewing(false); stop(); });
+  }
 });
