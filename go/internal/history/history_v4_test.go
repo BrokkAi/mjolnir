@@ -1,0 +1,163 @@
+package history
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
+	db := isolatedHistory(t)
+	_, err := db.Exec(`INSERT INTO history_sessions(session_id,source,tool) VALUES('s','native','agy');
+ INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES
+ ('s','0',0,'tool','retry event'),('s','1',1,'assistant','retry one'),('s','2',2,'tool','retry call'),('s','3',3,'assistant','retry two');
+ INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,params_json)
+ SELECT 'a',session_id,id,'spawn_worker','completed','{"name":"🙂"}' FROM history_messages WHERE item_key='2'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"s","role":"assistant","slice_begin":1,"slice_end":2}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[uint32]float64{124: 3, 125: 3, 126: 1} {
+		reply := Execute(t.Context(), core.HistoryRequest{Query: q}, nil, version)
+		var result object
+		if err := json.Unmarshal(reply.Value, &result); err != nil {
+			t.Fatal(err)
+		}
+		if got := result["data"].(object)["messages"].([]any)[0].(object)["i"]; got != want {
+			t.Fatalf("protocol %d index %v", version, got)
+		}
+	}
+	// A v3 worker keeps using its role-relative continuation across daemon handoff.
+	const args = `{"session_id":"s","role":"assistant","slice_begin":0,"slice_end":2,"max_chars":1}`
+	legacy := queryAt(t, "read_session", args, 124)
+	after := legacy["following"].(object)
+	page2 := queryAt(t, "read_session", fmt.Sprintf(`{"session_id":"s","role":"assistant","slice_begin":%v,"slice_end":%v}`, after["slice_begin"], after["slice_end"]), 124)
+	if got := page2["messages"].([]any)[0].(object)["i"]; got != float64(3) {
+		t.Fatalf("v3 continuation landed at %v", got)
+	}
+	modern := queryV4(t, "read_session", args)
+	if modern["following"] != nil || modern["total_messages"] != float64(4) {
+		t.Fatalf("modern slice %v", modern)
+	}
+	page := queryV4(t, "list_sessions", `{"include_usage":true}`)
+	counts := page["sessions"].([]any)[0].(object)["message_counts"].(object)
+	if counts["event"] != float64(1) || counts["tool"] != float64(1) {
+		t.Fatal(page)
+	}
+	hits := queryV4(t, "search_history", `{"query":"retry","role":"tool","context_messages":2}`)
+	hit := hits["sessions"].([]any)[0].(object)["hits"].([]any)[0].(object)
+	if hit["action_id"] != "a" || hit["i"] != float64(2) || hit["context"].([]any)[0].(object)["role"] != "event" {
+		t.Fatal(hit)
+	}
+	read := queryV4(t, "read_session", `{"session_id":"s","role":"tool","slice_begin":2,"slice_end":3,"tail":true,"max_chars":1}`)
+	if read["messages"].([]any)[0].(object)["action_id"] != "a" || read["next"].(object)["tail"] != false {
+		t.Fatal(read)
+	}
+	group := queryV4(t, "summarize_actions", `{"samples":1}`)["groups"].([]any)[0].(object)
+	if group["total_duration_ms"] != nil || group["samples"].([]any)[0].(object)["i"] != float64(2) {
+		t.Fatal(group)
+	}
+	var input strings.Builder
+	for offset := 0; ; {
+		item := queryV4(t, "list_actions", fmt.Sprintf(`{"action_ids":["a"],"include_input":true,"offset":%d,"max_chars":2}`, offset))["actions"].([]any)[0].(object)
+		input.WriteString(item["input_excerpt"].(string))
+		if item["input_next_offset"] == nil {
+			break
+		}
+		next := int(item["input_next_offset"].(float64))
+		if next <= offset {
+			t.Fatal(item)
+		}
+		offset = next
+	}
+	if input.String() != `{"name":"🙂"}` {
+		t.Fatal(input.String())
+	}
+}
+
+func BenchmarkHistoryV4Queries(b *testing.B) {
+	db := isolatedHistory(b)
+	_, err := db.Exec(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+ INSERT INTO history_sessions(session_id,source,tool,sort_at_ms) SELECT 's'||i,'native','agy',i FROM ids;
+ WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<50000)
+ INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) SELECT 's'||CASE WHEN i<=25000 THEN 1 ELSE i%1000+1 END,'k'||i,i,'tool','example' FROM ids;
+ INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,is_error,started_at_ms,duration_ms,command_preview,error_snippet)
+ SELECT item_key,session_id,id,CASE WHEN id%997=0 THEN 'read' ELSE 'run_command' END,CASE WHEN id%5=0 THEN 'failed' ELSE 'completed' END,id%5=0,nullif(id%7,0),nullif(id%13,0),'git status',CASE WHEN id%5=0 THEN item_key ELSE '' END FROM history_messages`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	rows, err := db.Query("EXPLAIN QUERY PLAN SELECT " + sessionColumns + ",s.sort_at_ms" + sessionTables + " WHERE " + sessionExists + " ORDER BY s.sort_at_ms DESC,s.session_id DESC LIMIT 21")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var i, j, k int
+		var detail string
+		if err := rows.Scan(&i, &j, &k, &detail); err != nil {
+			b.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if err := rows.Err(); err != nil {
+		b.Fatal(err)
+	}
+	b.Log(plan)
+	if strings.Contains(plan, "TEMP B-TREE") || !strings.Contains(plan, "idx_history_sessions_sort") {
+		b.Fatal(plan)
+	}
+	for _, tc := range []struct{ name, tool, args string }{
+		{"sessions", "list_sessions", "{}"},
+		{"sparse", "list_actions", `{"tool":"Read"}`},
+		{"tool", "summarize_actions", `{"group_by":"tool","samples":2}`},
+		{"error", "summarize_actions", `{"group_by":"error","samples":1}`},
+		{"long", "read_session", `{"session_id":"s1","role":"dialogue"}`},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			q, err := core.DecodeHistoryQuery([]byte(fmt.Sprintf(`{"tool":%q,"arguments":%s}`, tc.tool, tc.args)))
+			if err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if _, err := queryJSON(b.Context(), q, nil, store.UsagePricingContext{}, false, core.RelayHistoryV4Protocol); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestHistoryV4CursorTiesAndMissingTimes(t *testing.T) {
+	db := isolatedHistory(t)
+	_, err := db.Exec(`INSERT INTO history_sessions(session_id,source,tool) VALUES('s','native','agy');
+ INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES
+ ('s','a',1,'tool','a'),('s','b',2,'tool','b'),('s','c',3,'tool','c'),('s','d',4,'tool','d');
+ INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,started_at_ms,duration_ms)
+ SELECT item_key,session_id,id,'run_command','completed',CASE WHEN item_key!='c' THEN 0 END,CASE WHEN item_key!='b' THEN 0 END FROM history_messages`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for order, want := range map[string]string{"oldest": "abdc", "newest": "dbac", "slowest": "dacb"} {
+		var cursor, got string
+		for range len(want) {
+			page := queryV4(t, "list_actions", fmt.Sprintf(`{"limit":1,"sort":%q%s}`, order, cursor))
+			got += page["actions"].([]any)[0].(object)["action_id"].(string)
+			if page["next_cursor"] == nil {
+				cursor = ""
+				break
+			}
+			cursor = fmt.Sprintf(`,"cursor":%q`, page["next_cursor"])
+		}
+		if got != want || cursor != "" {
+			t.Fatalf("%s: got %s, want %s, continuation %s", order, got, want, cursor)
+		}
+	}
+}

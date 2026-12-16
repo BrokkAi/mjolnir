@@ -1825,10 +1825,15 @@ func LoadToolCallDetailFrom(path string, sessionID string, stableID string) (cor
 		return nil, err
 	}
 	defer connection.Close()
+	return LoadToolCallDetailIn(connection, dataDirFrom(path), sessionID, stableID)
+}
+
+// LoadToolCallDetailIn reads detail against the same snapshot as its history row.
+func LoadToolCallDetailIn(connection Queryer, dataDir, sessionID, stableID string) (core.ToolCallDetailResult, error) {
 	var summaryJSON string
 	var offset *uint64
 	var length *uint32
-	err = connection.QueryRow(`SELECT body_json, detail_offset, detail_len FROM materialized_transcript_items
+	err := connection.QueryRow(`SELECT body_json, detail_offset, detail_len FROM materialized_transcript_items
              WHERE session_id = ?1 AND stable_id = ?2`, sessionID, stableID).Scan(&summaryJSON, &offset, &length)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1836,7 +1841,7 @@ func LoadToolCallDetailFrom(path string, sessionID string, stableID string) (cor
 	if err != nil {
 		return nil, err
 	}
-	dataDir := dataDirFrom(path)
+
 	summary, err := core.DecodeTranscriptBody([]byte(summaryJSON))
 	if err != nil {
 		return nil, err

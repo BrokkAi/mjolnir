@@ -17,7 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-func isolatedHistory(t *testing.T) *store.Connection {
+func isolatedHistory(t testing.TB) *store.Connection {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("MJ_DATA_DIR", root)
@@ -40,11 +40,19 @@ func isolatedHistory(t *testing.T) *store.Connection {
 }
 func queryHistory(t *testing.T, tool, args string) object {
 	t.Helper()
+	return queryAt(t, tool, args, core.RelayProtocolVersion)
+}
+func queryV4(t *testing.T, tool, args string) object {
+	t.Helper()
+	return queryAt(t, tool, args, core.RelayHistoryV4Protocol)
+}
+func queryAt(t *testing.T, tool, args string, protocol uint32) object {
+	t.Helper()
 	q, err := core.DecodeHistoryQuery([]byte(fmt.Sprintf(`{"tool":%q,"arguments":%s}`, tool, args)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := Query(t.Context(), q, nil, store.UsagePricingContext{})
+	raw, err := queryJSON(t.Context(), q, nil, store.UsagePricingContext{}, false, protocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +103,26 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 	broken := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q}`, key))
 	if broken["detail_available"] != false || broken["command_preview"] != "pwd" {
 		t.Fatalf("unreadable terminal lookup %v", broken)
+	}
+	for _, probe := range []bool{false, true} {
+		page := queryV4(t, "list_actions", fmt.Sprintf(`{"include_input":%t,"include_output":%t}`, probe, probe))
+		actions := page["actions"].([]any)
+		if len(actions) != 2 {
+			t.Fatal(page)
+		}
+		for _, raw := range actions {
+			a := raw.(object)
+			available, present := a["detail_available"]
+			if !present || !probe && available != nil {
+				t.Fatalf("unprobed warm detail %v", a)
+			}
+			if probe && a["session_id"] == "live" && (available != true || a["input"].(object)["command"] != "pwd") {
+				t.Fatalf("live sibling %v", a)
+			}
+			if probe && a["session_id"] == "broken" && (available != false || a["output_unavailable"] == nil) {
+				t.Fatalf("damaged detail %v", a)
+			}
+		}
 	}
 	var state string
 	if err := db.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id='broken'").Scan(&state); err != nil || state != "unreadable" {
@@ -245,7 +273,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	// Resumed workers still use flat hits and absolute message indices.
 	reply := Execute(t.Context(), core.HistoryRequest{Query: core.HistoryQuerySearchSession{
 		SessionID: "first-session", Query: "retry", Limit: 1,
-	}}, nil)
+	}}, nil, core.RelayProtocolVersion)
 	var envelope object
 	if err := json.Unmarshal(reply.Value, &envelope); err != nil || envelope["index_state"] != "backfilling" || envelope["data"] == nil {
 		t.Fatalf("worker response %s: %v", reply.Value, err)

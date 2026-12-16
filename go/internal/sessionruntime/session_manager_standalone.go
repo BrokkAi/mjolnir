@@ -60,7 +60,7 @@ type GuardianStatsRecorder func(record core.GuardianReviewRecord)
 // HistoryExecutor runs one worker-originated history request. The daemon
 // supplies it (sessionwiki.HistoryExecute), so this package does not import the
 // session index and edits there do not rebuild it.
-type HistoryExecutor func(ctx context.Context, request core.HistoryRequest, callerSessionID *string) core.HistoryResult
+type HistoryExecutor func(ctx context.Context, request core.HistoryRequest, callerSessionID *string, peerProtocol uint32) core.HistoryResult
 
 // GuardianReadActor is what an actor's read syncs worker-originated work
 // through: the stage 1 classifier and stats recorder for guardian reviews
@@ -1202,8 +1202,9 @@ func (s *StandaloneSession) applyHistory(ctx context.Context, pending []core.His
 			request := request
 			sessionID := s.Materialized.SessionID
 			execute := s.historyExecute
+			peerProtocol := s.ProtocolVersion()
 			s.historyActive[request.RequestID] = s.historyJobs.Spawn(s.lifetime, func(ctx context.Context) core.HistoryResult {
-				return execute(ctx, request, &sessionID)
+				return execute(ctx, request, &sessionID, peerProtocol)
 			})
 		}
 	}

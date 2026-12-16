@@ -278,3 +278,5 @@ func RemoveSessionToolDetails(dataDir, sessionID string) error {
 	}
 	return core.SyncDirectory(filepath.Dir(path))
 }
+
+func DataDir() string { return dataDirFrom(DatabasePath()) }

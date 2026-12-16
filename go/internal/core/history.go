@@ -44,8 +44,9 @@ type HistoryQuery interface {
 // HistoryQuerySearchHistory is the unified cross-session and scoped search.
 // Needs relay protocol RelaySearchHistoryProtocol.
 type HistoryQuerySearchHistory struct {
-	Query      string    `json:"query" serde:"default"`
-	SessionIDs *[]string `json:"session_ids" serde:"default"`
+	Query       string    `json:"query" serde:"default"`
+	IncludeSelf bool      `json:"include_self,omitempty" serde:"default"`
+	SessionIDs  *[]string `json:"session_ids" serde:"default"`
 	// SessionID is the unadvertised singular alias for blind callers;
 	// unioned with SessionIDs.
 	SessionID       *string `json:"session_id" serde:"default"`
@@ -146,6 +147,12 @@ func (HistoryQueryReadSession) isHistoryQuery()     {}
 // name it so the model can connect the answer to its call.
 func HistoryQueryToolName(query HistoryQuery) string {
 	switch query.(type) {
+	case HistoryQuerySummarizeActions:
+		return "summarize_actions"
+	case HistoryQueryListActions:
+		return "list_actions"
+	case HistoryQueryListSessions:
+		return "list_sessions"
 	case HistoryQueryQueryActions:
 		return "query_actions"
 	case HistoryQuerySearchHistory:
@@ -234,12 +241,33 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 	}
 	var err error
 	switch outer.Tool {
+	case "summarize_actions":
+		v := HistoryQuerySummarizeActions{Limit: 20}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullIDs(outer.Arguments)
+		}
+		return v, err
+	case "list_actions":
+		v := HistoryQueryListActions{Limit: 50, MaxChars: TextDefault()}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullIDs(outer.Arguments)
+		}
+		return v, err
+	case "list_sessions":
+		v := HistoryQueryListSessions{Limit: 20}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullIDs(outer.Arguments)
+		}
+		return v, err
 	case "query_actions":
 		type plain HistoryQueryQueryActions
 		v := plain{Limit: 50}
 		err = historyStrictDecode(outer.Arguments, &v, true)
 		if err == nil {
-			err = historyRejectNullSessionIDs(outer.Arguments)
+			err = historyRejectNullIDs(outer.Arguments)
 		}
 		return HistoryQueryQueryActions(v), err
 	case "search_history":
@@ -247,7 +275,7 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
 		err = historyStrictDecode(outer.Arguments, &v, true)
 		if err == nil {
-			err = historyRejectNullSessionIDs(outer.Arguments)
+			err = historyRejectNullIDs(outer.Arguments)
 		}
 		return HistoryQuerySearchHistory(v), err
 	case "search_sessions":
@@ -282,7 +310,7 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		}
 		return HistoryQueryReadSession(v), err
 	}
-	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
+	return nil, transcriptUnknownVariant(outer.Tool, "list_sessions", "list_actions", "summarize_actions", "search_history", "search_sessions", "get_session_brief",
 		"search_session", "read_session", "query_actions")
 }
 
@@ -388,16 +416,17 @@ func serdeObjectMembers(data []byte, known []string) (map[string]json.RawMessage
 	return members, nil
 }
 
-// historyRejectNullSessionIDs refuses a null element of session_ids, which
+// historyRejectNullIDs refuses a null element of session_ids, which
 // serde cannot read into a String.
-func historyRejectNullSessionIDs(arguments json.RawMessage) error {
+func historyRejectNullIDs(arguments json.RawMessage) error {
 	var members struct {
+		ActionIDs  []json.RawMessage `json:"action_ids"`
 		SessionIDs []json.RawMessage `json:"session_ids"`
 	}
 	if err := json.Unmarshal(arguments, &members); err != nil {
 		return err
 	}
-	for _, element := range members.SessionIDs {
+	for _, element := range append(members.SessionIDs, members.ActionIDs...) {
 		if string(bytes.TrimSpace(element)) == "null" {
 			return errors.New("invalid type: null, expected a string")
 		}
@@ -574,6 +603,8 @@ func (q HistoryQueryReadSession) Validate() error {
 // both ask here.
 func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 	switch query := query.(type) {
+	case HistoryQueryListSessions, HistoryQueryListActions, HistoryQuerySummarizeActions:
+		return RelayHistoryV4Protocol, HistoryQueryToolName(query)
 	case HistoryQueryQueryActions:
 		return RelayHistoryV3Protocol, "query_actions"
 	case HistoryQuerySearchHistory:
@@ -600,10 +631,10 @@ func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 
 func historyEnsureRole(role string) error {
 	switch role {
-	case "user", "assistant", "tool", "dialogue":
+	case "user", "assistant", "tool", "event", "dialogue":
 		return nil
 	}
-	return errors.New("role must be user, assistant, tool, or dialogue")
+	return errors.New("role must be user, assistant, tool, event, or dialogue")
 }
 
 // HistoryRequest is one queued history query. Unknown members are
