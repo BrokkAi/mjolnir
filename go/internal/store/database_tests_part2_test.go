@@ -556,7 +556,7 @@ func TestTheNotificationsIgnoredFlagRoundTripsWithoutTouchingOtherSessionFields(
 	dtOK(t, SaveSessionTo(database, &record))
 	dtTrue(t, !dtSessionOf(dtMust(LoadStateFrom(database)), "session-1").NotificationsIgnored)
 
-	dtOK(t, setSessionNotificationsIgnoredTo(database, "session-1", true))
+	dtOK(t, setSessionNotificationsIgnoredTo(database, "session-1", core.NotificationIgnoreChange{Ignored: true}))
 	reloaded := dtSessionOf(dtMust(LoadStateFrom(database)), "session-1")
 	dtTrue(t, reloaded.NotificationsIgnored)
 	record.NotificationsIgnored = true
@@ -564,9 +564,9 @@ func TestTheNotificationsIgnoredFlagRoundTripsWithoutTouchingOtherSessionFields(
 	dtEqual(t, reloaded.Checkpoint, record.Checkpoint)
 	dtEqual(t, reloaded.ACPSessionTitle, record.ACPSessionTitle)
 
-	dtOK(t, setSessionNotificationsIgnoredTo(database, "session-1", false))
+	dtOK(t, setSessionNotificationsIgnoredTo(database, "session-1", core.NotificationIgnoreChange{Ignored: false}))
 	dtTrue(t, !dtSessionOf(dtMust(LoadStateFrom(database)), "session-1").NotificationsIgnored)
-	dtTrue(t, setSessionNotificationsIgnoredTo(database, "missing", true) != nil)
+	dtTrue(t, setSessionNotificationsIgnoredTo(database, "missing", core.NotificationIgnoreChange{Ignored: true}) != nil)
 }
 
 // Hel never writes a harness home, so the hidden set for native sessions

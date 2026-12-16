@@ -9004,6 +9004,11 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Hide work completions for this session in Decisions.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9127,12 +9132,9 @@
     },
     "Ignore": {
       "in": [
-        "internal/tui/palette.go"
-      ]
-    },
-    "Ignore Session": {
-      "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/palette.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": {
@@ -13987,11 +13989,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Retired: was to ignore all notifications from a session.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Retired; `mj prompt` always waits": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15596,6 +15593,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Show work completions in Decisions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Showing the first matches. Search or browse further to narrow the list.": {
       "in": [
         "internal/tui/wizards_projects.go"
@@ -16031,6 +16033,11 @@
     "Stop ignoring": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Stop ignoring work completions for this session in Decisions.": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "Stop or delete a running session from the Sessions pane.": {

@@ -4891,7 +4891,7 @@ func TestWorkCompleteCardActionsAndIndependentDismissal(t *testing.T) {
 		t.Fatal("cannot focus work complete")
 	}
 	lines := drawn(d, 140, 90)
-	for _, command := range []CommandId{CommandIdNotificationSuspend, CommandIdNotificationOpen, CommandIdNotificationClear, CommandIdNotificationSkip} {
+	for _, command := range []CommandId{CommandIdNotificationSuspend, CommandIdNotificationOpen, CommandIdNotificationClear, CommandIdNotificationSkip, CommandIdNotificationIgnoreSession} {
 		control := SurfaceControlNotification{Command: command, SessionID: "d1", EpisodeID: "episode-1"}
 		if _, ok := d.surfaceForm.ControlArea(control); !ok {
 			t.Fatalf("missing %v\n%s", command, strings.Join(lines, "\n"))
@@ -4911,6 +4911,44 @@ func TestWorkCompleteCardActionsAndIndependentDismissal(t *testing.T) {
 		t.Fatalf("confirmation: %#v", d.mode)
 	} else if _, ok := mode.confirmation.(ConfirmationSuspendSession); !ok {
 		t.Fatalf("confirmation: %#v", mode)
+	}
+}
+
+func TestIgnoreWorkCompleteInDecisionsOnly(t *testing.T) {
+	d := priorityDashboard()
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "one", IdleSinceMs: 100}
+	d.setSessionVerdict("d1", v)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	drawn(d, 140, 90)
+	control := SurfaceControlNotification{Command: CommandIdNotificationIgnoreSession, SessionID: "d1", EpisodeID: "one"}
+	area, ok := d.surfaceForm.ControlArea(control)
+	if !ok {
+		t.Fatal("missing Ignore")
+	}
+	action := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y))
+	if action != (DashboardActionSetSessionNotificationsIgnored{SessionID: "d1", NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}) {
+		t.Fatalf("ignore: %#v", action)
+	}
+	d.state.Mut().Sessions.GetMut("d1").WorkCompleteIgnored = true
+	for _, id := range []string{"one", "two"} {
+		v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: id, IdleSinceMs: 200}
+		d.setSessionVerdict("d1", v)
+		if _, _, shown := d.newestDecisionPreview(); shown || d.priorityDecisionCount() != 0 || len(d.priorityDeck()) != 0 {
+			t.Fatalf("ignored episode %s still in Decisions", id)
+		}
+	}
+	d.SetPriorityTab(PriorityTabActivity)
+	if !slices.ContainsFunc(d.priorityDeck(), func(e NotificationEntry) bool { return e.workComplete != nil && e.workComplete.EpisodeID == "two" }) {
+		t.Fatal("ignore hid the next completion from Activity")
+	}
+	d.SelectActiveSession("d1")
+	if !slices.ContainsFunc(sessionMenuEntries(d), func(e PaletteEntry) bool { return e.id == CommandIdShowWorkComplete }) {
+		t.Fatal("missing restore command")
+	}
+	if got := d.DispatchCommand(CommandIdShowWorkComplete); got != (DashboardActionSetSessionNotificationsIgnored{SessionID: "d1", NotificationIgnoreChange: core.NotificationIgnoreChange{WorkCompleteOnly: true}}) {
+		t.Fatalf("restore: %#v", got)
 	}
 }
 

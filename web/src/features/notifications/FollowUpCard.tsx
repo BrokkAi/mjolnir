@@ -30,10 +30,13 @@ export function FollowUpCard({ row, entryKey, kind, now, onSkip, active, workspa
       setDraft(draftKey, { draft: current?.draft === text ? '' : current?.draft ?? '', pending: false });
     } catch (error) { setDraft(draftKey, { pending: false, error: error instanceof Error ? error.message : String(error) }); }
   };
-  const doDismiss = async () => {
+  const updateWork = async (action: 'dismiss' | 'ignore') => {
     if (!canDismiss || useUiStore.getState().replyDrafts[entryKey]?.pending || useUiStore.getState().replyDrafts[draftKey]?.pending) return;
     setDraft(entryKey, { pending: true, error: null });
-    try { await dismiss(row); } catch (error) { setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) }); }
+    try {
+      if (action === 'dismiss') await dismiss(row);
+      else await dispatch({ action: 'set-session-notifications-ignored', session_id: row.id, work_complete_only: true, ignored: true });
+    } catch (error) { setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) }); }
     finally { setDraft(entryKey, { pending: false }); }
   };
   const timestamp = kind === 'native' ? elicitationTimestamp(row) : row.verdict?.work_complete?.idle_since_ms;
@@ -43,6 +46,12 @@ export function FollowUpCard({ row, entryKey, kind, now, onSkip, active, workspa
     {kind === 'native' && <p>{row.notification_card?.form?.message}</p>}
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); void send(); }}><input aria-label={t('Quick Reply')} placeholder={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={text} onChange={event => setDraft(draftKey, { draft: event.target.value, error: null })} /><button className={CARD_BUTTON_CLASS} disabled={!text.trim() || pending}>{t('Send')}</button></form>
     {error && <p role="alert">{error}</p>}
-    <div className="mt-3 flex gap-2">{kind === 'work_complete' && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: row.id })}>{t('Suspend')}</button>}{canDismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void doDismiss()}>{t('Dismiss')}</button>}<button type="button" className={CARD_BUTTON_CLASS} onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>{onSkip && <button type="button" className={CARD_BUTTON_CLASS} onClick={onSkip}>{t('Skip')}</button>}</div>
+    <div className="mt-3 flex flex-wrap gap-2">
+      {kind === 'work_complete' && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: row.id })}>{t('Suspend')}</button>}
+      {canDismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('dismiss')}>{t('Dismiss')}</button>}
+      {canDismiss && onSkip && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('ignore')}>{t('Ignore')}</button>}
+      <button type="button" className={CARD_BUTTON_CLASS} onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
+      {onSkip && <button type="button" className={CARD_BUTTON_CLASS} onClick={onSkip}>{t('Skip')}</button>}
+    </div>
   </ActionCardShell>;
 }

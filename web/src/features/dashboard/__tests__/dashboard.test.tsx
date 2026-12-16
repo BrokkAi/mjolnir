@@ -490,12 +490,16 @@ describe('Workspaces dashboard', () => {
       ignored: false,
     });
     act(() => {
-      hydrate([{ ...row, notifications_ignored: false }]);
+      hydrate([{ ...row, notifications_ignored: false, work_complete_ignored: true }]);
     });
     expect(screen.queryByText('Muted')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Actions for Chatty/ }));
     expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show work completions in Decisions' }));
+    await waitFor(() => expect(actionCalls(fetchMock.calls)[1]).toEqual({
+      action: 'set-session-notifications-ignored', session_id: 's1', work_complete_only: true, ignored: false,
+    }));
   });
 });
 

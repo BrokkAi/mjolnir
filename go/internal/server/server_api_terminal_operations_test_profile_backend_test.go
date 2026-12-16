@@ -454,7 +454,7 @@ func (b *profileBackend) SetSessionTitle(ctx context.Context, sessionID, title s
 	panic("not implemented")
 }
 
-func (b *profileBackend) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, ignored bool) error {
+func (b *profileBackend) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, change core.NotificationIgnoreChange) error {
 	panic("not implemented")
 }
 

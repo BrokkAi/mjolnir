@@ -258,6 +258,7 @@ func TestAParentListsItsReviewersApartFromItsOtherChildren(t *testing.T) {
 	muted := stopped
 	mutedParent := *stopped.Sessions.GetShared("session-1")
 	mutedParent.NotificationsIgnored = true
+	mutedParent.WorkCompleteIgnored = true
 	muted.Sessions = stopped.Sessions
 	muted.Sessions.Insert("session-1", mutedParent)
 	mutedSnapshot := ViewerSnapshotFromConfigState(&config, &muted, 2)
@@ -270,6 +271,9 @@ func TestAParentListsItsReviewersApartFromItsOtherChildren(t *testing.T) {
 	}
 	if ignored, _ := mutedWire.Row.Get("notifications_ignored"); ignored != true {
 		t.Fatalf("muted summary notifications_ignored = %v, want true", ignored)
+	}
+	if ignored, _ := mutedWire.Row.Get("work_complete_ignored"); ignored != true {
+		t.Fatalf("summary work_complete_ignored = %v", ignored)
 	}
 	if _, present := wire.Row.Get("notifications_ignored"); present {
 		t.Fatal("unmuted summary should omit notifications_ignored")

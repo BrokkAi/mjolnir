@@ -3241,6 +3241,11 @@
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
+    "Ignore": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
     "Ignore notifications": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
@@ -5815,6 +5820,13 @@
     "Show value": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Show work completions in Decisions": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Showing %s. Show all files": {
