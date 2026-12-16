@@ -138,6 +138,8 @@ func (s NativeScope) canImport(key core.NativeIdentity, path, project string) bo
 	}
 	// GET clients can join only the six harnesses their resolver knows.
 	switch key.Harness {
+	case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindDsh, core.HarnessKindMcode:
+		return false
 	case core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindAntigravity:
 		return mjimport.NativeSourceImportIssue(key.Harness, path) == nil && !slices.ContainsFunc(s.LocalCheckoutRoots, func(root string) bool {
 			return core.PathStartsWith(project, root)

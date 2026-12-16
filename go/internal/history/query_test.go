@@ -146,6 +146,14 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	if scoped["next_cursor"] == nil {
 		t.Fatalf("scoped %v", scoped)
 	}
+	exec("UPDATE history_sessions SET native_id='shared-id'")
+	mixed := search(`,"session_ids":["first-session","gone","shared-id","child"]`)
+	missing := mixed["unresolved_sessions"].([]any)
+	if len(mixed["sessions"].([]any)) != 1 || len(missing) != 3 || missing[0].(object)["status"] != "not_found" ||
+		missing[1].(object)["status"] != "ambiguous" || missing[2].(object)["status"] != "child_not_indexed" ||
+		missing[2].(object)["child_session_id"] != "child" || missing[2].(object)["parent_session_id"] != "first-session" {
+		t.Fatalf("mixed search %v", mixed)
+	}
 	// Resumed workers still use flat hits and absolute message indices.
 	reply := Execute(t.Context(), core.HistoryRequest{Query: core.HistoryQuerySearchSession{
 		SessionID: "first-session", Query: "retry", Limit: 1,
@@ -176,11 +184,11 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	}
 	list := queryHistory(t, "query_actions", `{"command":"deep needle"}`)
 	a := list["actions"].([]any)[0].(object)
-	if a["input"] != nil || a["action_id"] != "opaque" {
+	if a["input"] != nil || a["has_retained_params"] != true || a["action_id"] != "opaque" {
 		t.Fatalf("list %v", list)
 	}
 	detail := queryHistory(t, "query_actions", `{"action_id":"opaque","include_input":true,"output_limit":1}`)
-	if detail["input"].(object)["instructions"] != "deep needle" {
+	if detail["detail_available"] != true || detail["input"].(object)["instructions"] != "deep needle" {
 		t.Fatalf("detail %v", detail)
 	}
 	add := func(key string, i, at int) {
@@ -240,7 +248,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := core.CurrentDataLayout().SessionsDir()
-	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ shell(publiccmd) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 498) + `]`
+	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 496) + `]`
 	if _, err := db.Exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('moved','demo','2026-01-01')"); err != nil {
 		t.Fatal(err)
 	}

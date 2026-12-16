@@ -18,6 +18,9 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	if err := r.scope(&f, q.Project, q.SessionID, q.SessionIDs); err != nil {
 		return nil, err
 	}
+	if len(f.unresolved) != 0 {
+		return nil, f.unresolved[0]
+	}
 	if err := f.bounds(q.Since, q.Until, "coalesce(a.started_at_ms,s.started_at_ms,s.ended_at_ms)", "coalesce(a.started_at_ms,s.ended_at_ms,s.started_at_ms)"); err != nil {
 		return nil, err
 	}
@@ -91,7 +94,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	result := object{}
 	actions := []object{}
 	rows, err := r.db.Query(`SELECT action_key,session_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,a.started_at_ms,
- command_preview,error_snippet,CASE WHEN ? THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
+ command_preview,error_snippet,params_json IS NOT NULL,CASE WHEN ? THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
 		" ORDER BY a.started_at_ms DESC,action_key DESC LIMIT ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1)...)
 	if err != nil {
 		return nil, err
@@ -110,14 +113,17 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 		}
 		var id, stable, name, status, signal, preview, snippet string
 		var exit, duration *int64
-		var bad, warm bool
+		var bad, retained, warm bool
 		var params *string
-		if err := rows.Scan(&key, &id, &stable, &name, &status, &bad, &exit, &signal, &duration, &at, &preview, &snippet, &params, &warm); err != nil {
+		if err := rows.Scan(&key, &id, &stable, &name, &status, &bad, &exit, &signal, &duration, &at, &preview, &snippet, &retained, &params, &warm); err != nil {
 			return nil, err
 		}
 		action := object{"action_id": key, "session_id": id, "tool_name": name, "status": status, "is_error": bad, "exit_code": exit, "signal": signal, "duration_ms": duration, "started_at_ms": at, "command_preview": preview, "error_snippet": snippet}
+		if retained {
+			action["has_retained_params"] = true
+		}
 		if q.ActionID != nil {
-			action["detail_available"] = false
+			action["detail_available"] = retained
 			if params != nil {
 				action["input"] = json.RawMessage(*params)
 			}

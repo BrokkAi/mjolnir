@@ -97,60 +97,84 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 	return b, err
 }
 
-func (r reader) resolve(id string) (string, error) {
+func (r reader) resolve(input string) (string, error) {
+	id := input
 	if core.IsSelfAlias(id) && r.caller != nil {
 		id = *r.caller
 	}
 	if id == "" {
 		return "", errors.New("empty session ID")
 	}
-	rows, err := r.db.Query(`SELECT session_id FROM history_sessions WHERE session_id=?1 OR (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id=?1 DESC LIMIT 2`, id)
+	rows, err := r.db.Query(`SELECT session_id,title,started_at_ms,ended_at_ms FROM history_sessions WHERE session_id=?1 OR (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id=?1 DESC LIMIT 2`, id)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
 	var found string
+	var candidates []object
 	for rows.Next() {
-		if found != "" {
-			return "", fmt.Errorf("ambiguous session ID %q", id)
-		}
-		if err := rows.Scan(&found); err != nil {
+		var title string
+		var start, end *int64
+		if err := rows.Scan(&found, &title, &start, &end); err != nil {
 			return "", err
 		}
 		if found == id {
 			return id, nil
 		}
+		candidates = append(candidates, object{"session_id": found, "title": title, "started": stamp(start), "ended": stamp(end)})
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
+	}
+	if len(candidates) > 1 {
+		return "", &unresolvedSession{Input: input, Status: "ambiguous", Candidates: candidates}
 	}
 	if found == "" {
 		var parent string
 		var report *string
 		err := r.db.QueryRow("SELECT parent_session_id,report_dir FROM subagent_accounting LEFT JOIN subagent_handbacks USING(child_session_id) WHERE child_session_id=?", id).Scan(&parent, &report)
 		if err == nil {
-			return "", &childSession{ID: id, Parent: parent, Report: report}
+			return "", &unresolvedSession{Input: input, Status: "child_not_indexed", Child: id, Parent: parent, Report: report}
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
-		return "", fmt.Errorf("session %q not found", id)
+		var live bool
+		if err := r.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?)", id).Scan(&live); err != nil {
+			return "", err
+		}
+		if live {
+			return "", &unresolvedSession{Input: input, Status: "unindexed_live", ID: id}
+		}
+		return "", &unresolvedSession{Input: input, Status: "not_found"}
 	}
 	return found, nil
 }
 
-type childSession struct {
-	ID     string  `json:"session_id"`
-	Parent string  `json:"parent_session_id"`
-	Report *string `json:"report_dir,omitempty"`
+type unresolvedSession struct {
+	Input      string   `json:"input"`
+	Status     string   `json:"status"`
+	ID         string   `json:"session_id,omitempty"`
+	Child      string   `json:"child_session_id,omitempty"`
+	Parent     string   `json:"parent_session_id,omitempty"`
+	Report     *string  `json:"report_dir,omitempty"`
+	Candidates []object `json:"candidates,omitempty"`
 }
 
-func (e *childSession) Error() string {
-	return fmt.Sprintf("session %s is a child of %s, only the parent is indexed", e.ID, e.Parent)
+func (e *unresolvedSession) Error() string {
+	switch e.Status {
+	case "child_not_indexed":
+		return fmt.Sprintf("session %s is a child of %s, only the parent is indexed", e.Child, e.Parent)
+	case "ambiguous":
+		return fmt.Sprintf("ambiguous session ID %q", e.Input)
+	case "unindexed_live":
+		return fmt.Sprintf("session %q has not been indexed", e.ID)
+	}
+	return fmt.Sprintf("session %q not found", e.Input)
 }
 
 type filter struct {
-	unresolved []*childSession
+	unresolved []*unresolvedSession
 	sql        string
 	args       []any
 }
@@ -196,9 +220,9 @@ func (r reader) scope(f *filter, project, single *string, multi *[]string) error
 		selected := []string{}
 		for _, id := range ids {
 			resolved, err := r.resolve(id)
-			var child *childSession
-			if errors.As(err, &child) {
-				f.unresolved = append(f.unresolved, child)
+			var unresolved *unresolvedSession
+			if errors.As(err, &unresolved) {
+				f.unresolved = append(f.unresolved, unresolved)
 				continue
 			}
 			if err != nil {

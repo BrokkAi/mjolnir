@@ -267,8 +267,8 @@ func legacyMessages(raw string) ([]HistoryMessage, error) {
 		if m.Role != "user" && m.Role != "assistant" {
 			m.Role = "tool"
 			// Legacy summaries include both arguments and error text.
-			title := strings.TrimPrefix(strings.TrimSpace(m.Text), "→")
-			if core.IsProtectedMjolnirMCPToolName(title) {
+			name, description, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(m.Text), "→"), "(")
+			if protectedLegacyTitle(name) || protectedLegacyTitle(description) {
 				m.Text = "[protected tool]"
 			}
 		}
@@ -276,6 +276,17 @@ func legacyMessages(raw string) ([]HistoryMessage, error) {
 	}
 	return messages, nil
 }
+
+// The archive writer put the original title inside kind(description)
+// and collapsed the double spaces in DSH's MCP titles.
+func protectedLegacyTitle(title string) bool {
+	if core.IsProtectedMjolnirMCPToolName(title) {
+		return true
+	}
+	words := strings.Fields(title)
+	return len(words) >= 2 && words[0] == "mcp" && core.IsProtectedMjolnirMCPServer(words[1])
+}
+
 func importLegacyRecord(ctx context.Context, s *HistorySource, original string) error {
 	const batch = 500
 	for first := 0; first < len(s.Messages); first += batch {
