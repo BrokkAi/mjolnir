@@ -934,5 +934,5 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if !d.TranscriptHasFocus() {
 		t.Fatalf("keyboard left on vanished pane: %v", d.Focus())
 	}
-	core.AssertGolden(t, "testdata", "session-decision-pane", output.String())
+	core.AssertPlatformGolden(t, "testdata", "session-decision-pane", output.String())
 }
