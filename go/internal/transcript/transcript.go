@@ -1724,6 +1724,16 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	attachedShortValue = attachedShortValue && len(option) > 2
 	takesValue := false
 	switch basename {
+	case "sudo":
+		takesValue = isOneOf("-u", "-g", "-C", "-p", "-h", "-D", "-R", "-T", "--user", "--group", "--chdir")
+	case "env":
+		takesValue = isOneOf("-u", "-C", "--unset", "--chdir")
+	case "time":
+		takesValue = isOneOf("-f", "-o")
+	case "aws":
+		takesValue = isOneOf("--profile", "--region")
+	case "kubectl":
+		takesValue = isOneOf("-n", "--namespace", "--context", "--kubeconfig")
 	case "git":
 		takesValue = isOneOf("-C", "-c", "--config-env", "--exec-path", "--git-dir", "--namespace",
 			"--super-prefix", "--work-tree")
@@ -1774,6 +1784,15 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	}
 	knownFlag := false
 	switch basename {
+	case "command":
+		// -v and -V inspect a name without executing it.
+		knownFlag = optionName == "-p"
+	case "sudo":
+		knownFlag = isOneOf("-n", "-E", "-H")
+	case "env":
+		knownFlag = optionName == "-i"
+	case "time":
+		knownFlag = optionName == "-p"
 	case "git":
 		knownFlag = isOneOf("-p", "--paginate", "-P", "--no-pager", "--bare", "--literal-pathspecs",
 			"--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
