@@ -6416,6 +6416,13 @@ PRAGMA user_version=%[1]d;`, workCompleteIgnoredRevision))
 		}
 	}
 
+	// Compatible side tables. Conversation positions seed Activity exactly once.
+	if version < activityFrontierRevision {
+		if err := migrateActivityFeed(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
