@@ -9420,26 +9420,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "In Sessions, %s opens its actions: Dismiss failure or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
-    "In Sessions, %s resumes it; %s opens its actions: Dismiss failure or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
-    "In Sessions, %s resumes it; its actions menu has: Dismiss failure or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
-    "In Sessions, its actions menu has: Dismiss failure or Destroy session.": {
-      "in": [
-        "internal/tui/dashboard_standby.go"
-      ]
-    },
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
       "in": [
         "internal/setup/doctor_sshd.go"
@@ -14201,6 +14181,7 @@
     },
     "Resume": {
       "in": [
+        "internal/tui/dashboard_standby.go",
         "internal/tui/priority_cards.go",
         "internal/tui/resume.go",
         "internal/tui/wizards_render.go"
@@ -15557,6 +15538,7 @@
       "in": [
         "internal/client/settings_page.go",
         "internal/tui/actions.go",
+        "internal/tui/dashboard_standby.go",
         "internal/tui/render_sessions.go",
         "internal/tui/resume.go",
         "internal/tui/ui_requests.go"

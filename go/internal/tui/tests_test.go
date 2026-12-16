@@ -1666,6 +1666,23 @@ func holders(pairs ...[2]string) core.SnapshotMap[string, string] {
 	return holders
 }
 
+func TestParentFailureAndChildQuestionHaveIndependentActions(t *testing.T) {
+	dashboard, parent := dashboardWithOneSubagent()
+	dashboard.SetFormHolders(holders([2]string{parent, "child-session"}))
+	failure := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: core.SessionStateError}}
+	dashboard.SetNotificationDismissals(dismissals(parent, failure))
+	dashboard.beginSessionRowMenu(parent, uv.Pos(1, 1))
+	lines := drawn(dashboard, 120, 40)
+	if !anyLineContains(lines, "Open sub-agent question") {
+		t.Fatal("missing child question")
+	}
+	action := paletteClickAt(dashboard, point(lines, "Dismiss failure"))
+	requireDashboardAction(t, action, DashboardActionDismissNotification{SessionID: parent, Target: failure})
+	if child, ok := dashboard.waitingChildOf(parent); !ok || child != "child-session" {
+		t.Fatal("dismissing the parent failure cleared the child question")
+	}
+}
+
 // Hard-won: 91244ea: an unopened child held the approval behind a disabled Dismiss row.
 func TestRowMenuOpensServedHolderWithoutChildDetailsAndRechecksOnActivation(t *testing.T) {
 	dashboard, parent := dashboardWithOneSubagent()
@@ -2456,6 +2473,14 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 	serveAttention(stopped, []string{"quiet"}, core.SessionAttentionFailed)
 	stopped.SelectActiveSession("quiet")
 	appendAttentionState(&output, "stopped failure remains a row", stopped, 140, 40)
+
+	if strings.Contains(stopped.stoppedFailureGuidance("quiet"), "Dismiss failure") {
+		t.Fatal("offered dismissal without a failure target")
+	}
+	stopped.SetNotificationDismissals(dismissals("quiet", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: record.State}}))
+	if !strings.Contains(stopped.stoppedFailureGuidance("quiet"), "Dismiss failure") {
+		t.Fatal("missing dismissal for a recorded failure")
+	}
 
 	urgent := dashboardWithAttentionMix()
 	urgent.SetActiveWorkspace(workspaceID("default"))

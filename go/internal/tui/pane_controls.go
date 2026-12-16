@@ -275,7 +275,8 @@ func (d *DashboardState) beginSessionRowMenu(sessionID string, at uv.Position) {
 	var entries []paneMenuEntry
 	if _, waiting := d.waitingChildOf(sessionID); waiting {
 		entries = append(entries, paneMenuEntry{l10n.T("Open sub-agent question"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdOpenWaitingQuestion}})
-	} else if _, ok := d.failureTarget(sessionID); ok {
+	}
+	if _, hidden := dismissNotificationAvailableFor(d, sessionID).(AvailabilityHidden); !hidden {
 		entries = append(entries, paneMenuEntry{l10n.T("Dismiss failure"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdDismissNotification}})
 	}
 	entries = append(entries, paneMenuEntry{l10n.T("Copy session ID"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdCopySessionId}},

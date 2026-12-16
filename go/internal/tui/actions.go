@@ -514,11 +514,6 @@ func dismissNotificationAvailableFor(dashboard *DashboardState, sessionID string
 	if !dashboard.state.Get().Sessions.ContainsKey(sessionID) {
 		return AvailabilityHidden{}
 	}
-	// A child's open form is answered in the child, never dismissed here:
-	// Open sub-agent question takes this row's place.
-	if _, ok := dashboard.waitingChildOf(sessionID); ok {
-		return AvailabilityHidden{}
-	}
 	if _, ok := dashboard.failureTarget(sessionID); !ok {
 		return AvailabilityHidden{}
 	}

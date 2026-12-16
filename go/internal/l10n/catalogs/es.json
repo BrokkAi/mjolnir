@@ -2195,10 +2195,6 @@
     "Imported %s session %s.": "Sesión %s importada: %s.",
     "Importing": "Importación",
     "Importing session · progress %d/%s": "Importando la sesión · progreso %d/%s",
-    "In Sessions, %s opens its actions: Dismiss failure or Destroy session.": "En Sesiones, %s abre sus acciones: Descartar el fallo o Destruir la sesión.",
-    "In Sessions, %s resumes it; %s opens its actions: Dismiss failure or Destroy session.": "En Sesiones, %s la reanuda; %s abre sus acciones: Descartar el fallo o Destruir la sesión.",
-    "In Sessions, %s resumes it; its actions menu has: Dismiss failure or Destroy session.": "En Sesiones, %s la reanuda; su menú de acciones ofrece: Descartar el fallo o Destruir la sesión.",
-    "In Sessions, its actions menu has: Dismiss failure or Destroy session.": "En Sesiones, su menú de acciones ofrece: Descartar el fallo o Destruir la sesión.",
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": "En una conexión SSH al host, ejecuta `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` y comprueba MaxSessions y MaxStartups; mj recomienda 200 y 100:30:300, respectivamente.",
     "In workspace %s: %s": "En el espacio de trabajo %s: %s",
     "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
