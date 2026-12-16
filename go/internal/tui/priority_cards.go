@@ -240,47 +240,34 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	})
 
 	if !inlineSend && !card.Suspended {
-		addActions := func(buttons ...streamButton) {
-			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-				c.drawButtons(frame, row, entry, buttons)
-			})
-		}
+		var actions []streamButton
 		if card.IsReviewCheckin() {
-			ask := streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canSend}
-			if ask.width()+1+send.width() <= c.width {
-				addActions(ask, send)
-			} else {
-				addActions(ask)
-				addActions(send)
-			}
-		} else {
-			addActions(send)
+			actions = append(actions, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canSend})
 		}
+		c.addButtonRows(stream, index, entry, append(actions, send))
 	}
 
 	// Buttons: confirm a highlighted option, resume or open the session,
 	// dismiss, skip.
-	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		var buttons []streamButton
-		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
-			buttons = append(buttons, streamButton{
-				SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
-				l10n.F("Confirm option %d", choice+1), !blocked,
-			})
-		}
-		if card.Suspended {
-			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, l10n.T("Resume"), true})
-		}
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
-		if !card.IsReviewCheckin() {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), !blocked})
-		}
-		// Only the Decisions inbox defers; Activity keeps the order.
-		if dashboard.PriorityTab() == PriorityTabDecisions {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
-		}
-		c.drawButtons(frame, row, entry, buttons)
-	})
+	var buttons []streamButton
+	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
+		buttons = append(buttons, streamButton{
+			SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
+			l10n.F("Confirm option %d", choice+1), !blocked,
+		})
+	}
+	if card.Suspended {
+		buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, l10n.T("Resume"), true})
+	}
+	buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
+	if !card.IsReviewCheckin() {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), !blocked})
+	}
+	// Only the Decisions inbox defers; Activity keeps the order.
+	if dashboard.PriorityTab() == PriorityTabDecisions {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+	}
+	c.addButtonRows(stream, index, entry, buttons)
 	return replyRow
 }
 
@@ -427,9 +414,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		if c.activeChat.SelectElicitationRequest(publishedRequestID) {
 			var natural int
 			natural, formOpen = c.activeChat.ElicitationHeight(c.width)
-			if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+			if formOpen && c.viewport.Dy() >= priorityFormChrome+priorityFormMinimum {
 				inlineForm = true
-				formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+				formHeight = min(max(natural, priorityFormMinimum), max(c.viewport.Dy()-priorityFormChrome-2, priorityFormMinimum))
 			}
 		}
 	}
@@ -521,7 +508,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		if headline != "" {
 			chrome++
 		}
-		available := max(c.height-chrome, 0)
+		available := max(c.viewport.Dy()-chrome, 0)
 		if available >= minimum {
 			height = min(max(natural, minimum), available)
 		}

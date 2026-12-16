@@ -11,6 +11,7 @@ package tui
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -195,8 +196,8 @@ type streamContext struct {
 	dashboard *DashboardState
 	// width is the text column's width.
 	width int
-	// height is the viewport's.
-	height int
+	// viewport clips controls that span multiple rows.
+	viewport uv.Rectangle
 	// focused is whether the keyboard is on Priority.
 	focused bool
 	// activeChat is the warm chat of the active card's form, or nil.
@@ -249,6 +250,52 @@ type streamButton struct {
 
 func (b streamButton) width() int { return cellWidth(b.label) + 2 }
 
+func (b streamButton) style() chat.Style {
+	if b.enabled {
+		return chat.Actionable().Patch(chat.Raised())
+	}
+	return chat.Muted()
+}
+
+// addButtonRows packs whole buttons onto each row. A label wider than
+// the pane wraps on its own, with one hitbox covering its visible rows.
+func (c *streamContext) addButtonRows(stream *priorityStream, index int, entry *NotificationEntry, buttons []streamButton) {
+	for len(buttons) > 0 {
+		n, used := 0, 0
+		for _, b := range buttons {
+			width := b.width()
+			if used+width > c.width {
+				break
+			}
+			used += width + 1
+			n++
+		}
+		if n > 0 {
+			group := buttons[:n]
+			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+				c.drawButtons(frame, row, entry, group)
+			})
+			buttons = buttons[n:]
+			continue
+		}
+
+		b := buttons[0]
+		buttons = buttons[1:]
+		padding := min(1, (c.width-1)/2)
+		lines := chat.WrapStyledLine(chat.RawLine(b.label), c.width-2*padding, 0)
+		for i, line := range lines {
+			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+				visible := uv.Rect(row.Min.X, row.Min.Y-i, row.Dx(), len(lines)).Intersect(c.viewport)
+				if row.Min.Y == visible.Min.Y {
+					c.registerControl(b.control, entry, visible, b.enabled)
+				}
+				label := strings.Repeat(" ", padding) + line.String()
+				frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(b.style()), row)
+			})
+		}
+	}
+}
+
 // drawButtons draws buttons along row, as many as fit.
 func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *NotificationEntry, buttons []streamButton) {
 	x := row.Min.X
@@ -259,11 +306,7 @@ func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *
 		}
 		area := uv.Rect(x, row.Min.Y, width, 1)
 		c.registerControl(button.control, entry, area, button.enabled)
-		style := chat.Muted()
-		if button.enabled {
-			style = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+button.label+" ")).WithStyle(style), area)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+button.label+" ")).WithStyle(button.style()), area)
 		x += width + 1
 	}
 }
@@ -358,7 +401,7 @@ func (d *DashboardState) settlePriorityView(
 			dashboard: d,
 			chats:     chats,
 			width:     max(inner.Dx()-priorityRailWidth-priorityRightMargin, 1),
-			height:    height,
+			viewport:  inner,
 			focused:   focused,
 			now:       d.now(),
 		}

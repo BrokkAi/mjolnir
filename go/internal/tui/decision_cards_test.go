@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -681,6 +682,61 @@ func TestDecisionAskKeepsNarrowCardActionsVisible(t *testing.T) {
 	drawn(d, 80, 110)
 	if !d.surfaceForm.IsEnabled(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}) {
 		t.Fatal("suspended check-in lost Resume")
+	}
+}
+
+func TestDecisionWrappedReviewActions(t *testing.T) {
+	d := decisionFixtureDashboard()
+	d.config.Mut().Language = "fr"
+	l10n.Configure("fr")
+	t.Cleanup(func() { l10n.Configure("") })
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.focus = FocusNotifications
+	typeDecisionText(d, "Pourquoi ?")
+
+	const width = 22
+	rows := newRatatuiTestTerminal(width, 160).drawPriority(d, nil)
+	ask := SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}
+	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "d1", DecisionID: card.DecisionID}
+	for _, action := range []struct {
+		control SurfaceControl
+		label   string
+	}{{ask, "Demander (maintenir la pause)"}, {send, "Guider et reprendre"}} {
+		area, ok := d.surfaceForm.ControlArea(action.control)
+		if !ok || area.Dy() < 2 || !d.surfaceForm.IsEnabled(action.control) {
+			t.Fatalf("%s missing or disabled at %v", action.label, area)
+		}
+		var parts []string
+		for y := area.Min.Y; y < area.Max.Y; y++ {
+			parts = append(parts, strings.TrimSpace(string([]rune(rows[y])[area.Min.X:area.Max.X])))
+			if hit, ok := d.surfaceForm.ControlAt(area.Min.X+1, y); !ok || hit != action.control {
+				t.Fatalf("row %d of %s hits %v", y, action.label, hit)
+			}
+		}
+		if strings.Join(parts, " ") != action.label {
+			t.Fatalf("wrapped %q as %q", action.label, parts)
+		}
+	}
+
+	// Scroll to the second line of Ask, leaving its first line above the pane.
+	full, _ := d.surfaceForm.ControlArea(ask)
+	terminal := newRatatuiTestTerminal(width, 8)
+	viewport := priorityStreamArea(d, uv.Rect(0, 0, width, terminal.height))
+	state := d.notifications.priority.current()
+	state.scroll = full.Min.Y + 1 - viewport.Min.Y
+	state.scrollPending = true
+	terminal.drawPriority(d, nil)
+	clipped, ok := d.surfaceForm.ControlArea(ask)
+	if !ok || clipped.Min.Y != viewport.Min.Y || clipped.Dy() != full.Dy()-1 {
+		t.Fatalf("wrapped button %v clipped to %v in %v", full, clipped, viewport)
+	}
+	action := paneControlsClick(d, uv.Pos(clipped.Min.X+1, clipped.Min.Y))
+	if sent, ok := action.(DashboardActionAskDecisionQuestion); !ok || sent.Question != "Pourquoi ?" {
+		t.Fatalf("click on continuation sent %#v", action)
 	}
 }
 
