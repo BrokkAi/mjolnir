@@ -37,6 +37,9 @@ func CommandPatternKey(source string) (string, bool) {
 		switch name {
 		case "env", "time", "command", "nohup", "nice", "sudo":
 			words = skipOptions(words, name)
+			if len(words) == 0 {
+				return name, true
+			}
 			continue
 		case "git", "gh", "go", "go-dev", "cargo", "docker", "podman", "kubectl", "npm", "pnpm", "yarn", "uv", "pip", "mj", "aws", "gcloud", "az", "systemctl", "mise", "nix", "brew", "apt", "apt-get", "helm", "terraform", "jj", "hg":
 			rest := skipOptions(words, name)
@@ -64,38 +67,27 @@ func skipOptions(words []string, name string) []string {
 		if flag == "--" {
 			break
 		}
-		var value bool
-		switch name {
-		case "sudo":
-			switch flag {
-			case "-u", "-g", "-C", "-p", "-h", "-D", "-R", "-T", "--user", "--group", "--chdir":
-				value = true
-			}
-		case "env":
-			value = flag == "-u" || flag == "-C" || flag == "--unset" || flag == "--chdir"
-		case "nice":
-			value = flag == "-n" || flag == "--adjustment"
-		case "time":
-			value = flag == "-f" || flag == "-o"
-		default:
-			// Never take an unknown option's argument for a subcommand.
-			if strings.Contains(flag, "=") {
-				continue
-			}
-			switch name + " " + flag {
-			case "git -C", "git -c", "git --git-dir", "git --work-tree", "git --namespace",
-				"gh -R", "gh --repo", "go -C", "go-dev -C", "aws --profile", "aws --region",
-				"docker --context", "docker -c", "docker --config", "docker -H", "docker --host",
-				"kubectl -n", "kubectl --namespace", "kubectl --context", "kubectl --kubeconfig":
-				value = true
-			case "git -p", "git -P", "git --no-pager", "git --paginate", "git --no-optional-locks":
-				continue
-			default:
-				return nil
-			}
+		// Only look through known options. In particular, command -v and
+		// command -V inspect a name without executing it.
+		if strings.HasPrefix(flag, "--") && strings.Contains(flag, "=") {
+			continue
 		}
-		if value && len(words) > 0 {
-			words = words[1:]
+		switch name + " " + flag {
+		case "command -p", "sudo -n", "sudo -E", "sudo -H", "env -i", "time -p",
+			"git -p", "git -P", "git --no-pager", "git --paginate", "git --no-optional-locks":
+			continue
+		case "sudo -u", "sudo -g", "sudo -C", "sudo -p", "sudo -h", "sudo -D", "sudo -R", "sudo -T",
+			"sudo --user", "sudo --group", "sudo --chdir", "env -u", "env -C", "env --unset", "env --chdir",
+			"nice -n", "nice --adjustment", "time -f", "time -o",
+			"git -C", "git -c", "git --git-dir", "git --work-tree", "git --namespace",
+			"gh -R", "gh --repo", "go -C", "go-dev -C", "aws --profile", "aws --region",
+			"docker --context", "docker -c", "docker --config", "docker -H", "docker --host",
+			"kubectl -n", "kubectl --namespace", "kubectl --context", "kubectl --kubeconfig":
+			if len(words) > 0 {
+				words = words[1:]
+			}
+		default:
+			return nil
 		}
 	}
 	return words
@@ -112,7 +104,11 @@ func previewWords(source string) []string {
 			}
 			if call, ok := n.(*syntax.CallExpr); ok {
 				for _, arg := range call.Args {
-					words = append(words, wordText(arg, source))
+					text, ok := shellLiteralText(arg, source)
+					if !ok {
+						text = wordText(arg, source)
+					}
+					words = append(words, text)
 				}
 				return false
 			}
