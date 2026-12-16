@@ -487,6 +487,10 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 	}
 	describe := func(msg tea.Msg) string {
 		switch msg := msg.(type) {
+		case tea.BlurMsg:
+			return "blur"
+		case tea.FocusMsg:
+			return "focus"
 		case tea.KeyPressMsg:
 			return msg.String()
 		case tea.MouseClickMsg:
@@ -509,6 +513,11 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 		{[]string{"\x1b\x1b[Z"}, []string{"esc", "[", "Z"}},
 		{[]string{"\x1b\x1b"}, []string{"esc"}},
 		{[]string{"\x1b\x1b[<0;10;5M"}, []string{"esc", "[", "<", "0", ";", "1", "0", ";", "5", "M"}},
+		// Focus reports belong to the terminal, even beside a legacy Escape.
+		{[]string{"\x1b\x1b[O"}, []string{"esc", "blur"}},
+		{[]string{"\x1b\x1b[I"}, []string{"esc", "focus"}},
+		{[]string{"\x1b\x1b", "[O"}, []string{"esc", "blur"}},
+		{[]string{"\x1b\x1b[", "I"}, []string{"esc", "focus"}},
 		{[]string{"\x1ba"}, []string{"alt+a"}},
 		// The next key is the next event: no series left an event behind.
 		{[]string{"z"}, []string{"z"}},

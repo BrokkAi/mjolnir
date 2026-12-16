@@ -10,8 +10,7 @@
 // of (ultraviolet's cancellable reader and terminal reader), with the ESC
 // bytes that are the Escape key decided as crossterm decides them.
 //
-// Terminal modes are written as crossterm writes them (same sequences, same
-// order), so a terminal sees the same session from either build.
+// The guard also requests focus reports for Work Complete acknowledgements.
 
 package cli
 
@@ -495,6 +494,14 @@ type crosstermEscapeReader struct {
 	pasting bool
 	// marked is how much of the next paste marker the input has ended with.
 	marked int
+	// The second ESC of a trailing pair can begin a split focus report.
+	pairAt time.Time
+}
+
+// Leave CSI I and CSI O for the terminal decoder, including a partial CSI
+// that it will finish on the next read. Neither report is keyboard input.
+func focusReportAfterESC(b []byte) bool {
+	return len(b) > 0 && b[0] == '[' && (len(b) == 1 || b[1] == 'I' || b[1] == 'O')
 }
 
 // crosstermEscapeGrowth bounds what one read grows to. Each ESC pair becomes
@@ -511,13 +518,22 @@ func (e *crosstermEscapeReader) Read(p []byte) (int, error) {
 	read := e.input[:n]
 	more := n == len(e.input)
 	given := p[:0]
+	if !e.pairAt.IsZero() && n > 0 {
+		if focusReportAfterESC(read) && time.Since(e.pairAt) < uv.DefaultEscTimeout {
+			given = append(given, ansi.ESC)
+		}
+		e.pairAt = time.Time{}
+	}
 	for i := 0; i < len(read); i++ {
 		if read[i] == ansi.ESC && !e.pasting {
 			pair := i+1 < len(read) && read[i+1] == ansi.ESC
 			if pair || (i+1 == len(read) && !more) {
 				given = append(given, kittyEscapeKey...)
-				if pair {
+				if pair && !focusReportAfterESC(read[i+2:]) {
 					i++
+					if i+1 == len(read) {
+						e.pairAt = time.Now()
+					}
 				}
 				// The ESC is a key, not the start of a paste marker.
 				e.marked = 0
