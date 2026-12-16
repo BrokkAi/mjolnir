@@ -437,24 +437,22 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			c.drawNotificationReply(frame, row, entry, sessionID, active)
 		})
 	}
-	// An ordinary card is a feed item: it offers the way to its session and,
-	// on the Decisions tab, the deferral an elicitation shares with the
-	// Decision Cards beside it. Inbox triage (clearing, ignoring) is gone.
-	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		buttons := []streamButton{
-			{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
+	buttons := []streamButton{
+		{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
+	}
+	if entry.workComplete != nil {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSuspend), l10n.T("Suspend"), true})
+	}
+	if entry.workComplete != nil || (dashboard.entryIsGlideQuestion(entry) && entry.target != nil) {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
+	}
+	if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
+		if entry.workComplete != nil && entry.workComplete.CanIgnore {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationIgnoreSession), l10n.T("Ignore"), true})
 		}
-		if entry.workComplete != nil {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSuspend), l10n.T("Suspend"), true})
-		}
-		if entry.workComplete != nil || (dashboard.entryIsGlideQuestion(entry) && entry.target != nil) {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
-		}
-		if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
-		}
-		c.drawButtons(frame, row, entry, buttons)
-	})
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+	}
+	c.addButtonRows(stream, index, entry, buttons)
 	return replyRow
 }
 

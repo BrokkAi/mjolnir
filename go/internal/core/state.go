@@ -2792,6 +2792,12 @@ func unmarshalBuildCacheApplication(data []byte) (BuildCacheApplication, error) 
 	return nil, fmt.Errorf("unknown variant `%s`", tag)
 }
 
+// NotificationIgnoreChange updates one preference without overwriting the other.
+type NotificationIgnoreChange struct {
+	Ignored          bool `json:"ignored"`
+	WorkCompleteOnly bool `json:"work_complete_only,omitempty"`
+}
+
 type SessionRecord struct {
 	ID string `json:"id"`
 	// WorkspaceID is the owning workspace while active, or the most recent
@@ -2887,8 +2893,10 @@ type SessionRecord struct {
 	// NotificationsIgnored: the session raises no notifications: no bell,
 	// desktop, or push episode. Its attention and unread state still render
 	// normally.
-	NotificationsIgnored bool          `json:"notifications_ignored,omitempty"`
-	Target               TargetLocator `json:"target,omitempty"`
+	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
+	// WorkCompleteIgnored hides completion cards only in Decisions.
+	WorkCompleteIgnored bool          `json:"work_complete_ignored,omitempty"`
+	Target              TargetLocator `json:"target,omitempty"`
 	// TargetRuntime holds connection and worker settings captured when this
 	// target was selected.
 	TargetRuntime *TargetRuntimeSettings `json:"target_runtime,omitempty"`

@@ -292,12 +292,12 @@ func (c *HttpDaemonClient) SetSessionTitle(ctx context.Context, sessionID, title
 	return HttpPutJSON[string](ctx, c, path, map[string]any{"title": title})
 }
 
-func (c *HttpDaemonClient) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, ignored bool) error {
+func (c *HttpDaemonClient) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, change core.NotificationIgnoreChange) error {
 	path, err := sessionPath(sessionID, "/notifications-ignored")
 	if err != nil {
 		return err
 	}
-	return c.PutJSONNoContent(ctx, path, map[string]any{"ignored": ignored})
+	return c.PutJSONNoContent(ctx, path, change)
 }
 
 func (c *HttpDaemonClient) SetSessionWorkspace(ctx context.Context, sessionID, workspaceID string) error {

@@ -283,7 +283,7 @@ export function projectActivity(
   }
   for (const row of allRows) {
     const work = row.verdict?.work_complete;
-    if (work && visibleWorkComplete(row, decisionSessions.has(row.id), {})) {
+    if (work && visibleWorkComplete(row, 'activity', decisionSessions.has(row.id), {})) {
       const key = workCompleteEntryId(row.id, work.episode_id);
       result.push({ kind: 'work_complete', id: key, key, timestampMs: work.idle_since_ms, sessionId: row.id, row });
     }
@@ -450,7 +450,7 @@ export function decisionSessionGroups(
       groupFor(row.id, row).entries.push({ kind: 'native', id: key, key, row, timestampMs: elicitationTimestamp(row) });
     }
     const work = row.verdict?.work_complete;
-    if (work && visibleWorkComplete(row, Boolean(bySession.get(row.id)?.cards.length), acceptedWork)) {
+    if (work && visibleWorkComplete(row, 'decisions', Boolean(bySession.get(row.id)?.cards.length), acceptedWork)) {
       const key = workCompleteEntryId(row.id, work.episode_id);
       groupFor(row.id, row).entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
     }

@@ -34,9 +34,9 @@ export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefin
 }
 
 /** Work-complete is shown only while no higher-priority request owns the session. */
-export function visibleWorkComplete(row: SessionRow, hasDecision: boolean, accepted: Readonly<Record<string, string>> = {}): boolean {
+export function visibleWorkComplete(row: SessionRow, tab: 'activity' | 'decisions', hasDecision: boolean, accepted: Readonly<Record<string, string>> = {}): boolean {
   const episode = row.verdict?.work_complete?.episode_id;
-  return Boolean(episode && accepted[row.id] !== episode && !row.notifications_ignored && !hasDecision &&
+  return Boolean(episode && (tab === 'activity' || !row.work_complete_ignored) && accepted[row.id] !== episode && !row.notifications_ignored && !hasDecision &&
     row.attention !== 'needs_input' && row.attention !== 'failed' && row.attention !== 'unreachable' &&
     row.notification_card?.badge !== 'needs_input' && !row.notification_card?.has_decision_form);
 }
@@ -63,7 +63,7 @@ export function attentionCount(
     const row = byId.get(card.session_id);
     if (countsDecisionCard(card, row)) ids.add(row.id);
   }
-  for (const row of all) if (visibleWorkComplete(row, (cards ?? []).some(card => card.session_id === row.id && countsDecisionCard(card, row)), acceptedWork)) ids.add(row.id);
+  for (const row of all) if (visibleWorkComplete(row, 'decisions', (cards ?? []).some(card => card.session_id === row.id && countsDecisionCard(card, row)), acceptedWork)) ids.add(row.id);
   return ids.size + (launchFailures?.length ?? 0);
 }
 

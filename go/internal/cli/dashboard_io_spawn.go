@@ -1368,7 +1368,7 @@ func spawnDashboardRename(
 func spawnDashboardNotificationsIgnored(
 	sessionID string,
 	sessionName string,
-	ignored bool,
+	change core.NotificationIgnoreChange,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
@@ -1379,11 +1379,11 @@ func spawnDashboardNotificationsIgnored(
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) {
 			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (struct{}, error) {
-				return unit(api.SetSessionNotificationsIgnored(ctx, sessionID, ignored))
+				return unit(api.SetSessionNotificationsIgnored(ctx, sessionID, change))
 			})
 		},
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateNotificationsIgnored{ignored: ignored, err: err}
+			return dashboardIoUpdateNotificationsIgnored{ignored: change.Ignored, err: err}
 		},
 	)
 }

@@ -376,7 +376,7 @@ type ControllerActionDismissNotification struct {
 
 type ControllerActionSetSessionNotificationsIgnored struct {
 	SessionID string `json:"session_id"`
-	Ignored   bool   `json:"ignored"`
+	core.NotificationIgnoreChange
 }
 
 type ControllerActionRecordOperatorActivity struct{}

@@ -2759,7 +2759,31 @@ it('keeps only the explicit native request in Decisions when a stack also has in
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'child', text: 'hello' })));
 });
 
-it('dismisses work complete without dismissing the notification card', async () => {
+it('ignores current and future work completions in Decisions while keeping Activity and explicit decisions', async () => {
+  const base = liveRow('done');
+  const work = { can_ignore: true, episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW };
+  const row = { ...base, verdict: { ...base.verdict, work_complete: work } };
+  hydrate([row], []);
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith({
+    action: 'set-session-notifications-ignored', session_id: 'done', ignored: true, work_complete_only: true,
+  }));
+  for (const episode_id of ['ep', 'next']) {
+    const ignored = { ...row, work_complete_ignored: true, verdict: { ...row.verdict, work_complete: { ...work, episode_id } } };
+    act(() => hydrate([ignored], []));
+    expect(screen.queryByText('Agent has finished its work')).not.toBeInTheDocument();
+    expect(attentionCount([ignored], undefined, [])).toBe(0);
+    expect(attentionCount([ignored], undefined, [decision('d', 'done', NOW)])).toBe(1);
+    expect(projectActivity([ignored], [], []).map(entry => entry.id)).toContain('work_complete:done:' + episode_id);
+  }
+  expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [])).toBe(0);
+});
+
+it('dismisses work complete without dismissing the notification card on a daemon without Ignore', async () => {
   const base = liveRow('done', { notification_card: notification({ badge: 'important' }) });
   const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
   hydrate([row], []);
@@ -2767,6 +2791,7 @@ it('dismisses work complete without dismissing the notification card', async () 
   useSessionStore.setState({ dispatchAction: dispatch });
   useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
   render(<NotificationsView />);
+  expect(screen.queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'follow up' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'done', text: 'follow up' })));

@@ -59,7 +59,7 @@ var metadataFields = [24]string{
 
 // summaryFields: summary rows retain exactly these serialized session
 // fields: `attention`, `notification_dismissal`, `notification_card`,
-// `form_holder`, `notifications_ignored`, `unread_frontier`, `id`,
+// `form_holder`, `notifications_ignored`, `work_complete_ignored`, `unread_frontier`, `id`,
 // `workspace_id`, `bundle_id`, `title`, `given_title`,
 // `subagent_parent_id`, `subagent_session_ids`, `reviewer_session_ids`,
 // `publication_state`, `profile_id`, `target_id`, `state`,
@@ -83,6 +83,7 @@ var summaryFields = []string{
 	"notification_card",
 	"form_holder",
 	"notifications_ignored",
+	"work_complete_ignored",
 	"unread_frontier",
 	"id",
 	"workspace_id",

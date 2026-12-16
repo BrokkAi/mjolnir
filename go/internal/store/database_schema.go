@@ -6388,6 +6388,34 @@ PRAGMA user_version=%[1]d;`, decisionCardQuestionsRevision))
 		}
 	}
 
+	// Compatible: older session inserts use the default and named updates preserve the preference.
+	if version < workCompleteIgnoredRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "sessions", "work_complete_ignored")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN work_complete_ignored INTEGER NOT NULL DEFAULT 0 CHECK(work_complete_ignored IN (0,1))"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, workCompleteIgnoredRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

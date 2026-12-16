@@ -518,6 +518,7 @@ func ViewerSnapshotFromConfigRecords(
 			MoveExcludedHarnesses:     core.MoveProfileEligibility(session, checkout, config, reviewerLaunch).ExcludedHarnesses(),
 			Attention:                 core.SessionAttentionUnknown,
 			NotificationsIgnored:      session.NotificationsIgnored,
+			WorkCompleteIgnored:       session.WorkCompleteIgnored,
 			OracleChoice:              cloneSubagentChoice(session.OracleChoice),
 			Subagents:                 subagents,
 			At:                        start.At,
@@ -768,6 +769,7 @@ type ViewerSession struct {
 	// NotificationsIgnored: the session raises no notifications; its
 	// attention still renders.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
+	WorkCompleteIgnored  bool `json:"work_complete_ignored,omitempty" serde:"default"`
 	// Oracle defaults to true when absent (`oracle_default_enabled`).
 	OracleChoice  *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	ReviewTrigger core.ReviewTrigger   `json:"review_trigger" serde:"default"`

@@ -163,11 +163,11 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 		if got, ok := dashboard.SelectedSessionID(); !ok || got != owner {
 			t.Fatalf("selected = %q, %v", got, ok)
 		}
-		if action := dashboard.DispatchCommand(CommandIdIgnoreNotifications); action != (DashboardActionSetSessionNotificationsIgnored{SessionID: owner, Ignored: true}) {
+		if action := dashboard.DispatchCommand(CommandIdIgnoreNotifications); action != (DashboardActionSetSessionNotificationsIgnored{SessionID: owner, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true}}) {
 			t.Fatalf("ignore = %#v", action)
 		}
 		dashboard.state.Mut().Sessions.GetMut(owner).NotificationsIgnored = true
-		if action := dashboard.DispatchCommand(CommandIdIgnoreNotifications); action != (DashboardActionSetSessionNotificationsIgnored{SessionID: owner, Ignored: false}) {
+		if action := dashboard.DispatchCommand(CommandIdIgnoreNotifications); action != (DashboardActionSetSessionNotificationsIgnored{SessionID: owner, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: false}}) {
 			t.Fatalf("unignore = %#v", action)
 		}
 	}

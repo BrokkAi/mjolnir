@@ -522,7 +522,11 @@ func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
 
 // candidateIsDecision is [DashboardState.entryIsDecision] for a candidate.
 func (d *DashboardState) candidateIsDecision(candidate *priorityCandidate) bool {
-	return candidate.decision != nil || candidate.workComplete != nil || d.candidateIsElicitation(candidate) || nativeInput(candidate.published)
+	if candidate.workComplete != nil {
+		session := d.notificationSession(candidate.id)
+		return session != nil && !session.WorkCompleteIgnored
+	}
+	return candidate.decision != nil || d.candidateIsElicitation(candidate) || nativeInput(candidate.published)
 }
 
 func (d *DashboardState) quickReplyMut(sessionID string) *QuickReply {
@@ -2051,26 +2055,23 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		// Only the Decisions inbox defers cards: Activity keeps the order
 		// things happened in.
 		return DashboardActionNone{}
-	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
-		d.notifications.decisions.qaArmed = ""
-		if command == CommandIdNotificationSkip {
-			// Skipping again sends the card to the back again.
-			skipped := d.skipIdentity(&identity)
-			d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
-				return skippedCardEqual(previous, skipped)
-			})
-			d.notifications.skipped = append(d.notifications.skipped, skipped)
+	case command == CommandIdNotificationIgnoreSession:
+		notice := d.verdict(card.SessionID).WorkComplete
+		if d.PriorityTab() != PriorityTabDecisions || notice == nil || !notice.CanIgnore || notice.EpisodeID != identity.key.episodeID {
+			return DashboardActionNone{}
 		}
-		// The card just skipped is behind the rest, and an ignored one is
-		// gone, so the stream's head is the next one.
+		return DashboardActionSetSessionNotificationsIgnored{SessionID: card.SessionID, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}
+	case command == CommandIdNotificationSkip:
+		d.notifications.decisions.qaArmed = ""
+		// Skipping again sends the card to the back again.
+		skipped := d.skipIdentity(&identity)
+		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
+			return skippedCardEqual(previous, skipped)
+		})
+		d.notifications.skipped = append(d.notifications.skipped, skipped)
+
 		d.clearPriorityActive()
 		d.syncNotificationSelection(d.activeNotification())
-		if command == CommandIdNotificationIgnoreSession {
-			return DashboardActionSetSessionNotificationsIgnored{
-				SessionID: card.SessionID,
-				Ignored:   true,
-			}
-		}
 		return DashboardActionNotificationSkip{Card: card}
 	}
 	return DashboardActionNone{}

@@ -21,6 +21,7 @@ func stampWorkComplete(full *wiretypes.RuntimeProjection, notices map[string]cor
 		record := full.Records.GetShared(id)
 		attention := full.Metadata.SessionAttention.GetShared(id)
 		if candidate, ok := notices[id]; ok && record != nil && record.State == core.SessionStateRunning && !record.Archived && !record.NotificationsIgnored && !full.Subagents.ContainsKey(id) && verdict.SubtreeIdle && (attention == nil || (*attention != core.SessionAttentionNeedsInput && *attention != core.SessionAttentionFailed && *attention != core.SessionAttentionUnreachable)) {
+			candidate.CanIgnore = true
 			notice = &candidate
 		}
 		if !reflect.DeepEqual(verdict.WorkComplete, notice) {
