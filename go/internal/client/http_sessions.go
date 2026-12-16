@@ -201,12 +201,14 @@ func (c *HttpDaemonClient) SessionGitStatus(ctx context.Context, id string) (cor
 	return HttpGetJSON[core.SessionGitStatus](ctx, c, path)
 }
 
-func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context, native bool) (WikiSyncStatus, error) {
-	path := "/api/v1/wiki/sync"
-	if native {
-		path += "?native=true"
-	}
-	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, path)
+func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context) (WikiSyncStatus, error) {
+	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
+}
+
+// IndexNativeHistory waits on the original request. Replaying a lost
+// response could start another scan and report the wrong result.
+func (c *HttpDaemonClient) IndexNativeHistory(ctx context.Context) (WikiSyncStatus, error) {
+	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync?native=true&wait=true")
 }
 
 func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (WikiSyncStatus, error) {

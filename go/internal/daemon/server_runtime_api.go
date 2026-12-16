@@ -244,7 +244,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	SessionGitStatus(ctx context.Context, sessionID string) (core.SessionGitStatus, bool, error)
 	// (Rust provides a default body.)
-	WikiSyncRequest(native bool) (client.WikiSyncStatus, error)
+	WikiSyncRequest(native bool) (history.SyncRequest, error)
 	// (Rust provides a default body.)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	// (Rust provides a default body.)
@@ -692,7 +692,7 @@ func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (
 }
 
 // Rust: `ExportRuntime::wiki_sync_request`.
-func (r *RuntimeState) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
+func (r *RuntimeState) WikiSyncRequest(native bool) (history.SyncRequest, error) {
 	return r.wiki.RequestSync(native), nil
 }
 
@@ -5936,7 +5936,7 @@ func (a *ApiBackend) SessionGitStatus(ctx context.Context, sessionID string) (*c
 }
 
 // Rust: `SubagentBackend::wiki_sync_request`.
-func (a *ApiBackend) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
+func (a *ApiBackend) WikiSyncRequest(native bool) (history.SyncRequest, error) {
 	return a.exports.WikiSyncRequest(native)
 }
 

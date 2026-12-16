@@ -130,14 +130,14 @@ func (args *importArgs) bind(cmd *cobra.Command, run func() error) {
 
 func indexNativeHistory(ctx context.Context, api *client.HttpDaemonClient) error {
 	fmt.Fprintln(os.Stderr, l10n.T("Scanning native sessions…"))
-	var status client.WikiSyncStatus
-	if err := followWikiSync(ctx, api, true, func(s client.WikiSyncStatus) { status = s }); err != nil {
+	status, err := api.IndexNativeHistory(ctx)
+	if err != nil {
 		return err
 	}
-	if status.Successful < *status.Target {
-		if failed, ok := status.Outcome.(client.WikiSyncOutcomeFailed); ok {
-			return l10n.Errorf("Index sync failed: %s", failed.Reason)
-		}
+	if failed, ok := status.Outcome.(client.WikiSyncOutcomeFailed); ok {
+		return l10n.Errorf("Index sync failed: %s", failed.Reason)
+	}
+	if status.Target == nil || status.Successful != *status.Target {
 		return l10n.Errorf("Native session indexing did not finish successfully.")
 	}
 	fmt.Println(l10n.T("Native session history indexed."))

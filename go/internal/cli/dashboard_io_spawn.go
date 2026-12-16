@@ -2168,7 +2168,7 @@ func spawnWikiSync(dialog bool, episode uint64, updates *async.Unbounded[dashboa
 		answers := updates
 		_, err := supervisedWikiTask(ctx, "syncing the session index", func(ctx context.Context) (struct{}, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
-				return unit(followWikiSync(ctx, api, false, func(status client.WikiSyncStatus) {
+				return unit(followWikiSync(ctx, api, func(status client.WikiSyncStatus) {
 					if ctx.Err() != nil {
 						return
 					}
@@ -2200,10 +2200,9 @@ func spawnWikiSync(dialog bool, episode uint64, updates *async.Unbounded[dashboa
 func followWikiSync(
 	ctx context.Context,
 	api *client.HttpDaemonClient,
-	native bool,
 	answer func(client.WikiSyncStatus),
 ) error {
-	status, err := api.WikiSyncRequest(ctx, native)
+	status, err := api.WikiSyncRequest(ctx)
 	if err != nil {
 		return err
 	}
@@ -2223,7 +2222,7 @@ func followWikiSync(
 			return err
 		}
 		if next.Epoch != status.Epoch {
-			return l10n.Errorf("The daemon changed while indexing. Retry the sync.")
+			return l10n.Errorf("session index daemon changed; reopen to sync again")
 		}
 		status = next
 	}

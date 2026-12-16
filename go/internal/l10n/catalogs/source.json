@@ -17347,11 +17347,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The daemon changed while indexing. Retry the sync.": {
-      "in": [
-        "internal/cli/dashboard_io_spawn.go"
-      ]
-    },
     "The daemon connection ended during login or harness preparation; retry Login.": {
       "in": [
         "internal/cli/dashboard_login_terminal.go"
@@ -24450,6 +24445,11 @@
     "session id prefix %s is ambiguous; matching sessions: %s": {
       "in": [
         "internal/daemon/server_runtime_api_subagent_input.go"
+      ]
+    },
+    "session index daemon changed; reopen to sync again": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "session is closing; retry Resume after close completes": {
