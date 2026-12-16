@@ -1354,3 +1354,14 @@ func TestActivityDecisionResponseIsReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityReviewAnswerOnMutedSession(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = true
+	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 1, Entries: []core.ActivityFeedEntry{
+		{Seq: 1, SessionID: "q1", Kind: core.ActivityResponse, Historical: true, ReviewCheckin: true, DecisionID: "gate", Response: &core.ActivityResponseContent{Choice: "Continue"}},
+	}})
+	if deck := d.priorityDeck(); len(deck) != 1 || !strings.Contains(d.selectedNotificationText(&deck[0]), "Continue") {
+		t.Fatalf("review on muted session: %+v", deck)
+	}
+}

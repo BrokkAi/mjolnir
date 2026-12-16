@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -394,7 +396,7 @@ func TestActivityFeedFailureAndLaunchShareArrivalOrder(t *testing.T) {
 	}
 	p.ActivityLaunches = nil
 	reconcileActivity(&s, &p)
-	if s.HighWaterSeq != 6 || len(s.Rows) != 4 {
+	if s.HighWaterSeq != 6 || len(s.Rows) != 6 {
 		t.Fatalf("retiring launches changed shared positions: %+v", s)
 	}
 }
@@ -411,9 +413,10 @@ func TestActivityFeedMutedLaunchDoesNotEvict(t *testing.T) {
 	launch := core.ActivityFeedEntry{Kind: core.ActivityLaunch, LaunchID: "failure", SessionID: "child"}
 	p.ActivityLaunches = []core.ActivityFeedEntry{launch}
 	reconcileActivity(&s, &p)
+	p.ActivityLaunches = nil
 	p.Records.GetMut("child").NotificationsIgnored = false
 	reconcileActivity(&s, &p)
-	if s.EvictedThroughSeq != 0 || s.Rows[activityKey(launch)].State != store.ActivitySuppressed {
+	if _, retained := s.Rows[activityKey(launch)]; s.EvictedThroughSeq != 0 || retained {
 		t.Fatal("a muted launch took a visible slot")
 	}
 }
@@ -535,5 +538,87 @@ func TestActivityHistorySurvivesSlotReuseAndRestart(t *testing.T) {
 		if e.Seq != uint64(i+1) || !e.Historical {
 			t.Fatalf("event %d: %+v", i, e)
 		}
+	}
+}
+
+func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state := testRuntimeStateWith(t, controller.Controller{Config: runtimeTestConfig(), State: core.NewStateState()})
+	s, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(s)
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	insertTestSession(state, record)
+	withOwner(state, func(o *runtimeStateOwner) struct{} {
+		o.installRelaySessions(map[string]struct{}{record.ID: {}})
+		return struct{}{}
+	})
+	for _, text := range []string{"First", "", "Second", ""} {
+		v := readyStartupView()
+		if text != "" {
+			v.Snapshot.Materialized.PendingElicitations = []core.ElicitationRequest{attnRequest("reused", text)}
+		}
+		if err := state.publishSession(t.Context(), record.ID, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first alert is displaced from the live browser list before
+	// either a dashboard or the Activity writer has seen any of them.
+	for i := range maxBrowserLaunchFailures + 1 {
+		id := fmt.Sprint(i)
+		reason := "failure " + id
+		state.recordBrowserAction(nil, nil, &server.ViewerLaunchFailure{ID: id, WorkspaceID: "project", Error: &reason})
+	}
+	for range 2 {
+		if _, err := state.captureRuntime(); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.flushActivity(); err != nil {
+			t.Fatal(err)
+		}
+		s, err = store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.activity.publish(s)
+	}
+	entries := state.activity.current.Load().feed.Entries
+	if len(entries) != maxBrowserLaunchFailures+3 {
+		t.Fatalf("arrivals: %+v", entries)
+	}
+	for i, want := range []string{"First", "Second"} {
+		e := entries[i]
+		if e.Kind != core.ActivityForm || e.FormMessage == nil || *e.FormMessage != want || !e.Historical {
+			t.Fatalf("form %d: %+v", i, e)
+		}
+	}
+	if e := entries[2]; e.Kind != core.ActivityLaunch || e.LaunchID != "0" || e.Headline != "failure 0" || e.LaunchWorkspaceID != "project" {
+		t.Fatalf("displaced alert: %+v", e)
+	}
+}
+
+func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("child").NotificationsIgnored = true
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}}
+	var events []core.ActivityFeedEntry
+	for _, review := range []bool{true, false} {
+		e := core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: "child", DecisionID: fmt.Sprint(review), ReviewCheckin: review}
+		events = append(events, e)
+		e.Kind = core.ActivityResponse
+		e.Response = &core.ActivityResponseContent{Choice: "Continue"}
+		events = append(events, e)
+	}
+	reconcileActivity(&s, &p, events...)
+	reconcileActivity(&s, &p)
+	var o activityOwner
+	o.publish(&s)
+	entries := o.current.Load().feed.Entries
+	if len(entries) != 2 || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
+		t.Fatalf("muted Activity: %+v", entries)
 	}
 }

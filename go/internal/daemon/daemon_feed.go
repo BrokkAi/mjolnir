@@ -30,6 +30,11 @@ type nativeOwners = core.SnapshotMap[string, core.SnapshotMap[string, core.Nativ
 //
 // Rust derives: Default
 type runtimeHistory struct {
+	// Keep arrivals independent of the live alert list and of the rate
+	// at which the SQLite writer consumes publications.
+	launchArrivals  []core.ActivityFeedEntry
+	pendingActivity []wiretypes.RuntimeProjection
+
 	workCompleteLoaded    bool
 	workCompleteStoreRev  uint64
 	workCompleteDBPath    string
@@ -899,14 +904,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	source := full
 	update(&history.attentionSource, &full, committed)
-	// The writer observes browser launches and session events in the same capture.
-	for _, failure := range *browser.launchFailures.Get() {
-		launch := core.ActivityFeedEntry{Kind: core.ActivityLaunch, LaunchID: failure.ID, CreatedAtMs: failure.CreatedAtMs}
-		if failure.SessionID != nil {
-			launch.SessionID = *failure.SessionID
-		}
-		full.ActivityLaunches = append(full.ActivityLaunches, launch)
-	}
+	full.ActivityLaunches = history.launchArrivals
 	full.ActivityWork = history.openWorkComplete
 	stampWorkComplete(&full, history.openWorkComplete)
 	// Preserve decorated rows as well as the attention tree across polls.
@@ -961,6 +959,8 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history.attentionSource = source
 	history.nativeOwners = native
 	history.committed = committed
+	history.recordActivityTransitions(&full)
+	history.launchArrivals = nil
 	history.full = full
 	history.lastInputs = &inputs
 	history.decisionCardsLoaded = true

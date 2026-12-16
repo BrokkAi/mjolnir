@@ -985,6 +985,8 @@ export interface ActivityFeed {
     response?: ActivityResponseContent;
     kind: 'response' | 'completion' | 'decision' | 'failure' | 'form' | 'work_complete' | 'launch';
     launch_id?: string;
+    launch_workspace_id?: string;
+    review_checkin?: boolean;
     completion?: NotificationStackEntry;
     decision_id?: string;
     headline?: string;

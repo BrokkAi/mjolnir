@@ -399,6 +399,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		recoveredFailure   *string
 		legacyWorkerNotice *string
 		published          bool
+		formsChanged       bool
 	}
 	result := withOwner(r, func(owner *runtimeStateOwner) publication {
 		ctrl := owner.controller()
@@ -506,7 +507,15 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		} else {
 			delete(owner.backgroundPolicies, sessionID)
 		}
+		var before, after []core.ElicitationRequest
+		if tail := owner.transcripts.GetShared(sessionID); tail != nil {
+			before = tail.Header.PendingElicitations
+		}
 		owner.publishView(sessionID, view)
+		if tail := owner.transcripts.GetShared(sessionID); tail != nil {
+			after = tail.Header.PendingElicitations
+		}
+		formsChanged := !slices.EqualFunc(before, after, func(a, b core.ElicitationRequest) bool { return a.Equal(&b) })
 		profileID := owner.controller().State.Sessions.Index(sessionID).LastProfile
 		var workerPublication *core.WorkerPublication
 		if published := owner.sessions.GetShared(sessionID); published != nil && published.Connected && published.Operational != nil {
@@ -519,7 +528,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		rejected := r.rejectedLogins.Lock()
 		rejected.ObserveWorker(profileID, sessionID, workerPublication)
 		r.rejectedLogins.Unlock()
-		return publication{recoveredFailure: recoveredFailure, legacyWorkerNotice: legacyWorkerNotice, published: true}
+		return publication{recoveredFailure: recoveredFailure, legacyWorkerNotice: legacyWorkerNotice, published: true, formsChanged: formsChanged}
 	})
 	if !result.published {
 		return nil
@@ -542,6 +551,12 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		return err
 	}
 	r.publishRevision()
+	// The next worker view can already contain the answer. Publish the
+	// transition before consuming it, even when no dashboard is attached.
+	if result.formsChanged && r.activity.current.Load() != nil {
+		_, err := r.captureRuntime()
+		return err
+	}
 	return nil
 }
 

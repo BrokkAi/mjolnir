@@ -108,11 +108,11 @@ func LoadDecisionActivity(after, through int64) ([]core.ActivityFeedEntry, error
 func decisionActivity(q Queryer, after, through int64) ([]core.ActivityFeedEntry, error) {
 	// The creation sequence never changes. Read both ends of the card
 	// in commit order, including cards already closed at the first capture.
-	rows, err := q.Query(`SELECT session_id,decision_id,at_ms,headline,kind,choice,note,options FROM (
- SELECT session_id,decision_id,created_at_ms AS at_ms,headline,'' AS kind,'' AS choice,'' AS note,'[]' AS options,created_seq AS seq
+	rows, err := q.Query(`SELECT session_id,decision_id,at_ms,headline,card_kind,response_kind,choice,note,options FROM (
+ SELECT session_id,decision_id,created_at_ms AS at_ms,headline,kind AS card_kind,'' AS response_kind,'' AS choice,'' AS note,'[]' AS options,created_seq AS seq
  FROM decision_cards WHERE created_seq>?1 AND created_seq<=?2
  UNION ALL
- SELECT session_id,decision_id,resolved_at_ms,headline,response_kind,chosen_option_id,response_note,options_json,change_seq
+ SELECT session_id,decision_id,resolved_at_ms,headline,kind,response_kind,chosen_option_id,response_note,options_json,change_seq
  FROM decision_cards WHERE change_seq>?1 AND change_seq<=?2 AND status='answered'
  ) ORDER BY seq`, after, through)
 	if err != nil {
@@ -123,11 +123,13 @@ func decisionActivity(q Queryer, after, through int64) ([]core.ActivityFeedEntry
 	for rows.Next() {
 		var response core.ActivityResponseContent
 		entry := core.ActivityFeedEntry{Kind: core.ActivityResponse, Response: &response}
+		var cardKind core.DecisionCardKind
 		var kind core.DecisionResponseKind
 		var options string
-		if err := rows.Scan(&entry.SessionID, &entry.DecisionID, &entry.CreatedAtMs, &entry.Headline, &kind, &response.Choice, &response.Note, &options); err != nil {
+		if err := rows.Scan(&entry.SessionID, &entry.DecisionID, &entry.CreatedAtMs, &entry.Headline, &cardKind, &kind, &response.Choice, &response.Note, &options); err != nil {
 			return nil, err
 		}
+		entry.ReviewCheckin = cardKind == core.DecisionCardKindReviewCheckin
 		if kind == "" {
 			entry.Kind = core.ActivityDecision
 			entry.Response = nil
@@ -229,7 +231,7 @@ func loadActivityState(q Queryer) (*ActivityState, error) {
 			return nil, fmt.Errorf("invalid Activity state %q", r.State)
 		}
 		switch r.Kind {
-		case core.ActivityDecision, core.ActivityForm, core.ActivityFailure, core.ActivityWorkComplete:
+		case core.ActivityLaunch, core.ActivityDecision, core.ActivityForm, core.ActivityFailure, core.ActivityWorkComplete:
 		case core.ActivityResponse:
 			if r.Response == nil {
 				return nil, errors.New("missing Activity decision response")
@@ -282,11 +284,6 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		}
 	}
 	for k, r := range after.Rows {
-		// Launch alerts live only for this daemon incarnation. Persist the
-		// sequence advance, but never restore a reference without its alert.
-		if r.Kind == core.ActivityLaunch {
-			continue
-		}
 		if old, ok := before.Rows[k]; ok && (old == r || reflect.DeepEqual(old, r)) {
 			continue
 		}

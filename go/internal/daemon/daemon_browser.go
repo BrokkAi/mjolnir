@@ -459,6 +459,20 @@ func (r *RuntimeState) installBrowserProjectSource(id string, resolved resolvedP
 }
 
 func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchFailure *server.ViewerLaunchFailure) {
+	if launchFailure != nil {
+		// Match captureRuntime's lock order. The alert and its FIFO event
+		// become visible together, even if 16 more alerts arrive before capture.
+		h := r.feed.Lock()
+		defer r.feed.Unlock()
+		e := core.ActivityFeedEntry{Kind: core.ActivityLaunch, LaunchID: launchFailure.ID, LaunchWorkspaceID: launchFailure.WorkspaceID, CreatedAtMs: launchFailure.CreatedAtMs}
+		if launchFailure.SessionID != nil {
+			e.SessionID = *launchFailure.SessionID
+		}
+		if launchFailure.Error != nil {
+			e.Headline = *launchFailure.Error
+		}
+		h.launchArrivals = append(h.launchArrivals, e)
+	}
 	withOwner(r, func(*runtimeStateOwner) struct{} {
 		r.browser.With(func(browser *browserState) {
 			if browser.inputs.recordAction(id, errorArg, launchFailure) {

@@ -88,7 +88,9 @@ func activityCandidates(p *wiretypes.RuntimeProjection, decisions []core.Activit
 		// Launches without a session (including a rolled-back provisional
 		// record) still belong in the browser. Muted launches use no slot.
 		record := p.Records.GetShared(launch.SessionID)
-		add(launch, record != nil && record.NotificationsIgnored)
+		if record == nil || !record.NotificationsIgnored && !record.Archived {
+			add(launch, false)
+		}
 	}
 	for _, form := range p.ActivityForms {
 		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
@@ -99,14 +101,14 @@ func activityCandidates(p *wiretypes.RuntimeProjection, decisions []core.Activit
 	// committed arrival. It also seeds cards already open at upgrade.
 	for _, event := range decisions {
 		if record := p.Records.GetShared(event.SessionID); record != nil && !record.Archived {
-			if event.Kind == core.ActivityResponse && record.NotificationsIgnored {
-				continue
+			muted := record.NotificationsIgnored && !event.ReviewCheckin
+			if !muted || event.Kind != core.ActivityResponse {
+				add(event, muted)
 			}
-			add(event, record.NotificationsIgnored)
 		}
 	}
 	for _, c := range p.DecisionCards.All() {
-		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, Headline: c.Headline, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
+		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
 	}
 	for id, record := range p.Records.All() {
 		if record.Archived {
@@ -173,7 +175,7 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 	}
 	switch r.Kind {
 	case core.ActivityLaunch:
-		return true // absent from the complete list of live browser alerts
+		return false
 	case core.ActivityDecision:
 		// The question is itself an event. Only an eviction or mute
 		// tombstone expires when the live card is gone.
@@ -221,11 +223,11 @@ func replacedActivity(old, current store.ActivityRow) bool {
 // keeps its FIFO position and text until eviction.
 func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key string, r store.ActivityRow) {
 	delete(s.Rows, key)
-	if r.State != store.ActivityRetained || r.Kind == core.ActivityLaunch {
+	if r.State != store.ActivityRetained {
 		return
 	}
 	record := p.Records.GetShared(r.SessionID)
-	if record == nil || record.Archived || record.NotificationsIgnored {
+	if record == nil || record.Archived || (record.NotificationsIgnored && !r.ReviewCheckin) {
 		return
 	}
 	r.Historical = true
@@ -237,8 +239,17 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, decisions ...core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(p, decisions)
 	for key, r := range s.Rows {
+		// Launches are one-shot arrivals, including attempts that never
+		// created a session. They have no corresponding live slot to free.
+		if r.Kind == core.ActivityLaunch {
+			delete(fresh, key)
+			if record := p.Records.GetShared(r.SessionID); record != nil && (record.Archived || record.NotificationsIgnored) {
+				delete(s.Rows, key)
+			}
+			continue
+		}
 		if r.Historical {
-			if record := p.Records.GetShared(r.SessionID); record == nil || record.Archived || record.NotificationsIgnored {
+			if record := p.Records.GetShared(r.SessionID); record == nil || record.Archived || (record.NotificationsIgnored && !r.ReviewCheckin) {
 				delete(s.Rows, key)
 			}
 			continue
@@ -292,7 +303,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, d
 		} else if r.Kind != core.ActivityForm {
 			// Only a current form publication knows its route. During
 			// reconnect the old display session may already be muted.
-			if record := p.Records.GetShared(r.SessionID); record.NotificationsIgnored {
+			if record := p.Records.GetShared(r.SessionID); record.NotificationsIgnored && !r.ReviewCheckin {
 				r.State = store.ActivitySuppressed
 				s.Rows[key] = r
 			}
@@ -366,7 +377,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, d
 		slices.SortFunc(retained, func(a, b string) int { return cmp.Compare(s.Rows[a].Seq, s.Rows[b].Seq) })
 		for _, k := range retained[:len(retained)-activityWindow] {
 			r := s.Rows[k]
-			if r.Historical {
+			if r.Historical || r.Kind == core.ActivityLaunch {
 				delete(s.Rows, k)
 			} else {
 				r.State = store.ActivityEvicted
@@ -405,7 +416,7 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 	}
 }
 
-func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through uint64) (*core.ActivityFeed, error) {
+func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through uint64, pending ...wiretypes.RuntimeProjection) (*core.ActivityFeed, error) {
 	o := &r.activity
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -414,23 +425,29 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through ui
 		return nil, fmt.Errorf("Activity unavailable")
 	}
 	if p != nil && p.ActivityFeed != current.feed {
-		return current.feed, nil
+		return nil, nil
 	} // a read already woke the follower
 	before := current.state
 	after := *before
 	after.Rows = maps.Clone(before.Rows)
 	after.Cutoffs = maps.Clone(before.Cutoffs)
 	if p != nil {
-		var decisions []core.ActivityFeedEntry
-		if p.ActivityDecisionSeq > before.DecisionSeq {
-			var err error
-			decisions, err = store.LoadDecisionActivity(before.DecisionSeq, p.ActivityDecisionSeq)
-			if err != nil {
-				return nil, err
+		for i := 0; i <= len(pending); i++ {
+			snapshot := p
+			if i < len(pending) {
+				snapshot = &pending[i]
 			}
-			after.DecisionSeq = p.ActivityDecisionSeq
+			var decisions []core.ActivityFeedEntry
+			if snapshot.ActivityDecisionSeq > after.DecisionSeq {
+				var err error
+				decisions, err = store.LoadDecisionActivity(after.DecisionSeq, snapshot.ActivityDecisionSeq)
+				if err != nil {
+					return nil, err
+				}
+				after.DecisionSeq = snapshot.ActivityDecisionSeq
+			}
+			reconcileActivity(&after, snapshot, decisions...)
 		}
-		reconcileActivity(&after, p, decisions...)
 	}
 	advanceActivity(&after, through)
 	if reflect.DeepEqual(before, &after) {
@@ -445,6 +462,38 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through ui
 	return o.current.Load().feed, nil
 }
 
+// A watch wakeup may cover several publications. Keep the immutable roots
+// for transitions that can disappear before the writer next wakes. The
+// final publication still supplies the current controls and selectors.
+func (h *runtimeHistory) recordActivityTransitions(next *wiretypes.RuntimeProjection) {
+	if next.ActivityFeed == nil {
+		return
+	}
+	if len(next.ActivityLaunches) != 0 || !reflect.DeepEqual(h.full.ActivityForms, next.ActivityForms) ||
+		!snapshotMapUnchanged(h.full.ActivityFailureTimes, next.ActivityFailureTimes) ||
+		!maps.Equal(h.full.ActivityWork, next.ActivityWork) {
+		h.pendingActivity = append(h.pendingActivity, *next)
+	}
+}
+
+// Only the tracker consumes this queue. Concurrent publications append to
+// its tail. A failed commit or a racing read leaves the whole prefix intact.
+func (r *RuntimeState) flushActivity() error {
+	h := r.feed.Lock()
+	pending, latest := h.pendingActivity, h.full
+	r.feed.Unlock()
+	// Each launch is in exactly one queued publication. The last capture
+	// can remain current for multiple wakeups.
+	latest.ActivityLaunches = nil
+	feed, err := r.updateActivity(&latest, 0, pending...)
+	if err == nil && feed != nil && len(pending) > 0 {
+		h = r.feed.Lock()
+		h.pendingActivity = slices.Delete(h.pendingActivity, 0, len(pending))
+		r.feed.Unlock()
+	}
+	return err
+}
+
 func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
 	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
 		return nil
@@ -454,13 +503,13 @@ func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellati
 	backoff := alertRetryFirst
 	for cancellation.Err() == nil {
 		revisions.BorrowAndUpdate()
-		p, err := state.runtimePublication()
+		_, err := state.captureRuntime()
 		if err != nil {
 			return err
 		}
 		var observation notificationObservation = notificationObservationDeferred{}
 		if admission, err := core.UpgradeActivityUnlessDraining("Activity reconciliation"); err == nil {
-			_, err = state.updateActivity(&p, 0)
+			err = state.flushActivity()
 			admission.Release()
 			observation = notificationObservationObserved{}
 			if err != nil {

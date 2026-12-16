@@ -190,7 +190,7 @@ export type ActivityEntry =
       item: InboxItem; part: 'entry' | 'form' | 'fallback'; completion?: NotificationStackEntry;
     }
   | { kind: 'work_complete'; id: string; key: string; timestampMs: number; sessionId: string; row: SessionRow }
-  | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure };
+  | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure; historical?: boolean };
 
 function compareActivity(a: ActivityEntry, b: ActivityEntry): number {
   return a.timestampMs - b.timestampMs ||

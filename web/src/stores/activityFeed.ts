@@ -20,11 +20,17 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
   for (const ref of feed.entries) {
     if (ref.kind === 'launch') {
       // Only a browser can see or acknowledge a launch alert.
-      const launch = byId.get(`launch-failure:${ref.launch_id}`);
-      if (launch?.kind === 'launch') {
-        entries.push(launch);
-        launches.push(launch);
-      }
+      if (!ref.launch_id || session.sessionsById[ref.session_id]?.notifications_ignored) continue;
+      const id = `launch-failure:${ref.launch_id}`;
+      const liveAlert = byId.get(id);
+      const launch = liveAlert?.kind === 'launch' ? liveAlert : {
+        kind: 'launch' as const, id, timestampMs: ref.created_at_ms, sessionId: ref.session_id || null,
+        historical: true,
+        failure: { id: ref.launch_id, workspace_id: ref.launch_workspace_id ?? '', session_id: ref.session_id || undefined,
+          error: ref.headline, created_at_ms: ref.created_at_ms },
+      };
+      entries.push(launch);
+      launches.push(launch);
       continue;
     }
     const { session_id: sessionId, created_at_ms: timestampMs, completion } = ref;
@@ -33,9 +39,10 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
     const history = (id: string, label: string, headline = ref.headline ?? ''): ActivityEntry =>
       ({ kind: 'history', id, sessionId, timestampMs, row, headline, label, response: ref.response });
     let entry: ActivityEntry | undefined;
+    const visibleDecision = !row.notifications_ignored || ref.review_checkin;
     switch (ref.kind) {
       case 'response':
-        if (ref.response && !row.notifications_ignored) entry = history(`response:${ref.decision_id}`, t('Your decision'));
+        if (ref.response && visibleDecision) entry = history(`response:${ref.decision_id}`, t('Your decision'));
         break;
       case 'completion':
         if (completion && !row.notifications_ignored) entry = {
@@ -47,7 +54,7 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
         if (!ref.decision_id) break;
         const id = activityDecisionId(ref.decision_id);
         entry = byId.get(id);
-        if (!entry && !row.notifications_ignored) {
+        if (!entry && visibleDecision) {
           entry = history(id, t('Decision'));
         }
         break;

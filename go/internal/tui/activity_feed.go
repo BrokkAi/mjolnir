@@ -45,7 +45,8 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 		id := ref.SessionID
 		key := priorityCardKey{sessionID: id}
 		history := func() {
-			if entry := d.notificationEntry(id, AttentionLevelIdle, nil, nil); entry != nil {
+			if session := d.state.Get().Sessions.GetShared(id); session != nil && (!session.NotificationsIgnored || ref.ReviewCheckin) {
+				entry := d.sessionNotificationEntry(session, AttentionLevelIdle, nil, nil)
 				entry.activitySeq = ref.Seq
 				entry.history = &ref
 				if ref.Kind != core.ActivityDecision {

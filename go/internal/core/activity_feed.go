@@ -31,21 +31,23 @@ type ActivityResponseContent struct {
 // Completions keep a transcript selector. A live form carries its prompt
 // so it stays readable while the worker reconnects after a restart.
 type ActivityFeedEntry struct {
-	Seq              uint64                   `json:"seq"`
-	Kind             ActivityKind             `json:"kind"`
-	SessionID        string                   `json:"session_id"`
-	CreatedAtMs      int64                    `json:"created_at_ms"`
-	Historical       bool                     `json:"historical,omitempty"`
-	LaunchID         string                   `json:"launch_id,omitempty"`
-	Headline         string                   `json:"headline,omitempty"`
-	Response         *ActivityResponseContent `json:"response,omitempty"`
-	DecisionID       string                   `json:"decision_id,omitempty"`
-	Completion       *NotificationStackEntry  `json:"completion,omitempty"`
-	Holder           string                   `json:"holder,omitempty"`
-	RequestID        string                   `json:"request_id,omitempty"`
-	Native           bool                     `json:"native,omitempty"`
-	FormMessage      *string                  `json:"form_message,omitempty"`
-	EpisodeID        string                   `json:"episode_id,omitempty"`
-	FailureGen       uint64                   `json:"failure_gen,omitempty"`
-	FailureAttention SessionAttention         `json:"failure_attention,omitempty"`
+	Seq               uint64                   `json:"seq"`
+	Kind              ActivityKind             `json:"kind"`
+	SessionID         string                   `json:"session_id"`
+	CreatedAtMs       int64                    `json:"created_at_ms"`
+	Historical        bool                     `json:"historical,omitempty"`
+	ReviewCheckin     bool                     `json:"review_checkin,omitempty"`
+	LaunchWorkspaceID string                   `json:"launch_workspace_id,omitempty"`
+	LaunchID          string                   `json:"launch_id,omitempty"`
+	Headline          string                   `json:"headline,omitempty"`
+	Response          *ActivityResponseContent `json:"response,omitempty"`
+	DecisionID        string                   `json:"decision_id,omitempty"`
+	Completion        *NotificationStackEntry  `json:"completion,omitempty"`
+	Holder            string                   `json:"holder,omitempty"`
+	RequestID         string                   `json:"request_id,omitempty"`
+	Native            bool                     `json:"native,omitempty"`
+	FormMessage       *string                  `json:"form_message,omitempty"`
+	EpisodeID         string                   `json:"episode_id,omitempty"`
+	FailureGen        uint64                   `json:"failure_gen,omitempty"`
+	FailureAttention  SessionAttention         `json:"failure_attention,omitempty"`
 }

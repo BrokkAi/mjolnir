@@ -390,3 +390,27 @@ it('keeps prior requests, work and failures as text beside a new live request', 
     stop();
   }
 });
+
+it('retains dismissed and displaced launch errors and muted review answers in FIFO order', () => {
+  const feed = { incarnation: 'session', revision: 1, read_through_seq: 0, high_water_seq: 4, entries: [
+    { kind: 'launch' as const, launch_id: 'missing', launch_workspace_id: 'project', headline: 'Disk full', session_id: '', seq: 1, created_at_ms: 1 },
+    { kind: 'launch' as const, launch_id: 'dismissed', headline: 'No space', session_id: '', seq: 2, created_at_ms: 2 },
+    { kind: 'decision' as const, session_id: 's', review_checkin: true, decision_id: 'gate', seq: 3, created_at_ms: 3, headline: 'Continue?' },
+    { kind: 'response' as const, session_id: 's', review_checkin: true, decision_id: 'gate', seq: 4, created_at_ms: 4, response: { choice: 'Yes' } },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed,
+    launch_failures: [{ id: 'dismissed', workspace_id: 'project', error: 'No space' }] }),
+    sessionsById: { s: liveRow('s', { notifications_ignored: true }) }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  try {
+    act(() => useSessionStore.getState().dismissLaunchFailure('dismissed'));
+    expect(getPriorityActivityEntries()).toMatchObject([
+      { kind: 'launch', historical: true, failure: { error: 'Disk full', workspace_id: 'project' } },
+      { kind: 'launch', historical: true, failure: { error: 'No space' } },
+      { kind: 'history', headline: 'Continue?' },
+      { kind: 'history', response: { choice: 'Yes' } },
+    ]);
+  } finally {
+    stop();
+  }
+});

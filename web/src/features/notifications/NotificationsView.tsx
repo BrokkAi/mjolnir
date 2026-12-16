@@ -678,7 +678,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   const sessionName = session ? session.title || session.id : undefined;
                   if (entry.kind === 'launch') return (
                     <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
-                      <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
+                      <LaunchFailureAlert historical={entry.historical} failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
                     </li>
                   );
                   if (entry.kind === 'work_complete') return (

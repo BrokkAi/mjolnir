@@ -1111,6 +1111,11 @@ func (d *DashboardState) notificationEntry(
 	if session == nil || session.NotificationsIgnored {
 		return nil
 	}
+	return d.sessionNotificationEntry(session, level, target, published)
+}
+
+func (d *DashboardState) sessionNotificationEntry(session *core.SessionRecord, level AttentionLevel, target core.NotificationDismissal, published *wiretypes.NotificationCard) *NotificationEntry {
+	id := session.ID
 	itemIndex := 0
 	if published != nil && published.Form != nil {
 		itemIndex = len(published.Entries)
