@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -30,24 +31,24 @@ func stamp(ms *int64) *string {
 	return &s
 }
 
-func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, adopted map[core.NativeIdentity]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
+type NativeScope struct {
+	Adopted            map[core.NativeIdentity]struct{}
+	Importable         map[core.NativeIdentity]bool // nil for dashboards that do not send a listing
+	LocalCheckoutRoots []string
+}
+
+func QueryRows(ctx context.Context, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, scope NativeScope) ([]client.WikiRow, error) {
 	var out []client.WikiRow
 	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
 		var err error
-		out, err = wikiRows(q, query, limit, hasSession, live, active, includeToolMatches, userOnly, recent, tab, adopted, importable...)
+		out, err = wikiRows(q, query, limit, hasSession, live, active, includeToolMatches, userOnly, recent, tab, scope)
 		return err
 	})
 	return out, err
 }
 
-func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, adopted map[core.NativeIdentity]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
+func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, scope NativeScope) ([]client.WikiRow, error) {
 	out := []client.WikiRow{}
-	allowed := map[core.NativeIdentity]bool{}
-	for _, keys := range importable {
-		for _, key := range keys {
-			allowed[core.NativeIdentityKey(key.Harness, key.NativeID)] = true
-		}
-	}
 	var f filter
 	prefix, join, hit, order := "", "", "NULL", ""
 	if match, ok := compileFTSMatch(parseQuery(query).groups); ok {
@@ -76,7 +77,7 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 	if query != "" {
 		f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
 	}
-	rows, err := q.Query(prefix+`SELECT s.session_id,tool,title,project,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
+	rows, err := q.Query(prefix+`SELECT s.session_id,tool,title,project,source_key,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
  nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),
  (SELECT count(*) FROM history_messages m WHERE m.session_id=s.session_id),
  (SELECT substr(text,1,200) FROM history_messages m WHERE m.session_id=s.session_id AND role='user' ORDER BY sort_pos,item_key LIMIT 1),`+hit+`
@@ -87,8 +88,9 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 	defer rows.Close()
 	for rows.Next() {
 		var row client.WikiRow
+		var path string
 		var start, end *int64
-		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &row.Snippet); err != nil {
+		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &path, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &row.Snippet); err != nil {
 			return nil, err
 		}
 		row.Started, row.Ended = stamp(start), stamp(end)
@@ -99,12 +101,12 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 			held = true
 		}
 		if row.Tool != mjolnirTool {
-			h, n, ok := nativeparser.ResolveWikiNative(row.Tool, "", row.NativeID, row.Harness)
+			h, n, ok := nativeparser.ResolveWikiNative(row.Tool, path, row.NativeID, row.Harness)
 			key := core.NativeIdentityKey(h, n)
-			if _, taken := adopted[key]; taken && ok && !row.Archived {
+			if _, taken := scope.Adopted[key]; taken && ok && !row.Archived {
 				continue
 			}
-			if tab == client.WikiSearchTabImport && len(importable) > 0 && !allowed[key] {
+			if tab == client.WikiSearchTabImport && (!ok || !scope.canImport(key, path, row.Project)) {
 				continue
 			}
 		}
@@ -128,6 +130,20 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s NativeScope) canImport(key core.NativeIdentity, path, project string) bool {
+	if s.Importable != nil {
+		return s.Importable[key]
+	}
+	// GET clients can join only the six harnesses their resolver knows.
+	switch key.Harness {
+	case core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindAntigravity:
+		return mjimport.NativeSourceImportIssue(key.Harness, path) == nil && !slices.ContainsFunc(s.LocalCheckoutRoots, func(root string) bool {
+			return core.PathStartsWith(project, root)
+		})
+	}
+	return false
 }
 
 func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {

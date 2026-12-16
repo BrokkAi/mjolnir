@@ -62,7 +62,7 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 			result, err = r.legacyBrief(q)
 		case core.HistoryQuerySearchSessions:
 			limit := int(min(max(q.Limit, 1), 100))
-			rows, e := wikiRows(db, q.Query, limit, nil, nil, nil, true, false, false, "", nil)
+			rows, e := wikiRows(db, q.Query, limit, nil, nil, nil, true, false, false, "", NativeScope{})
 			if e != nil {
 				return e
 			}

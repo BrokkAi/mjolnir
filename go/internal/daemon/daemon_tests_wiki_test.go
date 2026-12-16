@@ -233,6 +233,14 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 			t.Fatalf("recent=%v projected adopted search = %+v", recent, result.Rows)
 		}
 	}
+	legacy, err := state.WikiSearch(ctx, "projectionunique", 1, false, false, client.WikiSearchTabImport, nil)
+	if err != nil || len(legacy.Rows) != 1 || legacy.Rows[0].ID != "still-importable" {
+		t.Fatalf("GET import search = %+v, %v", legacy.Rows, err)
+	}
+	empty, err := state.WikiSearch(ctx, "projectionunique", 1, false, false, client.WikiSearchTabImport, []client.WikiNativeKey{})
+	if err != nil || len(empty.Rows) != 0 {
+		t.Fatalf("POST import search without candidates = %+v, %v", empty.Rows, err)
+	}
 	// The Import list was captured before this projected Muse Native adoption.
 	museID := "Muse:Projected"
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {

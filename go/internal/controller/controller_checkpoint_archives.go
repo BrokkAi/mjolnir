@@ -162,10 +162,14 @@ func isManagedCheckpointArchiveName(name string) bool {
 func removeSessionCheckpointArchives(directory string, sessionID string, current *core.CheckpointMetadata, force bool) error {
 	if current != nil {
 		if err := RetainCheckpointHistory(sessionID, current, nil); err != nil {
-			if !force || !errors.Is(err, errUnverifiedCheckpoint) {
+			switch {
+			case errors.Is(err, errUnverifiedCheckpoint) && errors.Is(err, fs.ErrNotExist):
+				// Already gone. Continue removing any older Move archives.
+			case force && errors.Is(err, errUnverifiedCheckpoint):
+				slog.Warn("forced destroy is discarding an unverifiable checkpoint", "session_id", sessionID, "error", err)
+			default:
 				return fmt.Errorf("retain checkpoint history: %w", err)
 			}
-			slog.Warn("forced destroy is discarding an unverifiable checkpoint", "session_id", sessionID, "error", err)
 		}
 		if err := os.Remove(current.ArchivePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove session recovery archive %s: %w", current.ArchivePath, err)

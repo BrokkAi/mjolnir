@@ -240,7 +240,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := core.CurrentDataLayout().SessionsDir()
-	transcript := `[[ "user","hello" ]` + strings.Repeat(`,["assistant","quokka"]`, 501) + `]`
+	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ shell(publiccmd) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 498) + `]`
 	if _, err := db.Exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('moved','demo','2026-01-01')"); err != nil {
 		t.Fatal(err)
 	}
@@ -281,13 +281,20 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*),max(profile) FROM history_sessions JOIN history_messages USING(session_id)").Scan(&count, &profile); err != nil {
 		t.Fatal(err)
 	}
+	if count != 1004 || profile != "fixture" {
+		t.Fatalf("count=%d profile=%s", count, profile)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'private*'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("protected legacy payloads indexed = %d: %v", count, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'publiccmd'").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("ordinary legacy summaries indexed = %d: %v", count, err)
+	}
 	var moved int
 	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE session_id='moved'").Scan(&moved); err != nil || moved != 502 {
 		t.Fatalf("moved archive %d: %v", moved, err)
 	}
-	if count != 1004 || profile != "fixture" {
-		t.Fatalf("count=%d profile=%s", count, profile)
-	}
+
 }
 
 type unreadableRoot struct{ nativeparser.Adapter }
@@ -479,7 +486,7 @@ func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 		recent bool
 		want   string
 	}{{"needle", false, "row-0"}, {"needle", true, "row-1"}, {"custom-thread-0", true, "row-0"}} {
-		rows, err := QueryRows(t.Context(), c.query, 1, nil, nil, nil, false, false, c.recent, "", nil)
+		rows, err := QueryRows(t.Context(), c.query, 1, nil, nil, nil, false, false, c.recent, "", NativeScope{})
 		if err != nil || len(rows) != 1 || rows[0].ID != c.want {
 			t.Fatalf("%+v: rows=%+v error=%v", c, rows, err)
 		}

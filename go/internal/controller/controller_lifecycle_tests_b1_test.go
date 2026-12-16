@@ -404,6 +404,12 @@ func TestSessionMirrorDestroyRemovesArchivesAndOnlyItsMirror(t *testing.T) {
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 
 	PersistControllerFixture(&controller)
+	// A lost checkpoint has no transcript to retain. Its absence must
+	// not prevent ordinary stopped-session cleanup.
+	missing := current
+	missing.ArchivePath = filepath.Join(t.TempDir(), "missing.hel.zip")
+	requireNoError(t, removeSessionCheckpointArchives(filepath.Dir(missing.ArchivePath), sessionID, &missing, false))
+
 	// The archive is the only copy. Even forced removal must wait for
 	// a verified transcript to reach the store.
 	db, err := store.OpenConnection(store.DatabasePath())

@@ -266,6 +266,11 @@ func legacyMessages(raw string) ([]HistoryMessage, error) {
 		}
 		if m.Role != "user" && m.Role != "assistant" {
 			m.Role = "tool"
+			// Legacy summaries include both arguments and error text.
+			title := strings.TrimPrefix(strings.TrimSpace(m.Text), "→")
+			if core.IsProtectedMjolnirMCPToolName(title) {
+				m.Text = "[protected tool]"
+			}
 		}
 		messages = append(messages, m)
 	}

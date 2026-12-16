@@ -423,15 +423,25 @@ func (r *RuntimeState) Wiki() *history.WikiIndexer {
 func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
 	records := r.sessionRecords()
 	var live, active map[string]struct{}
-	var adopted map[core.NativeIdentity]struct{}
+	var scope history.NativeScope
+	if len(importable) > 0 && importable[0] != nil {
+		scope.Importable = make(map[core.NativeIdentity]bool, len(importable[0]))
+		for _, key := range importable[0] {
+			scope.Importable[core.NativeIdentityKey(key.Harness, key.NativeID)] = true
+		}
+	}
 	if tab != "" {
 		live, active = wikiSessionIDs(records)
 		if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {
 			projected := withOwner(r, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
-				return owner.projectedRecords()
+				records := owner.projectedRecords()
+				if tab == client.WikiSearchTabImport && scope.Importable == nil {
+					scope.LocalCheckoutRoots = core.LocalCheckoutRoots(&owner.controller().State, records)
+				}
+				return records
 			})
 			var err error
-			adopted, err = adoptedNativeSessions(ctx, projected)
+			scope.Adopted, err = adoptedNativeSessions(ctx, projected)
 			if err != nil {
 				return client.WikiSearchPage{}, err
 			}
@@ -439,7 +449,7 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 	}
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return history.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted, importable...)
+		return history.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, scope)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
