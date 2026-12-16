@@ -375,6 +375,18 @@ describe('useConversationScroll', () => {
     runFrames();
     expect(apiRef.current?.paused).toBe(false);
 
+    // A pane takes space below an unchanged reply. Keep its end visible
+    // even though the first line is now above the viewport.
+    geometry.clientHeight = 200;
+    stubRect(row, -100);
+    act(() => resizeCallback?.([resizeEntry(scroller, 200)], {} as ResizeObserver));
+    runFrames();
+    expect(scroller.scrollTop).toBe(600);
+    expect(apiRef.current?.paused).toBe(false);
+    geometry.clientHeight = 500;
+    stubRect(row, 200);
+    act(() => resizeCallback?.([resizeEntry(scroller, 500)], {} as ResizeObserver));
+
     // Content version bumps before the 100ms Markdown throttle commits; rAF runs on the short DOM.
     rerender(<Harness apiRef={apiRef} streaming="row-1" contentVersion="v2" />);
     runFrames();

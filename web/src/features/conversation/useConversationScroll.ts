@@ -293,14 +293,17 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
       if (current.mode !== 'following') return;
       if (current.paused) {
         if (grew && !current.hasNew) update({ hasNew: true });
-      } else {
+      } else if (grew) {
         scheduleFollow();
+      } else {
+        // Resizing alone must not pause a reply that already fit.
+        scrollToEnd(true);
       }
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [enabled, hasLoaded, sessionId, scheduleFollow, update]);
+  }, [enabled, hasLoaded, sessionId, scheduleFollow, scrollToEnd, update]);
 
   // Prepend anchoring: the store reports earlier rows added above the
   // viewport. Only an increase within the same history window counts, so a
