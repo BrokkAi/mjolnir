@@ -86,7 +86,7 @@ func historyAction(ctx context.Context, state *serverState, r *http.Request) (*R
 }
 
 func historyAnswer(ctx context.Context, state *serverState, query core.HistoryQuery) (*Response, error) {
-	if err := query.Validate(); err != nil {
+	if err := core.ValidateHistoryRequest(query, core.RelayProtocolVersion); err != nil {
 		return nil, ApiFailureBadRequest(err.Error())
 	}
 	backend, err := backend(state)

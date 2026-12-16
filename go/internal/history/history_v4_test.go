@@ -67,6 +67,16 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 			t.Fatalf("expected invalid request for %s, got %v", raw, err)
 		}
 	}
+	for _, q := range []core.HistoryQuery{
+		core.HistoryQuerySearchHistory{Project: new(" "), Query: "retry", Limit: 1, MaxChars: 1},
+		core.HistoryQueryListSessions{Project: new(" "), Limit: 1},
+		core.HistoryQueryListActions{Project: new(" "), Limit: 1, MaxChars: 1},
+		core.HistoryQuerySummarizeActions{Project: new(" "), Limit: 1},
+	} {
+		if err := core.ValidateHistoryRequest(q, 126); err == nil || !strings.Contains(err.Error(), "project") {
+			t.Fatalf("blank project for %T: %v", q, err)
+		}
+	}
 	missing, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"unknown"}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +111,16 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 	modern := queryV4(t, "read_session", args)
 	if modern["following"] != nil || modern["total_messages"] != float64(4) {
 		t.Fatalf("modern slice %v", modern)
+	}
+	// Page boundaries and the unread remainder of an individual message
+	// are independent. The sole matching row has no following page.
+	first := modern["messages"].([]any)[0].(object)
+	if modern["next"] != nil || first["next_offset"] != float64(1) {
+		t.Fatal(modern)
+	}
+	remainder := queryV4(t, "read_session", `{"session_id":"s","slice_begin":1,"slice_end":2,"offset":1}`)
+	if first["text"].(string)+remainder["messages"].([]any)[0].(object)["text"].(string) != "retry one" {
+		t.Fatal(remainder)
 	}
 	page := queryV4(t, "list_sessions", `{"include_usage":true}`)
 	counts := page["sessions"].([]any)[0].(object)["message_counts"].(object)

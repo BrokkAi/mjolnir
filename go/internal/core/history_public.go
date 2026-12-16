@@ -124,7 +124,17 @@ func (q HistoryQuerySearchHistory) MarshalArgumentsJSON() (json.RawMessage, erro
 	}{args: args(q)})
 }
 
-func validateHistoryPage(ids *[]string, since, until *string, limit uint64) error {
+func validateHistoryProject(project *string) error {
+	if project != nil && strings.TrimSpace(*project) == "" {
+		return errors.New("project must not be blank")
+	}
+	return nil
+}
+
+func validateHistoryPage(ids *[]string, project, since, until *string, limit uint64) error {
+	if err := validateHistoryProject(project); err != nil {
+		return err
+	}
 	if ids != nil && len(*ids) == 0 {
 		return errors.New("session_ids must not be empty")
 	}
@@ -134,7 +144,7 @@ func (q HistoryQueryListSessions) Validate() error {
 	if q.Order != nil && *q.Order != "newest" && *q.Order != "oldest" {
 		return errors.New("order must be newest or oldest")
 	}
-	return validateHistoryPage(q.SessionIDs, q.Since, q.Until, q.Limit)
+	return validateHistoryPage(q.SessionIDs, q.Project, q.Since, q.Until, q.Limit)
 }
 func validateMinDuration(duration *int64) error {
 	if duration != nil && *duration < 0 {
@@ -165,7 +175,7 @@ func (q HistoryQueryListActions) Validate() error {
 	if q.MaxChars < 1 || q.MaxChars > 262144 {
 		return errors.New("max_chars must be 1–262144")
 	}
-	return validateHistoryPage(q.SessionIDs, q.Since, q.Until, q.Limit)
+	return validateHistoryPage(q.SessionIDs, q.Project, q.Since, q.Until, q.Limit)
 }
 func (q HistoryQuerySummarizeActions) Validate() error {
 	if q.GroupBy != nil {
@@ -184,5 +194,5 @@ func (q HistoryQuerySummarizeActions) Validate() error {
 	if err := validateMinDuration(q.MinDurationMs); err != nil {
 		return err
 	}
-	return validateHistoryPage(q.SessionIDs, q.Since, q.Until, q.Limit)
+	return validateHistoryPage(q.SessionIDs, q.Project, q.Since, q.Until, q.Limit)
 }

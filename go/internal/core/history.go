@@ -585,6 +585,9 @@ func ValidateHistoryRequest(query HistoryQuery, peerProtocol uint32) error {
 			}
 			break
 		}
+		if err := validateHistoryProject(q.Project); err != nil {
+			return err
+		}
 		if err := historyValidateQuery(q.Query); err != nil {
 			return err
 		}
@@ -615,7 +618,13 @@ func ValidateHistoryRequest(query HistoryQuery, peerProtocol uint32) error {
 		if !modern {
 			return errors.New("this history tool requires history v4")
 		}
-	case HistoryQuerySearchSessions, HistoryQuerySearchSession, HistoryQueryGetSessionBrief, HistoryQueryQueryActions:
+	case HistoryQueryQueryActions:
+		if modern {
+			if err := validateHistoryProject(q.Project); err != nil {
+				return err
+			}
+		}
+	case HistoryQuerySearchSessions, HistoryQuerySearchSession, HistoryQueryGetSessionBrief:
 		// Resumed transcripts still use the original wire contract.
 	}
 	return query.Validate()

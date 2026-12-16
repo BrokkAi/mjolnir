@@ -267,9 +267,6 @@ func (r reader) scope(f *filter, project, single *string, multi *[]string) error
 	if project == nil {
 		return nil
 	}
-	if r.v4() && strings.TrimSpace(*project) == "" {
-		return core.RefusalUnusable("project must not be blank")
-	}
 	matches, err := store.HistoryProjectFilter(r.db, *project, r.pricing.Targets)
 	if err != nil {
 		return err
