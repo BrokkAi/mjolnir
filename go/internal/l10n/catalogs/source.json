@@ -18050,11 +18050,6 @@
         "internal/tui/render_sessions.go"
       ]
     },
-    "Unsent reply kept; Alt+Enter restores it.": {
-      "in": [
-        "internal/tui/decision_cards.go"
-      ]
-    },
     "Untracked files were not copied and remain in %s: %s": {
       "in": [
         "internal/controller/controller_resume_session.go"

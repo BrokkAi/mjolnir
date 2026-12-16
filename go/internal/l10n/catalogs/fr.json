@@ -3964,7 +3964,6 @@
     "Unpin preferred": "Désépingler le préféré",
     "Unpublished work in recovery copy": "Travail non publié dans la copie de récupération",
     "Unreachable": "Injoignable",
-    "Unsent reply kept; Alt+Enter restores it.": "Réponse non envoyée conservée ; Alt+Enter la restaure.",
     "Untracked files were not copied and remain in %s: %s": "Les fichiers non suivis n'ont pas été copiés et restent dans %s : %s",
     "Untracked files: %d, nested repositories: %d, untracked stashes: %d": "Fichiers non suivis : %d, dépôts imbriqués : %d, stashes non suivis : %d",
     "Untracked items": "Éléments non suivis",

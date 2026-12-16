@@ -60,7 +60,7 @@ func (SurfaceControlDecision) isSurfaceControl() {}
 // decisionInFlight is a response the daemon has not confirmed, or one it
 // confirmed whose card the feed has not dropped yet.
 type decisionInFlight struct {
-	askID     string
+	question  bool
 	commandID string
 	kind      core.DecisionResponseKind
 	// text is the note sent, so the draft is only cleared when it still
@@ -76,10 +76,9 @@ type decisionPaneState struct {
 	// submits.
 	selected map[string]string
 	// expanded are the context items opened inline.
-	expanded  map[string]map[string]bool
-	inFlight  map[string]decisionInFlight
-	failedAsk map[string]decisionInFlight
-	errors    map[string]string
+	expanded map[string]map[string]bool
+	inFlight map[string]decisionInFlight
+	errors   map[string]string
 	// replies are per-card draft editors, keyed decisionReplyKeyPrefix+id.
 	replies map[string]*QuickReply
 	// qaArmed names the decision whose next digit opens a context item.
@@ -108,7 +107,6 @@ func (s *decisionPaneState) ensure() {
 		s.selected = map[string]string{}
 		s.expanded = map[string]map[string]bool{}
 		s.inFlight = map[string]decisionInFlight{}
-		s.failedAsk = map[string]decisionInFlight{}
 		s.errors = map[string]string{}
 		s.replies = map[string]*QuickReply{}
 		s.bodyCache = map[string]decisionBodyCacheEntry{}
@@ -147,11 +145,6 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	for id := range state.errors {
 		if prune(id) {
 			delete(state.errors, id)
-		}
-	}
-	for id := range state.failedAsk {
-		if prune(id) {
-			delete(state.failedAsk, id)
 		}
 	}
 	for key := range state.replies {
@@ -440,7 +433,8 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 		return DashboardActionNone{}
 	}
 	id := card.DecisionID
-	text := d.decisionReplyMut(id, card.SessionID).editor.SingleLinePromptText()
+	reply := d.decisionReplyMut(id, card.SessionID)
+	text := reply.editor.SingleLinePromptText()
 	if strings.TrimSpace(text) == "" {
 		return DashboardActionNone{}
 	}
@@ -450,14 +444,12 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 		state.errors[id] = l10n.F("Could not send: %v", err)
 		return DashboardActionNone{}
 	}
-	requestID := cmd
-	if retry, ok := state.failedAsk[id]; ok && retry.text == text {
-		requestID = retry.askID
+	if reply.askID == "" {
+		reply.askID = cmd
 	}
-	state.inFlight[id] = decisionInFlight{commandID: cmd, askID: requestID, text: text}
-	delete(state.failedAsk, id)
+	state.inFlight[id] = decisionInFlight{commandID: cmd, question: true, text: text}
 	delete(state.errors, id)
-	return DashboardActionAskDecisionQuestion{SessionID: card.SessionID, DecisionID: id, CommandID: cmd, RequestID: requestID, Question: text}
+	return DashboardActionAskDecisionQuestion{SessionID: card.SessionID, DecisionID: id, CommandID: cmd, RequestID: reply.askID, Question: text}
 }
 
 // activateDecisionControl runs a click on one of the card's own controls.
@@ -507,28 +499,19 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 	reply := state.replies[decisionReplyKeyPrefix+decisionID]
 	if result != nil {
 		delete(state.inFlight, decisionID)
-		if flight.askID != "" {
-			state.failedAsk[decisionID] = flight
-		}
-		message := decisionFailureText(result)
-		state.errors[decisionID] = message
-		if reply != nil && flight.text != "" && reply.editor.SingleLinePromptText() != flight.text {
-			reply.keepUnsent(flight.text, &message)
-		}
+		state.errors[decisionID] = decisionFailureText(result)
 		return true
 	}
-	if flight.askID != "" {
+	if flight.question {
 		delete(state.inFlight, decisionID)
 	} else {
 		flight.done = true
 		state.inFlight[decisionID] = flight
 		delete(state.selected, decisionID)
 	}
-	if reply != nil {
-		reply.recoverable = slices.DeleteFunc(reply.recoverable, func(unsent RecoverableReply) bool { return unsent.text == flight.text })
-	}
 	if reply != nil && flight.text != "" && reply.editor.SingleLinePromptText() == flight.text {
 		reply.editor.ClearDraft()
+		reply.askID = ""
 	}
 	return true
 }
@@ -937,11 +920,6 @@ func decisionStatusText(
 		return state.errors[card.DecisionID], chat.Style{}.Foreground(palette.Error)
 	case card.Suspended:
 		return l10n.T(decisionSuspendedHint), chat.Style{}.Foreground(palette.Warning)
-	}
-	if reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]; reply != nil {
-		if _, restorable := reply.restoreCandidate(); restorable {
-			return l10n.T("Unsent reply kept; Alt+Enter restores it."), chat.Muted()
-		}
 	}
 	if active && state.qaArmed == card.DecisionID {
 		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()

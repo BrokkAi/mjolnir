@@ -235,8 +235,8 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			row.Min.X += labelWidth
 		}
 		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
-		editor.DrawSingleLinePrompt(frame, row, active && c.focused && !dashboard.ModalOpen())
-		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, row, true)
+		editor.DrawSingleLinePrompt(frame, row, !blocked && active && c.focused && !dashboard.ModalOpen())
+		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, row, !blocked)
 	})
 
 	if !inlineSend && !card.Suspended {

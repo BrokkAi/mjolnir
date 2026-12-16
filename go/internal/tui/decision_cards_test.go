@@ -740,7 +740,7 @@ func TestDecisionWrappedReviewActions(t *testing.T) {
 	}
 }
 
-func TestDecisionAskRetryKeepsCardAndNewerDraft(t *testing.T) {
+func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
 	d := decisionFixtureDashboard()
 	card := decisionFixtureCard("dec_1", "d1")
 	card.Kind = core.DecisionCardKindReviewCheckin
@@ -755,18 +755,28 @@ func TestDecisionAskRetryKeepsCardAndNewerDraft(t *testing.T) {
 		t.Fatal("Ask disabled")
 	}
 	first := d.activateSurfaceControl(control).(DashboardActionAskDecisionQuestion)
+	typeDecisionText(d, " more")
+	d.pasteNotificationReply(" pasted")
 	d.DecisionResponseFinished("dec_1", first.CommandID, fmt.Errorf("lost response"))
+	if d.NotificationHasRecoverableReply() {
+		t.Fatal("pending edits created a second draft")
+	}
+	d.HandleKey(key(tea.KeyLeft))
 	retry := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
 	if first.RequestID == "" || retry.RequestID != first.RequestID || retry.Question != "why?" {
 		t.Fatalf("retry: %+v", retry)
 	}
-	typeDecisionText(d, " more")
-	d.DecisionResponseFinished("dec_1", retry.CommandID, nil)
+	d.DecisionResponseFinished("dec_1", retry.CommandID, fmt.Errorf("lost response"))
+	d.HandleKey(key(tea.KeyEnd))
+	d.pasteNotificationReply(" more")
 	next := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
 	if next.RequestID == retry.RequestID || next.Question != "why? more" {
 		t.Fatalf("new question: %+v", next)
 	}
 	d.DecisionResponseFinished("dec_1", next.CommandID, nil)
+	if d.NotificationHasRecoverableReply() {
+		t.Fatal("the original question can be restored as a duplicate")
+	}
 	if d.decisionBlocked(&card) || d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText() != "" {
 		t.Fatal("ask left flight or draft")
 	}
