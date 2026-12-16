@@ -84,6 +84,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			working            bool
 			idle               bool
 			subtreeIdle        bool
+			descendantsBusy    bool
 			workingDescendants int
 			reviewWorking      bool
 		}
@@ -91,7 +92,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			if verdict == nil {
 				return busy{}, false
 			}
-			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.WorkingDescendants, verdict.ReviewWorking}, true
+			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.DescendantsBusy, verdict.WorkingDescendants, verdict.ReviewWorking}, true
 		}
 		for id, nextVerdict := range previous.Verdicts.Changes(next.Verdicts, sessionVerdictsEqual) {
 			beforeBusy, beforeOK := busyOf(previous.Verdicts.GetShared(id))
@@ -492,6 +493,18 @@ func failureIdentitiesEqual(a, b *core.FailureIdentity) bool {
 	return a.Generation == b.Generation && a.State == b.State && reflect.DeepEqual(a.LastError, b.LastError)
 }
 
+// subtreeSettled is whether the session's own worker is idle and nothing under
+// it is busy. A descendant that is only unreachable or in transition leaves
+// SubtreeIdle false, so work-complete tracking and waits stay cautious, but
+// it is not work: that descendant's own row says what is wrong with it, and
+// this session's status says a sub-agent is disconnected.
+func subtreeSettled(verdict *wiretypes.SessionVerdict) bool {
+	if verdict == nil || !verdict.Idle {
+		return false
+	}
+	return verdict.SubtreeIdle || (!verdict.DescendantsBusy && !verdict.ReviewWorking && !verdict.Working)
+}
+
 func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention) core.NotificationDismissal {
 	if attention == core.SessionAttentionUnread {
 		if frontier, ok := unreadFrontier(runtimeArg, id); ok {
@@ -743,13 +756,12 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				state = core.SessionAttentionFailed
 			} else if hasQuestion {
 				state = core.SessionAttentionNeedsInput
-			} else if verdict != nil && !verdict.SubtreeIdle {
+			} else if verdict != nil && !subtreeSettled(verdict) {
 				state = core.SessionAttentionWorking
 			} else {
 				state = core.SessionAttentionIdle
 			}
-		case record.State == core.SessionStateDisconnected || view == nil || !view.Connected ||
-			(view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable):
+		case sessionUnreachable(record, view, transitioning):
 			state = core.SessionAttentionUnreachable
 		case failedReview(reviewsOf(runtimeArg, id)):
 			state = core.SessionAttentionFailed
@@ -761,7 +773,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				// Findings deliver themselves to the agent's mailbox. They
 				// do not wait for a person. A real reviewer question is
 				// already `NeedsInput` above, via `questions.contains(id)`.
-				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean && verdict != nil && verdict.SubtreeIdle {
+				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean && subtreeSettled(verdict) {
 					state = core.SessionAttentionIdle
 				} else {
 					state = core.SessionAttentionWorking
@@ -791,7 +803,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				state = core.SessionAttentionNeedsInput
 			} else if legacyImportant {
 				state = core.SessionAttentionImportant
-			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
+			} else if subtreeSettled(verdict) {
 				state = core.SessionAttentionIdle
 			} else {
 				state = core.SessionAttentionWorking

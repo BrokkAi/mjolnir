@@ -907,7 +907,8 @@
         "unfinished_children": 1,
         "subtree_idle": false,
         "working_subagents": 1,
-        "activity_kind": "idle"
+        "activity_kind": "idle",
+        "descendants_disconnected": true
       },
       "child-worker": {
         "attention": "working",
@@ -918,7 +919,8 @@
         "unfinished_children": 1,
         "subtree_idle": false,
         "working_subagents": 1,
-        "activity_kind": "idle"
+        "activity_kind": "idle",
+        "descendants_disconnected": true
       }
     }
   },
@@ -973,13 +975,14 @@
         "unfinished_children": 1,
         "subtree_idle": false,
         "working_subagents": 1,
-        "activity_kind": "idle"
+        "activity_kind": "idle",
+        "descendants_disconnected": true
       }
     }
   },
   {
     "name": "native-settled-control",
-    "description": "Retained completed and disconnected native tasks do not keep their owner busy.",
+    "description": "Retained completed native tasks do not keep their owner busy. A disconnected one may still be working, so its owner's subtree is not idle, but the owner is not working either: it says a sub-agent is disconnected.",
     "sessions": [
       {
         "id": "parent",
@@ -1018,9 +1021,10 @@
         "working_children": 0,
         "working_descendants": 0,
         "unfinished_children": 0,
-        "subtree_idle": true,
+        "subtree_idle": false,
         "working_subagents": 0,
-        "activity_kind": "idle"
+        "activity_kind": "idle",
+        "descendants_disconnected": true
       }
     }
   },
@@ -1886,7 +1890,7 @@
   },
   {
     "name": "child-suspending",
-    "description": "A managed child is suspending while its parent worker is idle.",
+    "description": "A managed child is suspending while its parent worker is idle. The parent's subtree is not idle until the child has stopped, but the parent is not working.",
     "sessions": [
       {
         "id": "parent",
@@ -1927,7 +1931,7 @@
         "working_children": 0,
         "working_descendants": 0,
         "unfinished_children": 0,
-        "subtree_idle": true,
+        "subtree_idle": false,
         "working_subagents": 0,
         "activity_kind": "idle"
       },
@@ -1946,7 +1950,7 @@
   },
   {
     "name": "child-destroying",
-    "description": "A managed child is destroying while its parent worker is idle.",
+    "description": "A managed child is destroying while its parent worker is idle. The parent's subtree is not idle until the child is gone, but the parent is not working.",
     "sessions": [
       {
         "id": "parent",
@@ -1987,7 +1991,7 @@
         "working_children": 0,
         "working_descendants": 0,
         "unfinished_children": 0,
-        "subtree_idle": true,
+        "subtree_idle": false,
         "working_subagents": 0,
         "activity_kind": "idle"
       },
@@ -2001,6 +2005,258 @@
         "subtree_idle": false,
         "working_subagents": 0,
         "activity_kind": "unknown/closing"
+      }
+    }
+  },
+  {
+    "name": "disconnected-child-and-working-child",
+    "description": "An idle parent has one worker child that is disconnected and another that is still working. The parent is working, because something under it is.",
+    "sessions": [
+      {
+        "id": "parent",
+        "state": "running",
+        "connected": true,
+        "harness_kind": "codex",
+        "operational": {}
+      },
+      {
+        "id": "child-disconnected",
+        "state": "running",
+        "connected": false,
+        "harness_kind": "codex",
+        "operational": null
+      },
+      {
+        "id": "child-working",
+        "state": "running",
+        "connected": true,
+        "harness_kind": "codex",
+        "operational": {
+          "execution": "running",
+          "active_prompt": {
+            "command_id": "prompt",
+            "created_at_ms": 6,
+            "started_at_ms": 7
+          }
+        },
+        "transcript": {
+          "execution": {
+            "state": "running",
+            "started_at_ms": 7
+          },
+          "active_turn": {
+            "command_id": "prompt",
+            "turn_start_position": 6,
+            "started_at_ms": 7
+          }
+        }
+      }
+    ],
+    "subagents": [
+      {
+        "child": "child-disconnected",
+        "parent": "parent",
+        "kind": "worker"
+      },
+      {
+        "child": "child-working",
+        "parent": "parent",
+        "kind": "worker"
+      }
+    ],
+    "native_agents": [],
+    "reviews": [],
+    "committed_subagent_holds": [],
+    "expected": {
+      "parent": {
+        "attention": "working",
+        "working": true,
+        "idle": true,
+        "working_children": 1,
+        "working_descendants": 1,
+        "unfinished_children": 1,
+        "subtree_idle": false,
+        "working_subagents": 1,
+        "activity_kind": "idle",
+        "descendants_disconnected": true
+      },
+      "child-disconnected": {
+        "attention": "unreachable",
+        "working": false,
+        "idle": false,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "unknown/idle"
+      },
+      "child-working": {
+        "attention": "working",
+        "working": true,
+        "idle": false,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "turn"
+      }
+    }
+  },
+  {
+    "name": "disconnected-child-and-idle-child",
+    "description": "An idle parent has one worker child that is disconnected and another that is idle. The parent is not working: it says a sub-agent is disconnected.",
+    "sessions": [
+      {
+        "id": "parent",
+        "state": "running",
+        "connected": true,
+        "harness_kind": "codex",
+        "operational": {}
+      },
+      {
+        "id": "child-disconnected",
+        "state": "running",
+        "connected": false,
+        "harness_kind": "codex",
+        "operational": null
+      },
+      {
+        "id": "child-idle",
+        "state": "running",
+        "connected": true,
+        "harness_kind": "codex",
+        "operational": {}
+      }
+    ],
+    "subagents": [
+      {
+        "child": "child-disconnected",
+        "parent": "parent",
+        "kind": "worker"
+      },
+      {
+        "child": "child-idle",
+        "parent": "parent",
+        "kind": "worker"
+      }
+    ],
+    "native_agents": [],
+    "reviews": [],
+    "committed_subagent_holds": [],
+    "expected": {
+      "parent": {
+        "attention": "idle",
+        "working": false,
+        "idle": true,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "idle",
+        "descendants_disconnected": true
+      },
+      "child-disconnected": {
+        "attention": "unreachable",
+        "working": false,
+        "idle": false,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "unknown/idle"
+      },
+      "child-idle": {
+        "attention": "idle",
+        "working": false,
+        "idle": true,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": true,
+        "working_subagents": 0,
+        "activity_kind": "idle"
+      }
+    }
+  },
+  {
+    "name": "two-disconnected-children",
+    "description": "An idle parent has two worker children that are both disconnected. The parent is not working: it says a sub-agent is disconnected, and each child says it is unreachable.",
+    "sessions": [
+      {
+        "id": "parent",
+        "state": "running",
+        "connected": true,
+        "harness_kind": "codex",
+        "operational": {}
+      },
+      {
+        "id": "child-first",
+        "state": "running",
+        "connected": false,
+        "harness_kind": "codex",
+        "operational": null
+      },
+      {
+        "id": "child-second",
+        "state": "running",
+        "connected": false,
+        "harness_kind": "codex",
+        "operational": null
+      }
+    ],
+    "subagents": [
+      {
+        "child": "child-first",
+        "parent": "parent",
+        "kind": "worker"
+      },
+      {
+        "child": "child-second",
+        "parent": "parent",
+        "kind": "worker"
+      }
+    ],
+    "native_agents": [],
+    "reviews": [],
+    "committed_subagent_holds": [],
+    "expected": {
+      "parent": {
+        "attention": "idle",
+        "working": false,
+        "idle": true,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "idle",
+        "descendants_disconnected": true
+      },
+      "child-first": {
+        "attention": "unreachable",
+        "working": false,
+        "idle": false,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "unknown/idle"
+      },
+      "child-second": {
+        "attention": "unreachable",
+        "working": false,
+        "idle": false,
+        "working_children": 0,
+        "working_descendants": 0,
+        "unfinished_children": 0,
+        "subtree_idle": false,
+        "working_subagents": 0,
+        "activity_kind": "unknown/idle"
       }
     }
   },

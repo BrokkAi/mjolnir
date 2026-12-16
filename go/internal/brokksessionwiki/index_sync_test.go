@@ -537,7 +537,7 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 }
 
 func TestSyncFillsUnchangedSharedNativeID(t *testing.T) {
-	home := t.TempDir()
+	home := onDiskTempDir(t)
 	dshPath := filepath.Join(home, "sessions", "different-name.json")
 	if err := os.MkdirAll(filepath.Dir(dshPath), 0o755); err != nil {
 		t.Fatal(err)

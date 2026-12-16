@@ -6,6 +6,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { ApiError, currentApiSignIn, putOperatorAway, type ActionOptions } from '../../api/client';
 import type { SnapshotMetadata } from '../../api/types';
 import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -23,6 +24,8 @@ interface PresenceRequest {
   from: number;
   /** The daemon accepted it; the snapshot that shows it may not have arrived. */
   accepted: boolean;
+  optimistic?: boolean;
+  previous?: PresenceRequest | null;
 }
 
 /** A request the daemon refused, and the presence it asked for. */
@@ -48,62 +51,117 @@ type Presence = Pick<SnapshotMetadata, 'operator_away' | 'operator_away_revision
  * AFK screen, while a new period started anywhere else still opens it.
  */
 export function shownAway(meta: Presence, request: PresenceRequest | null): boolean {
+  if (request && !request.accepted && request.optimistic === false) request = request.previous ?? null;
   if (request && (!request.accepted || (meta?.operator_away_revision ?? 0) === request.from)) return request.away;
   return meta?.operator_away === true;
 }
 
-/** The request in flight, so a contrary one can wait for it to settle. */
-let inFlight: Promise<unknown> | null = null;
+interface QueuedIntent {
+  signal?: AbortSignal;
+  currentSignIn: () => boolean;
+}
+
+interface PresenceFlight {
+  settled: Promise<{ outcome: 'accepted' | 'refused' | 'unknown'; winner?: QueuedIntent; suppressed?: string; result: string | null }>;
+  manual?: QueuedIntent;
+  automatic?: QueuedIntent;
+}
+
+/** The in-flight request chooses the latest still-valid queued intent. */
+let inFlight: PresenceFlight | null = null;
 
 /**
  * Ask the daemon to set presence. Resolves with what went wrong, or null.
  * A request that would not change what is shown does nothing; one that
  * contradicts a request still in flight, such as "I'm back" pressed while
- * going AFK, waits for that one to settle (see `afterInFlight`).
+ * going AFK, waits for that one to settle.
  */
-export async function setOperatorAway(away: boolean): Promise<string | null> {
+export async function setOperatorAway(away: boolean, options?: ActionOptions & { optimistic?: boolean }): Promise<string | null> {
+  if (options?.signal?.aborted) return null;
+  usePresenceRequest.setState({ error: null });
   const { request } = usePresenceRequest.getState();
-  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away);
-  if (shownAway(useSessionStore.getState().meta, request) === away) return null;
-  return send(away);
+  if (request && !request.accepted && inFlight) {
+    const flight = inFlight;
+    const queued: QueuedIntent = { signal: options?.signal, currentSignIn: currentApiSignIn() };
+    if (options?.optimistic === false) flight.automatic = queued;
+    else {
+      flight.manual = queued;
+      flight.automatic = undefined;
+    }
+    const { outcome, winner, suppressed } = await flight.settled;
+    if (winner !== queued || options?.signal?.aborted || !queued.currentSignIn()) return null;
+    if (request.away !== away) return send(away, options);
+    if (outcome !== 'refused') {
+      const meta = useSessionStore.getState().meta;
+      const confirmed = meta?.operator_away === away &&
+        (meta.operator_away_revision === undefined || meta.operator_away_revision !== request.from);
+      if (outcome === 'unknown' && suppressed !== undefined && !confirmed) {
+        usePresenceRequest.setState({ error: { away, message: suppressed, from: meta?.operator_away_revision ?? 0 } });
+        return suppressed;
+      }
+      return null;
+    }
+  }
+  if (shownAway(useSessionStore.getState().meta, usePresenceRequest.getState().request) === away) return null;
+  return send(away, options);
 }
 
-/**
- * Once the request in flight is accepted the daemon holds what it asked for,
- * whatever a snapshot that has not caught up says, so the contrary request
- * goes out; if it was refused, the request is decided again from what is
- * shown.
- */
-async function afterInFlight(away: boolean): Promise<string | null> {
-  const accepted = await (inFlight ?? Promise.resolve()).then(
-    () => true,
-    () => false,
-  );
-  const { request } = usePresenceRequest.getState();
-  // Another press already queued the same request.
-  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away);
-  return accepted ? send(away) : setOperatorAway(away);
-}
-
-async function send(away: boolean): Promise<string | null> {
+async function send(away: boolean, options?: ActionOptions & { optimistic?: boolean }): Promise<string | null> {
   // An older daemon publishes no revision: the request then shows only
   // until the daemon answers, as before revisions existed.
   const revision = useSessionStore.getState().meta?.operator_away_revision;
-  const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false };
+  const currentSignIn = currentApiSignIn();
+  const current = usePresenceRequest.getState().request;
+  const previous = current?.accepted ? current : null;
+  const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false, optimistic: options?.optimistic, previous };
   usePresenceRequest.setState({ request: sent, error: null });
-  const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away });
-  inFlight = dispatched;
-  try {
-    await dispatched;
-    if (usePresenceRequest.getState().request === sent) {
-      usePresenceRequest.setState({ request: revision === undefined ? null : { ...sent, accepted: true } });
+  const retire = () => {
+    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: null });
+  };
+  const dispatched = putOperatorAway(away, options);
+  const flight = {} as PresenceFlight;
+  const finish = (outcome: 'accepted' | 'refused' | 'unknown', error?: unknown) => {
+    const valid = (intent: QueuedIntent | undefined) => intent && !intent.signal?.aborted && intent.currentSignIn();
+    const winner = valid(flight.automatic) ? flight.automatic : valid(flight.manual) ? flight.manual : undefined;
+    if (inFlight === flight) inFlight = null;
+    const cancelled = options?.signal?.aborted && error === options.signal.reason;
+    const suppressed = outcome === 'unknown' && options?.signal?.aborted
+      ? error instanceof Error ? error.message : String(error)
+      : undefined;
+    let result: string | null = null;
+    if (outcome === 'accepted') {
+      if (usePresenceRequest.getState().request === sent) {
+        usePresenceRequest.setState({ request: revision === undefined ? null : { away, from: sent.from, accepted: true } });
+      }
+    } else {
+      const meta = useSessionStore.getState().meta;
+      const confirmed = meta?.operator_away === away &&
+        (meta.operator_away_revision === undefined || meta.operator_away_revision !== sent.from);
+      if (cancelled || !currentSignIn() || (options?.signal?.aborted && winner) || (options?.optimistic === false && confirmed)) {
+        retire();
+      } else {
+        result = error instanceof Error ? error.message : String(error);
+        if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: { away, message: result, from: meta?.operator_away_revision ?? 0 } });
+      }
     }
-    return null;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: { away, message, from: sent.from } });
-    return message;
-  }
+    return { outcome, winner, suppressed, result };
+  };
+  flight.settled = dispatched.then(
+    () => finish('accepted'),
+    (error: unknown) => finish(
+      (options?.signal?.aborted && error === options.signal.reason) ||
+        (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) ? 'refused' : 'unknown',
+      error,
+    ),
+  );
+  inFlight = flight;
+  return (await flight.settled).result;
+}
+
+/** Whether a pending error still belongs to the current presence choice. */
+export function presenceFailureCurrent(message: string): boolean {
+  const error = usePresenceRequest.getState().error;
+  return error?.message === message && error.from === (useSessionStore.getState().meta?.operator_away_revision ?? 0);
 }
 
 /** Whether the person is shown as away now, for code outside React. */

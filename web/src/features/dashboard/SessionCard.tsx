@@ -96,6 +96,14 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
   const rawIdle = row.activity_details?.kind === 'idle' ||
     (row.activity_details && 'state' in row.activity_details && row.activity_details.state === 'idle') ||
     row.activity === 'Idle' || row.activity === t('Idle');
+  // Nothing is running, but a sub-agent under this session is disconnected:
+  // say so in place of Idle. Anything that needs a person keeps its own label.
+  if (
+    rawIdle && row.verdict?.idle && !row.verdict.working && row.verdict.descendants_disconnected &&
+    (row.attention === 'idle' || row.attention === 'unread')
+  ) {
+    return t('Sub-agent disconnected');
+  }
   if (row.activity && !(rawIdle && (row.verdict?.working || row.is_idle === false))) return row.activity;
   if (row.verdict?.working) return t('Working');
   if (row.lifecycle === 'suspended') return t('Suspended');

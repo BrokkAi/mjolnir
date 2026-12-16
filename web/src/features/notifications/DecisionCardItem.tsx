@@ -7,6 +7,7 @@ import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
+import { submitDecision } from './submitDecision';
 
 export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation, showSession = !conversation, showHeadline = true }: {
   card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { releaseFollow: () => void }; showSession?: boolean; showHeadline?: boolean;
@@ -16,7 +17,6 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   // Held in the UI store so Open Session and Back keep the unsent answer.
   const stored = useUiStore(state => state.decisionDrafts[card.decision_id]);
   const setDecisionDraft = useUiStore(state => state.setDecisionDraft);
-  const clearDecisionDraft = useUiStore(state => state.clearDecisionDraft);
   const selected = stored?.selected ?? undefined;
   const draft = stored?.draft ?? '';
   const setSelected = (optionId: string) => {
@@ -29,22 +29,22 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const error = stored?.error ?? '';
   const respond = async (kind: DecisionResponseKind | 'ask', optionId?: string) => {
     // The store, not this component, owns `pending`: a remounted card must not resubmit.
+    if (kind !== 'ask') {
+      await submitDecision(card,
+        kind === 'option' ? { kind: 'option', option_id: optionId ?? '' }
+          : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' });
+      return;
+    }
     if (useUiStore.getState().decisionDrafts[card.decision_id]?.pending || card.suspended) return;
     setDecisionDraft(card.decision_id, { pending: true, error: null });
     try {
-      if (kind === 'ask') {
-        const requestId = stored?.askId ?? newCommandId();
-        setDecisionDraft(card.decision_id, { askId: requestId });
-        await dispatch({ action: 'ask-decision-question', session_id: card.session_id,
-          decision_id: card.decision_id, request_id: requestId, question: draft });
-        const current = useUiStore.getState().decisionDrafts[card.decision_id];
-        if (current) setDecisionDraft(card.decision_id, { pending: false, askId: undefined,
-          ...(current.draft === draft ? { draft: '' } : {}) });
-        return;
-      }
-      await dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: card.decision_id,
-        kind, ...(optionId ? { option_id: optionId } : {}), ...(kind === 'note' ? { note: draft } : {}) });
-      clearDecisionDraft(card.decision_id);
+      const requestId = stored?.askId ?? newCommandId();
+      setDecisionDraft(card.decision_id, { askId: requestId });
+      await dispatch({ action: 'ask-decision-question', session_id: card.session_id,
+        decision_id: card.decision_id, request_id: requestId, question: draft });
+      const current = useUiStore.getState().decisionDrafts[card.decision_id];
+      if (current) setDecisionDraft(card.decision_id, { pending: false, askId: undefined,
+        ...(current.draft === draft ? { draft: '' } : {}) });
     } catch (e) { setDecisionDraft(card.decision_id, { pending: false, error: e instanceof Error ? e.message : String(e) }); }
   };
   const qaCounts = new Map<string, number>();

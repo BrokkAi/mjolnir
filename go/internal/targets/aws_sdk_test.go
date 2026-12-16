@@ -304,11 +304,18 @@ func awsProcessFixtureConfig(t *testing.T) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := core.PosixQuote(executable)
+	command := core.PosixQuote(executable) + " -test.run=^TestAWSCredentialProcessFixture$"
 	if runtime.GOOS == "windows" {
-		command = `"` + executable + `"`
+		// The SDK starts credential_process as exec.Command("cmd.exe", "/C",
+		// command), and Go writes each quote inside that argument as \", which
+		// cmd.exe does not read, so the program path cannot be quoted. cmd.exe
+		// also takes ^ as its escape character. A path that needs quoting
+		// cannot be started this way at all.
+		if strings.ContainsAny(executable, " \t&<>()@^|%!\"") {
+			t.Skipf("cmd.exe cannot start %s without quoting it, which the SDK's command line does not carry", executable)
+		}
+		command = executable + " -test.run=TestAWSCredentialProcessFixture$"
 	}
-	command += " -test.run=^TestAWSCredentialProcessFixture$"
 	dir := t.TempDir()
 	configPath, credentialsPath := filepath.Join(dir, "config"), filepath.Join(dir, "credentials")
 	data := "[profile process]\ncredential_process = " + command + "\n[profile role]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = process\n"

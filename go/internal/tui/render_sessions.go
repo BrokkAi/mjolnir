@@ -762,10 +762,14 @@ func sessionActivityLine(
 		case lastKnownActivity(core.ActivityStateExpecting):
 			status = l10n.T("expecting the agent to continue")
 		case facts.state.IsActive():
-			if workingDescendants > 0 &&
-				verdict.Idle {
+			switch {
+			case workingDescendants > 0 && verdict.Idle:
 				status = l10n.Count(workingDescendants, "%d subagent", "%d subagents", workingDescendants)
-			} else {
+			case hasVerdict && verdict.Idle && !verdict.Working && verdict.DescendantsDisconnected:
+				// Something is wrong under an idle session, and nothing is
+				// running to say otherwise: say so in place of the idle clock.
+				status = l10n.T("Sub-agent disconnected")
+			default:
 				status = facts.clock(detailedActivityClocks)
 			}
 		default:

@@ -6,9 +6,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +24,66 @@ const standInHarnessProgram = "kimi"
 // standInReplyPrefix starts the stand-in's answer to every prompt, which
 // then repeats the prompt.
 const standInReplyPrefix = "stand-in reply: "
+
+// standInSessionID is the one session the stand-in opens.
+const standInSessionID = "stand-in-session"
+
+// recordStandInSession keeps the session's journal where Kimi Code keeps its
+// own, under the home the worker gave the harness: an entry in
+// session_index.jsonl, and a session directory holding state.json and an
+// empty agents/main/wire.jsonl. The worker follows that journal for the
+// session's background work. Without it the worker reports the work as
+// unknown, and a session whose background work is unknown is not idle.
+func recordStandInSession(sessionID string) error {
+	if sessionID == "" {
+		return errors.New("the request names no session")
+	}
+	home := os.Getenv("KIMI_CODE_HOME")
+	if home == "" {
+		return errors.New("the worker gave the harness no KIMI_CODE_HOME")
+	}
+	sessionDir := filepath.Join(home, "sessions", "stand-in", sessionID)
+	wireDir := filepath.Join(sessionDir, "agents", "main")
+	if err := os.MkdirAll(wireDir, 0o755); err != nil {
+		return err
+	}
+	state, err := json.Marshal(map[string]string{"id": sessionID})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "state.json"), state, 0o644); err != nil {
+		return err
+	}
+	wire, err := os.OpenFile(filepath.Join(wireDir, "wire.jsonl"), os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := wire.Close(); err != nil {
+		return err
+	}
+	entry, err := json.Marshal(map[string]string{"sessionId": sessionID, "sessionDir": sessionDir})
+	if err != nil {
+		return err
+	}
+	entry = append(entry, '\n')
+	indexPath := filepath.Join(home, "session_index.jsonl")
+	index, err := os.ReadFile(indexPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if bytes.Contains(index, entry) {
+		return nil
+	}
+	file, err := os.OpenFile(indexPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(entry); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
 
 // runningAsStandInHarness is whether this process was started as the
 // stand-in harness rather than as the test binary.
@@ -69,7 +132,19 @@ func serveStandInHarness(input io.Reader, output io.Writer) int {
 				"authMethods":       []any{},
 			}
 		case "session/new":
-			result = map[string]any{"sessionId": "stand-in-session"}
+			if err := recordStandInSession(standInSessionID); err != nil {
+				fmt.Fprintf(os.Stderr, "stand-in harness: record the session: %v\n", err)
+				return 1
+			}
+			result = map[string]any{"sessionId": standInSessionID}
+		case "session/load":
+			// The worker loads the session it opened before; its journal
+			// stays, but a home staged anew has none.
+			if err := recordStandInSession(request.Params.SessionID); err != nil {
+				fmt.Fprintf(os.Stderr, "stand-in harness: record the session: %v\n", err)
+				return 1
+			}
+			result = map[string]any{}
 		case "session/prompt":
 			var text []string
 			for _, block := range request.Params.Prompt {

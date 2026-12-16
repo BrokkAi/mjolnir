@@ -2389,6 +2389,11 @@ func TestTurnImminentDeadlineReprojectsWithoutWorkerUpdate(t *testing.T) {
 	}
 	revisions := state.revisions.subscribe()
 	defer revisions.Close()
+	// Consume what is published before the capture that arms the deadline
+	// timer, as a feed consumer does. That first capture can outlast the
+	// window (it opens the store), and the timer's revision must still wake
+	// the wait below.
+	revisions.BorrowAndUpdate()
 	first, err := state.runtimePublication()
 	if err != nil {
 		t.Fatal(err)
@@ -2396,7 +2401,6 @@ func TestTurnImminentDeadlineReprojectsWithoutWorkerUpdate(t *testing.T) {
 	if verdict := first.Verdicts.GetShared(record.ID); verdict == nil || verdict.SubtreeIdle {
 		t.Fatalf("before deadline: %+v", verdict)
 	}
-	revisions.BorrowAndUpdate()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for {

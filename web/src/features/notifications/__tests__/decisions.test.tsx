@@ -7,6 +7,7 @@ import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, snapshot } from '../../../test-utils';
 import { DecisionCardItem } from '../DecisionCardItem';
 import NotificationsView from '../NotificationsView';
+import { submitDecision } from '../submitDecision';
 
 const card: DecisionCard = { decision_id: 'd1', session_id: 's1', status: 'open', created_at_ms: 1, updated_at_ms: 1, headline: 'Choose direction', options: [{ id: 'a', label: 'Alpha', recommended: true, consequence: 'Fast' }], evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }], context_qa: [{ id: 'q', question: 'Why?', answer: 'Because', citation: 'Source' }] };
 const row = liveRow('s1', { title: 'Session one' });
@@ -45,6 +46,21 @@ it('accepts older snapshots and renders live delta cards interleaved with inbox 
   expect(within(items[1]).getByText('Choose direction')).toBeInTheDocument();
   expect(attentionCount([row], undefined, [card, { ...card, decision_id: 'd2' }])).toBe(1);
   expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [{ ...card, hidden_in_priority: true }])).toBe(0);
+});
+
+it('keeps a single pending answer when a notification and the card are used together', async () => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const native = vi.fn(async () => { await pending; return { accepted: true as const }; });
+  const dispatch = vi.fn();
+  useSessionStore.setState({ dispatchAction: dispatch });
+  const response = submitDecision(card, { kind: 'option', option_id: 'a' }, native);
+  await submitDecision(card, { kind: 'dismiss' });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true);
+  release();
+  await response;
+  expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined();
 });
 
 it('confirms choices, expands evidence and sends note or dismissal through decision actions', async () => {
