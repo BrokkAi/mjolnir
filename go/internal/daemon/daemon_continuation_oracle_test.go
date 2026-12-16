@@ -567,22 +567,28 @@ func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
 	gate := core.NewGate()
 	updates, task := spawnWithGate(env, *remote.Updates, ctx, gate)
 	defer continuationFinish(t, remote, cancel, task)
-	publish := func(commands int) {
+	publish := func(commands int, tool bool) {
 		t.Helper()
 		next := core.DeepClone(view)
-		next.Snapshot.Operational.Mut().BackgroundCommands = make([]core.BackgroundCommand, commands)
+		op := next.Snapshot.Operational.Mut()
+		op.BackgroundCommands = make([]core.BackgroundCommand, commands)
+		unneeded := false
+		op.BackgroundNeeded = &unneeded
+		if tool {
+			op.ToolsInFlight = []core.InFlightToolCall{{StartedAtMs: core.EpochMillis()}}
+		}
 		if err := remote.Publisher.Publish(ctx, "one", next); err != nil {
 			t.Fatal(err)
 		}
 		for {
 			update := continuationReceive(t, &updates)
 			op := update.View.Snapshot.Operational.Get()
-			if len(op.BackgroundCommands) == commands && op.Activity.Kind != core.ActivityStateCheckingQuota {
+			if len(op.BackgroundCommands) == commands && (len(op.ToolsInFlight) > 0) == tool && op.Activity.Kind != core.ActivityStateCheckingQuota {
 				return
 			}
 		}
 	}
-	publish(2)
+	publish(2, false)
 	select {
 	case got := <-attempts:
 		if !errors.Is(got.err, errQuotaMoveBusy) {
@@ -591,11 +597,15 @@ func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
 	default:
 		t.Fatal("missing initial quota assessment")
 	}
-	publish(1)
+	publish(1, false)
 	if len(attempts) != 0 || len(gate.ActiveLabels()) != 0 {
 		t.Fatal("retried or held admission while a command was still running")
 	}
-	publish(0)
+	publish(0, true)
+	if len(attempts) != 0 {
+		t.Fatal("retried while a tool was still running")
+	}
+	publish(0, false)
 	select {
 	case got := <-attempts:
 		if move, ok := got.plan.(planMove); !ok || move.destination != "destination" {

@@ -129,7 +129,7 @@ func (r quotaRetry) blocked(view *client.ManagedSessionView, now time.Time) bool
 	if !equalOptions(r.revision, optionalAssessmentRevision(view)) {
 		return false
 	}
-	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().Facts().HasBackgroundWork()
+	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().Facts().QuotaMoveWorkInFlight()
 }
 
 func (r quotaRetry) panickedFor(view *client.ManagedSessionView) bool {
@@ -1277,7 +1277,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 		// A worker update can settle the work without changing the assessment.
 		// The tick also covers a completion racing this preparation.
 		s.retryAfter[id] = quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
-		slog.Info("quota Move deferred until background work finishes", "session_id", id)
+		slog.Info("quota Move deferred until active work finishes", "session_id", id)
 	} else if result.Err == nil && owner.modeChanged(p.answerOnly) {
 		s.recheckAfterClaimChange(id, p)
 	} else {

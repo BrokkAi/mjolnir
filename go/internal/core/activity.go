@@ -668,15 +668,6 @@ const (
 	quietBackground      QuietReason = "background work"
 )
 
-// HasBackgroundWork reports work that must settle even if a turn or tool
-// currently takes precedence in Classify. Only the provider can settle its
-// native tasks. Jev can release leftover processes.
-func (facts ActivityFacts) HasBackgroundWork() bool {
-	return facts.ActiveUserShells > 0 || facts.AntigravityTaskStartedAtMs != nil ||
-		((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) &&
-			(facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0))
-}
-
 func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	no := func(reason QuietReason) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
 	if facts.Execution == RelayExecutionStateClosed {
@@ -711,7 +702,11 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	if facts.ActiveUserShells > 0 {
 		return no(quietUserShell)
 	}
-	if facts.HasBackgroundWork() {
+	// Only the provider can settle work it owns. For leftover processes we
+	// also take Jev's judgment into account.
+	if state.Kind == ActivityStateBackground ||
+		((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) &&
+			(facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) {
 		return no(quietBackground)
 	}
 	if state.HasWorkInFlight() {
@@ -1156,6 +1151,23 @@ const (
 	MovePurposeChildQuotaRetry
 )
 
+// A top-level automatic Move waits for actual completion, even when Jev
+// considers leftover processes unnecessary for the answer.
+func (facts ActivityFacts) forQuotaMove() ActivityFacts {
+	facts.BackgroundNeeded = nil
+	return facts
+}
+
+// QuotaMoveWorkInFlight identifies work whose completion can unblock the
+// switch. Queued prompts travel with the Move. Unknown provider state still
+// fails admission but is not a job we can wait for.
+func (facts ActivityFacts) QuotaMoveWorkInFlight() bool {
+	check := facts.forQuotaMove()
+	check.QueuedCommands = 0
+	quiet := QuietAt(&check, EpochMillis())
+	return quiet.WorkInFlight() && quiet.NoReason != quietProviderUnknown
+}
+
 // SafeToMove is the shared interruption decision for Move preparation and
 // source-lease validation.
 func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
@@ -1163,7 +1175,8 @@ func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) 
 	case MovePurposeManual:
 		return SafeToReplace(facts, harness)
 	case MovePurposeQuotaRetry:
-		return facts.Execution != RelayExecutionStateClosed && SafeToReplace(facts, harness)
+		check := facts.forQuotaMove()
+		return check.Execution != RelayExecutionStateClosed && SafeToReplace(&check, harness)
 	case MovePurposeChildQuotaRetry:
 		if facts.Execution == RelayExecutionStateClosed || facts.CheckpointOnly {
 			return false
