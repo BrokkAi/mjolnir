@@ -1971,7 +1971,7 @@ func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *Rela
 		}
 		return err
 	}
-	resolver := NewUtilityModelConflictResolver(config)
+	resolver := NewUtilityModelConflictResolver(config, s.Materialized.SessionID)
 	outcome, err := MergeAndSwapCanonical(ctx, target.CanonicalRoot, &baseline, &replica, resolver)
 	if err != nil {
 		return err
@@ -2008,7 +2008,7 @@ func syncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sess
 	if relay.SupportsProjectMemoryDelta() {
 		return syncTurnProjectMemoryDelta(ctx, relay, target, sessionID, config, cache)
 	}
-	resolver := NewUtilityModelConflictResolver(config)
+	resolver := NewUtilityModelConflictResolver(config, sessionID)
 	resolutions := NewConflictResolutionSession(ctx)
 	defer resolutions.Close()
 	// A commit or delivery that has started runs to its end, whatever the
@@ -2181,7 +2181,7 @@ func readCanonicalCancellable(ctx context.Context, root string) (core.CanonicalM
 // already hold. The merge, the compare-and-swap commit and the
 // handout/absorption rules are the same.
 func syncTurnProjectMemoryDelta(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config, cache *core.CanonicalMemoryMetaCache) (bool, error) {
-	resolver := NewUtilityModelConflictResolver(config)
+	resolver := NewUtilityModelConflictResolver(config, sessionID)
 	resolutions := NewConflictResolutionSession(ctx)
 	defer resolutions.Close()
 	// A commit or delivery that has started runs to its end, whatever the

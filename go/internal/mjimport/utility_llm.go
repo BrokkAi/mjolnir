@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -75,6 +76,11 @@ type UtilityCandidate struct {
 	// PageBytes is how much transcript this model can read in one
 	// compaction request.
 	PageBytes int
+	// Purpose is the internal use this candidate was resolved for, and
+	// SessionID is the session it serves (when there is one), for
+	// attribution.
+	Purpose   core.InternalUsePurpose
+	SessionID string
 	// family is resolved once when the candidate is built, because a Codex
 	// profile with a custom provider serves a family its harness alone does
 	// not name.
@@ -144,13 +150,63 @@ func UtilityLlmRuntimeShared() *UtilityLlmRuntime {
 	return sharedUtilityLlmRuntime()
 }
 
-// Resolve ranks the enabled profiles that can serve utility inference, best
-// first. ctx is the discovery's cancellation.
-func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([]UtilityCandidate, error) {
+// InternalInferenceRecorder observes every successful internal inference
+// call. The daemon installs one to record attribution and first-use notices;
+// tests and other processes leave it unset.
+type InternalInferenceRecorder func(core.InternalInferenceUsage)
+
+var internalInferenceRecorder atomic.Pointer[InternalInferenceRecorder]
+
+// SetInternalInferenceRecorder installs the process's recorder, or clears it
+// when recorder is nil.
+func SetInternalInferenceRecorder(recorder InternalInferenceRecorder) {
+	if recorder == nil {
+		internalInferenceRecorder.Store(nil)
+		return
+	}
+	internalInferenceRecorder.Store(&recorder)
+}
+
+func recordInternalInference(candidate *UtilityCandidate, usage anvilclient.InferUsage, elapsed time.Duration) {
+	recorder := internalInferenceRecorder.Load()
+	if recorder == nil {
+		return
+	}
+	record := core.InternalInferenceUsage{
+		CreatedAtMs:       core.EpochMillis(),
+		Purpose:           candidate.Purpose,
+		ProfileID:         candidate.ProfileID,
+		Model:             candidate.Model,
+		InputTokens:       usage.InputTokens,
+		OutputTokens:      usage.OutputTokens,
+		ThoughtTokens:     usage.ThoughtTokens,
+		CachedReadTokens:  usage.CachedReadTokens,
+		CachedWriteTokens: usage.CachedWriteTokens,
+		ElapsedMs:         uint64(max(elapsed.Milliseconds(), 0)),
+	}
+	if candidate.SessionID != "" {
+		sessionID := candidate.SessionID
+		record.SessionID = &sessionID
+	}
+	(*recorder)(record)
+}
+
+func reportInternalInference(record core.InternalInferenceUsage) {
+	recorder := internalInferenceRecorder.Load()
+	if recorder == nil {
+		return
+	}
+	(*recorder)(record)
+}
+
+// Resolve ranks the enabled profiles that opted in to this internal-use
+// purpose and can serve utility inference, best first. ctx is the discovery's
+// cancellation.
+func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config, purpose core.InternalUsePurpose, sessionID string) ([]UtilityCandidate, error) {
 	r.retainEnabled(config)
 	var supported []UtilityProfile
 	for id, profile := range config.EnabledProfiles() {
-		if profileServesAsUtility(&profile) {
+		if profile.AllowsInternalUse(purpose) && profileServesAsUtility(&profile) {
 			supported = append(supported, UtilityProfile{ID: id, Profile: &profile})
 		}
 	}
@@ -159,8 +215,9 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 	}
 	if len(supported) == 0 {
 		return nil, &utilityResolveError{
-			kind:   utilityResolveKindNoUtilityModel,
-			detail: "no enabled utility model is configured; enable or add a direct utility profile",
+			kind: utilityResolveKindNoUtilityModel,
+			detail: fmt.Sprintf("no enabled utility model: no enabled profile allows Mjolnir to use it for %s; enable one under a profile's internal-use settings",
+				purpose),
 		}
 	}
 	quotas, ok := runUntilCancelled(ctx, func() map[string]wiretypes.ProfileQuota { return r.Quotas(supported) })
@@ -228,10 +285,14 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 			reasons = append(reasons, fmt.Sprintf("%s: model discovery failed: %v", profileID, listing.err))
 			continue
 		}
-		metadata := newestFamilyModel(family, listing.catalog)
+		metadata, modelProblem := selectUtilityModel(profile, family, listing.catalog)
 		if metadata == nil {
 			recordFailure(utilityResolveKindNoSupportedModel)
-			reasons = append(reasons, profileID+": no matching utility model was discovered")
+			if modelProblem != "" {
+				reasons = append(reasons, profileID+": "+modelProblem)
+			} else {
+				reasons = append(reasons, profileID+": no matching utility model was discovered")
+			}
 			continue
 		}
 		var reasoningEffort *string
@@ -250,6 +311,8 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 			QuotaScore:      quotaScore,
 			ReasoningEffort: reasoningEffort,
 			PageBytes:       pageBytesFor(profile.Kind, metadata),
+			Purpose:         purpose,
+			SessionID:       sessionID,
 			family:          family,
 			backend:         result.backend,
 		})
@@ -537,7 +600,7 @@ func guardianSelectionFailure(err error) GuardianUtilityOutcome {
 // a failed inference reports only its kind.
 func ReviewGuardianWithUtility(ctx context.Context, config *core.Config, request *core.GuardianReviewRequest) GuardianUtilityOutcome {
 	started := time.Now()
-	candidates, err := UtilityLlmRuntimeShared().Resolve(ctx, config)
+	candidates, err := UtilityLlmRuntimeShared().Resolve(ctx, config, core.InternalUseGuardian, request.SessionID)
 	if err != nil {
 		return guardianSelectionFailure(err)
 	}
@@ -665,6 +728,7 @@ func inferCandidates[T any](
 		started := time.Now()
 		response, err := anvilclient.InferStructured(ctx, candidate.backend, candidate.Model, request, options)
 		if err == nil {
+			recordInternalInference(candidate, response.Usage, time.Since(started))
 			output, reason := validateOutput(response.Output)
 			if reason == "" {
 				return candidate, output, nil
@@ -864,7 +928,7 @@ func (f utilityFamily) matches(id string) bool {
 	case utilityFamilyDeepSeek:
 		return strings.HasPrefix(id, "deepseek-") && strings.Contains(id, "flash")
 	case utilityFamilyMuse:
-		return museSparkModel(id)
+		return museEmberModel(id)
 	}
 	panic(fmt.Sprintf("unclassified utility family %d", f))
 }
@@ -984,8 +1048,28 @@ func newestFamilyModel(family utilityFamily, catalog []anvilclient.ModelMetadata
 	return newest
 }
 
-func museSparkModel(id string) bool {
-	version, ok := strings.CutPrefix(id, "muse-spark-")
+// selectUtilityModel chooses the model a profile offers to Mjolnir's own
+// inference. An explicit utility_model wins when the catalog lists it.
+// Otherwise the family's default is the newest regular match: for Muse that
+// is Ember, never Spark or a Contributor model unless explicitly named.
+func selectUtilityModel(profile *core.HarnessProfile, family utilityFamily, catalog []anvilclient.ModelMetadata) (*anvilclient.ModelMetadata, string) {
+	if configured := profile.UtilityModel; configured != nil {
+		wanted := strings.TrimSpace(*configured)
+		for index := range catalog {
+			if catalog[index].ID == wanted {
+				return &catalog[index], ""
+			}
+		}
+		return nil, fmt.Sprintf("configured utility_model %s is not in the provider's catalog", wanted)
+	}
+	return newestFamilyModel(family, catalog), ""
+}
+
+// museEmberModel is a regular Muse Ember model ID (`muse-ember-1.1`).
+// Contributor variants carry a `-contributor` suffix and return false; they
+// are never selected automatically.
+func museEmberModel(id string) bool {
+	version, ok := strings.CutPrefix(id, "muse-ember-")
 	if !ok || version == "" {
 		return false
 	}

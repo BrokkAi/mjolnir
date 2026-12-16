@@ -4046,15 +4046,15 @@ func TestSubagentCategoryValidationScopesQuotaPoolsByHarness(t *testing.T) {
 	}
 }
 
-func TestConfigVersion25UpgradesTo26OnSave(t *testing.T) {
+func TestConfigVersion26UpgradesTo27OnSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	configTestWrite(t, path, "version = 25\n")
+	configTestWrite(t, path, "version = 26\n")
 	config := configTestLoad(t, path)
-	if config.Version != 26 || ConfigVersion != 26 {
+	if config.Version != ConfigVersion || ConfigVersion != 27 {
 		t.Fatalf("loaded version = %d, schema = %d", config.Version, ConfigVersion)
 	}
 	configTestSave(t, config, path)
-	if saved := configTestReadFile(t, path); !strings.HasPrefix(saved, "version = 26") {
+	if saved := configTestReadFile(t, path); !strings.HasPrefix(saved, fmt.Sprintf("version = %d", ConfigVersion)) {
 		t.Fatal(saved)
 	}
 }

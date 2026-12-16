@@ -195,6 +195,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 		results = append(results, check)
 	}
 	results = append(results, harnessChecks(config, executor)...)
+	results = append(results, internalInferenceCheck(config)...)
 	results = append(results, subagentPolicyChecks(config)...)
 	results = append(results, secretChecks(config, configPath)...)
 	podman := podmanChecks(config, executor, options.Smoke, &applePlatform)

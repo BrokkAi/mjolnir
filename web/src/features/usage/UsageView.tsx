@@ -3,7 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { getUsageReport } from '../../api/client';
 import type { ModelUsageEstimate, SessionUsageReport } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { money, providerRows, roleLabels, usd } from './usageMath';
+import { internalPurposeLabels, money, providerRows, roleLabels, usd } from './usageMath';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 const HOUR = 3600000;
@@ -316,6 +316,15 @@ export default function UsageView() {
             </div>)}
             </>}
           </section>
+          {!!report.internal_usage?.length && <section className="rounded-lg border border-line bg-surface p-4">
+            <h2 className="font-semibold">{t('Mjolnir internal work')}</h2>
+            <p className="mt-1 text-xs text-muted">{t('Model calls Mjolnir makes for itself, such as permission reviews and handoff summaries.')}</p>
+            <div className="mt-3 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-muted"><th>{t('Purpose / Model / Profile')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Calls')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Est $')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Tokens')}</th></tr></thead>
+              <tbody>{report.internal_usage.map((usage, index) => <Fragment key={`${usage.profile}-${usage.purpose}-${index}`}>
+                <tr className="border-t border-line"><th className="py-2 text-left">{internalPurposeLabels[usage.purpose]?.() ?? usage.purpose.replaceAll('_', ' ')} · {usage.profile}</th><td className="px-2 py-2 text-right tabular-nums">{usage.calls.toLocaleString(activeLocale())}</td><td className="px-2 py-2 text-right tabular-nums">{costText(usage.cost_usd_ticks, usage.models.some(m => (m.unreported_turns ?? 0) > 0))}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum(usage.models, ['total_tokens']), counterPartial(usage.models, ['total_tokens'], false))}</td></tr>
+                {usage.models.map((m, i) => <tr key={i} className="border-t border-line/40 text-muted"><th className="py-2 pl-6 text-left font-normal">{m.model ?? t('Unknown model')}</th><td /><td className="px-2 py-2 text-right tabular-nums">{costText(m.cost_usd_ticks, (m.unreported_turns ?? 0) > 0)}</td><td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['total_tokens']), counterPartial([m], ['total_tokens'], false))}</td></tr>)}
+              </Fragment>)}</tbody></table></div>
+          </section>}
           {!!report.agent_usage?.length && <section className="rounded-lg border border-line bg-surface p-4">
             <h2 className="font-semibold">{t('Usage by Role')}</h2>
             <div className="mt-3 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-muted"><th>{t('Role / Model')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Est $')}</th><th className="px-2 py-2 text-right tabular-nums">{t('Tokens')}</th><th /></tr></thead>
