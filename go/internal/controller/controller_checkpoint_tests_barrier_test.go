@@ -198,16 +198,12 @@ func TestACloseWaitsForCancellationBeforeRecovery(t *testing.T) {
 		snapshot := checkpointBarrierSnapshot(t, &cursor)
 		snapshot.Operational.Mut().Execution = core.RelayExecutionStateRunning
 
-		if barrierBusyPolicyOf(latchExclusivityInterrupt) != barrierBusyPolicyInterruptWhileRunning {
-			t.Fatal("a close interrupts a running turn")
-		}
-
 		// Stop requests a non-steering cancellation and waits for the real
 		// turn boundary instead of selecting restart recovery immediately.
-		if err := checkpointBarrierWaitEnded(&snapshot, "checkpoint-1", barrierBusyPolicyInterruptWhileRunning, core.HarnessKindCodex, false, false); err != nil {
+		if err := checkpointBarrierWaitEnded(&snapshot, "checkpoint-1", interruptWhileRunning, false, false); err != nil {
 			t.Fatalf("the wait ended before its deadline: %v", err)
 		}
-		interrupted := checkpointBarrierWaitEnded(&snapshot, "checkpoint-1", barrierBusyPolicyInterruptWhileRunning, core.HarnessKindCodex, true, true)
+		interrupted := checkpointBarrierWaitEnded(&snapshot, "checkpoint-1", interruptWhileRunning, true, true)
 		if interrupted == nil {
 			t.Fatal("an unresponsive cancellation ends the wait at the deadline")
 		}
@@ -221,7 +217,7 @@ func TestACloseWaitsForCancellationBeforeRecovery(t *testing.T) {
 		// An idle session that never admits the barrier is the real wedge,
 		// whatever the policy.
 		snapshot.Operational.Mut().Execution = core.RelayExecutionStateIdle
-		wedged := checkpointBarrierWaitEnded(&snapshot, "checkpoint-1", barrierBusyPolicyInterruptWhileRunning, core.HarnessKindCodex, true, false)
+		wedged := checkpointBarrierWaitEnded(&snapshot, "checkpoint-1", interruptWhileRunning, true, false)
 		if wedged == nil {
 			t.Fatal("the deadline ends the wait")
 		}

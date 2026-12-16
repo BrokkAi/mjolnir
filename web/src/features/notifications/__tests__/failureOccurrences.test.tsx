@@ -52,9 +52,9 @@ it('keeps evicted and unmuted sessions reachable by Send & Next', () => {
   stop();
 });
 
-it('filters accepted card dismissals without hiding a separate failure or decision', () => {
+it('filters accepted failures without hiding a separate completion or decision', () => {
   const row = liveRow('s', {
-    attention: 'failed', last_activity_at_ms: 200,
+    attention: 'failed', last_activity_at_ms: 200, notification_dismissal: { failure: { generation: 1, state: 'error' } },
     notification_card: { badge: 'important', since_ms: 100, holder: null,
       dismissal: { read_through: 1 }, form: null,
       entries: [{ completed_ordinal: 1, completed_at_ms: 100, kind: 'important', message: 'none' }] },
@@ -62,10 +62,10 @@ it('filters accepted card dismissals without hiding a separate failure or decisi
   const card = { decision_id: 'd', session_id: 's', status: 'open' as const,
     created_at_ms: 300, updated_at_ms: 300, headline: 'Decision', options: [] };
   const entries = actionablePriorityEntries([row], [card], {
-    s: { card: true, target: JSON.stringify({ read_through: 1 }) },
+    s: JSON.stringify(row.notification_dismissal),
   });
   expect(entries.map(entry => entry.kind)).toEqual(['decision', 'notification']);
-  expect(entries[1].id).toMatch(/^failure:s:/);
+  expect(entries[1].id).toBe('completion:s:1');
 });
 
 it('counts a recurring failure once per occurrence, without counting republication', () => {
@@ -202,11 +202,11 @@ it('labels adjacent completions and forms without repeating the session heading'
   const question = events.find(entry => entry.id === 'completion:s:2');
   const form = events.find(entry => entry.kind === 'notification' && entry.part === 'form');
   if (important?.kind !== 'notification' || question?.kind !== 'notification' || form?.kind !== 'notification') throw new Error('missing events');
-  const props = { now: 10, onDismiss: vi.fn(), onMute: vi.fn(), showHeader: false, showDismiss: false };
+  const props = { now: 10, onDismiss: vi.fn(), onMute: vi.fn(), showHeader: false };
   const view = render(<NotificationItem {...props} item={important.item} part="entry" completion={important.completion} />);
   expect(screen.getByText('Important')).toBeInTheDocument();
   expect(screen.queryByText('Session title')).not.toBeInTheDocument();
-  expect(screen.queryByText('Actions')).not.toBeInTheDocument();
+  expect(screen.queryByText('Actions')).toBeInTheDocument();
   view.rerender(<NotificationItem {...props} item={question.item} part="entry" completion={question.completion} />);
   expect(screen.getByText('Needs input')).toBeInTheDocument();
   view.rerender(<NotificationItem {...props} item={form.item} part="form" />);
@@ -226,7 +226,7 @@ it.each([null, { read_through: 1 }])('offers open and mute on a separate failure
   const failure = activityEntries([row], [], []).find(entry => entry.kind === 'notification' && entry.part === 'fallback');
   if (failure?.kind !== 'notification') throw new Error('missing failure');
   const mute = vi.fn().mockResolvedValue(undefined);
-  const view = render(<NotificationItem item={failure.item} part="fallback" now={10} showHeader={false} showDismiss={false} onDismiss={vi.fn()} onMute={mute} />);
+  const view = render(<NotificationItem item={failure.item} part="fallback" now={10} showHeader={false} onDismiss={vi.fn()} onMute={mute} />);
   expect(screen.getByText('Failed')).toBeInTheDocument();
   fireEvent.click(screen.getByText('Actions'));
   expect(screen.getByRole('button', { name: 'Open conversation' })).toBeInTheDocument();
@@ -276,7 +276,7 @@ it.each([0, undefined, -1])('sorts by recency without showing an invented age fo
   view.unmount();
 });
 
-it('dismisses a card on its completion while leaving a concurrent failure visible', async () => {
+it('dismisses only the failure while leaving a concurrent completion visible', async () => {
   const row = liveRow('s', {
     attention: 'failed', activity: 'Worker failed', last_activity_at_ms: 200,
     notification_dismissal: { failure: { generation: 1, state: 'error' } },
@@ -295,16 +295,11 @@ it('dismisses a card on its completion while leaving a concurrent failure visibl
     const failure = view.container.querySelector('[data-priority-entry^="failure:s:"]')!;
     fireEvent.click(within(failure as HTMLElement).getByText('Actions'));
     expect(within(failure as HTMLElement).getByRole('button', { name: 'Mute' })).toBeInTheDocument();
-    expect(within(failure as HTMLElement).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
-    fireEvent.click(within(completion as HTMLElement).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 's', target: { read_through: 1 } }));
-    await waitFor(() => expect(view.container.querySelector('[data-priority-entry="completion:s:1"]')).toBeNull());
-    expect(screen.getByText('Worker failed')).toBeInTheDocument();
-    expect(screen.getByText('Failed')).toBeInTheDocument();
-    const remaining = view.container.querySelector('[data-priority-entry^="failure:s:"]')!;
-    expect(within(remaining as HTMLElement).getByRole('button', { name: 'Mute' })).toBeInTheDocument();
-    expect(within(remaining as HTMLElement).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
-    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['failure:s:1:failed:observed:0']);
+    expect(within(completion as HTMLElement).queryByRole('button', { name: /^Dismiss/ })).not.toBeInTheDocument();
+    fireEvent.click(within(failure as HTMLElement).getByRole('button', { name: 'Dismiss failure' }));
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 's', target: row.notification_dismissal }));
+    await waitFor(() => expect(screen.queryByText('Worker failed')).not.toBeInTheDocument());
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s:1']);
   } finally {
     view.unmount();
     stop();
@@ -313,14 +308,12 @@ it('dismisses a card on its completion while leaving a concurrent failure visibl
 });
 
 
-it('keeps discarded events out of the shared queue when a newer card is dismissed', async () => {
+it('keeps discarded events out of the shared queue when a newer failure is dismissed', async () => {
   const launches = Array.from({ length: 1000 }, (_, index) => ({
     id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
   }));
   const row = liveRow('s', {
-    attention: 'important', notification_card: { badge: 'important', since_ms: 3, holder: null, form: null,
-      dismissal: { read_through: 1 },
-      entries: [{ completed_ordinal: 1, completed_at_ms: 3, kind: 'important', message: 'none' }] },
+    attention: 'failed', last_activity_at_ms: 3, notification_dismissal: { failure: { generation: 1, state: 'error' } },
   });
   const previousDispatch = useSessionStore.getState().dispatchAction;
   useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
@@ -332,21 +325,19 @@ it('keeps discarded events out of the shared queue when a newer card is dismisse
     await act(async () => useSessionStore.getState().dismissNotification(row));
     expect(getPriorityActivityEntries()).toHaveLength(999);
     expect(getPriorityActivityEntries().some(entry => entry.id === 'launch-failure:0000')).toBe(false);
-    expect(getPriorityActivityEntries().some(entry => entry.id === 'completion:s:1')).toBe(false);
+    expect(getPriorityActivityEntries().some(entry => entry.id.startsWith('failure:s:'))).toBe(false);
   } finally {
     stop();
     useSessionStore.setState({ dispatchAction: previousDispatch });
   }
 });
 
-it('frees an accepted card slot before a new arrival and keeps the oldest event', async () => {
+it('frees an accepted failure slot before a new arrival and keeps the oldest event', async () => {
   const launches = Array.from({ length: 999 }, (_, index) => ({
     id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
   }));
   const row = liveRow('s', {
-    attention: 'important', notification_card: { badge: 'important', since_ms: 3, holder: null, form: null,
-      dismissal: { read_through: 1 },
-      entries: [{ completed_ordinal: 1, completed_at_ms: 3, kind: 'important', message: 'none' }] },
+    attention: 'failed', last_activity_at_ms: 3, notification_dismissal: { failure: { generation: 1, state: 'error' } },
   });
   const previousDispatch = useSessionStore.getState().dispatchAction;
   useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
@@ -376,45 +367,41 @@ it('frees an accepted card slot before a new arrival and keeps the oldest event'
   }
 });
 
-it('does not resurrect an evicted card when its accepted dismissal changes', async () => {
+it('does not resurrect an evicted failure when its accepted dismissal changes', async () => {
   const launches = Array.from({ length: 1000 }, (_, index) => ({
     id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
   }));
   const row = liveRow('s', {
-    attention: 'important', notification_card: { badge: 'important', since_ms: 1, holder: null, form: null,
-      dismissal: { read_through: 1 },
-      entries: [{ completed_ordinal: 1, completed_at_ms: 1, kind: 'important', message: 'none' }] },
+    attention: 'failed', last_activity_at_ms: 1, notification_dismissal: { failure: { generation: 1, state: 'error' } },
   });
   const previousDispatch = useSessionStore.getState().dispatchAction;
   useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
     sessionsById: { s: row }, decisionCards: [], dispatchAction: vi.fn().mockResolvedValue({ accepted: true }) });
   const stop = installActivitySinceViewed();
   try {
-    expect(getPriorityActivityEntries().some(entry => entry.id === 'completion:s:1')).toBe(false);
+    expect(getPriorityActivityEntries().some(entry => entry.id.startsWith('failure:s:'))).toBe(false);
     await act(async () => useSessionStore.getState().dismissNotification(row));
     act(() => useSessionStore.setState({ acceptedDismissals: {} }));
     expect(getPriorityActivityEntries()).toHaveLength(1000);
-    expect(getPriorityActivityEntries().some(entry => entry.id === 'completion:s:1')).toBe(false);
+    expect(getPriorityActivityEntries().some(entry => entry.id.startsWith('failure:s:'))).toBe(false);
   } finally {
     act(() => stop());
     useSessionStore.setState({ dispatchAction: previousDispatch });
   }
 });
 
-it('removes accepted cards before the cap even without a mounted tracker', () => {
+it('removes accepted failures before the cap even without a mounted tracker', () => {
   const launches = Array.from({ length: 1000 }, (_, index) => ({
     id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
   }));
   const row = liveRow('s', {
-    attention: 'important', notification_card: { badge: 'important', since_ms: 3, holder: null, form: null,
-      dismissal: { read_through: 1 },
-      entries: [{ completed_ordinal: 1, completed_at_ms: 3, kind: 'important', message: 'none' }] },
+    attention: 'failed', last_activity_at_ms: 3, notification_dismissal: { failure: { generation: 1, state: 'error' } },
   });
   useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
     sessionsById: { s: row }, decisionCards: [],
-    acceptedDismissals: { s: { card: true, target: JSON.stringify({ read_through: 1 }) } } });
+    acceptedDismissals: { s: JSON.stringify(row.notification_dismissal) } });
   const entries = getPriorityActivityEntries();
   expect(entries).toHaveLength(1000);
   expect(entries[0].id).toBe('launch-failure:0000');
-  expect(entries.some(entry => entry.id === 'completion:s:1')).toBe(false);
+  expect(entries.some(entry => entry.id.startsWith('failure:s:'))).toBe(false);
 });

@@ -568,6 +568,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetLaunchRecency(update.LaunchRecency)
 	c.dashboard.SetSessionAttention(update.SessionAttention)
 	c.dashboard.SetFormHolders(update.FormHolders)
+	c.setActivityFeed(update.ActivityFeed)
 	c.dashboard.SetNotificationCards(update.NotificationCards)
 	c.dashboard.SetUnreadFrontiers(update.UnreadFrontiers)
 	c.dashboard.SetNotificationDismissals(update.NotificationDismissals)
@@ -995,4 +996,14 @@ func nextWorkspace(active *string, pending **string, names map[string]string) *s
 	}
 	first := slices.Min(slices.Collect(maps.Keys(names)))
 	return &first
+}
+
+func (c *dashboardContext) setActivityFeed(feed *core.ActivityFeed) {
+	if c.dashboard.SetActivityFeed(feed) {
+		if c.activityReadTask != nil {
+			c.activityReadTask.abort()
+			c.activityReadTask = nil
+		}
+		c.activityRead = receipt{}
+	}
 }

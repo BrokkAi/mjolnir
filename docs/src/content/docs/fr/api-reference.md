@@ -1759,8 +1759,8 @@ Tous les chemins ci-dessous sont relatifs à `/api/v1`. Ces routes acceptent l'a
 | `POST /sessions/{id}/read-receipt` | Authentification du terminal obligatoire. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
 | `GET /profiles/login-errors` | Renvoie les erreurs de connexion des profils. |
 | `GET /profiles/{id}/subagent-options` | Requête `model` facultative ; renvoie les options de modèle et d'effort des sous-agents pour un profil. |
-| `GET /wiki/search` | `q` et `limit` facultatifs ; renvoie une page de recherche dans l'index de l'historique. |
-| `POST /wiki/sync` | Demande la synchronisation de l'index et renvoie l'état de la synchronisation. |
+| `GET /wiki/search` | Recherche dans l’historique avec les paramètres facultatifs `q` et `limit`. Utilisez `archive_error=true` pour inclure `status.error` en cas d’échec de l’importation de l’archive. |
+| `POST /wiki/sync` | Renvoie par défaut l’état de l’importation de l’archive. Utilisez `native=true` pour lancer ou rejoindre une analyse des sessions natives et obtenir son état. Chaque opération a son propre `epoch`. |
 | `GET /wiki/sync/watch` | Paramètres de requête obligatoires `epoch` et `after` ; attend l'état de la synchronisation et le renvoie. |
 | `GET /wiki/sessions/{id}` | Renvoie les informations de la session indexée, ou 404. |
 | `GET /wiki/sessions/{id}/brief` | `max_chars` facultatif ; renvoie `{"markdown":"..."}`. |

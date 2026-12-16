@@ -1694,8 +1694,8 @@ Todos os caminhos abaixo são relativos a `/api/v1`. Estas rotas aceitam a auten
 | `POST /sessions/{id}/read-receipt` | Exige autenticação do terminal. Campos JSON `client_id`, `workspace_id` e `through`; retorna `{"ordinal":N}`. Consulte [notificações](/pt-br/notifications/). |
 | `GET /profiles/login-errors` | Retorna os erros de login dos perfis. |
 | `GET /profiles/{id}/subagent-options` | Consulta `model` opcional; retorna as opções de modelo e de esforço de subagente de um perfil. |
-| `GET /wiki/search` | `q` e `limit` opcionais; retorna uma página de pesquisa do índice de histórico. |
-| `POST /wiki/sync` | Pede a sincronização do índice e retorna o status da sincronização. |
+| `GET /wiki/search` | Pesquisa o histórico com `q` e `limit` opcionais. Use `archive_error=true` para incluir `status.error` se a importação do arquivo falhar. |
+| `POST /wiki/sync` | Por padrão, retorna o status da importação do arquivo. Use `native=true` para iniciar uma análise das sessões nativas ou acompanhar a análise em andamento e obter seu status. Cada operação tem seu próprio `epoch`. |
 | `GET /wiki/sync/watch` | Parâmetros de consulta obrigatórios `epoch` e `after`; espera o status da sincronização e o retorna. |
 | `GET /wiki/sessions/{id}` | Retorna as informações da sessão indexada, ou 404. |
 | `GET /wiki/sessions/{id}/brief` | `max_chars` opcional; retorna `{"markdown":"..."}`. |

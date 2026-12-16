@@ -306,7 +306,7 @@ func (c *Controller) openChildCloseBarrier(ctx context.Context, admission *core.
 			timeout = checkpointBarrierTimeoutAfterRestart
 		}
 		ready, waitErr := waitForCheckpointBarrier(ctx, controllerRelayLeaseConnectionMut(relay), sessionID, commandID,
-			timeout, barrierBusyPolicyInterruptWhileRunning, previous.HarnessKind)
+			timeout, interruptWhileRunning, previous.HarnessKind)
 		if waitErr == nil {
 			cursor := ready.Operational.Get().CheckpointReady
 			if cursor == nil {

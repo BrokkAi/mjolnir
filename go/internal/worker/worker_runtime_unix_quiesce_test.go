@@ -298,3 +298,33 @@ func TestQuiescenceIdleSuspendRechecksWorkAtPublication(t *testing.T) {
 	rtNoErr(relay.spoilCheckpointCut())
 	check()
 }
+
+func TestQuiescenceIdleMoveCarriesQueueAndRechecksTerminal(t *testing.T) {
+	root := t.TempDir()
+	relay := readySuspendRelay(t, root)
+	defer relay.Shutdown()
+	const id = "move-barrier"
+	submitRelay(relay, id, core.RelayCommandBeginCheckpoint{})
+	queuePrompt(t, relay, "prompt-queued", "carry this to the destination")
+	rtMust(relay.ClaimPendingCommands(true))
+	rtMust(relay.RecordCheckpointReady(id))
+	request := quiesceTestRequest(root, id, *relay.OperationalState().CheckpointReady)
+	request.IdleFor = core.MovePurposeManual
+	if answer := quiescePrecheck(relay, request, nil); answer != nil {
+		t.Fatalf("queued prompt prevented Move: %#v", *answer)
+	}
+	relay.sessionTerminalJobs = func() int { return 1 }
+	_, receiver := newRuntimeEventChannel(1)
+	decision := tryAcceptQuiesce(relay, receiver.gate, &quiesceMutationGate{}, request)
+	if decision.drainMore || decision.accepted != nil || !quiesceInvalidState(decision.answer) || relay.isQuiesced() {
+		t.Fatalf("Move ignored a new terminal job: %#v", decision)
+	}
+	quiesceNoSuspendRequest(t, root)
+	_, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect(id))
+	if !cancelled {
+		t.Fatal("the refused Move's barrier was not released")
+	}
+	if next := rtMust(relay.ClaimPendingCommands(true)); len(next) != 1 || next[0].CommandID != "prompt-queued" {
+		t.Fatalf("Move did not return the prompt to dispatch: %#v", next)
+	}
+}

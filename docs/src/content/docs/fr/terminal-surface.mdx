@@ -1,7 +1,7 @@
 ---
 title: Interface du terminal
 description: Naviguer dans le tableau de bord Mjolnir, redimensionner les volets, rédiger des prompts, exécuter des commandes et utiliser la palette de commandes.
-sourceHash: "286d9b745e16"
+sourceHash: "6f07dc60d117"
 ---
 
 import { Image } from 'astro:assets';
@@ -216,7 +216,9 @@ Entre 60 et 79 colonnes, par exemple sur un téléphone via SSH, il n'y a pas de
 
 ## Priorité et la vue de session
 
-**Priorité** est épinglée à la ligne 0 de Sessions, pour tous les espaces de travail, avec un nombre d'éléments en attente mis à jour en direct. Son onglet **Activité** en pleine hauteur est un flux chronologique défilant de notifications, de questions, d'échecs et de cartes de décision, tous entièrement dépliés. **Décisions** est un flux défilant de cartes de décision entièrement dépliées, regroupées sous l'en-tête de leur session. Les deux affichent les options et la réponse rapide en ligne. Utilisez `Alt+a` pour changer d'onglet et `Alt+[` / `Alt+]` (Précédent / Suivant, `‹` / `›`) pour passer d'une décision à l'autre. Utilisez `Alt+1`–`Alt+9` pour mettre une option en évidence, et `Alt+q` puis `1`–`9` pour déplier ou replier les questions-réponses de contexte. Envoyez une réponse rapide ou choisissez **Aller à la session**, **Fermer** ou **Passer** lorsque c'est disponible.
+**Priorité** est épinglée en haut de Sessions dans tous les espaces de travail. Cliquez sur le compteur pour ouvrir **Activité**. Il indique le nombre de décisions et autres événements depuis votre dernière visite et reste à zéro pendant la consultation. Cliquez sur l’aperçu des décisions pour ouvrir **Décisions**. Activité affiche jusqu’à 1 000 résumés, les plus récents en bas. Les événements consécutifs d’une même session partagent un en-tête. Quand celui-ci sort de la vue, le nom de la session apparaît sur le bord du panneau. Sélectionnez un résumé pour le déplier. En bas du flux, les nouveautés s’affichent à mesure qu’elles arrivent. Remontez pour lire à votre rythme.
+
+**Décisions** regroupe les cartes de décision et les questions ouvertes par session. Les deux onglets proposent des options et la réponse rapide en ligne. Utilisez `Alt+a` pour changer d’onglet et `Alt+[` / `Alt+]` (Précédent / Suivant, `‹` / `›`) pour parcourir les événements de l’onglet actuel. Après avoir fait défiler des résumés repliés, la navigation au clavier commence sur un événement visible. Utilisez `Alt+1`–`Alt+9` pour mettre une option en évidence, et `Alt+q` puis `1`–`9` pour déplier ou replier les questions-réponses de contexte. Envoyez une réponse rapide ou choisissez **Aller à la session**, **Fermer** ou **Passer** lorsque c'est disponible.
 
 Sélectionnez une session pour voir sa conversation dans la même vue principale. Sa bordure comporte une puce cliquable **N en attente** ; `prefix+shift+p` ramène aussi directement à Priorité, en conservant la sélection, le défilement, le filtre et les brouillons non envoyés. Les sessions continuent de travailler pendant que vous décidez. Consultez [Priorité et cartes de décision](/fr/notifications/).
 
@@ -258,7 +260,7 @@ Les commandes ci-dessous fonctionnent depuis n'importe quel volet du tableau de 
 | `prefix+shift+d` | Fermer l'espace de travail courant |
 | `prefix+q` | Détacher ce terminal pendant que le démon et les sessions continuent |
 
-Une session arrêtée dont l'échec vous attend reste dans Sessions jusqu'à ce que vous la repreniez, fermiez la notification ou la détruisiez. `prefix+o` sélectionne sa ligne. Enter la reprend, et `.` ouvre ses actions, qui comprennent **Fermer la notification** et **Détruire la session**.
+Une session arrêtée dont l'échec vous attend reste dans Sessions jusqu'à ce que vous la repreniez, fermiez l’échec ou la détruisiez. `prefix+o` sélectionne sa ligne. Enter la reprend, et `.` ouvre ses actions, qui comprennent **Fermer l’échec** et **Détruire la session**.
 
 `Esc` n'est pas une touche de détachement. Elle ferme une boîte de dialogue ou, depuis la conversation, annule le tour d'agent ou la commande shell en cours. `prefix+shift+c` est différent : il annule une opération de cycle de vie comme un lancement ou une reprise. Utilisez `prefix+shift+x` ou **Suspendre la session** dans la palette de commandes pour enregistrer une copie de récupération et libérer l'environnement. La suspension demande une confirmation lorsqu'un tour est en cours ou qu'un sous-agent travaille encore, car la suspension arrête ses sous-agents. Redémarrer, Déplacer, Détruire la session, les paramètres du conteneur et la gestion des profils ou des cibles n'ont pas de touche par défaut.
 
@@ -277,13 +279,11 @@ passe en premier. Le parcours reprend à partir de la session sélectionnée lor
 reboucle aux deux extrémités et traverse les onglets d'espace de travail, en dépliant au passage un projet
 replié. Lorsque rien n'attend, le pied de page l'indique. Quand quelque chose attend, le
 pied de page nomme la touche avec le même badge que portent les onglets, par exemple
-`o next (!2)`.
+`o next (?2)`.
 
 Un badge est le symbole du niveau le plus urgent suivi du nombre de sessions
-à ce niveau : `×1` pour un échec non vu, `!2` pour deux questions, `✓3` pour
-trois réponses non lues. Consulter l'explication d'une session en échec efface son
-avis d'échec dans le terminal courant ; la ligne de la session indique toujours qu'elle
-a échoué. Une erreur modifiée ou un nouvel échec après récupération est de nouveau signalé.
+à ce niveau : `×1` pour un échec non vu, `?2` pour deux demandes, `!2` pour deux mises à jour importantes, `✓3` pour
+trois réponses non lues. Utilisez **Fermer l’échec** pour retirer l’avis d’échec. Une erreur modifiée ou un nouvel échec après récupération est de nouveau signalé.
 Le rouge signifie que quelque chose s'est cassé ; la
 couleur d'attention signifie que quelque chose attend seulement votre intervention. Chaque onglet d'espace de travail
 porte le badge de ses propres sessions, l'en-tête d'un projet replié en porte un
@@ -345,7 +345,7 @@ Utilisez `↑` / `↓` ou `Ctrl+P` / `Ctrl+N` pour sélectionner une commande, `
 
 Appuyez sur **Créer**, `n`, `N` ou `prefix+c` pour ouvrir l'assistant complet de création
 de session. Il demande le profil, puis la cible, puis le projet,
-et se termine par une étape de récapitulatif avec les options de lancement, dont les sous-agents, l'oracle,
+et se termine par une étape de récapitulatif avec les options de lancement, dont les sous-agents,
 les orchestrateurs, l'effort et la copie de travail isolée lorsque c'est disponible. L'étape de la cible est sautée
 lorsqu'une seule cible est disponible et qu'elle n'a pas de taille à régler. L'assistant
 provisionne ensuite la session dans l'espace de travail sélectionné. La nouvelle ligne apparaît

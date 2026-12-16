@@ -536,7 +536,7 @@ func TestFailedOracleMoveRecordsOracleFallbackAdviceOnce(t *testing.T) {
 }
 
 // Hard-won: 0ae2581f: a distant quota stop was consumed while two commands were still running.
-func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
+func TestQuotaMoveRetriesWhenRemainingBackgroundWorkIsUnneeded(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
@@ -568,13 +568,12 @@ func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
 	gate := core.NewGate()
 	updates, task := spawnWithGate(env, *remote.Updates, ctx, gate)
 	defer continuationFinish(t, remote, cancel, task)
-	publish := func(commands int, tool bool) {
+	publish := func(commands int, tool bool, needed *bool) {
 		t.Helper()
 		next := core.DeepClone(view)
 		op := next.Snapshot.Operational.Mut()
 		op.BackgroundCommands = make([]core.BackgroundCommand, commands)
-		unneeded := false
-		op.BackgroundNeeded = &unneeded
+		op.BackgroundNeeded = needed
 		if tool {
 			op.ToolsInFlight = []core.InFlightToolCall{{StartedAtMs: core.EpochMillis()}}
 		}
@@ -584,18 +583,21 @@ func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
 		for {
 			update := continuationReceive(t, &updates)
 			op := update.View.Snapshot.Operational.Get()
-			if len(op.BackgroundCommands) == commands && (len(op.ToolsInFlight) > 0) == tool && op.Activity.Kind != core.ActivityStateCheckingQuota {
+			if len(op.BackgroundCommands) == commands && equalOptions(op.BackgroundNeeded, needed) && (len(op.ToolsInFlight) > 0) == tool && op.Activity.Kind != core.ActivityStateCheckingQuota {
 				return
 			}
 		}
 	}
-	publish(2, false)
-	publish(1, false)
-	publish(0, true)
+	needed, unneeded := true, false
+	publish(2, false, nil)
+	publish(1, false, &needed)
+	publish(0, true, nil)
+	publish(1, false, nil)
 	if preparations.Load() != 1 || admissions.Load() != 0 || len(gate.ActiveLabels()) != 0 {
 		t.Fatal("retried or held admission while work was still running")
 	}
-	publish(0, false)
+	// The judgment alone releases the wait, even without a process exit.
+	publish(1, false, &unneeded)
 	select {
 	case request := <-moved:
 		if !equalOptionalString(request.Preparation.Selection.ProfileID, "destination") {

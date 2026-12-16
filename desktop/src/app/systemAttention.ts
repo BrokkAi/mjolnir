@@ -1,6 +1,6 @@
 import { submitDecision } from '@/features/notifications/submitDecision';
 import { useEffect, useRef, useState } from 'react';
-import { dismissalTarget } from '@/features/notifications/notificationsLogic';
+import { failureDismissalTarget } from '@/features/notifications/notificationsLogic';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
@@ -8,7 +8,7 @@ import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
-import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, sessionDismissalIsCurrent, type AttentionBaseline } from './attentionModel';
+import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, type AttentionBaseline } from './attentionModel';
 import { isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
@@ -45,13 +45,9 @@ export async function performAction(event: NotificationAction, context: Attentio
       await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, options);
       return;
     }
-    if (intent.kind === 'dismiss-session') {
-      const target = dismissalTarget(row);
-      if (!sessionDismissalIsCurrent(
-        attentionSessions([row]).length > 0,
-        target ? { target, card: Boolean(row.notification_card) } : null,
-        intent.dismissal,
-      ) || !target) return stale();
+    if (intent.kind === 'dismiss-failure') {
+      const target = failureDismissalTarget(row);
+      if (!target || !attentionSessions([row]).length || !failureIsCurrent(target.failure, intent.failure)) return stale();
       await state.dispatchAction({ action: 'dismiss-notification', session_id: row.id, target }, options);
       return;
     }
@@ -134,13 +130,15 @@ export function useSystemAttention(): void {
     if (auth !== 'signed_in' || stream !== 'live' || !cursor) return;
     const waiting = attentionSessions(Object.values(rows));
     const identity = (row: (typeof waiting)[number]) =>
-      JSON.stringify([dismissalTarget(row), row.notification_card?.entries.at(-1)?.completed_ordinal]);
+      JSON.stringify([failureDismissalTarget(row), row.notification_card?.dismissal,
+        row.notification_card?.form?.request_id, row.notification_card?.form?.raised_at_ms,
+        row.notification_card?.entries.at(-1)?.completed_ordinal]);
     const next = advanceAttention(
       seenSessions.current, cursor.incarnation, new Map(waiting.map(row => [row.id, identity(row)])),
     );
     const changed = new Set(next.changed);
     for (const row of waiting) {
-      const dismissal = dismissalTarget(row);
+      const dismissal = failureDismissalTarget(row);
       if (!changed.has(row.id)) continue;
       bridge.notify({
         context, incarnation: cursor.incarnation, sessionId: row.id,
@@ -152,7 +150,7 @@ export function useSystemAttention(): void {
           (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.')),
         foregroundRelevant: foregroundRelevant(row.id),
         canMute: true,
-        ...(dismissal ? { dismissal: { target: dismissal, card: Boolean(row.notification_card) } } : {}),
+        failure: dismissal?.failure,
       });
     }
     seenSessions.current = next.baseline;

@@ -259,7 +259,7 @@ type SubagentBackend interface {
 	ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error)
 	// Bundle is a git bundle of the session's committed work.
 	Bundle(ctx context.Context, sessionID string) (BundleExport, error)
-	WikiSyncRequest() (client.WikiSyncStatus, error)
+	WikiSyncRequest(native bool) (client.WikiSyncStatus, error)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error)
 	// RequestUI publishes a dashboard request (`mj ui`) to the attached
@@ -563,7 +563,7 @@ func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path st
 	return 0, ExportErrorRefused{Message: "file injection is unavailable"}
 }
 
-func (SubagentBackendDefaults) WikiSyncRequest() (client.WikiSyncStatus, error) {
+func (SubagentBackendDefaults) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
 	return client.WikiSyncStatus{}, errors.New("session history sync is unavailable")
 }
 

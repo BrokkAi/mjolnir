@@ -194,6 +194,7 @@ func TestDashboardRoutesDecodeTheirArgumentsAndAnswerWhatTheBackendAnswered(t *t
 		{"GET", "/sessions/text-search?q=text+x%26y", "", 200, "", "session_text_search(text x&y,false)"},
 		{"GET", "/sessions/text-search?q=text&user_only=true", "", 200, "", "session_text_search(text,true)"},
 		{"POST", "/sessions/session-1/notifications/dismiss", `{"target":{"read_through":12}}`, 200, "7", "dismiss_notification(session-1,core.NotificationDismissalReadThrough,12)"},
+		{"POST", "/activity/read", `{"through_seq":12}`, 200, `{"read_through_seq":12,"high_water_seq":15}`, "mark_activity_read(12)"},
 		{"POST", "/operator/activity", "", 204, "", "record_operator_activity"},
 		{"PUT", "/operator/away", `{"away":true}`, 204, "", "set_operator_away(true)"},
 		{"POST", "/terminal-clients/term/attach", "", 204, "", "attach(term)"},
@@ -278,4 +279,9 @@ func (b *emptyAnswers) RunDoctor(ctx context.Context) ([]string, error) { return
 
 func (b *emptyAnswers) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]wiretypes.DaemonPair[string, bool], error) {
 	return nil, nil
+}
+
+func (b *dashboardRecorder) MarkActivityRead(ctx context.Context, through uint64, incarnation string) (client.ActivityRead, error) {
+	b.note("mark_activity_read(%d)", through)
+	return client.ActivityRead{ReadThroughSeq: through, HighWaterSeq: 15}, nil
 }

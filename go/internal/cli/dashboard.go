@@ -419,6 +419,8 @@ type sessionThrough struct {
 
 // dashboardContext is everything one dashboard run owns.
 type dashboardContext struct {
+	activityRead           receipt
+	activityReadTask       *dashboardTask
 	terminal               *terminalGuard
 	controller             controller.Controller
 	workspaceID            string

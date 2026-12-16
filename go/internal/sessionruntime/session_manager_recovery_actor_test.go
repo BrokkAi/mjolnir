@@ -506,7 +506,7 @@ func TestAFreshActorCannotFailAWorkerBeforeItsFirstSync(t *testing.T) {
 	started := filepath.Join(root, "started")
 	target := smTarget("sh")
 	target.SessionID = core.LeasedRelaySession
-	target.Spec = core.NewCommandSpec("sh", []string{"-c", `touch "$STARTED"; exec sleep 1000`})
+	target.Spec = core.NewCommandSpec("sh", []string{"-c", `touch "$STARTED"; cat >/dev/null`})
 	target.Spec.Env["STARTED"] = started
 	actor := smStartActor(t, target)
 	smEventually(t, 10*time.Second, "the live worker must be waiting on its first sync", func() bool {

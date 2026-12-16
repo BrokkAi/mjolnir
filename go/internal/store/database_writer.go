@@ -459,12 +459,25 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 	// large store that has never been analyzed. Refresh statistics once at
 	// every daemon start by design; there is no periodic run.
 	optimizeStarted := time.Now()
-	if _, err := connection.Exec("PRAGMA optimize=0x10012"); err != nil {
+	// A new FTS5 data table has just two rows. Keeping that estimate as
+	// history grows turns every segment merge's rowid range delete into a
+	// full scan. Leave this primary-key-only table on SQLite's default plan.
+	if _, err := connection.Exec(`PRAGMA optimize=0x10012;
+ DELETE FROM sqlite_stat1 WHERE tbl='history_messages_fts_data'`); err != nil {
 		slog.Warn("failed to optimize SQLite query planner statistics; continuing startup",
 			"error", err, "elapsed_ms", time.Since(optimizeStarted).Milliseconds())
 	} else {
 		slog.Info("optimized SQLite query planner statistics",
 			"elapsed_ms", time.Since(optimizeStarted).Milliseconds())
+	}
+	// SQLite keeps a deleted estimate on the analyzing connection even
+	// after ANALYZE sqlite_schema. Open the long-lived writer without it.
+	if err := connection.Close(); err != nil {
+		return nil, err
+	}
+	connection, err = openWriter(path)
+	if err != nil {
+		return nil, err
 	}
 	if err := sweepOrphanedToolDetails(connection, path); err != nil {
 		slog.Warn("could not finish orphaned tool detail sweep", "error", err.Error())

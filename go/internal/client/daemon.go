@@ -567,6 +567,7 @@ func (s *WikiIndexState) UnmarshalText(text []byte) error {
 // WikiStatus is what a search says about the index it answered from.
 type WikiStatus struct {
 	State WikiIndexState `json:"state"`
+	Error string         `json:"error,omitempty" serde:"default"`
 }
 
 func (v WikiStatus) MarshalJSON() ([]byte, error) {

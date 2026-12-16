@@ -8,7 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -19,56 +18,67 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// WikiIndexer keeps only the watch contract used by connected clients.
-// All work is restartable from the source tokens in mj.sqlite3.
-type WikiSyncState = client.WikiSyncStatus
-type WikiIndexer struct{ inner *poller }
-type poller struct {
-	mu      sync.Mutex
-	updates *async.WatchCell[WikiSyncState]
-	notify  chan struct{}
+// One goroutine runs both jobs. Each has its own watch epoch so that a
+// native scan cannot replace the archive result seen by ordinary searches.
+type WikiIndexer struct {
+	archive, native *async.WatchCell[client.WikiSyncStatus]
 }
 
-func SpawnWikiIndexer() WikiIndexer {
+func newSyncWatch(requested uint64) *async.WatchCell[client.WikiSyncStatus] {
 	epoch, err := core.NewSessionID()
 	if err != nil {
 		panic(err)
 	}
-	return WikiIndexer{&poller{updates: async.NewWatchCell(WikiSyncState{Epoch: epoch}), notify: make(chan struct{}, 1)}}
+	return async.NewWatchCell(client.WikiSyncStatus{Epoch: epoch, Requested: requested})
 }
-func InertWikiIndexer() WikiIndexer        { return SpawnWikiIndexer() }
-func (w WikiIndexer) State() WikiSyncState { return w.inner.updates.Borrow() }
+
+func SpawnWikiIndexer() WikiIndexer {
+	return WikiIndexer{archive: newSyncWatch(1), native: newSyncWatch(0)}
+}
+
+func InertWikiIndexer() WikiIndexer { return SpawnWikiIndexer() }
+
 func (w WikiIndexer) Status() client.WikiStatus {
-	state := client.WikiIndexStateIndexing
-	if w.State().Successful != 0 {
-		state = client.WikiIndexStateReady
-	}
-	return client.WikiStatus{State: state}
-}
-func (w WikiIndexer) update(fn func(*WikiSyncState)) WikiSyncState {
-	w.inner.mu.Lock()
-	defer w.inner.mu.Unlock()
-	s := w.State()
-	fn(&s)
-	s.Version++
-	w.inner.updates.SendReplace(s)
-	return s
-}
-func (w WikiIndexer) RequestSync(_ bool) uint64 {
-	s := w.update(func(s *WikiSyncState) { s.Requested = s.Started + 1 })
-	select {
-	case w.inner.notify <- struct{}{}:
+	switch outcome := w.archive.Borrow().Outcome.(type) {
+	case client.WikiSyncOutcomeSucceeded:
+		return client.WikiStatus{State: client.WikiIndexStateReady}
+	case client.WikiSyncOutcomeFailed:
+		return client.WikiStatus{State: client.WikiIndexStateIndexing, Error: outcome.Reason}
 	default:
+		return client.WikiStatus{State: client.WikiIndexStateIndexing}
 	}
-	return s.Requested
 }
-func (w WikiIndexer) SyncNow(ctx context.Context, full bool) error {
-	return w.waitCovered(ctx, w.RequestSync(full))
+
+func (w WikiIndexer) RequestSync(native bool) client.WikiSyncStatus {
+	var status client.WikiSyncStatus
+	if native {
+		// Join an active or queued scan under the same lock that publishes
+		// completion. Only the first request after completion wakes the loop.
+		w.native.SendIfModified(func(s *client.WikiSyncStatus) bool {
+			start := s.Requested == s.Finished
+			if start {
+				s.Requested++
+				s.Version++
+			}
+			status = *s
+			return start
+		})
+	} else {
+		status = w.archive.Borrow()
+	}
+	target := status.Requested
+	status.Target = &target
+	return status
 }
-func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64, recordWait func(time.Duration)) (WikiSyncState, error) {
+
+func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64, recordWait func(time.Duration)) (client.WikiSyncStatus, error) {
+	watch := w.archive
+	if epoch == w.native.Borrow().Epoch {
+		watch = w.native
+	}
 	for {
-		changed, stop := w.inner.updates.Subscribe()
-		state := w.inner.updates.Borrow()
+		changed, stop := watch.Subscribe()
+		state := watch.Borrow()
 		if state.Epoch != epoch || state.Version > after {
 			stop()
 			return state, nil
@@ -81,76 +91,65 @@ func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64,
 		case <-ctx.Done():
 			recordWait(time.Since(waitStarted))
 			stop()
-			return WikiSyncState{}, ctx.Err()
-		}
-	}
-}
-func (w WikiIndexer) waitCovered(ctx context.Context, target uint64) error {
-	for {
-		changed, stop := w.inner.updates.Subscribe()
-		state := w.inner.updates.Borrow()
-		if state.Finished >= target {
-			stop()
-			if state.Successful >= target {
-				return nil
-			}
-			if failed, ok := state.Outcome.(client.WikiSyncOutcomeFailed); ok {
-				return errors.New(failed.Reason)
-			}
-			return fmt.Errorf("SessionWiki generation %d finished without covering target %d", state.Finished, target)
-		}
-		select {
-		case <-changed:
-			stop()
-		case <-ctx.Done():
-			stop()
-			return ctx.Err()
+			return client.WikiSyncStatus{}, ctx.Err()
 		}
 	}
 }
 
 func (w WikiIndexer) RunWarm(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	w.RequestSync(true)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			w.RequestSync(true)
-			continue
-		case <-w.inner.notify:
-		}
-		if s := w.State(); s.Requested <= s.Finished {
-			continue
-		}
-		w.update(func(s *WikiSyncState) { s.Started = s.Requested; s.Running = &client.WikiSyncProgress{Phase: "native"} })
-		err := poll(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if previous, failed := w.State().Outcome.(client.WikiSyncOutcomeFailed); err != nil && (!failed || previous.Reason != err.Error()) {
-			slog.Warn("history refresh incomplete, will retry", "error", err)
-		}
-		w.update(func(s *WikiSyncState) {
-			s.Running = nil
-			s.Finished = s.Started
-			if err != nil {
-				s.Outcome = client.WikiSyncOutcomeFailed{Reason: err.Error()}
-			} else {
-				s.Successful = s.Started
-				s.Outcome = client.WikiSyncOutcomeSucceeded{}
+	importArchive := func(ctx context.Context) error {
+		return store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
+	}
+	runHistoryPass(ctx, w.archive, "archive", importArchive)
+	for ctx.Err() == nil {
+		changed := w.native.Changed()
+		if s := w.native.Borrow(); s.Requested == s.Finished {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+				continue
 			}
-		})
+		}
+		if _, failed := w.archive.Borrow().Outcome.(client.WikiSyncOutcomeFailed); failed {
+			runHistoryPass(ctx, w.archive, "archive", importArchive)
+		}
+		runHistoryPass(ctx, w.native, "native", pollNative)
 	}
 }
-func poll(ctx context.Context) error {
-	if err := core.ReachTestHook("sessionwiki_sync_pass"); err != nil {
-		return err
+
+func runHistoryPass(ctx context.Context, watch *async.WatchCell[client.WikiSyncStatus], phase string, run func(context.Context) error) {
+	if ctx.Err() != nil {
+		return
 	}
-	legacyErr := store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
-	return errors.Join(legacyErr, pollNative(ctx))
+	// Only RunWarm starts a pass. Until it publishes Finished, requests
+	// join this generation and leave the watch unchanged.
+	s := watch.Borrow()
+	s.Requested = s.Finished + 1
+	s.Started = s.Requested
+	s.Running = &client.WikiSyncProgress{Phase: phase}
+	s.Version++
+	watch.SendReplace(s)
+	err := core.ReachTestHook("sessionwiki_sync_pass")
+	if err == nil {
+		err = run(ctx)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	s.Running = nil
+	s.Finished = s.Started
+	if err != nil {
+		if previous, failed := s.Outcome.(client.WikiSyncOutcomeFailed); !failed || previous.Reason != err.Error() {
+			slog.Warn("history refresh incomplete, retry on explicit sync", "phase", phase, "error", err)
+		}
+		s.Outcome = client.WikiSyncOutcomeFailed{Reason: err.Error()}
+	} else {
+		s.Successful = s.Started
+		s.Outcome = client.WikiSyncOutcomeSucceeded{}
+	}
+	s.Version++
+	watch.SendReplace(s)
 }
 
 func pollNative(ctx context.Context) error {
@@ -428,5 +427,3 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 	}
 	return append(append(adapters, archived...), databases...)
 }
-
-func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.updates }

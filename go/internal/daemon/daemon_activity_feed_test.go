@@ -1,0 +1,752 @@
+package daemon
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func TestActivityFeedRetentionAndCoveredPrefix(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	publish := func(ordinals ...uint64) {
+		var card wiretypes.NotificationCard
+		for _, o := range ordinals {
+			card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: o, CompletedAtMs: int64(100 - o), Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: fmt.Sprint(o)}})
+		}
+		cards.Insert("parent", card)
+		reconcileActivity(&s, &p)
+	}
+	publish(12)
+	publish(10, 12)
+	advanceActivity(&s, 1)
+	if s.Cutoffs["parent"] != 0 {
+		t.Fatal("read through an unseen lower ordinal")
+	}
+	advanceActivity(&s, 100)
+	advanceActivity(&s, 1)
+	if s.Cutoffs["parent"] != 12 || s.ReadThroughSeq != 2 {
+		t.Fatalf("read: %+v", s)
+	}
+	publish()
+	var owner activityOwner
+	owner.publish(&s)
+	entries := owner.current.Load().feed.Entries
+	if len(entries) != 2 || entries[0].Completion.CompletedOrdinal != 12 || entries[1].Completion.CompletedOrdinal != 10 {
+		t.Fatalf("lost retained references: %+v", entries)
+	}
+	p.Records.GetMut("parent").NotificationsIgnored = true
+	publish(13)
+	advanceActivity(&s, 0)
+	if s.Cutoffs["parent"] != 13 || s.ReadThroughSeq != 2 {
+		t.Fatal("mute did not advance only its session")
+	}
+	p.ActivityCutoffs = s.Cutoffs
+	p.Records.GetMut("parent").NotificationsIgnored = false
+	publish(13, 15, 14)
+	owner.publish(&s)
+	entries = owner.current.Load().feed.Entries
+	if len(entries) != 2 || entries[0].Completion.CompletedOrdinal != 14 {
+		t.Fatalf("replayed muted history or misordered batch: %+v", entries)
+	}
+}
+
+func TestActivityFeedEvictionDoesNotBackfill(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	for i := 0; i <= activityWindow; i++ {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: "parent", CreatedAtMs: int64(i)})
+	}
+	reconcileActivity(&s, &p)
+	reconcileActivity(&s, &p)
+	p.DecisionCards.Remove("1")
+	reconcileActivity(&s, &p)
+	var owner activityOwner
+	owner.publish(&s)
+	feed := owner.current.Load().feed
+	if feed.HighWaterSeq != activityWindow+1 || len(feed.Entries) != activityWindow || feed.Entries[0].DecisionID != "1" || s.EvictedThroughSeq != 1 {
+		t.Fatalf("high=%d retained=%d oldest=%s", feed.HighWaterSeq, len(feed.Entries), feed.Entries[0].DecisionID)
+	}
+}
+
+func TestActivityFeedReadAndRestart(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	p := attnRuntime()
+	for _, r := range p.Records.All() {
+		record := *r
+		record.WorkspaceID = core.DefaultWorkspaceID
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeState(t)
+	load := func() *store.ActivityState {
+		s, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	state.activity.incarnation = "current"
+	state.activity.publish(load())
+	p.ActivityFeed = state.activity.current.Load().feed
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	for id := range p.Records.Keys() {
+		cards.Insert(id, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 12, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:" + id}}}})
+	}
+	p.Metadata.NotificationCards = &cards
+	feed, err := state.updateActivity(&p, 0)
+	if err != nil || len(feed.Entries) != 2 {
+		t.Fatalf("capture: %+v, %v", feed, err)
+	}
+	p.ActivityFeed = feed
+	p.Records.GetMut("parent").ViewedThroughEventOrdinal = 12
+	if again, err := state.updateActivity(&p, 0); err != nil || again != feed {
+		t.Fatalf("conversation changed Activity: %+v %v", again, err)
+	}
+	if _, err := state.MarkActivityRead(t.Context(), 100, "obsolete"); err == nil || state.activity.current.Load().feed.ReadThroughSeq != 0 {
+		t.Fatal("accepted an old client's read on this daemon")
+	}
+	result, err := state.MarkActivityRead(t.Context(), feed.HighWaterSeq, feed.Incarnation)
+	if err != nil || result.ReadThroughSeq != 2 {
+		t.Fatalf("read: %+v %v", result, err)
+	}
+	s := load()
+	if s.Cutoffs["parent"] != 12 || s.Cutoffs["child"] != 12 || s.ReadThroughSeq != 2 {
+		t.Fatalf("reopened state: %+v", s)
+	}
+	state.activity.publish(s)
+	p.ActivityFeed = state.activity.current.Load().feed
+	p.ActivityCutoffs = s.Cutoffs
+	p.Metadata.NotificationCards = nil
+	after, err := state.updateActivity(&p, 0)
+	if err != nil || len(after.Entries) != 2 || after.Revision != s.Revision {
+		t.Fatalf("pruned: %+v %v", after, err)
+	}
+}
+
+func TestActivityFeedLegacyReceiptCoversOnlyImportant(t *testing.T) {
+	p := attnRuntime()
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack.Entries = []core.NotificationStackEntry{
+		{CompletedOrdinal: 4, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+		{CompletedOrdinal: 5, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageNone{}},
+	}
+	attnSetOperational(&p, "parent", &live)
+	p.LegacyImportant = map[string]uint64{"parent": 7}
+	projected := attnProjectStates(&p, attnIDs("parent"))
+	entries := projected.cards["parent"].Entries
+	if len(entries) != 1 || entries[0].CompletedOrdinal != 5 || entries[0].Kind != core.NotificationKindImportant {
+		t.Fatalf("upgrade: %+v", entries)
+	}
+	p.ActivityCutoffs = map[string]uint64{"parent": 5}
+	if _, exists := attnProjectStates(&p, attnIDs("parent")).cards["parent"]; exists {
+		t.Fatal("read inferred question returned")
+	}
+}
+
+func TestActivityFeedPendingFormsAreIndependent(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func(requests ...core.ElicitationRequest) []core.ActivityFeedEntry {
+		m := core.MaterializedSessionEmpty("parent")
+		m.PendingElicitations = requests
+		p.Transcripts.Insert("parent", attnTail(&m, 0))
+		p.ActivityForms = attnProjectStates(&p, attnIDs("parent")).forms
+		reconcileActivity(&s, &p)
+		var owner activityOwner
+		owner.publish(&s)
+		return owner.current.Load().feed.Entries
+	}
+	a, b := attnRequest("9", "first"), attnRequest("10", "second")
+	entries := publish(a, b)
+	if len(entries) != 2 || *entries[0].FormMessage != "first" || *entries[1].FormMessage != "second" {
+		t.Fatalf("forms: %+v", entries)
+	}
+	advanceActivity(&s, 2)
+	entries = publish(a)
+	if len(entries) != 2 || entries[0].Seq != 1 || entries[0].RequestID != "9" || !entries[1].Historical || *entries[1].FormMessage != b.Message {
+		t.Fatalf("after answering b: %+v", entries)
+	}
+}
+
+func TestActivityFeedReusedSlots(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func(raised int64, condition core.SessionAttention) {
+		message := "prompt"
+		p.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: "reused", CreatedAtMs: raised, FormMessage: &message}}
+		p.Metadata.SessionAttention.Insert("child", condition)
+		reconcileActivity(&s, &p)
+	}
+	publish(0, core.SessionAttentionUnreachable)
+	advanceActivity(&s, 2)
+	publish(10, core.SessionAttentionUnreachable)
+	if s.HighWaterSeq != 2 {
+		t.Fatal("learning the raise time replayed the form")
+	}
+	publish(20, core.SessionAttentionFailed)
+	publish(20, core.SessionAttentionFailed)
+	if s.HighWaterSeq != 4 || len(s.Rows) != 4 {
+		t.Fatalf("replacements: %+v", s)
+	}
+	for _, r := range s.Rows {
+		if (r.Seq <= s.ReadThroughSeq) != r.Historical || r.State != store.ActivityRetained {
+			t.Fatalf("new occurrence inherited old state: %+v", r)
+		}
+	}
+}
+
+func TestActivityFeedNativeRequestLifetime(t *testing.T) {
+	p := attnRuntime()
+	request := "input"
+	for _, source := range []string{"a", "b"} {
+		p.NativeAgents.Insert(source, core.NativeAgentSummary{Agent: core.NativeAgent{OwnerSessionID: "parent", State: core.NativeAgentStateRunning}, GenerationOrdinal: 1, PendingInput: true, PendingInputRequestID: &request})
+	}
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func() { p.ActivityForms = attnProjectStates(&p, attnIDs("parent")).forms; reconcileActivity(&s, &p) }
+	publish()
+	if len(s.Rows) != 2 {
+		t.Fatalf("native forms: %+v", s.Rows)
+	}
+	p.NativeAgents.GetMut("a").GenerationOrdinal++
+	publish()
+	if len(s.Rows) != 3 || s.HighWaterSeq != 3 {
+		t.Fatalf("lost native input history: %+v", s.Rows)
+	}
+}
+
+func TestActivityFeedSettlesLocatorAfterRead(t *testing.T) {
+	p := attnRuntime()
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func(message core.EntryMessage) {
+		live.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 5, Kind: core.NotificationKindNeedsInput, Message: message}}
+		attnSetOperational(&p, "parent", &live)
+		p.ActivityCutoffs = s.Cutoffs
+		cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+		for id, card := range attnProjectStates(&p, attnIDs("parent")).cards {
+			cards.Insert(id, card)
+		}
+		p.Metadata.NotificationCards = &cards
+		reconcileActivity(&s, &p)
+	}
+	publish(core.EntryMessageLocating{})
+	advanceActivity(&s, 1)
+	publish(core.EntryMessageFound{Value: "earlier"})
+	var o activityOwner
+	o.publish(&s)
+	entries := o.current.Load().feed.Entries
+	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].Completion.Message != (core.EntryMessageFound{Value: "earlier"}) {
+		t.Fatalf("selector after read: %+v", entries)
+	}
+}
+
+func TestActivityFeedReviewerPermissionHasOnePosition(t *testing.T) {
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	p.Records.GetMut("child").NotificationsIgnored = true
+	m := core.MaterializedSessionEmpty("child")
+	request := attnRequest("permission", "Allow?")
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	m.PendingElicitations = []core.ElicitationRequest{request}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	question := wiretypes.ReviewerQuestion{Role: "child", Request: request}
+	review := attnReview("parent", core.TurnReviewPhaseRunning{Roles: []core.RoleStatus{}})
+	review.Questions = []wiretypes.ReviewerQuestion{question}
+	p.Metadata.Reviews = []wiretypes.RuntimeReviewView{review}
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func() core.ActivityFeedEntry {
+		p.ActivityForms = attnProjectStates(&p, attnRecordIDs(&p)).forms
+		reconcileActivity(&s, &p)
+		var o activityOwner
+		o.publish(&s)
+		entries := o.current.Load().feed.Entries
+		if len(entries) != 1 || entries[0].SessionID != "parent" || entries[0].Holder != "child" {
+			t.Fatalf("mirrored request: %+v", entries)
+		}
+		return entries[0]
+	}
+	direct := publish()
+	p.Transcripts.Remove("child")
+	mirrored := publish()
+	if direct.Seq != mirrored.Seq || direct.RequestID != request.ID || mirrored.RequestID != question.SessionRequest().ID {
+		t.Fatalf("route changed identity: %+v -> %+v", direct, mirrored)
+	}
+}
+
+func TestActivityFeedRequestFollowsHolderWithoutReplaying(t *testing.T) {
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	m := core.MaterializedSessionEmpty("child")
+	req := attnRequest("id", "permission")
+	req.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	m.PendingElicitations = []core.ElicitationRequest{req}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	p.NativeAgents.Insert("source", core.NativeAgentSummary{
+		Agent:        core.NativeAgent{OwnerSessionID: "child", State: core.NativeAgentStateRunning},
+		PendingInput: true, PendingInputRequestID: &req.ID,
+	})
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func(display string) {
+		t.Helper()
+		p.Records.GetMut("child").NotificationsIgnored = display == "parent"
+		p.ActivityForms = attnProjectStates(&p, attnRecordIDs(&p)).forms
+		if len(p.ActivityForms) != 2 {
+			t.Fatalf("expected one route per request: %+v", p.ActivityForms)
+		}
+		reconcileActivity(&s, &p)
+		for _, form := range p.ActivityForms {
+			row := s.Rows[activityKey(form)]
+			if row.SessionID != display || row.Holder != "child" || row.Seq == 0 || row.Seq > 2 {
+				t.Fatalf("request replayed when routed to %s: %+v", display, row)
+			}
+		}
+	}
+	publish("child")
+	advanceActivity(&s, 2)
+	p.DecisionCards.Insert("later", core.DecisionCard{SessionID: "parent", DecisionID: "later"})
+	// The parent reattaches first. Neither the read nor a later eviction
+	// can be undone by an incomplete view of the holder.
+	child := p.Sessions.GetShared("child")
+	p.Sessions.Remove("child")
+	p.ActivityForms = nil
+	p.Records.GetMut("child").NotificationsIgnored = true
+	reconcileActivity(&s, &p)
+	p.Sessions.Insert("child", *child)
+	publish("parent")
+	for _, form := range p.ActivityForms {
+		if s.Rows[activityKey(form)].State != store.ActivityRetained {
+			t.Fatal("muting the previous route during reconnect hid a live request")
+		}
+	}
+	p.Sessions.Remove("child")
+	p.ActivityForms = nil
+	reconcileActivity(&s, &p)
+	p.Sessions.Insert("child", *child)
+	publish("child")
+	if len(s.Rows) != 3 || s.HighWaterSeq != 3 || s.ReadThroughSeq != 2 {
+		t.Fatalf("routing changed read state: %+v", s)
+	}
+	for i := 0; i < activityWindow; i++ {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{SessionID: "parent", DecisionID: id})
+	}
+	publish("child")
+	publish("parent")
+	for _, form := range p.ActivityForms {
+		if s.Rows[activityKey(form)].State != store.ActivityEvicted {
+			t.Fatal("routing restored an evicted request")
+		}
+	}
+	p.Sessions.Remove("parent")
+	p.ActivityForms = nil
+	reconcileActivity(&s, &p)
+	if len(s.Rows) != activityWindow+1 {
+		t.Fatal("connected holder's resolution waited for the display session")
+	}
+}
+
+func TestActivityFeedFailureAndLaunchShareArrivalOrder(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("child").UpdatedAt = "1970-01-01T00:00:00.010Z"
+	p.Metadata.SessionAttention.Insert("child", core.SessionAttentionFailed)
+	p.Metadata.NotificationDismissals.Insert("child", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}})
+	p.Metadata.SessionAttention.Insert("parent", core.SessionAttentionUnreachable)
+	p.ActivityFailureTimes.Insert("parent", 15)
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{
+		{CompletedOrdinal: 1, CompletedAtMs: 20}, {CompletedOrdinal: 2, CompletedAtMs: 40},
+	}})
+	p.Metadata.NotificationCards = &cards
+	p.ActivityLaunches = []core.ActivityFeedEntry{
+		{Kind: core.ActivityLaunch, LaunchID: "z", SessionID: "parent", CreatedAtMs: 30},
+		{Kind: core.ActivityLaunch, LaunchID: "a", CreatedAtMs: 30},
+	}
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	reconcileActivity(&s, &p)
+	p.Records.GetMut("child").UpdatedAt = "1970-01-01T00:00:00.060Z"
+	reconcileActivity(&s, &p)
+	var owner activityOwner
+	owner.publish(&s)
+	entries := owner.current.Load().feed.Entries
+	if len(entries) != 6 || entries[0].CreatedAtMs != 10 || entries[1].CreatedAtMs != 15 ||
+		entries[2].Kind != core.ActivityCompletion || entries[3].LaunchID != "z" ||
+		entries[4].LaunchID != "a" || entries[5].Kind != core.ActivityCompletion {
+		t.Fatalf("arrival order: %+v", entries)
+	}
+	p.ActivityFeed = owner.current.Load().feed
+	terminal := wiretypes.NewScopedProjection(&p, nil).Projection.ActivityFeed
+	if len(terminal.Entries) != 4 || terminal.Entries[3].Seq != 6 || len(p.ActivityFeed.Entries) != 6 {
+		t.Fatalf("terminal scope changed shared positions: %+v", terminal)
+	}
+	p.ActivityLaunches = nil
+	reconcileActivity(&s, &p)
+	if s.HighWaterSeq != 6 || len(s.Rows) != 6 {
+		t.Fatalf("retiring launches changed shared positions: %+v", s)
+	}
+}
+
+func TestActivityFeedMutedLaunchDoesNotEvict(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	for i := range activityWindow {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{SessionID: "parent", DecisionID: id})
+	}
+	reconcileActivity(&s, &p)
+	p.Records.GetMut("child").NotificationsIgnored = true
+	launch := core.ActivityFeedEntry{Kind: core.ActivityLaunch, LaunchID: "failure", SessionID: "child"}
+	p.ActivityLaunches = []core.ActivityFeedEntry{launch}
+	reconcileActivity(&s, &p)
+	p.ActivityLaunches = nil
+	p.Records.GetMut("child").NotificationsIgnored = false
+	reconcileActivity(&s, &p)
+	if _, retained := s.Rows[activityKey(launch)]; s.EvictedThroughSeq != 0 || retained {
+		t.Fatal("a muted launch took a visible slot")
+	}
+}
+
+func TestActivityFeedEvictionRetiresOnlyTheActivityReminder(t *testing.T) {
+	p := attnRuntime()
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack.Entries = []core.NotificationStackEntry{
+		{CompletedOrdinal: 12, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+	}
+	attnSetOperational(&p, "parent", &live)
+	p.Records.GetMut("parent").ViewedThroughEventOrdinal = 3
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	project := func() core.SessionAttention {
+		p.ActivityCutoffs = s.Cutoffs
+		rows := attnProjectStates(&p, attnIDs("parent"))
+		cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+		if card, ok := rows.cards["parent"]; ok {
+			cards.Insert("parent", card)
+		}
+		p.Metadata.NotificationCards = &cards
+		reconcileActivity(&s, &p)
+		advanceActivity(&s, 0)
+		return rows.states["parent"]
+	}
+	if project() != core.SessionAttentionImportant || len(s.Rows) != 1 {
+		t.Fatal("unread reply did not raise Activity attention")
+	}
+	for i := range activityWindow {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: "child"})
+	}
+	project()
+	if s.Cutoffs["parent"] != 12 || s.ReadThroughSeq != 0 || len(s.Rows) != activityWindow {
+		t.Fatalf("eviction: cutoff=%d shared=%d rows=%d", s.Cutoffs["parent"], s.ReadThroughSeq, len(s.Rows))
+	}
+	// The queued snapshot still has the evicted reply. It predates the
+	// cutoff and must not evict another event or replay that reply.
+	p.ActivityCutoffs = nil
+	seq := s.HighWaterSeq
+	reconcileActivity(&s, &p)
+	if s.HighWaterSeq != seq {
+		t.Fatal("stale capture replayed an evicted reply")
+	}
+	p.DecisionCards = core.NewSnapshotMap[string, core.DecisionCard]()
+	if project() == core.SessionAttentionImportant || len(s.Rows) != activityWindow || p.Records.GetShared("parent").ViewedThroughEventOrdinal != 3 {
+		t.Fatal("evicted completion kept the reminder or consumed the conversation receipt")
+	}
+}
+
+func TestActivityDecisionSurvivesSessionFailureAndResolution(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}}
+	card := core.DecisionCard{DecisionID: "pending", SessionID: "parent", Headline: "Which region?"}
+	p.ActivityOpenCards.Insert(card.DecisionID, card)
+	var owner activityOwner
+	show := func(state core.SessionState) int {
+		p.Records.GetMut("parent").State = state
+		var index decisionCardIndex
+		index.reconcile(&card, p.Records)
+		p.DecisionCards = index.visible
+		reconcileActivity(&s, &p)
+		owner.publish(&s)
+		return len(owner.current.Load().feed.Entries)
+	}
+	if show(core.SessionStateRunning) != 1 || show(core.SessionStateError) != 1 || show(core.SessionStateRunning) != 1 || !p.DecisionCards.ContainsKey(card.DecisionID) {
+		t.Fatal("session failure changed the FIFO")
+	}
+	p.DecisionCards.Remove(card.DecisionID)
+	p.ActivityOpenCards.Remove(card.DecisionID)
+	reconcileActivity(&s, &p)
+	owner.publish(&s)
+	entries := owner.current.Load().feed.Entries
+	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].Headline != card.Headline {
+		t.Fatalf("question after resolution: %+v", entries)
+	}
+}
+
+func TestActivityHistorySurvivesSlotReuseAndRestart(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state := testRuntimeState(t)
+	reload := func() {
+		s, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.activity.publish(s)
+	}
+	reload()
+	p := attnRuntime()
+	publish := func() []core.ActivityFeedEntry {
+		p.ActivityFeed = state.activity.current.Load().feed
+		f, err := state.updateActivity(&p, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Entries
+	}
+	first := "first failure"
+	p.Records.GetMut("parent").LastError = &first
+	p.Records.GetMut("parent").UpdatedAt = "1970-01-01T00:00:00.010Z"
+	p.Metadata.SessionAttention.Insert("parent", core.SessionAttentionFailed)
+	fail := func(gen uint64) {
+		p.Metadata.NotificationDismissals.Insert("parent", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: gen}})
+	}
+	fail(1)
+	p.Verdicts.Insert("child", wiretypes.SessionVerdict{WorkComplete: &core.WorkCompleteNotice{EpisodeID: "done", IdleSinceMs: 20}})
+	publish()
+	fail(2)
+	second := "second failure"
+	p.Records.GetMut("parent").LastError = &second
+	p.Verdicts.Remove("child")
+	publish()
+	p.Metadata.SessionAttention.Remove("parent")
+	p.Metadata.NotificationDismissals.Remove("parent")
+	publish()
+	reload()
+	entries := publish()
+	if len(entries) != 3 || entries[0].Headline != first || entries[1].EpisodeID != "done" || entries[2].Headline != second {
+		t.Fatalf("history: %+v", entries)
+	}
+	for i, e := range entries {
+		if e.Seq != uint64(i+1) || !e.Historical {
+			t.Fatalf("event %d: %+v", i, e)
+		}
+	}
+}
+
+func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state := testRuntimeStateWith(t, controller.Controller{Config: runtimeTestConfig(), State: core.NewStateState()})
+	s, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(s)
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	insertTestSession(state, record)
+	withOwner(state, func(o *runtimeStateOwner) struct{} {
+		o.installRelaySessions(map[string]struct{}{record.ID: {}})
+		return struct{}{}
+	})
+	for _, text := range []string{"First", "", "Second", ""} {
+		v := readyStartupView()
+		if text != "" {
+			v.Snapshot.Materialized.PendingElicitations = []core.ElicitationRequest{attnRequest("reused", text)}
+		}
+		if err := state.publishSession(t.Context(), record.ID, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Follow-up input clears the worker stack before the writer runs.
+	for _, revision := range []uint64{3, 4} {
+		v := readyStartupView()
+		live := *v.Snapshot.Operational.Get()
+		live.NotificationStack.Revision = revision
+		if revision == 3 {
+			live.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 3, CompletedAtMs: 100, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
+		}
+		v.Snapshot.Operational = core.NewSharedSnapshot(live)
+		if err := state.publishSession(t.Context(), record.ID, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, connected := range []bool{false, true} {
+		v := readyStartupView()
+		v.Connected = connected
+		if err := state.publishSession(t.Context(), record.ID, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first alert is displaced from the live browser list before
+	// either a dashboard or the Activity writer has seen any of them.
+	for i := range maxBrowserLaunchFailures + 1 {
+		id := fmt.Sprint(i)
+		reason := "failure " + id
+		state.recordBrowserAction(nil, nil, &server.ViewerLaunchFailure{ID: id, WorkspaceID: "project", Error: &reason})
+	}
+	// Handoff cancels the tracker before it has reconciled any of these.
+	for range 2 {
+		if err := state.drainActivity(); err != nil {
+			t.Fatal(err)
+		}
+		s, err = store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.activity.publish(s)
+	}
+	entries := state.activity.current.Load().feed.Entries
+	if len(entries) != maxBrowserLaunchFailures+5 {
+		t.Fatalf("arrivals: %+v", entries)
+	}
+	for i, want := range []string{"First", "Second"} {
+		e := entries[i]
+		if e.Kind != core.ActivityForm || e.FormMessage == nil || *e.FormMessage != want || !e.Historical {
+			t.Fatalf("form %d: %+v", i, e)
+		}
+	}
+	if e := entries[2]; e.Completion == nil || e.Completion.CompletedOrdinal != 3 {
+		t.Fatalf("lost a reply before follow-up: %+v", e)
+	}
+	if e := entries[3]; e.Kind != core.ActivityFailure || !e.Historical {
+		t.Fatalf("lost a transient disconnect: %+v", e)
+	}
+	if e := entries[4]; e.Kind != core.ActivityLaunch || e.LaunchID != "0" || e.Headline != "failure 0" || e.LaunchWorkspaceID != "project" {
+		t.Fatalf("displaced alert: %+v", e)
+	}
+}
+
+func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("child").NotificationsIgnored = true
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}}
+	var events []core.ActivityFeedEntry
+	for _, review := range []bool{true, false} {
+		e := core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: "child", DecisionID: fmt.Sprint(review), ReviewCheckin: review}
+		events = append(events, e)
+		e.Kind = core.ActivityResponse
+		e.Response = &core.ActivityResponseContent{Choice: "Continue"}
+		events = append(events, e)
+	}
+	reconcileActivity(&s, &p, events...)
+	reconcileActivity(&s, &p)
+	var o activityOwner
+	o.publish(&s)
+	entries := o.current.Load().feed.Entries
+	if len(entries) != 2 || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
+		t.Fatalf("muted Activity: %+v", entries)
+	}
+}
+
+func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
+	isolateTestStore(t)
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner := runtimeTestSession("owner", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateFollowingStore(t)
+	persisted, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(persisted)
+	withOwner(state, func(o *runtimeStateOwner) struct{} {
+		o.installRelaySessions(map[string]struct{}{owner.ID: {}})
+		return struct{}{}
+	})
+	live := readyStartupView()
+	live.Snapshot.Materialized = core.MaterializedSessionEmpty(owner.ID)
+	if err := state.publishSession(t.Context(), owner.ID, live); err != nil {
+		t.Fatal(err)
+	}
+	view := nativeAgentTestView("child", 1, 1)
+	publish := func(requests ...core.ElicitationRequest) {
+		view.Projection.PendingElicitations = requests
+		body, err := core.SerdeJSON(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = store.DatabaseWriterExecute(writer.Writer(), "publish native input", func(c *store.Connection) (struct{}, error) {
+			_, err := c.Exec("INSERT INTO native_agents(owner,child,staging,body) VALUES('owner','child',0,?) ON CONFLICT(owner,child,staging) DO UPDATE SET body=excluded.body", string(body))
+			return struct{}{}, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := attnRequest("first", "Which region?")
+	second := attnRequest("second", "Which color?")
+	third := attnRequest("third", "Which size?")
+	// All requests share a timestamp. Closing the second one exposes
+	// the first again without issuing it a second time.
+	publish(first)
+	publish(first, second)
+	publish(first)
+	publish(first, third)
+	for range 2 {
+		if err := state.drainActivity(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nativeForms := func() []core.ActivityFeedEntry {
+		var forms []core.ActivityFeedEntry
+		for _, e := range state.activity.current.Load().feed.Entries {
+			if e.Native {
+				forms = append(forms, e)
+			}
+		}
+		return forms
+	}
+	forms := nativeForms()
+	if len(forms) != 3 {
+		t.Fatalf("native requests: %+v", forms)
+	}
+	for i, request := range []core.ElicitationRequest{first, second, third} {
+		if forms[i].Historical != (i == 1) || forms[i].FormMessage == nil || *forms[i].FormMessage != request.Message {
+			t.Fatalf("native request %d: %+v", i, forms[i])
+		}
+	}
+	publish(first)
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	if entries := nativeForms(); len(entries) != 3 || entries[0].Historical || !entries[2].Historical {
+		t.Fatalf("re-exposed request moved or duplicated: %+v", entries)
+	}
+	// Close and reopen the same native slot, without a clock tick or
+	// an intervening publication of the empty slot.
+	publish()
+	publish(attnRequest("first", "New occurrence"))
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	if entries := nativeForms(); len(entries) != 4 || !entries[0].Historical || entries[3].Historical || *entries[3].FormMessage != "New occurrence" {
+		t.Fatalf("reopened native request: %+v", entries)
+	}
+	if pending, err := store.LoadNativeArrivals(0, state.activity.current.Load().state.NativeSeq); err != nil || len(pending) != 0 {
+		t.Fatalf("consumed native requests: %+v %v", pending, err)
+	}
+}

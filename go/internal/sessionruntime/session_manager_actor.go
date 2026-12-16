@@ -3228,36 +3228,6 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 				return nil, err
 			}
 		}
-		if fresh.OperationalState().SupportsNotificationStack() {
-			committed, err := store.WriterCommittedState()
-			if err != nil {
-				return nil, err
-			}
-			if committed != nil {
-				if record := committed.State.Sessions.GetShared(target.SessionID); record != nil {
-					if commandID, command, _, ok := NotificationsRead(fresh.OperationalState(), record.ViewedThroughEventOrdinal); ok {
-						sessionID := target.SessionID
-						checking := core.SpawnBlocking(func() async.Result[store.ActorSubmissionSnapshot] {
-							snapshot, err := store.ActorSubmissionCheck(sessionID, nil)
-							return async.Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
-						})
-						read, err := checking.Join(ctx)
-						if err == nil {
-							err = read.Err
-						} else {
-							err = fmt.Errorf("actor submission reader failed: %w", err)
-						}
-						if err != nil {
-							slog.Warn("could not check submission fence before pruning read notifications on relay attachment", "session_id", target.SessionID, "error", err)
-						} else if decision := submissionFenceForSnapshot(gate, target.SessionID, read.Value, command); decision.Refuse {
-							slog.Debug("skipped read-notification pruning on fenced relay attachment", "session_id", target.SessionID, "reason", submissionFenceReasonName(decision.Reason))
-						} else if _, err := fresh.SubmitAccepted(ctx, commandID, command); err != nil {
-							slog.Warn("could not prune read notifications on relay attachment", "session_id", target.SessionID, "error", err)
-						}
-					}
-				}
-			}
-		}
 		if actor != nil {
 			fresh.SetHistoryExecutor(actor.History)
 			reads, err := fresh.syncReads(ctx, actor, cpu)

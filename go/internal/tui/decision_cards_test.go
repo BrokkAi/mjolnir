@@ -934,5 +934,50 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if !d.TranscriptHasFocus() {
 		t.Fatalf("keyboard left on vanished pane: %v", d.Focus())
 	}
-	core.AssertGolden(t, "testdata", "session-decision-pane", output.String())
+	core.AssertPlatformGolden(t, "testdata", "session-decision-pane", output.String())
+}
+
+func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("format", "d1")
+	card.Summary = "Keep **both**."
+	card.Recommendation = "Choose `one`."
+	card.Options[0].Label = "Use *Postgres*"
+	rows := d.decisionBody(&card, 80)
+	if rows[1].text != "Keep both." || rows[2].line.String() != "" || rows[3].text != "Recommendation: Choose one." {
+		t.Fatalf("background and recommendation = %q / %q / %q", rows[1].text, rows[2].line.String(), rows[3].text)
+	}
+	if !slices.ContainsFunc(rows[1].line.Spans, func(s chat.Span) bool {
+		return s.Content == "both" && s.Style.AddModifier&chat.ModifierBold != 0
+	}) {
+		t.Fatalf("missing emphasis in %#v", rows[1].line.Spans)
+	}
+	if !slices.ContainsFunc(rows, func(row decisionRow) bool {
+		return row.control != nil && row.control.Kind == decisionControlOption && strings.Contains(row.text, "Use Postgres")
+	}) {
+		t.Fatal("formatted option lost its control or label")
+	}
+	card.Summary = ""
+	if got := d.decisionBody(&card, 80)[1].text; got != "Recommendation: Choose one." {
+		t.Fatalf("recommendation without background = %q", got)
+	}
+}
+
+func TestActivityMarkdownSelectionAndChainedMarker(t *testing.T) {
+	d := decisionFixtureDashboard()
+	key := priorityCardKey{sessionID: "d1"}
+	const source = "# **Result**\n\nUse `one` long sentence."
+	for _, prefix := range []string{"! ", ""} {
+		wrapped := d.wrappedNotificationText(key, prefix, source, 12)
+		if wrapped.logical[0] != prefix+"# Result" || wrapped.logical[len(wrapped.logical)-1] != "Use one long sentence." {
+			t.Fatalf("logical text for %q = %q", prefix, wrapped.logical)
+		}
+		selection := chat.JoinSelectableTexts(12, wrapped.parts...)
+		if got := selection.SelectionText(&chat.SelectionRange{End: chat.ContentPos{Row: wrapped.rows - 1, Col: 11}}); got != strings.Join(wrapped.logical, "\n") {
+			t.Fatalf("copied %q from %q", got, wrapped.logical)
+		}
+		if wrapped.rows <= len(wrapped.logical) {
+			t.Fatal("expected soft wrapping")
+		}
+	}
 }

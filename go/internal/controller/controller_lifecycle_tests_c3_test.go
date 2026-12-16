@@ -29,12 +29,24 @@ import (
 func TestOriginDeltaMoveReusesTheSourceLeaseUntilQuiescence(t *testing.T) {
 	lifecycleCRequireLinux(t)
 	const child = "MJ_TEST_ORIGIN_DELTA_MOVE_LEASE"
-	if _, isChild := os.LookupEnv(child); !isChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-			Env(child, "1").
-			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayManagedWorktreeSyncProtocol)).
-			Env("MJ_INSTANCE", "origin-delta-move-lease").
-			IsolatedStore(t.TempDir()))
+	mode, isChild := os.LookupEnv(child)
+	if !isChild {
+		for _, mode := range []string{"interrupt", "idle"} {
+			test := targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+				Env(child, mode).
+				Env("MJ_INSTANCE", "origin-delta-move-lease").
+				IsolatedStore(t.TempDir())
+			if mode == "idle" {
+				hook := filepath.Join(t.TempDir(), "hook")
+				requireNoError(t, os.WriteFile(hook+".release", nil, 0o600))
+				test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleMoveProtocol)).
+					Env("MJ_TEST_CUT_QUIESCE_HOOK", hook).
+					Env("MJ_TEST_CUT_QUIESCE_MODE", "invalid")
+			} else {
+				test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayManagedWorktreeSyncProtocol))
+			}
+			runIsolatedChild(t, test)
+		}
 		return
 	}
 	installIsolatedWriter(t)
@@ -98,39 +110,28 @@ exit 2
 	sourceRelay, err := moveSourceRelayLease(ctx, &admission, &channels.Control, core.LatchRelaySession)
 	requireNoError(t, err)
 	defer sourceRelay.Drop()
-	heldRelay := sourceRelay.take()
-	if heldRelay == nil {
+	if !sourceRelay.isHeld() {
 		t.Fatal("Move holds the live relay")
 	}
-	if got := controllerRelayLeaseConnectionMut(&heldRelay).ProtocolVersion(); got != core.RelayManagedWorktreeSyncProtocol {
-		t.Fatalf("protocol version = %d, want %d", got, core.RelayManagedWorktreeSyncProtocol)
+	connection := controllerRelayLeaseConnectionMut(&sourceRelay.v0)
+	if got := connection.ProtocolVersion(); fmt.Sprint(got) != os.Getenv(core.LatchRelayMaxProtocol) {
+		t.Fatalf("unexpected protocol version %d", got)
 	}
+	original := connection.Client
 	pending := "hidden context before origin-delta stop"
-	requireNoError(t, controllerRelayLeaseConnectionMut(&heldRelay).InstallPromptContext(ctx, pending))
+	requireNoError(t, connection.InstallPromptContext(ctx, pending))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(core.LatchRelaySession))
+	operation.AcknowledgeInterruption = mode == "interrupt"
 
 	// Rust: `tokio::time::timeout(15s, ..)`; a timeout cancels the call.
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, 1)
+	executor := NewRecordingProcessExecutor(WorkerCheckpoint{})
+	leased := sourceRelay
+	sourceRelay = MoveSourceRelay{}
 	go func() {
-		_, err := controller.suspendSessionControlledWithManager(
-			callCtx,
-			&admission,
-			core.LatchRelaySession,
-			core.ProcessExecutor{},
-			&channels.Control,
-			&moveSourceCapture{operation: &operation},
-			SourceTargetDispositionRetainForInPlaceSwap,
-			checkpointExportPolicyOriginDelta,
-			&core.SuspendConsent{},
-			nil,
-			heldRelay,
-			latchExclusivityInterrupt,
-			nil,
-			SuspendSettlementSuspend,
-		)
-		results <- err
+		results <- controller.ExecuteMove(callCtx, &admission, &operation, nil, executor, &channels.Control, leased)
 	}()
 	var suspendErr error
 	select {
@@ -140,8 +141,17 @@ exit 2
 		t.Fatal("origin-delta Move suspend must reuse the lease and finish")
 	}
 	suspendErr = lifecycleCError(t, suspendErr, "the origin-delta Move suspend succeeded")
-	if !strings.Contains(lifecycleCLossyChain(suspendErr), "injected quiescence refusal") {
+	if mode == "idle" {
+		if _, err := os.Stat(os.Getenv("MJ_TEST_CUT_QUIESCE_HOOK") + ".requested"); err != nil || !CheckpointWasDeferred(suspendErr) {
+			t.Fatalf("idle Move must defer on worker refusal: %v, %v", err, suspendErr)
+		}
+		if calls := executor.MoveStopCalls(); calls != 0 {
+			t.Fatalf("refused idle Move stopped borrowers %d times", calls)
+		}
+	} else if !strings.Contains(lifecycleCLossyChain(suspendErr), "injected quiescence refusal") {
 		t.Fatal(lifecycleCLossyChain(suspendErr))
+	} else if calls := executor.MoveStopCalls(); calls != 1 {
+		t.Fatalf("confirmed interruption stopped borrowers %d times, want once", calls)
 	}
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
@@ -156,7 +166,11 @@ exit 2
 	}
 	lease, err := handle.LeaseConnection(ctx, &admission)
 	requireNoError(t, err)
-	lease.Release()
+	defer lease.Release()
+	// Disconnecting the owner releases the worker's checkpoint barrier.
+	if mode == "idle" && lease.ConnectionMut().Client == original {
+		t.Fatal("the controller returned the refused Move's barrier connection to the actor")
+	}
 }
 
 func TestOlderWorkerSuspendPreflightRefusesBeforeTouchingWorker(t *testing.T) {

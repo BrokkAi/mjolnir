@@ -558,7 +558,7 @@ func (p Paragraph) LineCount(width int) int {
 
 // WrappedTextRow carries a painted row and its source line for selection.
 type WrappedTextRow struct {
-	Paint        string
+	Paint        Line
 	Text         string
 	Continuation bool
 }
@@ -572,7 +572,7 @@ func transcriptTextRows(text Text, width int) []WrappedTextRow {
 	var rows []WrappedTextRow
 	for _, logical := range text.Lines {
 		for index, line := range WrapStyledLine(logical, width, 0) {
-			row := WrappedTextRow{Paint: line.String(), Continuation: index > 0}
+			row := WrappedTextRow{Paint: line, Continuation: index > 0}
 			if index == 0 {
 				row.Text = logical.String()
 			}

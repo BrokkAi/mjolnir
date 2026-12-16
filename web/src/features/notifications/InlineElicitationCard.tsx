@@ -12,6 +12,7 @@ import { t, tf } from '../../l10n';
 import { pruneElicitationSubmissionsForSessions, selectDetailError, selectDetailStale, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { elicitationSubmissionKey, parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationCard } from '../elicitation/ElicitationCard';
+import { MarkdownContent } from '../../components/MarkdownContent';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { decisionSessionStatusLabel, elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
 
@@ -149,7 +150,7 @@ export function InlineElicitationCard({
   const body = needsDetail ? (
     <div className="min-w-0">
       {publishedMessage && (
-        <p className="line-clamp-2 min-w-0 break-words text-[13px] text-fg">{publishedMessage}</p>
+        <MarkdownContent compact className="line-clamp-2" text={publishedMessage} />
       )}
       {error ? (
         <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 p-2">
@@ -173,9 +174,7 @@ export function InlineElicitationCard({
   ) : (
     <div className="min-w-0">
       {publishedMessage && (
-        <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
-          {publishedMessage}
-        </p>
+        <MarkdownContent compact className="line-clamp-3" text={publishedMessage} />
       )}
       <p className="mt-1 text-[13px] text-muted">
         {answered

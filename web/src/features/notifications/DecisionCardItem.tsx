@@ -2,7 +2,7 @@ import { ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS }
 import { newCommandId } from '../conversation/Composer';
 import { useState } from 'react';
 import type { DecisionCard, DecisionResponseKind, SessionRow } from '../../api/types';
-import { MarkdownContent } from '../../components/MarkdownContent';
+import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownContent';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
@@ -68,22 +68,22 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
         else if (row.workspace_id) navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' });
       }}>{t('Resume')}</button>}
     </div>
-    {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>}
+    {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg"><InlineMarkdown text={card.headline} /></h2>}
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}
-    {card.recommendation && <section className="mt-2"><h3 className="font-semibold text-fg">{t('Recommendation')}</h3><MarkdownContent text={card.recommendation} compact /></section>}
-    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
+    {card.recommendation && <section className={card.summary?.trim() ? 'mt-[1lh]' : 'mt-2'}><h3 className="font-semibold text-fg">{t('Recommendation')}</h3><MarkdownContent text={card.recommendation} compact /></section>}
+    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} markdownDescription description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
     {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     {card.evidence?.map((block, i) => <section key={i} className="mt-3 min-w-0">
-      {block.title && <h3 className="font-semibold text-fg">{block.title}</h3>}
+      {block.title && <h3 className="font-semibold text-fg"><InlineMarkdown text={block.title} /></h3>}
       {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : <>
-        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{block.headers.map((h, j) => <th className="border-b border-line p-2" key={j}>{h}</th>)}</tr></thead><tbody>{block.rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td className="border-b border-line p-2" key={k}>{cell}</td>)}</tr>)}</tbody></table></div>
-        {block.note && <p className="text-sm text-muted">{block.note}</p>}
+        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{block.headers.map((h, j) => <th className="border-b border-line p-2" key={j}><InlineMarkdown text={h} /></th>)}</tr></thead><tbody>{block.rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td className="border-b border-line p-2" key={k}><InlineMarkdown text={cell} /></td>)}</tr>)}</tbody></table></div>
+        {block.note && <MarkdownContent compact className="text-muted" text={block.note} />}
       </>}
     </section>)}
-    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
+    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} <InlineMarkdown text={qa.question} /></button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <MarkdownContent compact className="text-muted" text={qa.citation} />}</div>}</div>; })}</div>
     {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
       <h3 className="font-semibold">{t('You asked')}</h3>
-      <p className="whitespace-pre-wrap break-words">{item.question}</p>
+      <MarkdownContent compact text={item.question} />
     </section>)}
     {!conversation && <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
       <input aria-label={t('Quick Reply')} className="min-w-0 grow basis-40 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />

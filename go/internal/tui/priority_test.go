@@ -3118,8 +3118,7 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 		Message:    "New question",
 	}
 	cards.Insert("q1", q1Card)
-	dashboard.publishedCards = &cards
-	dashboard.pruneSkippedCards()
+
 	dashboard.SetNotificationCards(&cards)
 	afterNewReq := dashboard.priorityEntries(PriorityTabDecisions)
 	if len(afterNewReq) != 2 || afterNewReq[1].sessionID != "q1" {
@@ -4726,7 +4725,7 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 			}
 			c := streamContext{dashboard: d, width: width}
 			stream := priorityStream{}
-			c.addNotificationPreview(&stream, 0, priorityCardKey{sessionID: "probe"}, text.String())
+			c.addNotificationPreview(&stream, 0, priorityCardKey{sessionID: "probe"}, "", text.String())
 			var parts []chat.SelectableText
 			for _, row := range stream.rows {
 				if row.continuation {
@@ -4866,9 +4865,38 @@ func TestServedDecisionAttentionDoesNotCreateNotification(t *testing.T) {
 			t.Fatal("served decision attention created a duplicate notification")
 		}
 	}
-	d.submitNotificationTarget("d1", core.NotificationDismissalStack{})
+	d.submitNotificationTarget("d1", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}})
 	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelWaiting {
 		t.Fatalf("pending dismissal masked open decision: %v", got)
+	}
+	d.SetDecisionCards(nil)
+	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelWaiting {
+		t.Fatalf("pending failure dismissal masked a request: %v", got)
+	}
+	serveAttention(d, []string{"d1"}, core.SessionAttentionImportant)
+	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelImportant {
+		t.Fatalf("pending failure dismissal masked a reply: %v", got)
+	}
+}
+
+func TestWorkCompleteGoToSessionDismissesDisplayedEpisode(t *testing.T) {
+	d := priorityDashboard()
+	verdicts := *d.sessionVerdicts.Get()
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "later", IdleSinceMs: 200}
+	verdicts.Insert("d1", v)
+	d.SetSessionVerdicts(verdicts)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	drawn(d, 140, 90)
+	area, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "d1", EpisodeID: "later"})
+	if !ok {
+		t.Fatal("later work missing")
+	}
+	open, ok := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)).(DashboardActionDismissNotification)
+	if !ok || open.OpenSession == nil || open.SessionID != "d1" || open.Target != (core.NotificationDismissalWorkComplete{EpisodeID: "later"}) {
+		t.Fatalf("go to session: %#v", open)
 	}
 }
 
@@ -5009,20 +5037,15 @@ func TestGlideQuestionDismissControls(t *testing.T) {
 	d.focus = FocusNotifications
 	d.focusPriorityCard(priorityCardKey{sessionID: "q1"})
 	lines := drawn(d, 140, 90)
-	for _, cmd := range []CommandId{CommandIdNotificationOpen, CommandIdNotificationClear} {
-		control := SurfaceControlNotification{Command: cmd, SessionID: "q1"}
-		if _, ok := d.surfaceForm.ControlArea(control); !ok {
-			t.Fatalf("missing %v: %s", cmd, strings.Join(lines, "\n"))
+	if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"}); !ok {
+		t.Fatalf("missing Open: %s", strings.Join(lines, "\n"))
+	}
+	for _, cmd := range []CommandId{CommandIdNotificationSuspend, CommandIdNotificationClear} {
+		if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: cmd, SessionID: "q1"}); ok {
+			t.Fatalf("question offered %v", cmd)
 		}
 	}
-	if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationSuspend, SessionID: "q1"}); ok {
-		t.Fatal("question offered suspend")
-	}
-	control := SurfaceControlNotification{Command: CommandIdNotificationClear, SessionID: "q1"}
-	area, _ := d.surfaceForm.ControlArea(control)
-	if action, ok := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)).(DashboardActionDismissNotification); !ok || action.SessionID != "q1" || action.Target != target {
-		t.Fatalf("dismiss = %#v", action)
-	}
+	requireDashboardAction(t, d.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
 }
 
 func TestDecisionKindsAndWorkCompleteSuppression(t *testing.T) {

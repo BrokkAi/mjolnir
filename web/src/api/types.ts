@@ -967,8 +967,43 @@ export interface DecisionCard {
   user_questions?: { question: string; asked_at_ms: number }[];
 }
 
+export interface ActivityResponseContent {
+  choice?: string;
+  note?: string;
+  dismissed?: boolean;
+}
+
+export interface ActivityFeed {
+  incarnation: string;
+  revision: number;
+  read_through_seq: number;
+  high_water_seq: number;
+  entries: {
+    seq: number;
+    session_id: string;
+    created_at_ms: number;
+    response?: ActivityResponseContent;
+    kind: 'response' | 'completion' | 'decision' | 'failure' | 'form' | 'work_complete' | 'launch';
+    launch_id?: string;
+    launch_workspace_id?: string;
+    review_checkin?: boolean;
+    completion?: NotificationStackEntry;
+    decision_id?: string;
+    headline?: string;
+    historical?: boolean;
+    holder?: string;
+    request_id?: string;
+    episode_id?: string;
+    form_message?: string;
+    native?: boolean;
+    failure_gen?: number;
+    failure_attention?: SessionAttention;
+  }[];
+}
+
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
 export interface SnapshotMetadata {
+  activity_feed?: ActivityFeed;
   decision_cards?: DecisionCard[];
   operator_away: boolean;
   /** Counts presence changes; absent from daemons older than this field. */
@@ -1773,6 +1808,7 @@ export interface WikiRow {
 
 export interface WikiStatus {
   state: WikiIndexState;
+  error?: string;
 }
 
 export interface WikiSearchPage {
@@ -1792,7 +1828,7 @@ export interface WikiSyncProgress {
 }
 
 export interface WikiSyncStatus {
-  epoch: number;
+  epoch: string;
   version: number;
   requested: number;
   started: number;

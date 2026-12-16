@@ -209,9 +209,10 @@ type WorkerIdentity struct {
 func (w WorkerIdentity) IsAlive() (bool, error) { return workerIdentityIsAlive(w) }
 
 type SuspendRequest struct {
-	// IdleSuspend stops the parent before the daemon stops borrowers.
-	// When borrowers exist the checkpoint worker drains the full scope.
-	IdleSuspend   bool           `json:"idle_suspend,omitempty"`
+	// Idle Suspend and Move stop the parent before the daemon stops
+	// borrowers. The checkpoint worker then drains the full scope.
+	// Keep the original idle_suspend field in durable requests.
+	ParentFirst   bool           `json:"idle_suspend,omitempty"`
 	Operation     string         `json:"operation"`
 	Worker        WorkerIdentity `json:"worker"`
 	Checkout      string         `json:"checkout"`
@@ -238,7 +239,7 @@ func (r SuspendRequest) MarshalJSON() ([]byte, error) {
 // to empty.
 func (r *SuspendRequest) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		IdleSuspend   bool            `json:"idle_suspend"`
+		ParentFirst   bool            `json:"idle_suspend"`
 		Operation     *string         `json:"operation"`
 		Worker        *WorkerIdentity `json:"worker"`
 		Checkout      *string         `json:"checkout"`
@@ -255,7 +256,7 @@ func (r *SuspendRequest) UnmarshalJSON(data []byte) error {
 	case wire.Checkout == nil:
 		return errors.New("missing field `checkout`")
 	}
-	*r = SuspendRequest{IdleSuspend: wire.IdleSuspend, Operation: *wire.Operation, Worker: *wire.Worker, Checkout: *wire.Checkout, ChildSessions: wire.ChildSessions}
+	*r = SuspendRequest{ParentFirst: wire.ParentFirst, Operation: *wire.Operation, Worker: *wire.Worker, Checkout: *wire.Checkout, ChildSessions: wire.ChildSessions}
 	if r.ChildSessions == nil {
 		r.ChildSessions = []string{}
 	}

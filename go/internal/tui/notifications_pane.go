@@ -88,12 +88,16 @@ type NotificationsPane struct {
 // wrappedTextEntry is one card text's wrapped rows, grouped by source
 // line, with the source line each group wraps.
 type wrappedTextEntry struct {
-	text    string
-	width   int
-	logical []string
-	parts   []chat.SelectableText
-	hashes  []uint64
-	rows    int
+	prefix   string
+	theme    core.UiTheme
+	ascii    bool
+	language l10n.Localizer
+	text     string
+	width    int
+	logical  []string
+	parts    []chat.SelectableText
+	hashes   []uint64
+	rows     int
 }
 
 // notificationMessageKey is where a message was read from.
@@ -340,7 +344,7 @@ func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
 }
 
 func (d *DashboardState) pruneSkippedCards() {
-	published := d.publishedCards
+	published := d.notificationCards
 	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
 		switch skipped := card.(type) {
 		case SkippedCardWorkComplete:
@@ -377,16 +381,18 @@ type NotificationGesture struct {
 }
 
 type NotificationEntry struct {
-	event     priorityEventKey
-	itemIndex int
-	sessionID string
-	level     AttentionLevel
-	title     string
-	project   string
-	recency   uint64
-	unstamped bool
-	target    core.NotificationDismissal
-	published *wiretypes.NotificationCard
+	activitySeq uint64
+	history     *core.ActivityFeedEntry
+	event       priorityEventKey
+	itemIndex   int
+	sessionID   string
+	level       AttentionLevel
+	title       string
+	project     string
+	recency     uint64
+	unstamped   bool
+	target      core.NotificationDismissal
+	published   *wiretypes.NotificationCard
 	// decision is the Decision Card this entry shows; nil for notification
 	// entries.
 	decision     *core.DecisionCard
@@ -394,6 +400,9 @@ type NotificationEntry struct {
 }
 
 func (e *NotificationEntry) decisionID() string {
+	if e.history != nil && e.history.Kind == core.ActivityDecision {
+		return e.history.DecisionID
+	}
 	if e.decision == nil {
 		return ""
 	}
@@ -495,16 +504,12 @@ func (d *DashboardState) candidateIsElicitation(candidate *priorityCandidate) bo
 // entryIsElicitation is [DashboardState.candidateIsElicitation] for a deck
 // entry.
 func (d *DashboardState) entryIsElicitation(entry *NotificationEntry) bool {
-	if entry.decision != nil || entry.workComplete != nil || entry.event.kind == priorityEventCompletion {
+	if entry.history != nil || entry.decision != nil || entry.workComplete != nil || entry.event.kind == priorityEventCompletion {
 		return false
 	}
 	return d.candidateIsElicitation(&priorityCandidate{
 		id: entry.sessionID, level: entry.level, published: entry.published,
 	})
-}
-
-func (d *DashboardState) entryIsGlideQuestion(entry *NotificationEntry) bool {
-	return entry.event.kind != priorityEventCompletion && entry.level == AttentionLevelWaiting && !d.entryIsDecision(entry)
 }
 
 func nativeInput(card *wiretypes.NotificationCard) bool {
@@ -514,7 +519,7 @@ func nativeInput(card *wiretypes.NotificationCard) bool {
 // Inferred needs-input turns belong only in Activity. A waiting badge alone
 // does not establish that the agent has an explicit request open.
 func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
-	return entry.event.kind != priorityEventCompletion && d.candidateIsDecision(&priorityCandidate{
+	return entry.history == nil && entry.event.kind != priorityEventCompletion && d.candidateIsDecision(&priorityCandidate{
 		id: entry.sessionID, level: entry.level, published: entry.published,
 		decision: entry.decision, workComplete: entry.workComplete,
 	})
@@ -915,6 +920,12 @@ type priorityTotals struct {
 }
 
 func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
+	if d.activity.feed != nil {
+		if !d.ModalOpen() && len(deck) > 0 {
+			d.activity.drawn = deck[len(deck)-1].activitySeq
+		}
+		return
+	}
 	if d.viewedActivity == nil {
 		d.viewedActivity = make(map[priorityCardKey]struct{}, len(deck))
 	} else {
@@ -940,7 +951,11 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 	deck := d.activity.events
 	counts.activity = len(deck)
 	for i := range deck {
-		if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
+		if f := d.activity.feed; f != nil {
+			if deck[i].activitySeq > max(f.ReadThroughSeq, d.activity.optimistic) {
+				counts.unseen++
+			}
+		} else if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
 			counts.unseen++
 		}
 	}
@@ -994,13 +1009,32 @@ func (e *NotificationEntry) isFailure() bool {
 // conversation to answer, so it never reads, restores or submits a draft,
 // including one left by an earlier card of the same session.
 func (e *NotificationEntry) allowsQuickReply() bool {
-	return !e.isFailure()
+	return e.history == nil && !e.isFailure()
+}
+
+func activityHistoryLabel(h *core.ActivityFeedEntry) string {
+	switch {
+	case h.Kind == core.ActivityResponse:
+		return l10n.T("Your decision")
+	case h.Kind == core.ActivityForm:
+		return l10n.T("Input request")
+	case h.Kind == core.ActivityWorkComplete:
+		return l10n.T("Work complete")
+	case h.Kind == core.ActivityFailure:
+		if h.FailureAttention == core.SessionAttentionUnreachable {
+			return l10n.T("Unreachable")
+		}
+		return l10n.T("Session failed")
+	}
+	return l10n.T("Decision")
 }
 
 // marker is the glyph that opens the entry's header: `?` for a question, `!`
 // for an update, and the failure glyph for a session that broke.
 func (e *NotificationEntry) marker() string {
 	switch {
+	case e.history != nil:
+		return activityHistoryLabel(e.history) + " ·"
 	case e.isFailure():
 		return attentionGlyph(e.level)
 	case e.level == AttentionLevelWaiting:
@@ -1077,6 +1111,11 @@ func (d *DashboardState) notificationEntry(
 	if session == nil || session.NotificationsIgnored {
 		return nil
 	}
+	return d.sessionNotificationEntry(session, level, target, published)
+}
+
+func (d *DashboardState) sessionNotificationEntry(session *core.SessionRecord, level AttentionLevel, target core.NotificationDismissal, published *wiretypes.NotificationCard) *NotificationEntry {
+	id := session.ID
 	itemIndex := 0
 	if published != nil && published.Form != nil {
 		itemIndex = len(published.Entries)
@@ -1094,7 +1133,7 @@ func (d *DashboardState) notificationEntry(
 }
 
 func (d *DashboardState) notificationDestination(entry *NotificationEntry) string {
-	if entry.decision != nil || entry.workComplete != nil {
+	if entry.history != nil || entry.decision != nil || entry.workComplete != nil {
 		return entry.sessionID
 	}
 	if card := entry.published; card != nil {
@@ -1171,25 +1210,29 @@ func (d *DashboardState) pruneNotificationCaches(deck []NotificationEntry) {
 // wrappedNotificationText wraps text to width, reusing the event's last
 // layout when neither its text nor the width changed. Scrolling and
 // redraws therefore never re-wrap a card whose words stayed put.
-func (d *DashboardState) wrappedNotificationText(key priorityCardKey, text string, width int) wrappedTextEntry {
+func (d *DashboardState) wrappedNotificationText(key priorityCardKey, prefix, text string, width int) wrappedTextEntry {
 	pane := &d.notifications
 	if pane.wrappedCache == nil {
 		pane.wrappedCache = map[priorityCardKey]wrappedTextEntry{}
 	}
-	if entry, ok := pane.wrappedCache[key]; ok && entry.text == text && entry.width == width {
+	theme, ascii, language := chat.Current(), chat.ASCII(), l10n.Current()
+	if entry, ok := pane.wrappedCache[key]; ok && entry.prefix == prefix && entry.text == text && entry.width == width && entry.theme == theme && entry.ascii == ascii && entry.language == language {
 		return entry
 	}
-	logical := strings.Split(text, "\n")
-	parts := make([]chat.SelectableText, 0, len(logical))
-	hashes := make([]uint64, 0, len(logical))
-	rows := 0
-	for _, line := range logical {
-		part := chat.NewSelectableText(line, width)
-		rows += len(part.Rows())
-		parts = append(parts, part)
-		hashes = append(hashes, priorityTextHash(line))
+	entry := wrappedTextEntry{prefix: prefix, text: text, width: width, theme: theme, ascii: ascii, language: language}
+	for i, md := range chat.MarkdownLines(text, width, chat.Style{}) {
+		line, indent := md.Line, md.ContinuationIndent
+		if i == 0 && prefix != "" {
+			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)
+		}
+
+		part := chat.NewSelectableStyledText(line, width, indent)
+		content := line.String()
+		entry.rows += len(part.Rows())
+		entry.parts = append(entry.parts, part)
+		entry.logical = append(entry.logical, content)
+		entry.hashes = append(entry.hashes, priorityTextHash(content))
 	}
-	entry := wrappedTextEntry{text: text, width: width, logical: logical, parts: parts, hashes: hashes, rows: rows}
 	pane.wrappedCache[key] = entry
 	return entry
 }
@@ -1682,7 +1725,7 @@ func (d *DashboardState) loadedNotificationText(sessionID, stableID string) (str
 // or nil when it is already here: in the session's projection, read before, or
 // not read from anywhere.
 func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *NotificationReadRequest {
-	if entry.decision != nil {
+	if entry.history != nil || entry.decision != nil {
 		return nil
 	}
 	var sessionID string
@@ -1845,6 +1888,34 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 }
 
 func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
+	if h := entry.history; h != nil {
+		if r := h.Response; r != nil {
+			text := h.Headline
+			if r.Dismissed {
+				return text + "\n" + l10n.T("Dismissed")
+			}
+			if r.Choice != "" {
+				text += "\n" + r.Choice
+			}
+			if r.Note != "" {
+				text += "\n" + r.Note
+			}
+			return text
+		}
+		switch {
+		case h.Kind == core.ActivityWorkComplete:
+			return l10n.T("Agent has finished its work")
+		case h.Kind == core.ActivityForm:
+			if h.FormMessage != nil {
+				return *h.FormMessage
+			}
+		case h.Kind == core.ActivityFailure:
+			if h.Headline == "" {
+				return activityHistoryLabel(h)
+			}
+		}
+		return h.Headline
+	}
 	if entry.decision != nil {
 		return ""
 	}
@@ -2010,6 +2081,10 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		if !d.ViewingPriority() {
 			d.focus = FocusPrompt
 		}
+		if target, work := card.Target.(core.NotificationDismissalWorkComplete); work && !d.notificationTargetPending(card.SessionID, target) {
+			d.submitNotificationTarget(card.SessionID, target)
+			return DashboardActionDismissNotification{SessionID: card.SessionID, Target: target, OpenSession: action}
+		}
 		return action
 	case command == CommandIdNotificationRestore:
 		return DashboardActionNone{}
@@ -2043,7 +2118,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	case command == CommandIdNotificationClear:
 		target := card.Target
-		if target == nil || d.notificationTargetPending(card.SessionID, target) {
+		if _, work := target.(core.NotificationDismissalWorkComplete); !work || d.notificationTargetPending(card.SessionID, target) {
 			return DashboardActionNone{}
 		}
 		d.submitNotificationTarget(card.SessionID, target)

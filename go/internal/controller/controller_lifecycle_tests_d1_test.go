@@ -707,7 +707,6 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 				&consent,
 				beforeClose,
 				nil,
-				latchExclusivityInterrupt,
 				nil,
 				SuspendSettlementSuspend,
 			)

@@ -1,7 +1,7 @@
 ---
 title: Cycle de vie des sessions
 description: Créer, mettre en file d'attente, détacher, sauvegarder par point de contrôle, arrêter, reprendre, importer et récupérer des sessions Mjolnir.
-sourceHash: "2140ff9eafd1"
+sourceHash: "f3e9a4046a05"
 ---
 
 Une session Mjolnir est une conversation durable associée à la cible sur laquelle s'exécute son harness de code. Le tableau de bord peut aller et venir : le worker côté cible détient la file d'attente durable des prompts et le journal des événements, tandis que le démon propre à chaque utilisateur détient l'orchestration des connexions, du cycle de vie et des points de contrôle, ainsi qu'une projection locale de cet état.
@@ -13,11 +13,12 @@ Chaque ligne de session du terminal commence par un symbole d'état fixe. Les sy
 | Symbole | État |
 | --- | --- |
 | `◐` | Au travail, y compris les relectures et les commandes en arrière-plan |
-| `!` | En attente de votre saisie ou d'une décision de relecture |
+| `?` | Décision, autorisation ou formulaire en attente |
+| `!` | Mise à jour importante, dont une question possible dans une réponse |
 | `✓` | Inactive avec une activité non lue, ou relecture terminée sans constat |
 | `○` | Inactive sans activité non lue, y compris un sous-agent en veille (sa ligne indique « En veille ») |
 | `·` | Activité pas encore disponible |
-| `?` | Déconnectée ou injoignable |
+| `×` | Déconnectée ou injoignable |
 | `×` | En échec ou perdue |
 | `↑` | Démarrage |
 | `↻` | Reprise |
@@ -30,8 +31,8 @@ Chaque ligne de session du terminal commence par un symbole d'état fixe. Les sy
 Un échec a priorité sur un worker injoignable, qui a priorité sur une demande de saisie, qui a elle-même priorité sur une activité non lue. Lire une session terminée remplace sa coche par le cercle d'inactivité.
 
 Avec le jeu de symboles ASCII (**Paramètres → Avancé → Symboles**, ou automatiquement sur
-un terminal sans UTF-8), les mêmes états s'affichent `*` au travail, `!` en attente, `+`
-non lue, `-` inactive, `.` inconnue, `?` injoignable, `x` en échec, `^` démarrage, `~`
+un terminal sans UTF-8), les mêmes états s'affichent `*` au travail, `?` en attente, `!` important, `+`
+non lue, `-` inactive, `.` inconnue, `x` injoignable, `x` en échec, `^` démarrage, `~`
 reprise, `<>` déplacement, `#` point de contrôle, `v` suspension en cours, `=` suspendue et `X`
 destruction en cours.
 
@@ -39,12 +40,13 @@ Pour le réglage et la distribution des notifications, consultez [Notifications]
 
 ## Besoin d'attention
 
-Une session a besoin de votre attention lorsqu'elle vous attend au lieu de travailler. Il y a quatre raisons, de la plus urgente à la moins urgente :
+Une session a besoin de votre attention lorsqu'elle vous attend au lieu de travailler. Il y a cinq raisons, de la plus urgente à la moins urgente :
 
 1. `×` **En échec** : la session, son dernier arrêt ou déplacement, ou sa relecture a échoué.
-2. `?` **Injoignable** : le worker ne peut pas être joint, donc rien de ce qui est affiché sur la session n'est à jour.
-3. `!` **Réponse attendue** : l'agent a posé une question, ou une relecture a produit des constats auxquels répondre.
-4. `✓` **Non lue** : le tour s'est terminé et personne n'a lu ce qu'il a dit.
+2. `×` **Injoignable** : le worker ne peut pas être joint, donc rien de ce qui est affiché sur la session n'est à jour.
+3. `?` **Réponse attendue** indique une demande explicite dans Décisions.
+4. `!` **Important** disparaît à la consultation d’Activité.
+5. `✓` **Non lue** : le tour s'est terminé et personne n'a lu ce qu'il a dit.
 
 Une session au travail, en cours de démarrage, en cours de suspension ou déjà lue n'a besoin d'aucune attention.
 
@@ -52,7 +54,7 @@ Chaque onglet d'espace de travail porte le symbole le plus urgent parmi ses prop
 
 `prefix+o` ouvre la prochaine session qui a besoin de vous, dans cet ordre, et change d'espace de travail lorsque la suivante se trouve dans un autre onglet. `prefix+a` marque toutes les sessions comme lues, ce qui n'efface que la raison `✓` ; les questions, les échecs et les sessions injoignables restent signalés. Consultez [Sessions qui ont besoin de vous](/fr/terminal-surface/#sessions-qui-vous-attendent).
 
-Une session arrêtée dont l'échec a besoin de vous reste dans Sessions jusqu'à ce que vous la repreniez, fermiez la notification ou la détruisiez. `prefix+o` sélectionne sa ligne. Enter la reprend, et `.` ouvre ses actions, qui comprennent **Fermer la notification** et **Détruire la session**.
+Une session arrêtée dont l'échec a besoin de vous reste dans Sessions jusqu'à ce que vous la repreniez, fermiez l’échec ou la détruisiez. `prefix+o` sélectionne sa ligne. Enter la reprend, et `.` ouvre ses actions, qui comprennent **Fermer l’échec** et **Détruire la session**.
 
 ## Créer une session
 
@@ -158,7 +160,7 @@ caractères de l'ID.
 Un clic droit sur une ligne de session dans le terminal ouvre un petit menu au niveau du pointeur,
 pour la session de cette ligne et sans déplacer la sélection :
 
-- **Fermer la notification**, grisé tant que la session n'a rien à fermer.
+- **Fermer l’échec** apparaît uniquement si vous pouvez fermer un échec.
 - **Copier l'ID de session**, la même copie que ci-dessus.
 - **Créer une session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
   sans boîte de dialogue, en reprenant le profil, l'environnement d'exécution, l'espace de travail, le projet,
@@ -170,12 +172,6 @@ pour la session de cette ligne et sans déplacer la sélection :
   être utilisé, la nouvelle session en prend un autre et le pied de page le signale. Si
   l'environnement d'exécution ou le projet ne peut plus être utilisé, c'est l'assistant de nouvelle session qui s'ouvre
   à la place.
-
-Un clic droit sur un onglet d'espace de travail ouvre **Effacer les notifications** au niveau du pointeur.
-Cela ferme chaque notification qui peut l'être dans cet espace de travail, y compris celles des
-sessions de sous-agents ; l'élément est désactivé lorsqu'il n'y a rien à fermer.
-Les erreurs et les formulaires n'ont rien à fermer et restent signalés, et la barre
-d'avis signale toute fermeture que le démon refuse.
 
 ## Se détacher et se reconnecter
 
@@ -580,9 +576,10 @@ consommation entre dans les totaux.
 
 À la mise à niveau, Mjolnir lit une seule fois les conversations archivées dans
 l’ancien fichier `index.db` de SessionWiki et le laisse intact. Les résultats
-peuvent être incomplets pendant l’importation. Au démarrage puis toutes les
-cinq minutes, Mjolnir recherche aussi les sessions natives. Certaines peuvent
-manquer si leurs fichiers sont inaccessibles ou encore en attente d’écriture.
+peuvent être incomplets pendant l’importation. Pour indexer les sessions
+natives, choisissez **Indexer les sessions natives** dans la visionneuse web.
+Chaque demande lance une seule analyse. Le démarrage, les recherches et
+l’arrêt des sessions ne la déclenchent pas.
 
 Ouvrez la boîte de dialogue des sessions avec `prefix+g` pour rechercher un titre,
 un projet, un identifiant ou du texte. Remplacez `SESSION` par l’identifiant de

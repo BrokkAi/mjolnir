@@ -2265,3 +2265,16 @@ func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
 		t.Fatalf("companion click left cursor at %d", input.Input.Cursor())
 	}
 }
+
+func TestElicitationPromptMarkdownMatchesPreviewAndSelection(t *testing.T) {
+	dialog := elPlanReviewMessage("Use **this** `plan`.")
+	if screen := elRendered(dialog); !strings.Contains(screen, "Use this plan.") {
+		t.Fatal(screen)
+	}
+	if got := dialog.displayedMessageText(); got != "Use this plan." {
+		t.Fatalf("selection text = %q", got)
+	}
+	if got := ElicitationPreview(dialog.req, nil, 80).Message[0]; got.Text != "Use this plan." || got.Paint.String() != got.Text {
+		t.Fatalf("preview = %+v", got)
+	}
+}

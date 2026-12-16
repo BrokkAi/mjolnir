@@ -348,6 +348,11 @@ export const getConversation = (id: string, query: ConversationQuery = {}, signa
     signal,
   });
 
+export const markActivityRead = (through_seq: number, incarnation: string) =>
+  apiFetch<{ read_through_seq: number; high_water_seq: number }>('/api/v1/activity/read', {
+    method: 'POST', json: { through_seq, incarnation },
+  });
+
 export const markConversationRead = (id: string, through: number) =>
   apiFetch<void>(`/api/v1/conversations/${seg(id)}/read`, { method: 'POST', json: { through } });
 
@@ -577,9 +582,9 @@ export const suspendPreflight = (
 /* -------------------------------------------------------------------------- */
 
 export const searchWiki = (q?: string, limit?: number, signal?: AbortSignal) =>
-  apiFetch<WikiSearchPage>('/api/v1/wiki/search', { query: { q, limit }, signal });
+  apiFetch<WikiSearchPage>('/api/v1/wiki/search', { query: { q, limit, archive_error: true }, signal });
 
-export const startWikiSync = () => apiFetch<WikiSyncStatus>('/api/v1/wiki/sync', { method: 'POST' });
+export const startWikiSync = () => apiFetch<WikiSyncStatus>('/api/v1/wiki/sync', { method: 'POST', query: { native: true } });
 
 export const watchWikiSync = (epoch: string | number, after: number, signal?: AbortSignal) =>
   apiFetch<WikiSyncStatus>('/api/v1/wiki/sync/watch', { query: { epoch, after }, signal });

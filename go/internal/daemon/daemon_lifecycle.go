@@ -1261,7 +1261,6 @@ func (t *lifecycleTask) run() {
 	if failed && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {
 		state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 	}
-	state.noteLifecycleOutcome(sessionID)
 	if err := reachTestHook(ctx, "lifecycle_reservation_before_result_publication"); err != nil {
 		result = failedLifecycleResult(lifecycleFailureInternal(fmt.Sprintf("test lifecycle publication hook failed: %s", errorChainText(err))))
 		failure, failed = lifecycleFailureOfResult(result)

@@ -888,7 +888,13 @@ func wikiSyncRequest(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	status, err := backend.WikiSyncRequest()
+	query, err := ExtractQuery[struct {
+		Native bool `json:"native,omitempty"`
+	}](r, true)
+	if err != nil {
+		return nil, err
+	}
+	status, err := backend.WikiSyncRequest(query.Native)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history sync failed", err)
 	}
@@ -973,6 +979,10 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent, tab, importable)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)
+	}
+	// Older dashboards reject unknown fields even on a partial result.
+	if !query.ArchiveError {
+		page.Status.Error = ""
 	}
 	return JSONResponse(http.StatusOK, page), nil
 }

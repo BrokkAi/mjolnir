@@ -1859,6 +1859,20 @@ describe('Decisions tab', () => {
     expect(screen.getByText('All caught up')).toBeInTheDocument();
   });
 
+  it('keeps a formatted launch event after dismissing its live alert', () => {
+    hydrate([], []);
+    const error = 'Failed to clone `project`.';
+    useSessionStore.setState(state => ({ meta: { ...state.meta!,
+      launch_failures: [{ id: 'attempt', workspace_id: 'w1', error }],
+      activity_feed: { incarnation: 'fifo', revision: 1, high_water_seq: 1, read_through_seq: 0,
+        entries: [{ kind: 'launch', seq: 1, session_id: '', created_at_ms: 1, launch_id: 'attempt', headline: error }] },
+    } }));
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
+    expect(screen.getByText('project').tagName).toBe('CODE');
+    expect(screen.queryByRole('button', { name: 'Dismiss launch failure' })).not.toBeInTheDocument();
+  });
+
   it('shows All caught up when the only launch failure belongs to a muted session', () => {
     hydrate([liveRow('muted', { notifications_ignored: true })], []);
     useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: [
@@ -2781,6 +2795,21 @@ it('ignores current and future work completions in Decisions while keeping Activ
     expect(projectActivity([ignored], [], []).map(entry => entry.id)).toContain('work_complete:done:' + episode_id);
   }
   expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [])).toBe(0);
+});
+
+it.each(['header', 'card'])('opens the session and dismisses the displayed work episode from the %s', source => {
+  const base = liveRow('done');
+  const work = (episode_id: string) => ({ ...base, verdict: { ...base.verdict, work_complete: { episode_id, completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } });
+  hydrate([work('later')], []);
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', layers: [], skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  const article = screen.getByText('Agent has finished its work').closest('article')!;
+  const surface = source === 'card' ? article : article.closest('section')!.querySelector('header')!;
+  fireEvent.click(within(surface).getByRole('button', { name: /Open Session/ }));
+  expect(dispatch).toHaveBeenLastCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'later' } } });
+  expect(useUiStore.getState().route).toMatchObject({ name: 'conversation', sessionId: 'done' });
 });
 
 it('dismisses work complete without dismissing the notification card on a daemon without Ignore', async () => {

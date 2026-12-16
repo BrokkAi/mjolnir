@@ -113,7 +113,7 @@ type HistoryAction struct {
 	StableID, Name, Status, Preview, Snippet string
 	Exit, Duration                           *int64
 	Signal                                   *string
-	Params                                   json.RawMessage
+	Params                                   json.RawMessage `json:",omitempty"`
 }
 
 func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
@@ -206,18 +206,36 @@ func removeHistoryItem(q Queryer, id, key string) error {
 	_, err := q.Exec("DELETE FROM history_messages WHERE session_id=? AND item_key=?", id, key)
 	return err
 }
+
+// Compare native messages in the same form that reaches SQLite.
+func storedMessage(m HistoryMessage) HistoryMessage {
+	if m.Action == nil || m.Action.StableID == "" {
+		m.Text = core.RedactHistorySecrets(m.Text)
+	}
+	if m.Action != nil {
+		a := *m.Action
+		a.Preview = core.RedactHistorySecrets(a.Preview)
+		a.Snippet = core.RedactHistorySecrets(a.Snippet)
+		if a.Signal != nil && *a.Signal == "" {
+			a.Signal = nil
+		}
+		if !strings.HasPrefix(a.Name, "spawn_") || len(a.Params) == 0 {
+			a.Params = nil
+		}
+		m.Action = &a
+	}
+	return m
+}
+
 func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
 	if strings.TrimSpace(m.Text) == "" {
 		return removeHistoryItem(q, id, m.Key)
 	}
-	text := m.Text
-	if m.Action == nil || m.Action.StableID == "" {
-		text = core.RedactHistorySecrets(text)
-	}
+	m = storedMessage(m)
 	var messageID int64
 	err := q.QueryRow(`INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
  VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,
- created_at_ms=excluded.created_at_ms,text=excluded.text RETURNING id`, id, m.Key, m.Position, m.Role, m.Created, text).Scan(&messageID)
+ created_at_ms=excluded.created_at_ms,text=excluded.text RETURNING id`, id, m.Key, m.Position, m.Role, m.Created, m.Text).Scan(&messageID)
 	if err != nil {
 		return err
 	}
@@ -227,7 +245,7 @@ func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
 		return err
 	}
 	var params *string
-	if len(a.Params) > 0 && strings.HasPrefix(a.Name, "spawn_") {
+	if len(a.Params) > 0 {
 		s := string(a.Params)
 		params = &s
 	}
@@ -236,7 +254,7 @@ func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
  ON CONFLICT(message_id) DO UPDATE SET stable_id=excluded.stable_id,tool_name=excluded.tool_name,status=excluded.status,is_error=excluded.is_error,
  exit_code=excluded.exit_code,signal=excluded.signal,duration_ms=excluded.duration_ms,started_at_ms=excluded.started_at_ms,
  command_preview=excluded.command_preview,error_snippet=excluded.error_snippet,params_json=excluded.params_json`,
-		id, messageID, a.StableID, a.Name, a.Status, a.Status == "failed", a.Exit, a.Signal, a.Duration, m.Created, core.RedactHistorySecrets(a.Preview), core.RedactHistorySecrets(a.Snippet), params)
+		id, messageID, a.StableID, a.Name, a.Status, a.Status == "failed", a.Exit, a.Signal, a.Duration, m.Created, a.Preview, a.Snippet, params)
 	return err
 }
 

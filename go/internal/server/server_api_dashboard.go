@@ -67,6 +67,7 @@ func dashboardRoutes() *Router {
 		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/respond", respondDecision).
 		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/ask", askDecisionQuestion).
 		Route(http.MethodPost, "/decision-cards/stream", streamDecisionCards).
+		Route(http.MethodPost, "/activity/read", markActivityRead).
 		Route(http.MethodPost, "/operator/activity", recordOperatorActivity).
 		Route(http.MethodPut, "/operator/away", setOperatorAway).
 		Route(http.MethodPost, "/terminal-clients/{client_id}/attach", attach).
@@ -135,6 +136,7 @@ type DashboardBackend interface {
 	GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error)
 	SessionTextSearch(ctx context.Context, q string, userOnly bool) (client.SessionTextSearchPage, error)
 	DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error)
+	MarkActivityRead(ctx context.Context, through uint64, incarnation string) (client.ActivityRead, error)
 	RecordOperatorActivity(ctx context.Context) error
 	SetOperatorAway(ctx context.Context, away bool) error
 	Attach(ctx context.Context, clientID string) error
@@ -499,6 +501,23 @@ func dismissNotification(ctx context.Context, state *serverState, r *http.Reques
 			return nil, err
 		}
 		return JSONResponse(http.StatusOK, ordinal), nil
+	})
+}
+
+func markActivityRead(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[struct {
+		Through     uint64 `json:"through_seq"`
+		Incarnation string `json:"incarnation" serde:"default"`
+	}](r, false)
+	if err != nil {
+		return nil, err
+	}
+	return dashboardMutation(ctx, state, "read Activity", func(ctx context.Context, b DashboardBackend) (*Response, error) {
+		result, err := b.MarkActivityRead(ctx, request.Through, request.Incarnation)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, result), nil
 	})
 }
 

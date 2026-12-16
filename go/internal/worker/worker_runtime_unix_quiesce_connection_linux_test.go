@@ -481,7 +481,7 @@ func TestQuiescenceReplyGuardsHoldPollingShutdownAndDoNotSignalSelf(t *testing.T
 	signal.Notify(observed, syscall.SIGUSR1)
 	defer signal.Stop(observed)
 	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, core.SuspendCapture{
-		Operation: "op", Checkout: root, ChildSessions: []string{},
+		Operation: "op", Checkout: root, ChildSessions: []string{"borrower"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -490,9 +490,14 @@ func TestQuiescenceReplyGuardsHoldPollingShutdownAndDoNotSignalSelf(t *testing.T
 	if guard == nil {
 		t.Fatal("a fresh shutdown refused a reply")
 	}
-	request, err := requestWithGate(root, "op", root, []string{}, checkedMove, func(bool) {})
+	request, err := requestQuiescenceOnHost(root, core.RelayRequestRequestQuiesce{
+		Operation: "op", Checkout: root, ChildSessions: []string{"borrower"}, IdleFor: core.MovePurposeManual,
+	}, func(bool) {})
 	if err != nil || request == nil {
 		t.Fatalf("request: %v, %v", request, err)
+	}
+	if !request.ParentFirst || len(request.ChildSessions) != 1 {
+		t.Fatalf("idle Move must stop the parent first and retain the full checkpoint scope: %#v", request)
 	}
 	shutdown.recordAccepted(*request)
 	select {

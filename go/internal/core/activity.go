@@ -824,13 +824,9 @@ func (r WorkerReplacement) Unrequested() bool {
 type IdleContext struct {
 	Harness     HarnessKind
 	Replacement WorkerReplacement
-	// QueuedPromptsTolerated: commands queued behind the caller's barrier
-	// cannot start until it releases, so a caller that already holds the
-	// barrier may tolerate them.
+	// QueuedPromptsTolerated: the caller holds the queue behind its
+	// barrier or transfers the prompts as part of Move.
 	QueuedPromptsTolerated bool
-	// ToleratesHarnessBackground: an in-place managed-child Move may replace
-	// harness-owned background work, which failing and parking would stop too.
-	ToleratesHarnessBackground bool
 	// BarrierIsOurs: the checkpoint barrier in the facts is the caller's own.
 	BarrierIsOurs           bool
 	IgnoreCheckpointBarrier bool
@@ -857,6 +853,8 @@ type IdleContext struct {
 	SessionSetup        bool
 	KimiSettlements     bool
 
+	movePurpose MovePurpose
+
 	// Observations supplied by RelayOperationalState.IdleFor.
 	suspendTurn  string
 	reviewOpen   bool
@@ -879,12 +877,18 @@ type DashboardIdleResult struct {
 	TurnImminentUntilMs *int64
 }
 
-func NewDashboardIdleContext(harness HarnessKind) IdleContext {
-	return IdleContext{Harness: harness, Replacement: WorkerReplacementOther, Suspend: true, IgnoreCheckpointBarrier: true}
+func NewSuspendIdleContext(harness HarnessKind) IdleContext {
+	return IdleContext{Harness: harness, Replacement: WorkerReplacementOther, Suspend: true}
 }
 
-// NewIdleContext is the strictest question: queued commands and any barrier
-// count.
+func NewDashboardIdleContext(harness HarnessKind) IdleContext {
+	ctx := NewSuspendIdleContext(harness)
+	ctx.IgnoreCheckpointBarrier = true
+	return ctx
+}
+
+// NewIdleContext checks replacement safety, including queued commands and
+// any checkpoint barrier.
 func NewIdleContext(harness HarnessKind, replacement WorkerReplacement) IdleContext {
 	return IdleContext{Harness: harness, Replacement: replacement}
 }
@@ -896,17 +900,9 @@ func (c IdleContext) HoldingBarrier() IdleContext {
 	return c
 }
 
-// ToleratingQueuedPrompts is the context where commands queued behind the
-// caller's barrier do not make the worker busy.
+// ToleratingQueuedPrompts allows a caller that preserves queued commands.
 func (c IdleContext) ToleratingQueuedPrompts() IdleContext {
 	c.QueuedPromptsTolerated = true
-	return c
-}
-
-// ToleratingHarnessBackground is the context for an in-place managed-child
-// Move, whose alternative is failing and stopping the same harness-owned work.
-func (c IdleContext) ToleratingHarnessBackground() IdleContext {
-	c.ToleratesHarnessBackground = true
 	return c
 }
 
@@ -932,6 +928,16 @@ type IdleVerdict struct {
 
 func (v IdleVerdict) IsIdle() bool { return len(v.blockers) == 0 }
 
+// hasKnownWork distinguishes observable work from an unsynchronized inventory.
+func (v IdleVerdict) hasKnownWork() bool {
+	for _, blocker := range v.blockers {
+		if _, unknown := blocker.(SuspendBusyReasonUnknownBackgroundWork); !unknown {
+			return true
+		}
+	}
+	return false
+}
+
 // FirstBlocker is the first reason the worker cannot be stopped.
 func (v IdleVerdict) FirstBlocker() SuspendBusyReason {
 	if v.IsIdle() {
@@ -952,13 +958,6 @@ func (v IdleVerdict) Reasons() []string {
 // IdleFor decides whether the worker may be stopped or held for a barrier.
 func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdict {
 	adjusted := *facts
-	if context.ToleratesHarnessBackground {
-		adjusted.BackgroundCommands = 0
-		adjusted.ActiveAgentTerminals = 0
-		adjusted.AntigravityTaskStartedAtMs = nil
-		adjusted.TaskSettledAtMs = nil
-		adjusted.BackgroundWorkKnown = nil
-	}
 	if context.QueuedPromptsTolerated {
 		adjusted.QueuedCommands = 0
 	}
@@ -1011,7 +1010,7 @@ func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdic
 			background(fmt.Sprintf("%d command(s) running in the session terminal", context.SessionTerminalJobs))
 		}
 	}
-	if context.nativeAgents > 0 && !context.ToleratesHarnessBackground && facts.Execution != RelayExecutionStateClosed {
+	if context.nativeAgents > 0 && facts.Execution != RelayExecutionStateClosed {
 		background(fmt.Sprintf("%d native agent(s)", context.nativeAgents))
 	}
 	if context.BusyMailboxEvents > 0 {
@@ -1131,61 +1130,31 @@ func replacementProviderBlocker(facts *ActivityFacts, context *IdleContext) (str
 	switch {
 	case context.Harness == HarnessKindCodex && !facts.GoalSynchronized:
 		return "the Codex adapter has not reported goal and execution state since the worker or adapter last restarted", true
-	case context.Harness == HarnessKindKimi && !context.ToleratesHarnessBackground && (known == nil || !*known):
+	case context.Harness == HarnessKindKimi && (known == nil || !*known):
 		return "Kimi background-agent state is not synchronized", true
 	case context.Replacement == WorkerReplacementAutomaticUpgrade && LegacyAntigravityWorker(context.Harness, known):
 		return "this legacy Antigravity worker has no native task tracking and cannot upgrade automatically", true
-	case context.Harness == HarnessKindAntigravity && !context.ToleratesHarnessBackground && known != nil && !*known:
+	case context.Harness == HarnessKindAntigravity && known != nil && !*known:
 		return "Antigravity background-task state is not synchronized", true
 	}
 	return "", false
 }
 
-// MovePurpose is why a Move is being admitted. Checkpoint callers use this to
-// select noninterrupting quota recovery.
-type MovePurpose int
+// MovePurpose selects the activity check for an uninterrupted Move.
+type MovePurpose string
 
 const (
-	MovePurposeManual MovePurpose = iota
-	MovePurposeQuotaRetry
-	MovePurposeChildQuotaRetry
+	MovePurposeManual     MovePurpose = "manual"
+	MovePurposeQuotaRetry MovePurpose = "quota_retry"
 )
 
-// A top-level automatic Move waits for actual completion, even when Jev
-// considers leftover processes unnecessary for the answer.
-func (facts ActivityFacts) forQuotaMove() ActivityFacts {
-	facts.BackgroundNeeded = nil
-	return facts
-}
-
-// QuotaMoveWorkInFlight identifies work whose completion can unblock the
-// switch. Queued prompts travel with the Move. Unknown provider state still
-// fails admission but is not a job we can wait for.
-func (facts ActivityFacts) QuotaMoveWorkInFlight() bool {
-	check := facts.forQuotaMove()
-	check.QueuedCommands = 0
-	quiet := QuietAt(&check, EpochMillis())
-	return quiet.WorkInFlight() && quiet.NoReason != quietProviderUnknown
-}
-
-// SafeToMove is the shared interruption decision for Move preparation and
-// source-lease validation.
-func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
-	switch purpose {
-	case MovePurposeManual:
-		return SafeToReplace(facts, harness)
-	case MovePurposeQuotaRetry:
-		check := facts.forQuotaMove()
-		return check.Execution != RelayExecutionStateClosed && SafeToReplace(&check, harness)
-	case MovePurposeChildQuotaRetry:
-		if facts.Execution == RelayExecutionStateClosed || facts.CheckpointOnly {
-			return false
-		}
-		context := NewIdleContext(harness, WorkerReplacementOther).ToleratingHarnessBackground()
-		return IdleFor(facts, &context, EpochMillis()).IsIdle()
-	default:
-		return false
-	}
+// Move carries its queue. A quota switch handles the armed recovery itself,
+// but unlike a manual Move it must wait for a foreign checkpoint barrier.
+func NewMoveIdleContext(harness HarnessKind, purpose MovePurpose) IdleContext {
+	ctx := NewSuspendIdleContext(harness).ToleratingQueuedPrompts()
+	ctx.IgnoreCheckpointBarrier = purpose == MovePurposeManual
+	ctx.movePurpose = purpose
+	return ctx
 }
 
 // ReplacementBlockers says what keeps SafeToReplace false, one name per

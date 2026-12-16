@@ -1,16 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import type { Notification as NativeNotification, NotificationConstructorOptions } from 'electron';
 import type { DeepLinkTarget } from './deeplink.ts';
-import type { NotificationDismissal } from '../../web/src/api/types.ts';
+import type { FailureIdentity } from '../../web/src/api/types.ts';
 import type { AttentionContext, TrayTarget } from './attentionContext.ts';
 export type { AttentionContext } from './attentionContext.ts';
-export interface OfferedDismissal { target: NotificationDismissal; card: boolean }
 
 export type NotificationIntent =
   | { kind: 'accept'; sessionId: string; decisionId: string; optionId: string }
   | { kind: 'reply'; sessionId: string; decisionId: string; text: string }
   | { kind: 'dismiss-decision'; sessionId: string; decisionId: string }
-  | { kind: 'dismiss-session'; sessionId: string; dismissal: OfferedDismissal }
+  | { kind: 'dismiss-failure'; sessionId: string; failure: FailureIdentity }
   | { kind: 'mute'; sessionId: string };
 
 export interface NotificationOffer {
@@ -22,7 +21,7 @@ export interface NotificationOffer {
   body: string;
   silent: boolean;
   sessionId: string;
-  dismissal?: OfferedDismissal;
+  failure?: FailureIdentity;
   canMute?: boolean;
   decision?: { decisionId: string; recommendedOptionId?: string; canReply: boolean; canDismiss?: boolean };
 }
@@ -36,6 +35,7 @@ export interface NotificationLabels {
   completedSessions: string;
   acceptRecommendation: string;
   dismiss: string;
+  dismissFailure: string;
   muteSession: string;
   reply: string;
 }
@@ -113,7 +113,7 @@ export class NotificationManager {
     const decision = offer.decision ? { ...offer.decision } : undefined;
     if (sessionId && decision?.recommendedOptionId) actions.push({ label: labels.acceptRecommendation, intent: { kind: 'accept', sessionId, decisionId: decision.decisionId, optionId: decision.recommendedOptionId } });
     if (sessionId && decision?.canDismiss) actions.push({ label: labels.dismiss, intent: { kind: 'dismiss-decision', sessionId, decisionId: decision.decisionId } });
-    if (!decision && offer.dismissal && sessionId) actions.push({ label: labels.dismiss, intent: { kind: 'dismiss-session', sessionId, dismissal: structuredClone(offer.dismissal) } });
+    if (!decision && offer.failure && sessionId) actions.push({ label: labels.dismissFailure, intent: { kind: 'dismiss-failure', sessionId, failure: structuredClone(offer.failure) } });
     if (offer.canMute && offer.sessionId) actions.push({ label: labels.muteSession, intent: { kind: 'mute', sessionId: offer.sessionId } });
     const hasReply = Boolean(sessionId && decision?.canReply && (this.platform === 'darwin' || this.platform === 'win32'));
     // macOS ignores all but the first action when inline reply is present.

@@ -1,13 +1,17 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -750,7 +754,11 @@ func TestHistoryBridgeIdentitySurvivesPartialWrite(t *testing.T) {
 	}
 	write(file, `{"messages":[{`)
 	write(filepath.Join(root, "other.json"), `{"id":"healthy","messages":[{"role":"user","content":"new message"}]}`)
-	if err := poll(); err == nil || !strings.Contains(err.Error(), file) {
+	damaged, err := nativeparser.CanonicalizeAsRecorded(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poll(); err == nil || !strings.Contains(err.Error(), damaged) {
 		t.Fatalf("damaged file: %v", err)
 	}
 	var n int
@@ -804,5 +812,222 @@ func TestHistoryDoesNotWriteReplacementUnderDiscoveredIdentity(t *testing.T) {
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM history_messages").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("stored %d messages: %v", count, err)
+	}
+}
+
+func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
+	db := isolatedHistory(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := db.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := store.HistorySource{ID: store.NativeHistoryID("codex", "append"), Native: "append", Tool: "codex", Harness: "codex", Token: "first"}
+	for i := 0; i < 65; i++ {
+		s.Messages = append(s.Messages, store.HistoryMessage{Key: fmt.Sprint(i), Position: uint64(i + 1), Role: "tool", Text: "tool", Action: &store.HistoryAction{Name: "spawn_agent", Status: "completed", Params: json.RawMessage(`{"instructions":"do the work"}`)}})
+	}
+	// SQLite must preserve JSON scalars and distinguish absent parameters
+	// from explicit null when the action reader consumes the stored value.
+	s.Messages[0].Action.Params = json.RawMessage(`"brief"`)
+	s.Messages[1].Action.Params = json.RawMessage(`true`)
+	s.Messages[2].Action.Params = nil
+	s.Messages[3].Action.Params = json.RawMessage(`null`)
+	refresh := func() error { return store.UpsertPolledNativeSession(t.Context(), &s) }
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []any{"brief", true, nil, nil} {
+		var key string
+		if err := db.QueryRow("SELECT action_key FROM history_actions a JOIN history_messages m ON m.id=a.message_id WHERE m.sort_pos=?", i+1).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		detail := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q,"include_input":true}`, key))
+		if got, ok := detail["input"]; ok != (i != 2) || got != want {
+			t.Fatalf("position %d: %v", i+1, detail)
+		}
+	}
+	exec(`CREATE TRIGGER keep_messages BEFORE UPDATE ON history_messages BEGIN SELECT RAISE(ABORT,'rewrote message'); END;
+ CREATE TRIGGER keep_actions BEFORE DELETE ON history_actions BEGIN SELECT RAISE(ABORT,'deleted action'); END`)
+	s.Messages = append(s.Messages, store.HistoryMessage{Key: "65", Position: 66, Role: "user", Text: "continue"})
+	s.Token = "second"
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	exec(`DROP TRIGGER keep_messages; DROP TRIGGER keep_actions;
+ CREATE TRIGGER interrupt BEFORE INSERT ON history_actions WHEN new.is_error=1
+ BEGIN SELECT RAISE(ABORT,'interrupted replacement'); END`)
+	s.Messages = s.Messages[:65]
+	for i := range s.Messages {
+		s.Messages[i].Action.Status = "failed"
+	}
+	s.Token = "replacement"
+	if err := refresh(); err == nil || !strings.Contains(err.Error(), "interrupted replacement") {
+		t.Fatalf("replacement: %v", err)
+	}
+	if err := store.ReconcileNativeSources(t.Context(), []string{s.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	var token string
+	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions WHERE archived_at_ms IS NOT NULL").Scan(&token, &count); err != nil || token != "second" || count != 66 {
+		t.Fatalf("archived token %q, messages %d: %v", token, count, err)
+	}
+	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["total"] != float64(65) || result["failed"] != float64(0) {
+		t.Fatalf("mixed snapshots: %v", result)
+	}
+	exec("DROP TRIGGER interrupt")
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["failed"] != float64(65) {
+		t.Fatalf("replacement lost: %v", result)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_messages").Scan(&count); err != nil || count != 65 {
+		t.Fatalf("replacement retained tail: %d %v", count, err)
+	}
+}
+
+func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
+	s := w.RequestSync(native)
+	target := *s.Target
+	for s.Finished < target {
+		var err error
+		s, err = w.WatchAfter(ctx, s.Epoch, s.Version, func(time.Duration) {})
+		if err != nil {
+			return err
+		}
+	}
+	if failed, ok := s.Outcome.(client.WikiSyncOutcomeFailed); ok {
+		return errors.New(failed.Reason)
+	}
+	if s.Successful != s.Finished {
+		return fmt.Errorf("missing history result: %+v", s)
+	}
+	return nil
+}
+
+func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
+	db := isolatedHistory(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("OPENCODE_DB", "")
+	home := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "sessions", "2026", "05", "06")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "mjimport", "nativeparser", "testdata", "codex", "rollout-2026-05-06T12-00-00-text-results.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-05-06T12-00-00-019eb9b2-1466-7e93-8b85-5b596295e96b.jsonl")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := SpawnWikiIndexer()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.RunWarm(ctx) }()
+	defer func() { cancel(); <-done }()
+	if err := waitForHistory(ctx, w, false); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE source='native'").Scan(&n); err != nil || n != want {
+			t.Fatalf("indexed %d native sessions, want %d: %v", n, want, err)
+		}
+	}
+	check(0)
+	if err := waitForHistory(ctx, w, false); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := waitForHistory(ctx, w, true); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := os.WriteFile(path, []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForHistory(ctx, w, false); err != nil {
+		t.Fatalf("ordinary sync reread native files: %v", err)
+	}
+	if err := waitForHistory(ctx, w, true); err == nil {
+		t.Fatal("explicit sync missed damaged transcript")
+	}
+	failed := w.native.Borrow()
+	if err := waitForHistory(ctx, w, false); err != nil {
+		t.Fatal(err)
+	}
+	if after := w.native.Borrow(); after.Version != failed.Version || after.Successful >= failed.Finished {
+		t.Fatalf("ordinary search masked failed scan: %+v -> %+v", failed, after)
+	}
+	// A failed startup can recover on explicit retry, independently of
+	// the still unreadable native transcript.
+	cancel()
+	<-done
+	if _, err := db.Exec("DELETE FROM history_meta WHERE key='legacy_complete'"); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := core.SessionIndexDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, []byte("broken archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	retry := SpawnWikiIndexer()
+	retryCtx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); retry.RunWarm(retryCtx) }()
+	defer func() { stop(); <-stopped }()
+	archiveErr := waitForHistory(retryCtx, retry, false)
+	if archiveErr == nil {
+		t.Fatal("missed unreadable archive")
+	}
+	checkArchiveFailure := func() {
+		t.Helper()
+		if status := retry.Status(); status.State != client.WikiIndexStateIndexing || status.Error != archiveErr.Error() {
+			t.Fatalf("search lost archive failure: %+v, want %v", status, archiveErr)
+		}
+		if err := waitForHistory(retryCtx, retry, false); err == nil || err.Error() != archiveErr.Error() {
+			t.Fatalf("archive watch returned %v, want %v", err, archiveErr)
+		}
+	}
+	checkArchiveFailure()
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForHistory(retryCtx, retry, true); err != nil {
+		t.Fatalf("archive failure masked native success: %v", err)
+	}
+	checkArchiveFailure()
+	if err := os.WriteFile(path, []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nativeErr := waitForHistory(retryCtx, retry, true)
+	if nativeErr == nil || strings.Contains(nativeErr.Error(), archiveErr.Error()) {
+		t.Fatalf("expected only the native error, got %v", nativeErr)
+	}
+	checkArchiveFailure()
+	if err := os.Rename(archive, archive+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForHistory(retryCtx, retry, true); err == nil || err.Error() != nativeErr.Error() {
+		t.Fatalf("native error changed after archive recovery: %v, want %v", err, nativeErr)
+	}
+	if err := waitForHistory(retryCtx, retry, false); err != nil {
+		t.Fatalf("native failure masked archive recovery: %v", err)
+	}
+	if status := retry.Status(); status.State != client.WikiIndexStateReady || status.Error != "" {
+		t.Fatalf("stale failure after recovery: %+v", status)
 	}
 }

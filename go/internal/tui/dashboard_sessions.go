@@ -159,30 +159,12 @@ func presentationAttention(dashboard *DashboardState, sessionID string) Attentio
 	return servedPresentationAttention(dashboard, sessionID)
 }
 
-// servedPresentationAttention is the daemon's served severity with
-// dismissals and receipts applied, before Decision Cards.
+// A failure acknowledgement in flight cannot suppress another kind of
+// attention that the daemon has since published for the same session.
 func servedPresentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
 	served, ok := dashboard.servedAttention.Get().Get(sessionID)
 	if !ok {
 		served = core.SessionAttentionUnknown
-	}
-	// The session row, workspace badges, host notifications and notification
-	// cards all read this projection. Locally accepted dismissals take effect
-	// here before the daemon's next served-attention publication arrives.
-	if (served == core.SessionAttentionNeedsInput || served == core.SessionAttentionImportant) &&
-		dashboard.notificationDismissalPending(sessionID) &&
-		(served != core.SessionAttentionNeedsInput || !dashboard.hasOpenDecisionSession(sessionID)) {
-		return AttentionLevelIdle
-	}
-	if served == core.SessionAttentionImportant {
-		if target, ok := dashboard.notificationDismissals.Get().Get(sessionID); ok {
-			if through, ok := target.(core.NotificationDismissalReadThrough); ok {
-				if session := dashboard.state.Get().Sessions.GetShared(sessionID); session != nil &&
-					session.ViewedThroughEventOrdinal >= through.Value {
-					return AttentionLevelIdle
-				}
-			}
-		}
 	}
 	switch served {
 	case core.SessionAttentionNeedsInput:
@@ -1512,31 +1494,8 @@ func (d *DashboardState) markAllRead() DashboardAction {
 	}
 	receipts := []wiretypes.DaemonPair[string, uint64]{}
 	for _, sessionID := range listed {
-		// Rust's Option<u64> max: any value beats None.
-		var through *uint64
-		raise := func(value uint64) {
-			if through == nil || value > *through {
-				through = &value
-			}
-		}
-		if frontier, ok := d.unreadFrontiers.Get(sessionID); ok {
-			raise(frontier)
-		}
-		if target, ok := d.notificationDismissals.Get().Get(sessionID); ok {
-			if readThrough, ok := target.(core.NotificationDismissalReadThrough); ok {
-				raise(readThrough.Value)
-			}
-		}
-		if d.notificationCards != nil {
-			if card := d.notificationCards.GetShared(sessionID); card != nil {
-				for _, entry := range card.Entries {
-					if entry.Kind == core.NotificationKindImportant {
-						raise(entry.CompletedOrdinal)
-					}
-				}
-			}
-		}
-		if through == nil {
+		through, ok := d.unreadFrontiers.Get(sessionID)
+		if !ok {
 			continue
 		}
 		state := d.state.Mut()
@@ -1544,16 +1503,13 @@ func (d *DashboardState) markAllRead() DashboardAction {
 		if session == nil {
 			continue
 		}
-		if *through > session.ViewedThroughEventOrdinal {
-			session.ViewedThroughEventOrdinal = *through
+		if through > session.ViewedThroughEventOrdinal {
+			session.ViewedThroughEventOrdinal = through
 			if detail, ok := (*d.sessionDetails.Mut())[sessionID]; ok {
 				detail.clearUnread()
 			}
-			receipts = append(receipts, wiretypes.DaemonPair[string, uint64]{First: sessionID, Second: *through})
+			receipts = append(receipts, wiretypes.DaemonPair[string, uint64]{First: sessionID, Second: through})
 		}
-	}
-	if len(receipts) != 0 {
-		d.refreshNotificationCards()
 	}
 	if len(receipts) == 0 {
 		d.SetNotice(l10n.T("No unread sessions in this workspace."))

@@ -3084,3 +3084,25 @@ func TestImportHistoryJoinsOpenCodeNativeRow(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeDismissesOnlyTheSelectedFailure(t *testing.T) {
+	session := stoppedSession()
+	reason := "worker disconnected"
+	session.LastError = &reason
+	d := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{session}))
+	publishFixtureVerdicts(d)
+	openResumeDialog(d, 1, nil)
+	resumeSwitchToHel(t, d)
+	resumeFocusControl(t, d, ResumeFocusSessions)
+	d.SetNotificationDismissals(dismissals(session.ID, core.NotificationDismissalReadThrough{Value: 4}))
+	if anyLineContains(drawn(d, 140, 34), "d: dismiss") {
+		t.Fatal("a last error alone offered dismissal")
+	}
+	requireDashboardAction(t, d.HandleKey(key('d')), DashboardActionNone{})
+	failure := core.NotificationDismissalFailure{Value: core.FailureIdentity{State: session.State, Generation: 1, LastError: &reason}}
+	d.SetNotificationDismissals(dismissals(session.ID, failure))
+	if !anyLineContains(drawn(d, 140, 34), "d: dismiss failure") {
+		t.Fatal("missing failure shortcut")
+	}
+	requireDashboardAction(t, d.HandleKey(key('d')), DashboardActionDismissNotification{SessionID: session.ID, Target: failure})
+}

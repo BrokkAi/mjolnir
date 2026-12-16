@@ -150,12 +150,6 @@ func combinedActionDebug(action DashboardAction) string {
 	case DashboardActionDismissNotification:
 		return fmt.Sprintf("DismissNotification { session_id: %s, target: %s }",
 			core.RustDebugString(action.SessionID), combinedDismissalDebug(action.Target))
-	case DashboardActionDismissNotifications:
-		dismissals := make([]string, 0, len(action.Dismissals))
-		for _, dismissal := range action.Dismissals {
-			dismissals = append(dismissals, fmt.Sprintf("(%s, %s)", core.RustDebugString(dismissal.First), combinedDismissalDebug(dismissal.Second)))
-		}
-		return "DismissNotifications { dismissals: [" + strings.Join(dismissals, ", ") + "] }"
 	case DashboardActionGoLaunch:
 		recipe := action.Recipe
 		bundle := "None"
@@ -970,14 +964,11 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		},
 	})
 	inline.SetNotificationCards(&cards)
-	if _, ok := inline.notificationAction(CommandIdNotificationClear).(DashboardActionDismissNotification); !ok {
-		t.Fatal("dismissing the notification")
-	}
-	inline.NotificationsDismissed([]NotificationDismissalResult{{
-		SessionID: "session-1",
-		Target:    core.NotificationDismissalStack{Revision: 1},
-		Err:       fmt.Errorf("permission denied"),
-	}})
+	requireDashboardAction(t, inline.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
+	// A legacy dismissal may still be in flight across an upgrade.
+	target := core.NotificationDismissalStack{Revision: 1}
+	inline.submitNotificationTarget("session-1", target)
+	inline.NotificationDismissalFinished("session-1", target, 0, fmt.Errorf("permission denied"))
 	buffer, _ = combinedDraw(120, 44, func(frame *chat.Frame) {
 		renderCombinedForTest(frame, inline, chats, map[PaneId]string{}, false)
 	})

@@ -91,8 +91,6 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	go state.Wiki().RunWarm(ctx)
-	waiting := make(chan error, 1)
-	go func() { waiting <- state.Wiki().SyncNow(ctx, false) }()
 	hooks := os.Getenv("MJ_TEST_HOOK_DIR")
 	reached := filepath.Join(hooks, "sessionwiki_sync_pass.reached")
 	for deadline := time.Now().Add(wikiTestBound); ; time.Sleep(10 * time.Millisecond) {
@@ -103,7 +101,6 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 			t.Fatal("sync reaches barrier")
 		}
 	}
-	first := state.Wiki().State().Started
 	pending, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false, "")
 	if err != nil {
 		t.Fatal(err)
@@ -118,49 +115,70 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if len(livePending.Matches) != 2 {
 		t.Fatalf("expected managed matches during native sync, got matches %+v", livePending.Matches)
 	}
-	next := state.Wiki().RequestSync(false)
-	if next != first+1 {
-		t.Fatalf("a request during a pass is covered by generation %d, want %d", next, first+1)
+	request := func(native bool) client.WikiSyncStatus {
+		t.Helper()
+		s, err := state.WikiSyncRequest(native)
+		if err != nil || s.Target == nil || *s.Target != s.Requested {
+			t.Fatalf("sync request (native %v): %+v, %v", native, s, err)
+		}
+		return s
 	}
-	for _, full := range []bool{false, true, false, true} {
-		if got := state.Wiki().RequestSync(full); got != next {
-			t.Fatalf("a burst request (full %v) is covered by generation %d, want %d", full, got, next)
+	archive := request(false)
+	scan := request(true)
+	if archive.Epoch == scan.Epoch || archive.Requested != 1 || archive.Started != 1 || scan.Requested != 1 || scan.Started != 0 {
+		t.Fatalf("expected separate archive and queued scan: %+v, %+v", archive, scan)
+	}
+	for _, native := range []bool{false, true, false, true} {
+		want := archive
+		if native {
+			want = scan
+		}
+		if got := request(native); got.Epoch != want.Epoch || got.Version != want.Version {
+			t.Fatalf("duplicate request queued work: %+v, want %+v", got, want)
 		}
 	}
-	changes := state.Wiki().Watch()
-	if err := os.WriteFile(filepath.Join(hooks, "sessionwiki_sync_pass.continue"), nil, 0o666); err != nil {
+	watch := func(s client.WikiSyncStatus) client.WikiSyncStatus {
+		t.Helper()
+		next, err := state.WikiSyncWatch(ctx, s.Epoch, s.Version)
+		if err != nil || next.Epoch != s.Epoch || next.Version <= s.Version {
+			t.Fatalf("watch after %+v: %+v, %v", s, next, err)
+		}
+		return next
+	}
+	resume := filepath.Join(hooks, "sessionwiki_sync_pass.continue")
+	release := func(s client.WikiSyncStatus) {
+		t.Helper()
+		if err := os.WriteFile(resume, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		target := s.Requested
+		for s.Finished < target {
+			s = watch(s)
+		}
+		if s.Successful != target || s.Requested != target {
+			t.Fatalf("expected only generation %d to complete: %+v", target, s)
+		}
+	}
+	release(scan)
+	// A slow archive observer must still get the archive result after
+	// the native scan has also finished.
+	if s := watch(archive); s.Successful != archive.Requested {
+		t.Fatalf("lost archive completion: %+v", s)
+	}
+	if err := os.Remove(resume); err != nil {
 		t.Fatal(err)
 	}
-	finishing := time.After(wikiTestBound)
-	for {
-		changed, stop := changes.Subscribe()
-		finished := changes.Borrow().Finished >= next
-		if finished {
-			stop()
-			break
-		}
-		select {
-		case <-changed:
-			stop()
-		case <-finishing:
-			stop()
-			t.Fatal("both passes finish")
-		}
+	next := request(true)
+	if next.Requested != scan.Requested+1 {
+		t.Fatalf("new scan: %+v", next)
 	}
-	select {
-	case err := <-waiting:
-		if err != nil {
-			t.Fatalf("the sync request failed: %v", err)
-		}
-	case <-time.After(wikiTestBound):
-		t.Fatal("the first sync request never returned")
+	for next.Started < next.Requested {
+		next = watch(next)
 	}
-	synced := state.Wiki().State()
-	if synced.Started != next {
-		t.Fatalf("bursts coalesce into exactly one successor: started = %d, want %d", synced.Started, next)
-	}
-	if synced.Successful != next {
-		t.Fatalf("successful = %d, want %d: %+v", synced.Successful, next, synced.Outcome)
+	joined := request(true)
+	release(next)
+	if joined.Epoch != next.Epoch || joined.Requested != next.Requested {
+		t.Fatalf("request during native scan: %+v, want %+v", joined, next)
 	}
 	page, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false, "")
 	if err != nil {

@@ -591,18 +591,8 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				}
 				checked.SourceUnavailable = !held || !snapshot.Operational.Get().NativeSessionIsReady()
 				checked.Active = active || checked.SourceUnavailable
-				if !checked.Active && held {
-					operational := *snapshot.Operational.Get()
-					operational.QueuedPrompts = nil
-					purpose := core.MovePurposeManual
-					if quotaMove != nil && checked.InPlace && !checked.CrossHarness {
-						purpose = QuotaMovePurpose(c.State.Subagents.ContainsKey(id))
-					} else {
-						operational.CheckpointBarrier = nil
-					}
-					checked.Active = !operational.SafeToMove(sourceHarness, purpose)
-				}
 				if held {
+					CheckMoveActivity(&checked, snapshot.Operational.Get(), sourceHarness, quotaMove != nil)
 					err := func() error {
 						timing := newMovePhaseTimer(id, "preflight destination configuration")
 						defer timing.Drop()
@@ -618,7 +608,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 						return core.MovePreparation{}, errors.New("quota Move source unavailable")
 					}
 					operational := snapshot.Operational.Get()
-					quotaFingerprint, err := QuotaMoveFingerprint(id, fingerprint, operational, c.State.Subagents.ContainsKey(id))
+					quotaFingerprint, err := QuotaMoveFingerprint(id, fingerprint, operational)
 					if err != nil {
 						return core.MovePreparation{}, err
 					}

@@ -542,6 +542,13 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		return err
 	}
 	r.publishRevision()
+	// The next worker view may already have cleared a reply, resolved
+	// a form or recovered a disconnect. Let the common projection decide
+	// what arrived before the session loop can overwrite this view.
+	if r.activity.current.Load() != nil {
+		_, err := r.captureRuntime()
+		return err
+	}
 	return nil
 }
 

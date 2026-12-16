@@ -549,13 +549,14 @@ const (
 	// ReloadResolutionRefusedBeforeCommit: the reload stopped before its
 	// staged candidate was committed; the old harness state stands.
 	ReloadResolutionRefusedBeforeCommit
+	// The old bridge kept serving work that arrived during preparation.
+	ReloadResolutionBusy
 	// ReloadResolutionFailedAfterCommit: the candidate was committed and the
 	// replacement harness then failed to start.
 	ReloadResolutionFailedAfterCommit
 )
 
-// ReloadResolution is how an in-place reload ended (Rust enum
-// ReloadResolution); Message is set for the two failures.
+// ReloadResolution is how an in-place reload ended. Message explains a failure.
 type ReloadResolution struct {
 	Kind    ReloadResolutionKind
 	Message string
@@ -660,6 +661,7 @@ func (a *reloadAck) discard() {
 // reload dropped unanswered closes it, as Rust drops the oneshot sender.
 type CommandRequestReloadLaunchConfig struct {
 	LaunchConfig *core.WorkerLaunchConfig
+	IdleFor      core.MovePurpose
 	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
 	// the new launch prepared, which replace the running bridge's.
 	SubagentMCPSocket     *SubagentMcpSocket
@@ -682,6 +684,15 @@ type CommandRequestReloadLaunchConfig struct {
 // its leases: everything that holds this request and lets it go.
 func (r CommandRequestReloadLaunchConfig) refuse(message string) {
 	r.Resolved.answer(reloadResolutionRefused(message))
+	releaseReloadLeases(r.Leases)
+}
+
+func (r CommandRequestReloadLaunchConfig) refuseBusy() {
+	if r.IdleFor == "" {
+		r.refuse("cannot reload launch configuration while a turn is active")
+		return
+	}
+	r.Resolved.answer(ReloadResolution{Kind: ReloadResolutionBusy, Message: "active work started during Move preparation"})
 	releaseReloadLeases(r.Leases)
 }
 
@@ -1579,7 +1590,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	}()
 	transport := NewByteStreams(stdin, skipStdoutPreamble(stdout))
 
-	terminals, err := NewTerminalRegistry()
+	terminals, err := NewTerminalRegistry(events)
 	if err != nil {
 		stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, err
@@ -1597,7 +1608,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	driveDone := make(chan driven, 1)
 	driveFinishing := make(chan struct{})
 	go func() {
-		restart, err := driveWithTerminals(driveCtx, transport, launch.Clone(), requests, events, opened, sessionOpen,
+		restart, err := driveWithTerminals(driveCtx, transport, launch.Clone(), requests, events.forBridge(), opened, sessionOpen,
 			BridgeOwned{terminals: terminals, guardian: guardian}, driveFinishing)
 		driveDone <- driven{restart: restart, err: err}
 	}()
@@ -1733,7 +1744,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	reporting := context.WithoutCancel(ctx)
 	// The bridge lifetime owner also covers cancellation of drive before its
 	// ordinary shutdown path; no terminal from this connection may outlive it.
-	terminals.Shutdown(reporting, events)
+	terminals.Shutdown(reporting)
 	// Nor may its guardian reviewer: the next bridge prepares the same staged
 	// home (OpenCode's login database included) only after this one is gone.
 	if guardian != nil {

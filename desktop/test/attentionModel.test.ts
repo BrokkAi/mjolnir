@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, matchesOfferedDismissal, muteDisposition, sessionDismissalIsCurrent } from '../src/app/attentionModel.ts';
+import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, failureIsCurrent, muteDisposition } from '../src/app/attentionModel.ts';
 
 test('first snapshot and a new incarnation establish baselines; catch-up reports changed entries', () => {
   const first = advanceAttention(null, 'a', new Map([['one', 'v1']]));
@@ -11,18 +11,15 @@ test('first snapshot and a new incarnation establish baselines; catch-up reports
   assert.deepEqual(restarted.changed, []);
 });
 
-test('dismissals must match both the full target and card ownership', () => {
-  const offered = { card: true, target: { stack: { revision: 2 } } };
-  assert.equal(matchesOfferedDismissal(offered, offered), true);
-  assert.equal(matchesOfferedDismissal({ ...offered, card: false }, offered), false);
-  assert.equal(matchesOfferedDismissal({ card: true, target: { stack: { revision: 3 } } }, offered), false);
-  assert.equal(matchesOfferedDismissal(null, offered), false);
+test('an alert can only dismiss the same recorded failure', () => {
+  const offered = { generation: 2, state: 'error', last_error: 'closed' };
+  assert.equal(failureIsCurrent({ ...offered }, offered), true);
+  assert.equal(failureIsCurrent({ ...offered, generation: 3 }, offered), false);
+  assert.equal(failureIsCurrent({ ...offered, last_error: 'other' }, offered), false);
+  assert.equal(failureIsCurrent({ ...offered, state: 'failed' }, offered), false);
 });
 
-test('dismiss and mute act only on alerts that remain visible', () => {
-  const offered = { card: false, target: { read_through: 8 } };
-  assert.equal(sessionDismissalIsCurrent(true, offered, offered), true);
-  assert.equal(sessionDismissalIsCurrent(false, offered, offered), false);
+test('mute acts only on alerts that remain visible', () => {
   assert.equal(muteDisposition(false, false), 'stale');
   assert.equal(muteDisposition(false, true), 'mute');
   assert.equal(muteDisposition(true, false), 'done');

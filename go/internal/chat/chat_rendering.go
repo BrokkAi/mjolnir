@@ -457,6 +457,22 @@ func (w *markdownWriter) renderTableRow(row []tableCell, columnWidths []int, ali
 // sanitizeTerminalText is re-exported from core's transcript.
 func sanitizeTerminalText(text string) string { return core.SanitizeTerminalText(text) }
 
+// MarkdownLine is a styled logical line before the card adds its controls
+// and wraps the text for display and selection.
+type MarkdownLine struct {
+	Line
+	ContinuationIndent int
+}
+
+func MarkdownLines(source string, width int, body Style) []MarkdownLine {
+	lines := markdownLines(source, body, body.Foreground(ThemePalette().Accent), max(width, 1))
+	result := make([]MarkdownLine, max(1, len(lines)))
+	for i, line := range lines {
+		result[i] = MarkdownLine{line.line, line.continuationIndent}
+	}
+	return result
+}
+
 func markdownLines(source string, bodyStyle, accentStyle Style, width int) []logicalLine {
 	writer := newMarkdownWriter(width, bodyStyle)
 	var styleStack []Style

@@ -1,7 +1,7 @@
 ---
 title: Interface do terminal
 description: Navegar pelo dashboard do Mjolnir, redimensionar painéis, escrever prompts, executar comandos e usar a paleta de comandos.
-sourceHash: "286d9b745e16"
+sourceHash: "6f07dc60d117"
 ---
 
 import { Image } from 'astro:assets';
@@ -226,7 +226,9 @@ Entre 60 e 79 colunas, como em um celular via SSH, não há espaço para uma bar
 
 ## Prioridade e a área de visualização da sessão
 
-A **Prioridade** fica fixada na linha 0 de Sessões em todos os espaços de trabalho, com uma contagem ao vivo dos itens em espera. A aba **Atividade**, de altura total, é um fluxo cronológico e rolável de notificações, perguntas, falhas e cartões de decisão totalmente expandidos. **Decisões** é um fluxo rolável de cartões de decisão totalmente expandidos, agrupados sob os cabeçalhos das sessões deles. As duas mostram as opções e a Resposta rápida em linha. Use `Alt+a` para trocar de aba e `Alt+[` / `Alt+]` (Anterior / Próxima, `‹` / `›`) para passar de uma decisão a outra. Use `Alt+1`–`Alt+9` para destacar uma opção e `Alt+q` seguido de `1`–`9` para expandir ou recolher as perguntas e respostas de contexto. Envie uma Resposta rápida ou escolha **Ir para a sessão**, **Dispensar** ou **Pular**, quando disponíveis.
+A **Prioridade** fica fixada no topo de Sessões em todos os espaços de trabalho. Clique no contador para abrir **Atividade**. Ele conta as decisões e os demais eventos desde a última visita e fica em zero enquanto você acompanha a aba. Clique na prévia das decisões para abrir **Decisões**. Atividade mostra até 1.000 resumos, com os mais recentes embaixo. Eventos consecutivos da mesma sessão compartilham o cabeçalho. Quando ele sai da tela, o nome da sessão aparece na borda do painel. Selecione um resumo para expandi-lo. No fim do fluxo, você vê as novidades à medida que chegam. Role para cima para ler no seu ritmo.
+
+**Decisões** agrupa os cartões de decisão e as perguntas em aberto por sessão. As duas abas oferecem opções e Resposta rápida em linha. Use `Alt+a` para trocar de aba e `Alt+[` / `Alt+]` (Anterior / Próxima, `‹` / `›`) para percorrer os eventos da aba atual. Depois de rolar pelos resumos recolhidos, a navegação pelo teclado começa em um evento visível. Use `Alt+1`–`Alt+9` para destacar uma opção e `Alt+q` seguido de `1`–`9` para expandir ou recolher as perguntas e respostas de contexto. Envie uma Resposta rápida ou escolha **Ir para a sessão**, **Dispensar** ou **Pular**, quando disponíveis.
 
 Selecione uma sessão para ver a conversa dela na mesma área de visualização principal. A borda dela tem um indicador clicável **N em espera**; `prefix+shift+p` também volta diretamente para a Prioridade, preservando a seleção, a rolagem, o filtro e os rascunhos não enviados. As sessões continuam trabalhando enquanto você decide. Consulte [Prioridade e cartões de decisão](/pt-br/notifications/).
 
@@ -268,7 +270,7 @@ Os comandos abaixo funcionam em qualquer painel do dashboard e na caixa de mensa
 | `prefix+shift+d` | Fechar o espaço de trabalho atual |
 | `prefix+q` | Desconectar este terminal enquanto o daemon e as sessões continuam |
 
-Uma sessão parada cuja falha precisa de você continua em Sessões até que você a retome, dispense a notificação ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a notificação** e **Destruir a sessão**.
+Uma sessão parada cuja falha precisa de você continua em Sessões até que você a retome, dispense a falha ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a falha** e **Destruir a sessão**.
 
 `Esc` não é uma tecla para desconectar. Ela fecha uma caixa de diálogo ou, a partir da conversa, cancela o turno ativo do agente ou o comando de shell. `prefix+shift+c` é diferente: ele cancela uma operação de ciclo de vida, como a inicialização ou a retomada. Use `prefix+shift+x` ou **Suspender a sessão** na paleta de comandos para salvar uma cópia de recuperação e liberar o ambiente. A suspensão pede confirmação quando um turno está em execução ou um subagente ainda está trabalhando, porque suspender para os subagentes da sessão. Reiniciar, Mover, Destruir a sessão, as configurações do contêiner e o gerenciamento de perfis ou destinos não têm tecla padrão.
 
@@ -288,12 +290,11 @@ selecionada quando ela está na lista, dá a volta nas duas pontas e atravessa a
 de espaço de trabalho, expandindo pelo caminho um projeto recolhido. Quando nada está
 esperando, o rodapé informa isso. Enquanto algo estiver, o rodapé mostra a tecla com
 o mesmo selo das abas, por exemplo
-`o next (!2)`.
+`o next (?2)`.
 
 Um selo é o símbolo do nível mais urgente seguido do número de sessões nesse nível:
-`×1` para uma falha não vista, `!2` para duas perguntas, `✓3` para três respostas não
-lidas. Ver a explicação de uma sessão com falha limpa o aviso de falha dela no
-terminal atual; a linha da sessão continua mostrando que ela falhou. Um erro que
+`×1` para uma falha não vista, `?2` para duas solicitações, `!2` para duas atualizações importantes, `✓3` para três respostas não
+lidas. Use **Dispensar a falha** para remover o aviso de falha. Um erro que
 mudou ou outra falha após a recuperação é sinalizado novamente.
 Vermelho significa que algo quebrou; a cor de atenção significa que algo está apenas
 esperando por você. Cada aba de espaço de trabalho traz o selo das próprias sessões,
@@ -359,7 +360,7 @@ Use `↑` / `↓` ou `Ctrl+P` / `Ctrl+N` para selecionar um comando, `Enter` par
 
 Pressione **Criar**, `n`, `N` ou `prefix+c` para abrir o assistente completo de
 criação de sessão. Ele pede o perfil, depois o destino, depois o projeto e termina em
-uma etapa de revisão com opções de inicialização, incluindo subagentes, oracle,
+uma etapa de revisão com opções de inicialização, incluindo subagentes,
 orquestradores, esforço e cópia de trabalho isolada, quando disponíveis. A etapa de destino é pulada
 quando há apenas um destino disponível e ele não tem tamanho a definir. Depois, o
 assistente provisiona a sessão no espaço de trabalho selecionado. A nova linha

@@ -355,7 +355,7 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guardian's verdict never settled")
 	}
-	terminals, err := NewTerminalRegistry()
+	terminals, err := NewTerminalRegistry(d.events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guardian's answer was never written")
 	}
-	terminals, err := NewTerminalRegistry()
+	terminals, err := NewTerminalRegistry(d.events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestAGuardianVerdictIsRecordedBeforeTheCancelReturnsAndSparesTheNextRequest
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guardian's verdict was never written")
 	}
-	terminals, err := NewTerminalRegistry()
+	terminals, err := NewTerminalRegistry(d.events)
 	if err != nil {
 		t.Fatal(err)
 	}

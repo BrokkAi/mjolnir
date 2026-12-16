@@ -318,6 +318,32 @@ describe('resume and session history', () => {
     expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1' });
   });
 
+  it('shows partial history and labels the latest scan when the watch skips a completion', async () => {
+    seedStore([]);
+    let recovered = false;
+    const { urls } = mockFetch({
+      '/api/v1/wiki/search': () => jsonResponse({
+        rows: [WIKI_ROW],
+        status: recovered ? { state: 'ready' } : { state: 'indexing', error: 'Unreadable archive' },
+      }),
+      '/api/v1/wiki/sync': () => jsonResponse({ epoch: 'a', version: 1, target: 2, finished: 1 }),
+      '/api/v1/wiki/sync/watch': () => {
+        recovered = true;
+        return jsonResponse({ epoch: 'a', version: 5, finished: 3, successful: 2, outcome: { failed: 'Unreadable file' } });
+      },
+    });
+    render(<ResumeView workspaceId="w1" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Session history' }));
+    expect(await screen.findByText(/Unreadable archive/)).toBeInTheDocument();
+    expect(urls().some(url => url.includes('archive_error=true'))).toBe(true);
+    expect(screen.getByRole('button', { name: /Archived chat/ })).toBeInTheDocument();
+    expect(urls().some(url => url.includes('/wiki/sync'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Index native sessions' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Latest native scan failed. Unreadable file');
+    expect(urls()).toContain('/api/v1/wiki/sync?native=true');
+    await waitFor(() => expect(screen.queryByText(/Unreadable archive/)).not.toBeInTheDocument());
+  });
+
   it('searches the wiki, renders the brief and highlighted hits, and restores a session', async () => {
     seedStore([]);
     const restoreBodies: Record<string, unknown>[] = [];

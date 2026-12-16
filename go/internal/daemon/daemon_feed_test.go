@@ -972,6 +972,7 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 
 		state.recordBrowserAction(feedPtr(id), feedPtr("browser-action-error"), &server.ViewerLaunchFailure{
 			ID:          "launch-ref",
+			SessionID:   &id,
 			WorkspaceID: "workspace",
 			Error:       feedPtr("browser-launch-error"),
 		})
@@ -987,6 +988,9 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		}
 		history = state.feed.Lock()
 		defer state.feed.Unlock()
+		if launches := history.full.ActivityLaunches; len(launches) != 1 || launches[0].SessionID != id || launches[0].LaunchID != "launch-ref" {
+			t.Fatalf("Activity lost the launch session: %+v", launches)
+		}
 		if terminalInitial.Kind != wiretypes.RuntimeFrameSnapshot {
 			t.Fatalf("the initial terminal frame kind = %d, want Snapshot", terminalInitial.Kind)
 		}

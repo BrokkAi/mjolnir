@@ -326,6 +326,7 @@ func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit
 
 type wikiOrderBackend struct {
 	*FakeBackend
+	status     client.WikiStatus
 	recent     []bool
 	tabs       []client.WikiSearchTab
 	importable [][]client.WikiNativeKey
@@ -342,7 +343,27 @@ func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit i
 		ended := "2026-01-01"
 		row.Ended = &ended
 	}
-	return client.WikiSearchPage{Rows: []client.WikiRow{row}}, nil
+	return client.WikiSearchPage{Rows: []client.WikiRow{row}, Status: b.status}, nil
+}
+
+func TestWikiSearchPartialResultsForOlderDashboard(t *testing.T) {
+	backend := &wikiOrderBackend{FakeBackend: &FakeBackend{}, status: client.WikiStatus{State: client.WikiIndexStateIndexing, Error: "unreadable archive"}}
+	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Serve(&serverState{subagent: backend})
+	for _, tc := range []struct{ query, want string }{
+		{"", ""},
+		{"?archive_error=true", backend.status.Error},
+	} {
+		response := httptest.NewRecorder()
+		app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/wiki/search"+tc.query, nil))
+		var page client.WikiSearchPage
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Rows) != 1 || page.Rows[0].ID != "row" || page.Status.Error != tc.want {
+			t.Fatalf("partial response: %s, %v", response.Body, err)
+		}
+		// The older dashboard accepts only the state field and known values.
+		if tc.query == "" && !reflect.DeepEqual(jsonBody(t, response)["status"], map[string]any{"state": "indexing"}) {
+			t.Fatalf("incompatible status: %s", response.Body)
+		}
+	}
 }
 
 func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {

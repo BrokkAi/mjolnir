@@ -30,7 +30,8 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [26]string{
+var metadataFields = [...]string{
+	"activity_feed",
 	"profile_capabilities",
 	"last_subagent_policies",
 	"oracle_configured",
@@ -157,13 +158,13 @@ func viewerStoppedRoot(row *ViewerSession) bool {
 }
 
 type browserFeedScope struct {
-	snapshot            *ViewerSnapshot
-	direct              map[string]struct{}
-	openDecisionCounts  map[string]int
-	launchFailureCounts map[string]int
-	directHolders       map[string][]string
-	holderCounts        map[string]int
-	heldBy              map[string]map[string]struct{}
+	snapshot           *ViewerSnapshot
+	direct             map[string]struct{}
+	openDecisionCounts map[string]int
+	activityCounts     map[string]int
+	directHolders      map[string][]string
+	holderCounts       map[string]int
+	heldBy             map[string]map[string]struct{}
 }
 
 func (s browserFeedScope) includes(id string) bool {
@@ -182,8 +183,8 @@ func (s browserFeedScope) ids() []string {
 	return slices.Sorted(maps.Keys(ids))
 }
 
-func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, launchFailures map[string]int) bool {
-	decision := decisions[s.ID] > 0 || launchFailures[s.ID] > 0
+func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, activity map[string]int) bool {
+	decision := decisions[s.ID] > 0 || activity[s.ID] > 0
 	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
 	return exceptional || !isBrowserFeedStopped(s)
 }
@@ -250,24 +251,35 @@ func (s *browserFeedScope) removeHolders(sourceID string) {
 	delete(s.directHolders, sourceID)
 }
 
+// Retained updates and launch failures can reference stopped sessions.
+func activityReferences(snapshot *ViewerSnapshot) map[string]int {
+	refs := map[string]int{}
+	for _, failure := range snapshot.LaunchFailures {
+		if failure.SessionID != nil && *failure.SessionID != "" {
+			refs[*failure.SessionID]++
+		}
+	}
+	if snapshot.ActivityFeed != nil {
+		for _, entry := range snapshot.ActivityFeed.Entries {
+			refs[entry.SessionID]++
+		}
+	}
+	return refs
+}
+
 func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
 	scope := browserFeedScope{
-		snapshot:            snapshot,
-		direct:              map[string]struct{}{},
-		openDecisionCounts:  map[string]int{},
-		launchFailureCounts: map[string]int{},
-		directHolders:       map[string][]string{},
-		holderCounts:        map[string]int{},
-		heldBy:              map[string]map[string]struct{}{},
+		snapshot:           snapshot,
+		direct:             map[string]struct{}{},
+		openDecisionCounts: map[string]int{},
+		activityCounts:     activityReferences(snapshot),
+		directHolders:      map[string][]string{},
+		holderCounts:       map[string]int{},
+		heldBy:             map[string]map[string]struct{}{},
 	}
 	for card := range snapshot.DecisionCards.Values() {
 		if card.Status == core.DecisionCardStatusOpen {
 			scope.openDecisionCounts[card.SessionID]++
-		}
-	}
-	for _, failure := range snapshot.LaunchFailures {
-		if failure.SessionID != nil && *failure.SessionID != "" {
-			scope.launchFailureCounts[*failure.SessionID]++
 		}
 	}
 	sessions := snapshot.Sessions
@@ -280,7 +292,7 @@ func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
 			scope.direct[id] = struct{}{}
 		}
 	}
-	for id := range scope.launchFailureCounts {
+	for id := range scope.activityCounts {
 		if sessions.getShared(id) != nil {
 			scope.direct[id] = struct{}{}
 		}
@@ -311,23 +323,18 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 			rowChanged[card.SessionID] = struct{}{}
 		}
 	}
-	nextLaunchFailures := map[string]int{}
-	for _, failure := range current.LaunchFailures {
-		if failure.SessionID != nil && *failure.SessionID != "" {
-			nextLaunchFailures[*failure.SessionID]++
-		}
-	}
-	for id, count := range s.launchFailureCounts {
-		if nextLaunchFailures[id] != count {
+	nextActivityCounts := activityReferences(current)
+	for id, count := range s.activityCounts {
+		if nextActivityCounts[id] != count {
 			rowChanged[id] = struct{}{}
 		}
 	}
-	for id, count := range nextLaunchFailures {
-		if s.launchFailureCounts[id] != count {
+	for id, count := range nextActivityCounts {
+		if s.activityCounts[id] != count {
 			rowChanged[id] = struct{}{}
 		}
 	}
-	s.launchFailureCounts = nextLaunchFailures
+	s.activityCounts = nextActivityCounts
 
 	nextParentID := func(row *ViewerSession) string {
 		if row == nil || row.SubagentParentID == nil {
@@ -352,7 +359,7 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 		for _, holder := range s.directHolders[id] {
 			candidates[holder] = s.includes(holder)
 		}
-		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
+		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.activityCounts) {
 			for _, holder := range browserFeedHolders(current, row) {
 				candidates[holder] = s.includes(holder)
 			}
@@ -361,7 +368,7 @@ func (s *browserFeedScope) advance(previous, current *ViewerSnapshot) map[string
 	for id := range recompute {
 		s.removeHolders(id)
 		delete(s.direct, id)
-		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.launchFailureCounts) {
+		if row := current.Sessions.getShared(id); row != nil && isDirectlyIncludedInBrowserFeed(row, s.openDecisionCounts, s.activityCounts) {
 			s.direct[id] = struct{}{}
 			s.addHolders(id, browserFeedHolders(current, row))
 		}
@@ -387,6 +394,7 @@ type WireRow struct {
 // snapshotMetadata is the non-session members of a snapshot, written in this
 // order (serde's struct order).
 type snapshotMetadata struct {
+	ActivityFeed            *core.ActivityFeed                `json:"activity_feed,omitempty"`
 	OperatorAway            bool                              `json:"operator_away"`
 	OperatorAwayRevision    uint64                            `json:"operator_away_revision"`
 	AutoAfkMinutes          uint32                            `json:"auto_afk_minutes"`
@@ -479,6 +487,7 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 // The notices are worded in language, the language of the browser it is for.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
+		ActivityFeed:            snapshot.ActivityFeed,
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,

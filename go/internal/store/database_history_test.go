@@ -136,3 +136,20 @@ func TestHistoryBackfillHonorsLastClearBeforeFirstCommit(t *testing.T) {
 		t.Fatalf("clear position %d", clear)
 	}
 }
+
+// FTS5 removes each merged segment with a range delete on its data table.
+// Check the equivalent read on the actual writer: a separate connection
+// would miss estimates that SQLite still caches on this handle.
+func TestHistorySegmentLookupAfterWriterStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	owner := dtMust(startDatabaseWriterAt(path, false))
+	t.Cleanup(func() { dtOK(t, owner.Shutdown()) })
+	var plan string
+	dtOK(t, dtWrite(owner.writer, "check history segment lookup", func(c *Connection) error {
+		var id, parent, unused int
+		return c.QueryRow(`EXPLAIN QUERY PLAN SELECT block FROM history_messages_fts_data WHERE id>=? AND id<=?`, 1, 2).Scan(&id, &parent, &unused, &plan)
+	}))
+	if !strings.Contains(plan, "SEARCH history_messages_fts_data USING INTEGER PRIMARY KEY") {
+		t.Fatalf("history segment lookup will scan the full index as it grows: %s", plan)
+	}
+}

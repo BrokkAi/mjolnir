@@ -98,10 +98,10 @@ func TestLegacyResumingDestinationRunningCrashWindowFinishesForward(t *testing.T
 }
 
 func TestInPlaceProtocolGateAndDeferredNoticeContract(t *testing.T) {
-	if err := EnsureWorkerSupportsInPlaceMove("s1", 93, false); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove("s1", 93, ""); err != nil {
 		t.Fatal(err)
 	}
-	err := EnsureWorkerSupportsInPlaceMove("s1", 90, false)
+	err := EnsureWorkerSupportsInPlaceMove("s1", 90, "")
 	if err == nil {
 		t.Fatal("a protocol 90 worker was accepted for a manual Move")
 	}
@@ -112,7 +112,7 @@ func TestInPlaceProtocolGateAndDeferredNoticeContract(t *testing.T) {
 	if !strings.Contains(manual, "Restart agent") {
 		t.Fatal(manual)
 	}
-	err = EnsureWorkerSupportsInPlaceMove("s1", 90, true)
+	err = EnsureWorkerSupportsInPlaceMove("s1", 90, core.MovePurposeQuotaRetry)
 	if err == nil {
 		t.Fatal("a protocol 90 worker was accepted for an automatic quota Move")
 	}

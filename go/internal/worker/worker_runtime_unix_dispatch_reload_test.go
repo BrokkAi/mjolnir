@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"weak"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
@@ -318,6 +319,70 @@ func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesInt
 		}
 		if after := stagedReloadLiveBytes(t, dir); !reflect.DeepEqual(after, before) {
 			t.Fatalf("%s: live files changed", reason)
+		}
+	}
+}
+
+func TestIdleReloadRefusesWorkArrivingAfterStaging(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
+	root := t.TempDir()
+	relay, launch, store := stagedReloadSetup(t, root)
+	stagedReloadHold(t, relay, store)
+	stagedReloadStage(t, root, launch, store)
+	before := stagedReloadLiveBytes(t, root)
+	commands := newCommandChannel(1)
+	events, _ := newRuntimeEventChannel(1)
+	owner := weak.Make(relay)
+	session := servedSession{spec: &LaunchSpec{TerminalOwner: &owner, Harness: core.HarnessKindClaude}, events: events.forBridge()}
+	for _, purpose := range []core.MovePurpose{core.MovePurposeManual, core.MovePurposeQuotaRetry} {
+		candidate := "candidate"
+		request := stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+			OperationID: "move", ExpectedStoreID: store, CandidateID: &candidate, LaunchConfig: launch, IdleFor: purpose,
+		})
+		response := make(chan core.RelayResponseEnvelope, 1)
+		go func() {
+			endpoint, err := credentialEndpoint(&launch)
+			response <- restartHarnessInPlaceResponse(t.Context(), request, commands, relay,
+				newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: err}), root, &sharedSubagents{}, nil)
+		}()
+		select {
+		case early := <-response:
+			t.Fatalf("refused before staging: %#v", early)
+		case <-commands.rx.Ready():
+		}
+		reload := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
+		var permit *RuntimeEventPermit
+		if purpose == core.MovePurposeManual {
+			// The coordinator has not applied this event yet.
+			var err error
+			permit, err = session.events.Reserve(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			_, err := RelayWriteResult(relay, func(r *DurableRelay) (uint64, error) {
+				return r.RecordObservation(core.RelayObservationNativeAgent{Event: core.NativeAgentEventSpawned{
+					SessionID: "child", Name: "child", Task: "work",
+				}})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		restart, done, err := session.command(reload)
+		if permit != nil {
+			permit.Release()
+		}
+		if err != nil || done || restart != nil {
+			t.Fatalf("%s retired a busy bridge: %v %t %v", purpose, restart, done, err)
+		}
+		answer := <-response
+		failure, ok := answer.Body.(core.RelayResponseBodyError)
+		if !ok || failure.Error.Code != core.RelayErrorCodeInvalidState || !failure.Error.Retryable || failure.Error.Detail != nil {
+			t.Fatalf("expected retryable refusal: %#v", answer)
+		}
+		if !reflect.DeepEqual(stagedReloadLiveBytes(t, root), before) {
+			t.Fatal("refusal changed the live profile")
 		}
 	}
 }

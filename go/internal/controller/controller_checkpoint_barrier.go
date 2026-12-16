@@ -13,7 +13,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 type SuspendActorUnavailable struct{}
@@ -136,59 +135,32 @@ func adoptRestartedCheckpointRelay(ctx context.Context, admission *core.SessionA
 	return controllerRelayLeaseManaged{handle: *handle, lease: lease}, nil
 }
 
-// What waiting for a barrier does while the session is working.
-type barrierBusyPolicy int
+// Only a close that may interrupt work can request turn cancellation.
+const interruptWhileRunning core.MovePurpose = ""
 
-const (
-	barrierBusyPolicyDeferQuotaMove barrierBusyPolicy = iota
-	// Request non-steering cancellation and wait for the turn to settle.
-	// Close may interrupt work, but only an unresponsive or incompatible
-	// worker needs restart recovery.
-	barrierBusyPolicyInterruptWhileRunning
-)
-
-// Rust: `BarrierBusyPolicy::of`.
-func barrierBusyPolicyOf(exclusivity latchExclusivity) barrierBusyPolicy {
-	switch exclusivity {
-	case latchExclusivityQuota:
-		return barrierBusyPolicyDeferQuotaMove
-	default:
-		return barrierBusyPolicyInterruptWhileRunning
-	}
-}
-
-// Open the close barrier and check the same idle predicate on both sides.
-// `relay` is `&mut ControllerRelayLease` in Rust: ending the latch or
-// cancelling the barrier changes the caller's lease.
-func beginCloseBarrier(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, sessionID string, harness core.HarnessKind, exclusivity latchExclusivity, timeout time.Duration, operationID *string) (core.ManagedSessionSnapshot, string, error) {
+// Move holds its source lease through the worker's final activity check.
+func beginMoveBarrier(ctx context.Context, admission *core.SessionAdmission, relay *controllerRelayLease, sessionID string, harness core.HarnessKind, idleMove core.MovePurpose) (core.ManagedSessionSnapshot, string, error) {
 	var quotaRecovery *core.QuotaRecovery
-	if exclusivity == latchExclusivityQuota {
-		snapshot, err := controllerRelayLeaseConnectionMut(relay).Sync(ctx)
+	snapshot, err := controllerRelayLeaseConnectionMut(relay).Sync(ctx)
+	if err != nil {
+		return core.ManagedSessionSnapshot{}, "", err
+	}
+	if !snapshot.Operational.Get().SafeToMove(harness, idleMove) {
+		controllerRelayLeaseEndLatch(relay)
+		deferred := CheckpointDeferredHarnessBusy()
+		return core.ManagedSessionSnapshot{}, "", &deferred
+	}
+	if idleMove == core.MovePurposeQuotaRetry {
+		recovery, err := quotaMoveRecovery(snapshot.Operational.Get())
 		if err != nil {
 			return core.ManagedSessionSnapshot{}, "", err
 		}
-		if !snapshot.Operational.Get().SafeToReplace(harness) {
-			controllerRelayLeaseEndLatch(relay)
-			deferred := CheckpointDeferredHarnessBusy()
-			return core.ManagedSessionSnapshot{}, "", &deferred
-		}
-		if exclusivity == latchExclusivityQuota {
-			recovery, err := quotaMoveRecovery(snapshot.Operational.Get())
-			if err != nil {
-				return core.ManagedSessionSnapshot{}, "", err
-			}
-			copied := *recovery
-			quotaRecovery = &copied
-		}
+		copied := *recovery
+		quotaRecovery = &copied
 	}
 	commandID, err := core.NewCommandID("checkpoint")
 	if err != nil {
 		return core.ManagedSessionSnapshot{}, "", err
-	}
-	if operationID != nil {
-		if err := store.CorrelateCheckpointBarrier(sessionID, *operationID, commandID); err != nil {
-			return core.ManagedSessionSnapshot{}, "", err
-		}
 	}
 	connection := controllerRelayLeaseConnectionMut(relay)
 	preservesUncertainSteering := connection.ProtocolVersion() >= core.RelayCheckpointUncertainSteeringProtocol
@@ -199,17 +171,9 @@ func beginCloseBarrier(ctx context.Context, admission *core.SessionAdmission, re
 	}); err != nil {
 		return core.ManagedSessionSnapshot{}, "", err
 	}
-	snapshot, err := waitForCheckpointBarrier(ctx, connection, sessionID, commandID, timeout, barrierBusyPolicyOf(exclusivity), harness)
+	snapshot, err = waitForCheckpointBarrier(ctx, connection, sessionID, commandID, checkpointBarrierTimeout, idleMove, harness)
 	if err != nil {
 		return core.ManagedSessionSnapshot{}, "", err
-	}
-	if exclusivity == latchExclusivityQuota {
-		operational := snapshot.Operational.IntoInner()
-		operational.CheckpointBarrier = nil
-		if !operational.SafeToReplace(harness) {
-			deferred := CheckpointDeferredHarnessBusy()
-			return core.ManagedSessionSnapshot{}, "", &deferred
-		}
 	}
 	if quotaRecovery != nil {
 		if err := validateQuotaMoveRecovery(quotaRecovery, snapshot.Operational.Get()); err != nil {
@@ -238,7 +202,7 @@ func quotaMoveRecovery(operational *core.RelayOperationalState) (*core.QuotaReco
 	return recovery, nil
 }
 
-func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.StandaloneSession, sessionID string, commandID string, timeout time.Duration, busy barrierBusyPolicy, harness core.HarnessKind) (core.ManagedSessionSnapshot, error) {
+func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.StandaloneSession, sessionID string, commandID string, timeout time.Duration, idleMove core.MovePurpose, harness core.HarnessKind) (core.ManagedSessionSnapshot, error) {
 	deadline := time.Now().Add(timeout)
 	cancelSubmitted := false
 	var cancelDeadline *time.Time
@@ -248,10 +212,13 @@ func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.Standal
 		if err != nil {
 			return core.ManagedSessionSnapshot{}, err
 		}
-		if busy == barrierBusyPolicyDeferQuotaMove {
-			operational := snapshot.Operational.IntoInner()
-			operational.CheckpointBarrier = nil
-			if !operational.SafeToReplace(harness) {
+		if idleMove != "" {
+			state := snapshot.Operational.Get()
+			check := core.NewMoveIdleContext(harness, idleMove)
+			if state.CheckpointBarrier != nil && *state.CheckpointBarrier == commandID {
+				check = check.HoldingBarrier()
+			}
+			if !state.SafeToMoveIn(check) {
 				deferred := CheckpointDeferredHarnessBusy()
 				return core.ManagedSessionSnapshot{}, &deferred
 			}
@@ -268,7 +235,7 @@ func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.Standal
 		// A turn the execution flag has not caught up with still has to be
 		// cancelled, so this asks the shared state rather than the flag.
 		activity := snapshot.Operational.Get().ActivityState()
-		if busy == barrierBusyPolicyInterruptWhileRunning && activity.IsWorking() && !cancelSubmitted {
+		if idleMove == interruptWhileRunning && activity.IsWorking() && !cancelSubmitted {
 			cancelCommandID, err := core.NewCommandID("checkpoint-cancel-turn")
 			if err != nil {
 				return core.ManagedSessionSnapshot{}, err
@@ -309,7 +276,7 @@ func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.Standal
 			limit = *cancelDeadline
 		}
 		outOfTime := !time.Now().Before(limit)
-		if ended := checkpointBarrierWaitEnded(&snapshot, commandID, busy, harness, outOfTime, cancelSubmitted); ended != nil {
+		if ended := checkpointBarrierWaitEnded(&snapshot, commandID, idleMove, outOfTime, cancelSubmitted); ended != nil {
 			return core.ManagedSessionSnapshot{}, ended
 		}
 		if err := sleepWithContext(ctx, 100*time.Millisecond); err != nil {
@@ -327,19 +294,13 @@ func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.Standal
 // is the shared predicate, not the bare execution flag: a stale projection
 // can report `Idle` while a harness turn or a foreground tool is still live,
 // and treating that as wedged would restart the worker under it.
-func checkpointBarrierWaitEnded(snapshot *core.ManagedSessionSnapshot, commandID string, busy barrierBusyPolicy, harness core.HarnessKind, outOfTime bool, cancelSubmitted bool) error {
+func checkpointBarrierWaitEnded(snapshot *core.ManagedSessionSnapshot, commandID string, idleMove core.MovePurpose, outOfTime bool, cancelSubmitted bool) error {
 	published := snapshot.Operational.Get()
 	if published.Execution == core.RelayExecutionStateClosed {
 		stopped := checkpointBarrierUnreachableRuntimeStopped()
 		return &stopped
 	}
-	if busy == barrierBusyPolicyDeferQuotaMove {
-		operational := *published
-		operational.CheckpointBarrier = nil
-		if !operational.SafeToReplace(harness) {
-			deferred := CheckpointDeferredHarnessBusy()
-			return &deferred
-		}
+	if idleMove != "" {
 		if outOfTime {
 			notAdmitted := checkpointBarrierUnreachableNotAdmitted(commandID)
 			return &notAdmitted

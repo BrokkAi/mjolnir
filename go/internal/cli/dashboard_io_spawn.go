@@ -2400,3 +2400,65 @@ func machineRequest[T any](
 		return value, err
 	})
 }
+
+// The draw loop only raises the desired frontier. One writer drains it,
+// coalescing all draws that arrive during a save.
+func (c *dashboardContext) acknowledgeActivity(through uint64) bool {
+	r := &c.activityRead
+	if through <= r.saved {
+		return false
+	}
+	r.desired = max(r.desired, through)
+	if r.failures == 0 {
+		c.dashboard.SetActivityReadPending(r.desired)
+	}
+	if r.inFlight != nil {
+		return r.failures == 0
+	}
+	sent := r.desired
+	r.inFlight = &sent
+	delay := time.Duration(0)
+	if r.failures > 0 {
+		delay = 250 * time.Millisecond << min(r.failures-1, 6)
+	}
+	incarnation := c.dashboard.ActivityIncarnation()
+	c.activityReadTask = spawnCriticalAsync(c.criticalOperations, l10n.F("saving read status for %s", l10n.T("Activity")), c.dashboardIoTx, saveAckTimeout+delay, func(ctx context.Context) (uint64, error) {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (uint64, error) {
+			result, err := api.MarkActivityRead(ctx, sent, incarnation)
+			return result.ReadThroughSeq, err
+		})
+	}, func(saved uint64, err error) dashboardIoUpdate {
+		return dashboardIoUpdateActivityRead{sent: &sent, through: saved, err: err}
+	})
+	return true
+}
+
+func (c *dashboardContext) finishActivityRead(update dashboardIoUpdateActivityRead) {
+	r := &c.activityRead
+	if update.sent != r.inFlight {
+		return
+	}
+	c.activityReadTask = nil
+	r.inFlight = nil
+	if update.err != nil {
+		if r.failures == 0 {
+			c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", l10n.T("Activity"), update.err.Error()))
+		}
+		r.failures = min(r.failures+1, 7)
+		c.dashboard.SetActivityReadPending(r.saved)
+	} else {
+		r.failures = 0
+		r.saved = update.through
+		c.dashboard.SetActivityReadPending(r.saved)
+	}
+	if c.shutdownRequestedAt == nil && r.desired > r.saved {
+		c.acknowledgeActivity(r.desired)
+	}
+}

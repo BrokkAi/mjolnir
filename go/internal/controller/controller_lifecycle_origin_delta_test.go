@@ -665,7 +665,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			false,
 			SuspendSettlementSuspend,
 			false,
-			latchExclusivityQuota,
+			core.MovePurposeQuotaRetry,
 			&sealed,
 		)
 		found := <-reached

@@ -418,7 +418,7 @@ func TestFindingsVerdictDeliveryDoesNotFlashNeedsInput(t *testing.T) {
 	attnSetOperational(&runtime, "parent", &live)
 	projection = attnProjectStates(&runtime, attnIDs("parent"))
 	card := projection.cards["parent"]
-	if card.Badge != core.NotificationKindNeedsInput {
+	if card.Badge != core.NotificationKindImportant {
 		t.Fatalf("badge = %v", card.Badge)
 	}
 	if card.Form != nil {
@@ -481,16 +481,18 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 	if card == nil {
 		t.Fatal("no card for the stack question")
 	}
-	if card.Badge != core.NotificationKindNeedsInput {
+	if card.Badge != core.NotificationKindImportant {
 		t.Fatalf("badge = %v", card.Badge)
 	}
-	if !reflect.DeepEqual(card.Entries, worker.NotificationStack.Entries) {
+	expected := append([]core.NotificationStackEntry(nil), worker.NotificationStack.Entries...)
+	expected[1].Kind = core.NotificationKindImportant
+	if !reflect.DeepEqual(card.Entries, expected) {
 		t.Fatalf("entries = %+v, want %+v", card.Entries, worker.NotificationStack.Entries)
 	}
 	if card.SinceMs != 20 {
 		t.Fatalf("since = %d", card.SinceMs)
 	}
-	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionNeedsInput {
+	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionImportant {
 		t.Fatalf("attention = %v", got)
 	}
 
@@ -536,11 +538,11 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 	if got := publish(); got != nil {
 		t.Fatalf("card of a muted session = %+v", got)
 	}
-	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionNeedsInput {
+	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionImportant {
 		t.Fatalf("muted attention = %v", got)
 	}
 	held := next.Metadata.NotificationDismissals.GetShared("parent")
-	if held == nil || card.Dismissal == nil || !reflect.DeepEqual(*held, card.Dismissal) {
+	if held != nil || card.Dismissal != nil {
 		t.Fatalf("muted dismissal = %v, want %v", held, card.Dismissal)
 	}
 	next.Records.GetMut("parent").NotificationsIgnored = false
@@ -564,24 +566,26 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 	if workingQuestion == nil {
 		t.Fatal("no card while the question is latched")
 	}
-	if workingQuestion.Badge != core.NotificationKindNeedsInput {
+	if workingQuestion.Badge != core.NotificationKindImportant {
 		t.Fatalf("working badge = %v", workingQuestion.Badge)
 	}
-	if len(workingQuestion.Entries) != 1 {
+	if len(workingQuestion.Entries) != 2 {
 		t.Fatalf("working entries = %d", len(workingQuestion.Entries))
 	}
 
+	next.ActivityCutoffs = map[string]uint64{"parent": 10}
+	next.ActivityFeed = &core.ActivityFeed{Revision: 1}
 	worker.HarnessTurn = nil
 	attnSetOperational(&next, "parent", &worker)
 	card = publish()
 	if card == nil {
 		t.Fatal("no card after the work")
 	}
-	if card.Badge != core.NotificationKindNeedsInput {
+	if card.Badge != core.NotificationKindImportant {
 		t.Fatalf("badge = %v", card.Badge)
 	}
-	if !reflect.DeepEqual(card.Entries, worker.NotificationStack.Entries[1:]) {
-		t.Fatalf("entries = %+v, want %+v", card.Entries, worker.NotificationStack.Entries[1:])
+	if !reflect.DeepEqual(card.Entries, expected[1:]) {
+		t.Fatalf("entries = %+v, want %+v", card.Entries, expected[1:])
 	}
 	if card.SinceMs != 30 {
 		t.Fatalf("read Important entries do not order the card: since = %d", card.SinceMs)
@@ -601,8 +605,8 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 	if legacy.SinceMs != 30 {
 		t.Fatalf("legacy since = %d", legacy.SinceMs)
 	}
-	if _, ok := legacy.Dismissal.(core.NotificationDismissalQuestion); !ok {
-		t.Fatalf("legacy dismissal = %#v, want a question", legacy.Dismissal)
+	if legacy.Dismissal != nil {
+		t.Fatalf("legacy dismissal = %#v, want none", legacy.Dismissal)
 	}
 }
 
@@ -759,7 +763,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 		}
 	}
 	requireAttention(core.SessionAttentionUnread, "after the first publication")
-	requireDismissal(core.NotificationDismissalReadThrough{Value: 10}, "after the first publication")
+	requireDismissal(nil, "after the first publication")
 	if !next.Transcripts.GetShared("parent").Items.IsEmpty() {
 		t.Fatal("content watermark does not survive tail trimming")
 	}
@@ -789,7 +793,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	next.Transcripts.GetMut("parent").Publish(&actor, &actorWindow, 0)
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionUnread, "after the actor trimmed its history")
-	requireDismissal(core.NotificationDismissalReadThrough{Value: 10}, "after the actor trimmed its history")
+	requireDismissal(nil, "after the actor trimmed its history")
 	previous = next
 	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 10
 	attnUpdate(&previous, &next)
@@ -803,7 +807,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	attnPublish(next.Transcripts.GetMut("parent"), &materialized, 0)
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionUnread, "after later content")
-	requireDismissal(core.NotificationDismissalReadThrough{Value: 11}, "after later content")
+	requireDismissal(nil, "after later content")
 	previous = next
 	working := relay.OperationalState()
 	one := int64(1)
@@ -844,7 +848,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	next.Records.GetMut("parent").State = core.SessionStateError
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionFailed, "after an error")
-	requireDismissal(nil, "after an error")
+	requireDismissal(core.NotificationDismissalFailure{Value: *core.FailureIdentityOf(next.Records.GetShared("parent"))}, "after an error")
 	previous = next
 	next.Records.GetMut("parent").State = core.SessionStateRunning
 	next.Sessions.GetMut("parent").Connected = true
@@ -861,7 +865,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionUnread, "after an interruption")
 	requireFrontier(12, "after an interruption")
-	requireDismissal(core.NotificationDismissalReadThrough{Value: 12}, "after an interruption")
+	requireDismissal(nil, "after an interruption")
 	previous = next
 	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 12
 	thirteen := uint64(13)
@@ -877,7 +881,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionUnread, "after the interruption marker")
 	requireFrontier(13, "after the interruption marker")
-	requireDismissal(core.NotificationDismissalReadThrough{Value: 13}, "after the interruption marker")
+	requireDismissal(nil, "after the interruption marker")
 }
 
 // Hard-won: e569a20c5: unassessed harness questions disappeared and answered questions lingered.
@@ -912,7 +916,7 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 		}
 	}
 	publish()
-	requireProjected(core.SessionAttentionNeedsInput, "for an unassessed question")
+	requireProjected(core.SessionAttentionImportant, "for an unassessed question")
 	assessment := core.TurnAssessmentPending("turn", 10, 10, core.CompletionEvidence{StopReason: "EndTurn"})
 	assessment.Status = core.StatusAssessed
 	awaitInput := core.AssessmentActionAwaitInput
@@ -926,10 +930,10 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	}
 	setAssessment()
 	publish()
-	requireProjected(core.SessionAttentionNeedsInput, "for an assessed question")
+	requireProjected(core.SessionAttentionImportant, "for an assessed question")
 	target := attnProjectStates(&runtime, attnIDs("parent")).targets["parent"]
-	if _, ok := target.(core.NotificationDismissalQuestion); !ok {
-		t.Fatalf("dismissal = %#v, want a question", target)
+	if target != nil {
+		t.Fatalf("dismissal = %#v, want none", target)
 	}
 	materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
 		StableID:        "answer",
@@ -959,7 +963,7 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	setAssessment()
 	publish()
 	requireProjected(core.SessionAttentionImportant, "for a finished important assessment")
-	if got := attnProjectStates(&runtime, attnIDs("parent")).targets["parent"]; !reflect.DeepEqual(got, core.NotificationDismissalReadThrough{Value: 10}) {
+	if got := attnProjectStates(&runtime, attnIDs("parent")).targets["parent"]; got != nil {
 		t.Fatalf("dismissal = %#v", got)
 	}
 	attnEditOutcome(&materialized, func(outcome *core.MaterializedTurnOutcome) {
@@ -987,12 +991,12 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 9
 	requireProjected(core.SessionAttentionImportant, "viewed through 9")
 	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 10
-	requireProjected(core.SessionAttentionIdle, "viewed through 10")
+	requireProjected(core.SessionAttentionImportant, "conversation viewed through 10")
 	assessment = *relay.Assessment
 	assessment.Action = &awaitInput
 	setAssessment()
 	publish()
-	requireProjected(core.SessionAttentionNeedsInput, "for a question again")
+	requireProjected(core.SessionAttentionImportant, "for a question again")
 	nine := uint64(9)
 	materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
 		StableID:                  "question-text",
@@ -1008,23 +1012,18 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	publish()
 	var previous wiretypes.RuntimeProjection
 	attnUpdate(&previous, &runtime)
-	dismissal := runtime.Metadata.NotificationDismissals.GetShared("parent")
-	if dismissal == nil {
-		t.Fatal("dismissible question: no dismissal")
-	}
-	question, ok := (*dismissal).(core.NotificationDismissalQuestion)
-	if !ok {
-		t.Fatalf("dismissible question: dismissal = %#v", *dismissal)
-	}
 	if got := runtime.Metadata.UnreadFrontiers.GetShared("parent"); got == nil || *got != 9 {
 		t.Fatalf("unread frontier = %v, want 9", got)
 	}
-	dismissed := *relay.Assessment
-	dismissed.Status = core.StatusSuperseded
-	dismissed.Reason = "question_dismissed"
-	relay.Assessment = &dismissed
 	previous = runtime
-	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = question.Value.CompletedOrdinal
+	runtime.ActivityCutoffs = map[string]uint64{"parent": 10}
+	runtime.ActivityFeed = &core.ActivityFeed{Revision: 1}
+	attnUpdate(&previous, &runtime)
+	if got := runtime.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionUnread {
+		t.Fatalf("Activity read should reveal unread conversation, got %v", got)
+	}
+	previous = runtime
+	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 10
 	publish()
 	attnUpdate(&previous, &runtime)
 	if got := runtime.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionIdle {
@@ -1440,9 +1439,7 @@ func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
 		t.Fatalf("working verdict = %+v", verdict)
 	}
 
-	// Opening a Decision Card on an idle session with an unread reply clears the
-	// stale read_through dismissal target so session-menu dismiss cannot act on
-	// the old unread reply while the decision remains pending.
+	// An unread reply never offers dismissal, even alongside a decision.
 	previous = runtime
 	runtime.Records.GetMut("parent").NotificationsIgnored = false
 	runtime.DecisionCards.Remove("decision")
@@ -1462,8 +1459,8 @@ func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
 	}}
 	runtime.Transcripts.Insert("parent", attnTail(&unreadMat, 0))
 	publish()
-	if got := runtime.Metadata.NotificationDismissals.GetShared("parent"); got == nil {
-		t.Fatal("precondition: expected unread read_through dismissal target")
+	if got := runtime.Metadata.NotificationDismissals.GetShared("parent"); got != nil {
+		t.Fatal("conversation unread offered a dismissal")
 	}
 	previous = runtime
 	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent"})
@@ -1523,8 +1520,8 @@ func TestRetainedOlderWorkerQuestionSurvivesUnknownDashboardIdle(t *testing.T) {
 	if verdict := runtime.Verdicts.GetShared("parent"); verdict == nil || verdict.OwnIdle {
 		t.Fatalf("precondition: expected DashboardIdleUnknown (Idle=false), got %+v", verdict)
 	}
-	if got := *runtime.Metadata.SessionAttention.GetShared("parent"); got != core.SessionAttentionNeedsInput {
-		t.Fatalf("retained older Kimi worker attention = %v, want needs_input", got)
+	if got := *runtime.Metadata.SessionAttention.GetShared("parent"); got != core.SessionAttentionImportant {
+		t.Fatalf("retained older Kimi worker attention = %v, want important", got)
 	}
 	if runtime.Metadata.NotificationCards == nil || !runtime.Metadata.NotificationCards.ContainsKey("parent") {
 		t.Fatal("retained older Kimi worker lost its published question card")
@@ -1575,7 +1572,7 @@ func TestRetainedOlderWorkerImportantSurvivesUnknownDashboardIdle(t *testing.T) 
 	if card == nil || card.Badge != core.NotificationKindImportant {
 		t.Fatalf("retained older Kimi worker lost its important card: %+v", card)
 	}
-	if !reflect.DeepEqual(card.Dismissal, core.NotificationDismissalReadThrough{Value: 7}) {
-		t.Fatalf("card dismissal = %#v, want read_through 7", card.Dismissal)
+	if card.Dismissal != nil {
+		t.Fatalf("card dismissal = %#v, want none", card.Dismissal)
 	}
 }

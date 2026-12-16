@@ -3,13 +3,14 @@
 // The shell reports activity for auto-AFK; `operatorPresence` owns the AFK
 // request so this button and the desktop app's controls agree.
 
+import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownContent';
 import { CheckCircle2 } from 'lucide-react';
 import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { DecisionCard, SessionRow } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkComplete, useSessionStore } from '../../stores/useSessionStore';
 import { getPriorityActivityEntries, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -22,10 +23,10 @@ import {
   decisionSessionGroups,
   decisionSessionStatusLabel,
   notificationsIgnored,
+  priorityDestination,
   relativeTime,
   flattenDecisionGroups,
   hasLiveElicitation,
-  isSeparateCardFailure,
   openRouteFor,
   visibleDecisionCards,
 } from './notificationsLogic';
@@ -46,8 +47,8 @@ function ActivityDecision({ card, row, workspaceName, showHeader, now }: {
         {showHeader && <span className="mr-2 text-xs text-muted">
           <span data-priority-session-name>{row.title || row.id}</span>{workspaceName ? ` · ${workspaceName}` : ''} · {t('Decision')} · {relativeTime(card.created_at_ms, now)}
         </span>}
-        <h2 className="inline">{card.headline}</h2>
-        {card.summary && <p className="line-clamp-2 break-words text-sm font-normal text-muted group-open:hidden">{card.summary}</p>}
+        <h2 className="inline"><InlineMarkdown text={card.headline} /></h2>
+        {card.summary && <p className="line-clamp-2 break-words text-sm font-normal text-muted group-open:hidden"><InlineMarkdown text={card.summary} /></p>}
       </summary>
       <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} showSession={false} showHeadline={false} />
     </details>
@@ -275,10 +276,12 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
+  const feed = useSessionStore(state => state.meta?.activity_feed);
+  const cardsCursor = useSessionStore(state => state.decisionCardsCursor);
   useEffect(() => {
-    setActivityViewing(tab === 'activity');
+    setActivityViewing(tab === 'activity', feed, cardsCursor);
     return () => setActivityViewing(false);
-  }, [tab]);
+  }, [tab, feed, cardsCursor]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
@@ -292,14 +295,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const trackedActivity = useTrackedActivity();
-  const { entries, lastNotification } = useMemo(() => {
-    const entries = trackedActivity ?? getPriorityActivityEntries();
-    const lastNotification = new Map<string, string>();
-    for (const entry of entries) {
-      if (entry.kind === 'notification' && !isSeparateCardFailure(entry)) lastNotification.set(entry.sessionId, entry.id);
-    }
-    return { entries, lastNotification };
-  }, [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
+  const entries = useMemo(() => trackedActivity ?? getPriorityActivityEntries(),
+    [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
     () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedWork, skipped),
@@ -610,7 +607,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                       ) : (
                         <button
                           type="button"
-                          onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
+                          onClick={() => {
+                            if (group.entries.some(entry => entry.kind === 'work_complete')) acknowledgeWorkComplete(row);
+                            navigate({ name: 'conversation', sessionId: row.id, from: 'priority' });
+                          }}
                           className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
                         >
                           {t('Open Session ↗')}
@@ -675,7 +675,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   const sessionName = session ? session.title || session.id : undefined;
                   if (entry.kind === 'launch') return (
                     <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
-                      <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
+                      <LaunchFailureAlert historical={entry.historical} failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
                     </li>
                   );
                   if (entry.kind === 'work_complete') return (
@@ -683,6 +683,24 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                       <FollowUpCard row={entry.row} entryKey={entry.key} kind="work_complete" workspaceName={entry.row.workspace_id ? workspaceNames[entry.row.workspace_id] : undefined} now={now} />
                     </li>
                   );
+                  if (entry.kind === 'history') {
+                    const { row, response } = entry;
+                    const workspace = row.workspace_id && workspaceNames[row.workspace_id];
+                    return (
+                      <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}
+                        className={`min-w-0 break-words text-sm text-fg ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+                        <div className="text-xs text-muted">
+                          {showHeader && <><span data-priority-session-name>{sessionName}</span>{workspace ? ` · ${workspace}` : ''} · </>}
+                          {entry.label} · {relativeTime(entry.timestampMs, now)}
+                        </div>
+                        {entry.headline && <MarkdownContent compact className="font-semibold" text={entry.headline} />}
+                        {response?.dismissed && <p>{t('Dismissed')}</p>}
+                        {response?.choice && <MarkdownContent compact text={response.choice} />}
+                        {response?.note && <MarkdownContent compact text={response.note} />}
+                        <button type="button" className="text-xs text-muted hover:underline" onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
+                      </li>
+                    );
+                  }
                   if (entry.kind === 'decision') {
                     const row = rowMap.get(entry.sessionId)!;
                     return (
@@ -698,7 +716,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     );
                   }
                   const { item } = entry;
-                  const showDismiss = lastNotification.get(entry.sessionId) === entry.id;
                   return (
                     <li key={entry.id} role="listitem" className="min-w-0" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
                       <NotificationItem
@@ -706,7 +723,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                         part={entry.part}
                         completion={entry.completion}
                         showHeader={showHeader}
-                        showDismiss={showDismiss}
                         workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
                         now={now}
                         onDismiss={onDismiss}

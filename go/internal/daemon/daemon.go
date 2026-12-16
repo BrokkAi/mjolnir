@@ -285,6 +285,7 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	activity      activityOwner
 	decisionLogMu sync.Mutex
 	decisionLog   *core.DecisionLog
 
