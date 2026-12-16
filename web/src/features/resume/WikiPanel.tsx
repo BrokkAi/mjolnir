@@ -13,7 +13,7 @@ import type {
   WikiBrief,
   WikiHitBlock,
   WikiHitTranscript,
-  WikiIndexState,
+  WikiStatus,
   WikiRestoreBody,
   WikiRow,
   WikiSessionInfo,
@@ -33,8 +33,10 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function wikiStatusNote(status: WikiIndexState | undefined): string {
-  switch (status) {
+function wikiStatusNote(status: WikiStatus | undefined): string {
+  switch (status?.state) {
+    case 'failed':
+      return tf('Some archived sessions may be missing. %s', status.error ?? '');
     case 'indexing':
       return t('The index is updating; results may be incomplete.');
     case 'version_mismatch':
@@ -42,17 +44,6 @@ function wikiStatusNote(status: WikiIndexState | undefined): string {
     default:
       return '';
   }
-}
-
-function syncProgress(status: WikiSyncStatus): string {
-  const running = status.running;
-  if (!running) {
-    if (status.outcome === 'succeeded') return t('Sync finished.');
-    if (status.outcome && typeof status.outcome === 'object') return tf('Sync failed: %s', status.outcome.failed);
-    return t('Sync started.');
-  }
-  const count = running.total === null ? `${running.done}` : `${running.done} / ${running.total}`;
-  return `${running.phase} · ${running.tool} · ${count} (${running.adapter}/${running.adapters})`;
 }
 
 function Highlighted({ text, hits }: { text: string; hits: [number, number][] }) {
@@ -100,7 +91,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<WikiRow[]>([]);
-  const [searchStatus, setSearchStatus] = useState<WikiIndexState | undefined>(undefined);
+  const [searchStatus, setSearchStatus] = useState<WikiStatus | undefined>(undefined);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchRan, setSearchRan] = useState(false);
@@ -125,7 +116,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
   const [restoreError, setRestoreError] = useState('');
 
   const [syncing, setSyncing] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<WikiSyncStatus | null>(null);
+  const [lastScan, setLastScan] = useState<WikiSyncStatus | null>(null);
   const [syncError, setSyncError] = useState('');
 
   const searchController = useRef<AbortController | null>(null);
@@ -150,7 +141,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
       const page = await searchWiki(text.trim(), undefined, controller.signal);
       if (controller.signal.aborted) return;
       setResults(page.rows);
-      setSearchStatus(page.status.state);
+      setSearchStatus(page.status);
     } catch (error) {
       if (!controller.signal.aborted) setSearchError(describe(error));
     } finally {
@@ -165,7 +156,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
     if (wikiId) return undefined;
     const timer = window.setTimeout(() => void runSearch(query), 250);
     return () => window.clearTimeout(timer);
-  }, [query, wikiId, runSearch]);
+  }, [query, wikiId, runSearch, lastScan]);
 
   useEffect(() => () => {
     searchController.current?.abort();
@@ -261,7 +252,6 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
     if (syncing) return;
     setSyncing(true);
     setSyncError('');
-    setSyncStatus(null);
     const controller = new AbortController();
     syncController.current = controller;
     try {
@@ -270,29 +260,21 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
       const { epoch, target } = status;
       if (target == null) throw new Error(t('Index sync failed.'));
       while (!controller.signal.aborted && status.finished < target) {
-        setSyncStatus({ ...status, running: status.started === target ? status.running : null, outcome: null });
         const next = await watchWikiSync(status.epoch, status.version, controller.signal);
         if (controller.signal.aborted) return;
         if (next.epoch !== epoch) throw new Error(t('Index sync failed.'));
         status = next;
       }
-      if (status.successful < target) {
-        throw new Error(status.outcome && status.outcome !== 'succeeded'
-          ? tf('Sync failed: %s', status.outcome.failed)
-          : t('Index sync failed.'));
-      }
-      setSyncStatus({ ...status, running: null, outcome: 'succeeded' });
-      pushToast('success', t('History index synced.'));
-      await runSearch(query);
+      // The watch can skip completions. Outcome always describes the
+      // latest finished scan, even if another scan has already started.
+      if (!status.outcome) throw new Error(t('Index sync failed.'));
+      setLastScan(status);
     } catch (error) {
-      if (!controller.signal.aborted) {
-        setSyncStatus(null);
-        setSyncError(describe(error));
-      }
+      if (!controller.signal.aborted) setSyncError(describe(error));
     } finally {
       if (!controller.signal.aborted) setSyncing(false);
     }
-  }, [syncing, pushToast, runSearch, query]);
+  }, [syncing]);
 
   const restore = useCallback(async () => {
     if (!selectedId || !restoreProfile || !restoreTarget || restoring) return;
@@ -329,6 +311,8 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
   ]);
 
   const statusNote = wikiStatusNote(searchStatus);
+  const outcome = syncing || syncError ? null : lastScan?.outcome;
+  const scanError = outcome && outcome !== 'succeeded' ? tf('Latest native scan failed. %s', outcome.failed) : syncError;
   const title = info?.title || selectedRow?.title || selectedId;
   const project = info?.project || selectedRow?.project || '';
   const tool = info?.tool || selectedRow?.tool || '';
@@ -354,11 +338,11 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
           {syncing ? <LoaderCircle className="size-4 animate-spin" aria-hidden /> : <RefreshCw className="size-4" aria-hidden />}
           {t('Index native sessions')}
         </button>
-        {syncStatus && <span className="text-xs text-muted">{syncProgress(syncStatus)}</span>}
+        {outcome === 'succeeded' && <span className="text-xs text-muted">{t('Latest native scan succeeded.')}</span>}
       </div>
-      {syncError && (
+      {scanError && (
         <p className="text-sm text-danger" role="alert">
-          {syncError}
+          {scanError}
         </p>
       )}
 

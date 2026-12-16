@@ -43,11 +43,14 @@ func SpawnWikiIndexer() WikiIndexer {
 func InertWikiIndexer() WikiIndexer        { return SpawnWikiIndexer() }
 func (w WikiIndexer) State() WikiSyncState { return w.inner.updates.Borrow() }
 func (w WikiIndexer) Status() client.WikiStatus {
-	state := client.WikiIndexStateIndexing
-	if w.State().Successful != 0 {
-		state = client.WikiIndexStateReady
+	s := w.State()
+	if s.Successful >= archiveGeneration {
+		return client.WikiStatus{State: client.WikiIndexStateReady}
 	}
-	return client.WikiStatus{State: state}
+	if failure, ok := s.Outcome.(client.WikiSyncOutcomeFailed); ok {
+		return client.WikiStatus{State: client.WikiIndexStateFailed, Error: failure.Reason}
+	}
+	return client.WikiStatus{State: client.WikiIndexStateIndexing}
 }
 func (w WikiIndexer) update(fn func(*WikiSyncState)) WikiSyncState {
 	w.inner.mu.Lock()
@@ -63,7 +66,9 @@ func (w WikiIndexer) RequestSync(native bool) uint64 {
 		return archiveGeneration
 	}
 	s := w.update(func(s *WikiSyncState) {
-		s.Requested = max(archiveGeneration, s.Started) + 1
+		// All callers join the pending or active native scan. Only a
+		// request after completion starts another one.
+		s.Requested = max(archiveGeneration, s.Finished) + 1
 	})
 	select {
 	case w.inner.notify <- struct{}{}:
@@ -446,5 +451,3 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 	}
 	return append(append(adapters, archived...), databases...)
 }
-
-func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.updates }

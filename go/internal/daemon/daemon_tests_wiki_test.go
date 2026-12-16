@@ -135,26 +135,20 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 			t.Fatalf("request (native %v) is covered by generation %d, want %d", native, got, want)
 		}
 	}
-	changes := state.Wiki().Watch()
-	if err := os.WriteFile(filepath.Join(hooks, "sessionwiki_sync_pass.continue"), nil, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	finishing := time.After(wikiTestBound)
-	for {
-		changed, stop := changes.Subscribe()
-		finished := changes.Borrow().Finished >= next
-		if finished {
-			stop()
-			break
+	resume := filepath.Join(hooks, "sessionwiki_sync_pass.continue")
+	release := func(generation uint64) {
+		t.Helper()
+		if err := os.WriteFile(resume, nil, 0o666); err != nil {
+			t.Fatal(err)
 		}
-		select {
-		case <-changed:
-			stop()
-		case <-finishing:
-			stop()
-			t.Fatal("both passes finish")
+		for s := state.Wiki().State(); s.Finished < generation; {
+			s, err = state.WikiSyncWatch(ctx, s.Epoch, s.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	release(next)
 	select {
 	case err := <-waiting:
 		if err != nil {
@@ -169,6 +163,26 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	}
 	if synced.Successful != next {
 		t.Fatalf("successful = %d, want %d: %+v", synced.Successful, next, synced.Outcome)
+	}
+	// After completion a request starts a fresh scan. During the scan
+	// a second client joins it without scheduling more work.
+	if err := os.Remove(resume); err != nil {
+		t.Fatal(err)
+	}
+	scan, err := state.WikiSyncRequest(true)
+	if err != nil || scan.Target == nil || *scan.Target != next+1 {
+		t.Fatalf("new scan: %+v, %v", scan, err)
+	}
+	for scan.Started < next+1 {
+		scan, err = state.WikiSyncWatch(ctx, scan.Epoch, scan.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	joined, joinErr := state.WikiSyncRequest(true)
+	release(next + 1)
+	if joinErr != nil || joined.Target == nil || *joined.Target != next+1 || joined.Requested != next+1 {
+		t.Fatalf("request during native scan: %+v, %v", joined, joinErr)
 	}
 	page, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false, "")
 	if err != nil {

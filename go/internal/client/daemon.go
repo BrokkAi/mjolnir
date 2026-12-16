@@ -536,6 +536,8 @@ const (
 	// An older index is not this state: the daemon rebuilds it, and it reads
 	// as Indexing meanwhile.
 	WikiIndexStateVersionMismatch
+	// The archive import failed. Searches still return available rows.
+	WikiIndexStateFailed
 )
 
 func (s WikiIndexState) MarshalText() ([]byte, error) {
@@ -544,6 +546,8 @@ func (s WikiIndexState) MarshalText() ([]byte, error) {
 		return []byte("ready"), nil
 	case WikiIndexStateIndexing:
 		return []byte("indexing"), nil
+	case WikiIndexStateFailed:
+		return []byte("failed"), nil
 	case WikiIndexStateVersionMismatch:
 		return []byte("version_mismatch"), nil
 	}
@@ -556,10 +560,12 @@ func (s *WikiIndexState) UnmarshalText(text []byte) error {
 		*s = WikiIndexStateReady
 	case "indexing":
 		*s = WikiIndexStateIndexing
+	case "failed":
+		*s = WikiIndexStateFailed
 	case "version_mismatch":
 		*s = WikiIndexStateVersionMismatch
 	default:
-		return wiretypes.DaemonUnknownVariant(string(text), []string{"ready", "indexing", "version_mismatch"})
+		return wiretypes.DaemonUnknownVariant(string(text), []string{"ready", "indexing", "version_mismatch", "failed"})
 	}
 	return nil
 }
@@ -567,6 +573,7 @@ func (s *WikiIndexState) UnmarshalText(text []byte) error {
 // WikiStatus is what a search says about the index it answered from.
 type WikiStatus struct {
 	State WikiIndexState `json:"state"`
+	Error string         `json:"error,omitempty" serde:"default"`
 }
 
 func (v WikiStatus) MarshalJSON() ([]byte, error) {

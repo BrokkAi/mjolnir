@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -965,6 +966,8 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	defer func() { stop(); <-stopped }()
 	if err := retry.SyncNow(retryCtx, false); err == nil {
 		t.Fatal("missed unreadable archive")
+	} else if status := retry.Status(); status.State != client.WikiIndexStateFailed || status.Error != err.Error() {
+		t.Fatalf("search lost archive failure: %+v, want %v", status, err)
 	}
 	if err := os.Rename(archive, archive+".old"); err != nil {
 		t.Fatal(err)
@@ -978,5 +981,7 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	if state := retry.State(); state.Successful != archiveGeneration || state.Finished <= state.Successful {
 		t.Fatalf("incorrect recovery: %+v", state)
 	}
-
+	if status := retry.Status(); status.State != client.WikiIndexStateReady || status.Error != "" {
+		t.Fatalf("stale failure after recovery: %+v", status)
+	}
 }

@@ -3268,11 +3268,6 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
-    "History index synced.": {
-      "in": [
-        "web/src/features/resume/WikiPanel.tsx"
-      ]
-    },
     "Host capacity": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -3606,6 +3601,16 @@
     "Last check failed": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Latest native scan failed. %s": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Latest native scan succeeded.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
       ]
     },
     "Launch": {
@@ -6168,6 +6173,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Some archived sessions may be missing. %s": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
     "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -6538,21 +6548,6 @@
     "Switch…": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
-      ]
-    },
-    "Sync failed: %s": {
-      "in": [
-        "web/src/features/resume/WikiPanel.tsx"
-      ]
-    },
-    "Sync finished.": {
-      "in": [
-        "web/src/features/resume/WikiPanel.tsx"
-      ]
-    },
-    "Sync started.": {
-      "in": [
-        "web/src/features/resume/WikiPanel.tsx"
       ]
     },
     "System": {

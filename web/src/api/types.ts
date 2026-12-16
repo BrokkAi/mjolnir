@@ -57,7 +57,7 @@ export type ResourceAllocationKind = 'fixed' | 'container' | 'aws-ec2';
 export type StorageCondition = 'ok' | 'low' | 'full';
 export type ResetCountdownStyle = 'long' | 'five_hour';
 export type LaunchAvailability = 'ready' | 'stale' | 'unavailable' | 'unknown';
-export type WikiIndexState = 'ready' | 'indexing' | 'version_mismatch';
+export type WikiIndexState = 'ready' | 'indexing' | 'version_mismatch' | 'failed';
 export type WikiSessionStatus = 'mine' | 'archived' | 'native';
 export type TransferRoute = 'same_host' | 'direct_push' | 'direct_pull' | 'daemon_stream';
 /** `go/internal/core/state_session_move.go` `RoutePreview`. */
@@ -1773,6 +1773,7 @@ export interface WikiRow {
 
 export interface WikiStatus {
   state: WikiIndexState;
+  error?: string;
 }
 
 export interface WikiSearchPage {
