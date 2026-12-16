@@ -52,9 +52,9 @@ const (
 		ansi.SetModeMouseAnyEvent + ansi.SetModeMouseExtUrxvt + ansi.SetModeMouseExtSgr
 	disableMouseCapture = ansi.ResetModeMouseExtSgr + ansi.ResetModeMouseExtUrxvt +
 		ansi.ResetModeMouseAnyEvent + ansi.ResetModeMouseButtonEvent + ansi.ResetModeMouseNormal
-	// EnableBracketedPaste and DisableBracketedPaste.
-	enableBracketedPaste  = ansi.SetModeBracketedPaste
-	disableBracketedPaste = ansi.ResetModeBracketedPaste
+	// Only a focused terminal can acknowledge newly completed work.
+	enterInputModes = enableMouseCapture + ansi.SetModeFocusEvent + ansi.SetModeBracketedPaste
+	leaveInputModes = ansi.ResetModeBracketedPaste + ansi.ResetModeFocusEvent + disableMouseCapture
 	// BeginSynchronizedUpdate and EndSynchronizedUpdate.
 	beginSynchronizedUpdate = ansi.SetModeSynchronizedOutput
 	endSynchronizedUpdate   = ansi.ResetModeSynchronizedOutput
@@ -132,7 +132,7 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
 			}
 		}
-		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
+		if err := g.write(leaveInputModes + leaveAlternateScreen); err != nil {
 			slog.Warn("could not restore terminal screen and input modes", "error", err)
 		}
 		if err := console.Restore(); err != nil {
@@ -162,7 +162,7 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 	// slow on long sessions, and pane-scoped selection needs the button and
 	// drag reports too. Shift+drag still reaches the terminal's own
 	// selection.
-	if err := g.write(enterAlternateScreen + enableMouseCapture + enableBracketedPaste); err != nil {
+	if err := g.write(enterAlternateScreen + enterInputModes); err != nil {
 		return nil, l10n.Errorf("enter alternate screen and enable terminal input modes: %w", err)
 	}
 	columns, rows, err := console.GetSize()
@@ -335,7 +335,7 @@ func (g *terminalGuard) close() {
 				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
 			}
 		}
-		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
+		if err := g.write(leaveInputModes + leaveAlternateScreen); err != nil {
 			slog.Warn("could not restore terminal screen and input modes", "error", err)
 		}
 		if err := g.console.Restore(); err != nil {

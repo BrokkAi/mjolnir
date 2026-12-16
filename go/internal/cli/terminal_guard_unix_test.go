@@ -239,8 +239,8 @@ const (
 	// order the guard executes them.
 	wantEnterModes = "\x1b[?1049h" +
 		"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h" +
-		"\x1b[?2004h"
-	wantLeaveModes = "\x1b[?2004l" +
+		"\x1b[?1004h\x1b[?2004h"
+	wantLeaveModes = "\x1b[?2004l\x1b[?1004l" +
 		"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l" +
 		"\x1b[?1049l"
 )
@@ -344,6 +344,13 @@ func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 	keyPress("tea.KeyPressMsg ctrl+i")
 	terminal.typed("\x1b[27u")
 	keyPress("tea.KeyPressMsg esc")
+	terminal.typed("\x1b[O\x1b[I")
+	if event := nextEvent(t, events).msg; event != (tea.BlurMsg{}) {
+		t.Fatalf("focus lost: %#v", event)
+	}
+	if event := nextEvent(t, events).msg; event != (tea.FocusMsg{}) {
+		t.Fatalf("focus regained: %#v", event)
+	}
 	// The mouse, in the SGR encoding: columns and rows count from zero.
 	terminal.typed("\x1b[<0;10;5M")
 	click, ok := nextEvent(t, events).msg.(tea.MouseClickMsg)
@@ -743,8 +750,8 @@ func TestTheTerminalModesAreSetAndResetInPairs(t *testing.T) {
 			reset = append(reset, strings.TrimPrefix(event, "reset "))
 		}
 	}
-	wantSet := []string{"?1049", "?1000", "?1002", "?1003", "?1015", "?1006", "?2004", "?25"}
-	wantReset := []string{"?2004", "?1006", "?1015", "?1003", "?1002", "?1000", "?1049"}
+	wantSet := []string{"?1049", "?1000", "?1002", "?1003", "?1015", "?1006", "?1004", "?2004", "?25"}
+	wantReset := []string{"?2004", "?1004", "?1006", "?1015", "?1003", "?1002", "?1000", "?1049"}
 	if strings.Join(set, " ") != strings.Join(wantSet, " ") || strings.Join(reset, " ") != strings.Join(wantReset, " ") {
 		t.Fatalf("modes set %v and reset %v; want %v and %v", set, reset, wantSet, wantReset)
 	}
