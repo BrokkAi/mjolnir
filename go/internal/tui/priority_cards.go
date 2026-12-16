@@ -447,7 +447,7 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
 	}
 	if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
-		if entry.workComplete != nil {
+		if entry.workComplete != nil && entry.workComplete.CanIgnore {
 			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationIgnoreSession), l10n.T("Ignore"), true})
 		}
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})

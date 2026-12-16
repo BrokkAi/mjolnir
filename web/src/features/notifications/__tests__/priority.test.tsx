@@ -2761,7 +2761,7 @@ it('keeps only the explicit native request in Decisions when a stack also has in
 
 it('ignores current and future work completions in Decisions while keeping Activity and explicit decisions', async () => {
   const base = liveRow('done');
-  const work = { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW };
+  const work = { can_ignore: true, episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW };
   const row = { ...base, verdict: { ...base.verdict, work_complete: work } };
   hydrate([row], []);
   const dispatch = vi.fn().mockResolvedValue(undefined);
@@ -2783,7 +2783,7 @@ it('ignores current and future work completions in Decisions while keeping Activ
   expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [])).toBe(0);
 });
 
-it('dismisses work complete without dismissing the notification card', async () => {
+it('dismisses work complete without dismissing the notification card on a daemon without Ignore', async () => {
   const base = liveRow('done', { notification_card: notification({ badge: 'important' }) });
   const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
   hydrate([row], []);
@@ -2791,6 +2791,7 @@ it('dismisses work complete without dismissing the notification card', async () 
   useSessionStore.setState({ dispatchAction: dispatch });
   useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
   render(<NotificationsView />);
+  expect(screen.queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'follow up' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'done', text: 'follow up' })));

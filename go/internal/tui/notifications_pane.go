@@ -2056,7 +2056,8 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		// things happened in.
 		return DashboardActionNone{}
 	case command == CommandIdNotificationIgnoreSession:
-		if d.PriorityTab() != PriorityTabDecisions || identity.key.episodeID == "" {
+		notice := d.verdict(card.SessionID).WorkComplete
+		if d.PriorityTab() != PriorityTabDecisions || notice == nil || !notice.CanIgnore || notice.EpisodeID != identity.key.episodeID {
 			return DashboardActionNone{}
 		}
 		return DashboardActionSetSessionNotificationsIgnored{SessionID: card.SessionID, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}

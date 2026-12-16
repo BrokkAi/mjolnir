@@ -49,7 +49,7 @@ export function FollowUpCard({ row, entryKey, kind, now, onSkip, active, workspa
     <div className="mt-3 flex flex-wrap gap-2">
       {kind === 'work_complete' && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: row.id })}>{t('Suspend')}</button>}
       {canDismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('dismiss')}>{t('Dismiss')}</button>}
-      {canDismiss && onSkip && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('ignore')}>{t('Ignore')}</button>}
+      {canDismiss && onSkip && row.verdict.work_complete?.can_ignore && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateWork('ignore')}>{t('Ignore')}</button>}
       <button type="button" className={CARD_BUTTON_CLASS} onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
       {onSkip && <button type="button" className={CARD_BUTTON_CLASS} onClick={onSkip}>{t('Skip')}</button>}
     </div>

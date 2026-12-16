@@ -4876,7 +4876,7 @@ func TestWorkCompleteCardActionsAndIndependentDismissal(t *testing.T) {
 	d := priorityDashboard()
 	verdict := d.verdict("d1")
 	verdict.Idle, verdict.SubtreeIdle = true, true
-	verdict.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "episode-1", IdleSinceMs: 100, CompletedAtMs: 100}
+	verdict.WorkComplete = &core.WorkCompleteNotice{CanIgnore: true, EpisodeID: "episode-1", IdleSinceMs: 100, CompletedAtMs: 100}
 	d.setSessionVerdict("d1", verdict)
 	d.SetPriorityTab(PriorityTabDecisions)
 	d.ShowPriority()
@@ -4923,6 +4923,12 @@ func TestIgnoreWorkCompleteInDecisionsOnly(t *testing.T) {
 	d.ShowPriority()
 	drawn(d, 140, 90)
 	control := SurfaceControlNotification{Command: CommandIdNotificationIgnoreSession, SessionID: "d1", EpisodeID: "one"}
+	if _, ok := d.surfaceForm.ControlArea(control); ok {
+		t.Fatal("offered Ignore on a daemon without work-only ignore support")
+	}
+	v.WorkComplete = &core.WorkCompleteNotice{CanIgnore: true, EpisodeID: "one", IdleSinceMs: 100}
+	d.setSessionVerdict("d1", v)
+	drawn(d, 140, 90)
 	area, ok := d.surfaceForm.ControlArea(control)
 	if !ok {
 		t.Fatal("missing Ignore")

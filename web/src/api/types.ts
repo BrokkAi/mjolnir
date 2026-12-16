@@ -168,6 +168,7 @@ export interface ViewerSessionCapabilities {
 }
 
 export interface WorkCompleteNotice {
+  can_ignore?: boolean;
   episode_id: string;
   completed_ordinal: number;
   completed_at_ms: number;

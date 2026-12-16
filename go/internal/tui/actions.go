@@ -897,7 +897,7 @@ func commandTable() []CommandSpec {
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available: func(d *DashboardState) Availability {
-				if entry := d.activeNotification(); d.PriorityTab() == PriorityTabDecisions && entry != nil && entry.workComplete != nil {
+				if entry := d.activeNotification(); d.PriorityTab() == PriorityTabDecisions && entry != nil && entry.workComplete != nil && entry.workComplete.CanIgnore {
 					return AvailabilityReady{}
 				}
 				return AvailabilityHidden{}

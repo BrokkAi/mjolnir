@@ -6388,6 +6388,7 @@ PRAGMA user_version=%[1]d;`, decisionCardQuestionsRevision))
 		}
 	}
 
+	// Compatible: older session inserts use the default and named updates preserve the preference.
 	if version < workCompleteIgnoredRevision {
 		if err := func() error {
 			tx, err := connection.BeginWith(TransactionImmediate)
