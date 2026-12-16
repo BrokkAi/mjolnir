@@ -93,7 +93,7 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 		}
 	}
 	for _, c := range p.DecisionCards.All() {
-		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
+		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, Headline: c.Headline, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
 	}
 	for id, record := range p.Records.All() {
 		if record.Archived {
@@ -158,7 +158,9 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 	case core.ActivityLaunch:
 		return true // absent from the complete list of live browser alerts
 	case core.ActivityDecision:
-		return !p.ActivityOpenCards.ContainsKey(r.DecisionID)
+		// The question is itself an event. Only an eviction or mute
+		// tombstone expires when the live card is gone.
+		return r.State != store.ActivityRetained && !p.ActivityOpenCards.ContainsKey(r.DecisionID)
 	case core.ActivityWorkComplete:
 		return p.ActivityWork[id].EpisodeID != r.EpisodeID
 	case core.ActivityCompletion:

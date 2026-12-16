@@ -182,6 +182,7 @@ export function workCompleteEntryId(sessionId: string, episodeId: string): strin
 
 /** A single event in the dashboard's Activity queue. */
 export type ActivityEntry =
+  | { kind: 'history'; id: string; timestampMs: number; sessionId: string; headline: string; row: SessionRow }
   | { kind: 'decision'; id: string; timestampMs: number; sessionId: string; card: DecisionCard }
   | {
       kind: 'notification'; id: string; timestampMs: number; sessionId: string;

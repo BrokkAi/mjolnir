@@ -981,6 +981,7 @@ export interface ActivityFeed {
     launch_id?: string;
     completion?: NotificationStackEntry;
     decision_id?: string;
+    headline?: string;
     holder?: string;
     request_id?: string;
     episode_id?: string;

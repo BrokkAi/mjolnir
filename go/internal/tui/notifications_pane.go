@@ -378,6 +378,7 @@ type NotificationGesture struct {
 
 type NotificationEntry struct {
 	activitySeq uint64
+	history     *core.ActivityFeedEntry
 	event       priorityEventKey
 	itemIndex   int
 	sessionID   string
@@ -395,6 +396,9 @@ type NotificationEntry struct {
 }
 
 func (e *NotificationEntry) decisionID() string {
+	if e.history != nil {
+		return e.history.DecisionID
+	}
 	if e.decision == nil {
 		return ""
 	}
@@ -496,7 +500,7 @@ func (d *DashboardState) candidateIsElicitation(candidate *priorityCandidate) bo
 // entryIsElicitation is [DashboardState.candidateIsElicitation] for a deck
 // entry.
 func (d *DashboardState) entryIsElicitation(entry *NotificationEntry) bool {
-	if entry.decision != nil || entry.workComplete != nil || entry.event.kind == priorityEventCompletion {
+	if entry.history != nil || entry.decision != nil || entry.workComplete != nil || entry.event.kind == priorityEventCompletion {
 		return false
 	}
 	return d.candidateIsElicitation(&priorityCandidate{
@@ -515,7 +519,7 @@ func nativeInput(card *wiretypes.NotificationCard) bool {
 // Inferred needs-input turns belong only in Activity. A waiting badge alone
 // does not establish that the agent has an explicit request open.
 func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
-	return entry.event.kind != priorityEventCompletion && d.candidateIsDecision(&priorityCandidate{
+	return entry.history == nil && entry.event.kind != priorityEventCompletion && d.candidateIsDecision(&priorityCandidate{
 		id: entry.sessionID, level: entry.level, published: entry.published,
 		decision: entry.decision, workComplete: entry.workComplete,
 	})
@@ -916,25 +920,10 @@ type priorityTotals struct {
 }
 
 func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
-	if feed := d.activity.feed; feed != nil {
-		if d.ModalOpen() {
-			return
+	if d.activity.feed != nil {
+		if !d.ModalOpen() && len(deck) > 0 {
+			d.activity.drawn = deck[len(deck)-1].activitySeq
 		}
-		// The Decision Card watch can lag the Activity watch. Both lists
-		// are in FIFO order. Never read past a card still in transit.
-		var through uint64
-		for _, ref := range feed.Entries {
-			if len(deck) == 0 {
-				break
-			}
-			if deck[0].activitySeq == ref.Seq {
-				through = ref.Seq
-				deck = deck[1:]
-			} else if ref.Kind == core.ActivityDecision && ref.Seq > feed.ReadThroughSeq {
-				break
-			}
-		}
-		d.activity.drawn = through
 		return
 	}
 	if d.viewedActivity == nil {
@@ -1020,13 +1009,15 @@ func (e *NotificationEntry) isFailure() bool {
 // conversation to answer, so it never reads, restores or submits a draft,
 // including one left by an earlier card of the same session.
 func (e *NotificationEntry) allowsQuickReply() bool {
-	return !e.isFailure()
+	return e.history == nil && !e.isFailure()
 }
 
 // marker is the glyph that opens the entry's header: `?` for a question, `!`
 // for an update, and the failure glyph for a session that broke.
 func (e *NotificationEntry) marker() string {
 	switch {
+	case e.history != nil:
+		return l10n.T("Decision") + " ·"
 	case e.isFailure():
 		return attentionGlyph(e.level)
 	case e.level == AttentionLevelWaiting:
@@ -1120,7 +1111,7 @@ func (d *DashboardState) notificationEntry(
 }
 
 func (d *DashboardState) notificationDestination(entry *NotificationEntry) string {
-	if entry.decision != nil || entry.workComplete != nil {
+	if entry.history != nil || entry.decision != nil || entry.workComplete != nil {
 		return entry.sessionID
 	}
 	if card := entry.published; card != nil {
@@ -1708,7 +1699,7 @@ func (d *DashboardState) loadedNotificationText(sessionID, stableID string) (str
 // or nil when it is already here: in the session's projection, read before, or
 // not read from anywhere.
 func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *NotificationReadRequest {
-	if entry.decision != nil {
+	if entry.history != nil || entry.decision != nil {
 		return nil
 	}
 	var sessionID string
@@ -1871,6 +1862,9 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 }
 
 func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
+	if entry.history != nil {
+		return entry.history.Headline
+	}
 	if entry.decision != nil {
 		return ""
 	}

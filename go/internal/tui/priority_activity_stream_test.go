@@ -1292,17 +1292,20 @@ func TestActivityFeedInterleavesFormsFromOneSession(t *testing.T) {
 	}
 }
 
-func TestActivityReadWaitsForDecisionPayload(t *testing.T) {
+func TestActivityQuestionIsReadableWithoutLiveCard(t *testing.T) {
 	d := notificationsPaneDashboard()
 	card := decisionAt("in-transit", "q1", 20)
 	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 45, Entries: []core.ActivityFeedEntry{
 		{Kind: core.ActivityCompletion, SessionID: "i1", Seq: 41, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}},
-		{Kind: core.ActivityDecision, SessionID: "q1", Seq: 43, DecisionID: card.DecisionID},
+		{Kind: core.ActivityDecision, SessionID: "q1", Seq: 43, DecisionID: card.DecisionID, Headline: "Which region?"},
 		{Kind: core.ActivityCompletion, SessionID: "i1", Seq: 45, Completion: &core.NotificationStackEntry{CompletedOrdinal: 2, Message: core.EntryMessageNone{}}},
 	}})
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	if got := d.TakeDrawnActivity(); got != 41 {
-		t.Fatalf("acknowledged %d before the card arrived, want 41", got)
+	lines := newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.TakeDrawnActivity(); got != 45 || !anyLineContains(lines, "Which region?") {
+		t.Fatalf("read through %d with no live card: %v", got, lines)
+	}
+	if entry := d.priorityDeck()[1]; entry.allowsQuickReply() || d.entryIsDecision(&entry) {
+		t.Fatal("history offered a response")
 	}
 	d.SetDecisionCards([]core.DecisionCard{card})
 	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)

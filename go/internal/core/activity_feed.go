@@ -28,6 +28,7 @@ type ActivityFeedEntry struct {
 	SessionID        string                  `json:"session_id"`
 	CreatedAtMs      int64                   `json:"created_at_ms"`
 	LaunchID         string                  `json:"launch_id,omitempty"`
+	Headline         string                  `json:"headline,omitempty"`
 	DecisionID       string                  `json:"decision_id,omitempty"`
 	Completion       *NotificationStackEntry `json:"completion,omitempty"`
 	Holder           string                  `json:"holder,omitempty"`

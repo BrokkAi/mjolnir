@@ -22,6 +22,7 @@ import {
   decisionSessionGroups,
   decisionSessionStatusLabel,
   notificationsIgnored,
+  priorityDestination,
   relativeTime,
   flattenDecisionGroups,
   hasLiveElicitation,
@@ -685,6 +686,21 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                       <FollowUpCard row={entry.row} entryKey={entry.key} kind="work_complete" workspaceName={entry.row.workspace_id ? workspaceNames[entry.row.workspace_id] : undefined} now={now} />
                     </li>
                   );
+                  if (entry.kind === 'history') {
+                    const { row } = entry;
+                    const workspace = row.workspace_id && workspaceNames[row.workspace_id];
+                    return (
+                      <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}
+                        className={`min-w-0 break-words text-sm text-fg ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+                        <div className="text-xs text-muted">
+                          {showHeader && <><span data-priority-session-name>{sessionName}</span>{workspace ? ` · ${workspace}` : ''} · </>}
+                          {t('Decision')} · {relativeTime(entry.timestampMs, now)}
+                        </div>
+                        <h2 className="font-semibold">{entry.headline}</h2>
+                        <button type="button" className="text-xs text-muted hover:underline" onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
+                      </li>
+                    );
+                  }
                   if (entry.kind === 'decision') {
                     const row = rowMap.get(entry.sessionId)!;
                     return (

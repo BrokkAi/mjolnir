@@ -1718,6 +1718,7 @@
     "Daemon profile to associate with the session. Needed when several enabled profiles run this harness": "Perfil do daemon a associar à sessão. Necessário quando vários perfis ativados executam este harness",
     "Daemon protocol: %d": "Protocolo do daemon: %d",
     "Daemon stderr:": "Saída de erro do daemon:",
+    "Decision": "Decisão",
     "Decisions": "Decisões",
     "Decline": "Recusar",
     "DeepSeek API key": "Chave de API da DeepSeek",

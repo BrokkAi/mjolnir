@@ -37,9 +37,15 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
           item: { row, timestamp: timestampMs, badge: completion.kind }, part: 'entry', completion,
         };
         break;
-      case 'decision':
-        if (ref.decision_id) entry = byId.get(activityDecisionId(ref.decision_id));
+      case 'decision': {
+        if (!ref.decision_id) break;
+        const id = activityDecisionId(ref.decision_id);
+        entry = byId.get(id);
+        if (!entry && !row.notifications_ignored) {
+          entry = { kind: 'history', id, sessionId, timestampMs, row, headline: ref.headline ?? '' };
+        }
         break;
+      }
       case 'form': {
         if (row.notifications_ignored || !ref.request_id || !ref.holder || ref.form_message == null) break;
         const formRow = { ...row, notification_card: {

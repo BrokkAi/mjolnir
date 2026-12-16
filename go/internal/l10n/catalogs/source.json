@@ -7113,6 +7113,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Decision": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
     "Decisions": {
       "in": [
         "internal/tui/priority.go"

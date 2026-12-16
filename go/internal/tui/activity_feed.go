@@ -95,6 +95,14 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 		if entry, ok := live[key]; ok {
 			entry.activitySeq = ref.Seq
 			result = append(result, entry)
+		} else if ref.Kind == core.ActivityDecision {
+			// Only the controls depend on the separate live Decision Card watch.
+			if entry := d.notificationEntry(id, AttentionLevelIdle, nil, nil); entry != nil {
+				entry.activitySeq = ref.Seq
+				entry.history = &ref
+				entry.recency = uint64(max(ref.CreatedAtMs, 0))
+				result = append(result, *entry)
+			}
 		}
 	}
 	return result

@@ -70,7 +70,7 @@ func TestActivityFeedEvictionDoesNotBackfill(t *testing.T) {
 	var owner activityOwner
 	owner.publish(&s)
 	feed := owner.current.Load().feed
-	if feed.HighWaterSeq != activityWindow+1 || len(feed.Entries) != activityWindow-1 || feed.Entries[0].DecisionID != "2" || s.EvictedThroughSeq != 1 {
+	if feed.HighWaterSeq != activityWindow+1 || len(feed.Entries) != activityWindow || feed.Entries[0].DecisionID != "1" || s.EvictedThroughSeq != 1 {
 		t.Fatalf("high=%d retained=%d oldest=%s", feed.HighWaterSeq, len(feed.Entries), feed.Entries[0].DecisionID)
 	}
 }
@@ -158,10 +158,6 @@ func TestActivityFeedLegacyReceiptCoversOnlyImportant(t *testing.T) {
 func TestActivityFeedPendingFormsAreIndependent(t *testing.T) {
 	p := attnRuntime()
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
-	p.ActivityOpenCards.Insert("hidden", core.DecisionCard{SessionID: "parent", DecisionID: "hidden"})
-	if activityResolved(&p, store.ActivityRow{ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: "parent", DecisionID: "hidden"}}) {
-		t.Fatal("pending decision resolved")
-	}
 	publish := func(requests ...core.ElicitationRequest) []core.ActivityFeedEntry {
 		m := core.MaterializedSessionEmpty("parent")
 		m.PendingElicitations = requests
@@ -457,7 +453,35 @@ func TestActivityFeedEvictionRetiresOnlyTheActivityReminder(t *testing.T) {
 		t.Fatalf("eviction: cutoff=%d shared=%d rows=%d", s.Cutoffs["parent"], s.ReadThroughSeq, len(s.Rows))
 	}
 	p.DecisionCards = core.NewSnapshotMap[string, core.DecisionCard]()
-	if project() == core.SessionAttentionImportant || len(s.Rows) != 0 || p.Records.GetShared("parent").ViewedThroughEventOrdinal != 3 {
-		t.Fatal("empty Activity kept the reminder or consumed the conversation receipt")
+	if project() == core.SessionAttentionImportant || len(s.Rows) != activityWindow || p.Records.GetShared("parent").ViewedThroughEventOrdinal != 3 {
+		t.Fatal("evicted completion kept the reminder or consumed the conversation receipt")
+	}
+}
+
+func TestActivityDecisionSurvivesSessionFailureAndResolution(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}}
+	card := core.DecisionCard{DecisionID: "pending", SessionID: "parent", Headline: "Which region?"}
+	p.ActivityOpenCards.Insert(card.DecisionID, card)
+	var owner activityOwner
+	show := func(state core.SessionState) int {
+		p.Records.GetMut("parent").State = state
+		var index decisionCardIndex
+		index.reconcile(&card, p.Records)
+		p.DecisionCards = index.visible
+		reconcileActivity(&s, &p)
+		owner.publish(&s)
+		return len(owner.current.Load().feed.Entries)
+	}
+	if show(core.SessionStateRunning) != 1 || show(core.SessionStateError) != 1 || show(core.SessionStateRunning) != 1 || !p.DecisionCards.ContainsKey(card.DecisionID) {
+		t.Fatal("session failure changed the FIFO")
+	}
+	p.DecisionCards.Remove(card.DecisionID)
+	p.ActivityOpenCards.Remove(card.DecisionID)
+	reconcileActivity(&s, &p)
+	owner.publish(&s)
+	entries := owner.current.Load().feed.Entries
+	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].Headline != card.Headline {
+		t.Fatalf("question after resolution: %+v", entries)
 	}
 }

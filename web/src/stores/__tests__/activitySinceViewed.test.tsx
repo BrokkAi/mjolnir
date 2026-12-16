@@ -352,3 +352,17 @@ it('interleaves browser launch failures without reordering the shared FIFO by ti
     act(() => { setActivityViewing(false); stop(); });
   }
 });
+
+it('renders a decision event even after its live card is gone', () => {
+  const feed = { incarnation: 'events', revision: 1, read_through_seq: 0, high_water_seq: 1, entries: [
+    { kind: 'decision' as const, seq: 1, session_id: 's', created_at_ms: 10, decision_id: 'open', headline: 'Which region?' },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed }),
+    sessionsById: { s: liveRow('s', { attention: 'failed' }) }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  try {
+    expect(getPriorityActivityEntries()).toMatchObject([{ kind: 'history', headline: 'Which region?' }]);
+  } finally {
+    stop();
+  }
+});
