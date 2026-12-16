@@ -55,16 +55,16 @@ Tab pane · Ctrl-V paste · Enter send · Ctrl-R history · Shift-Enter newline 
 │  Idle  podman  codex-1               ││                                                                             ▐│
 │  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭──────────────────────────────────────────────────────────────────────────────╮
-│                                      ││ ›  2  Use Redis                                                              │
 │                                      ││      Faster, but adds a service to run.                                      │
 │                                      ││   3  Decide later                                                            │
 │                                      ││      Blocks the migration.                                                   │
 │                                      ││                                                                              │
 │                                      ││ Context                                                                      │
 │                                      ││ ▾ ?1 What does Redis cost per month?                                         │
-│                                      ││ ▾ ?2 Can we roll back?                                                       ▐
+│                                      ││ ▾ ?2 Can we roll back?                                                       │
 │                                      ││ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                   ▐
-│                                      ││  Confirm option 2   Dismiss                                                  ▐
+│                                      ││ Quick reply: unsent inbox draft                                              ▐
+│                                      ││  Ask   Steer   Confirm option 2   Dismiss                                    ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
 │                                      ││> What would you like to build?                                               │
@@ -136,14 +136,14 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
 │› · ACP pretty name                 ⋯ │╭──────────────────────────────────────────────────────────────────────────────╮
-│  Idle  podman  codex-1               ││   3  Decide later                                                            │
-│  │ No messages yet                   ││      Blocks the migration.                                                   │
-│  │                                   ││                                                                              │
-│                                      ││ Context                                                                      │
+│  Idle  podman  codex-1               ││      Blocks the migration.                                                   │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││ Context                                                                      │
 │                                      ││ ▴ ?1 What does Redis cost per month?                                         │
-│                                      ││     About $180 for the smallest HA pair.                                     ▐
-│                                      ││     — infra/pricing.md                                                       ▐
-│                                      ││ ▾ ?2 Can we roll back?                                                       │
+│                                      ││     About $180 for the smallest HA pair.                                     │
+│                                      ││     — infra/pricing.md                                                       │
+│                                      ││ ▾ ?2 Can we roll back?                                                       ▐
+│                                      ││ Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                   │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
 │                                      ││ QUESTION  Question                                                           │
@@ -186,6 +186,48 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                      ││                                                                              │
 │                                      ││ Load test                                                                    │
 │                                      ││ Backend   p50   p99                                                          │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
+│                                      ││ QUESTION  Question                                                           │
+│                                      ││path                                                                          │
+│                                      ││                                                                              │
+│                                      ││Choose a path                                                                 │
+│                                      ││                                                                              │
+│                                      ││>                                                                             │
+│                                      ││  Confirm     Decline     Cancel                                              │
+│                                      ││Click to answer                                                               │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
+=== review question in the conversation (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
+│ default                            ≡ ││ No messages yet — send a prompt to begin.                                   ▐│
+╰──────────────────────────────────────╯│                                                                             ▐│
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
+│ Create   Open   Filter: _____________││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  5m ago  Which storage backend shoul…││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
+│› · ACP pretty name                 ⋯ │╭──────────────────────────────────────────────────────────────────────────────╮
+│  Idle  podman  codex-1               ││      Blocks the migration.                                                   │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││ Context                                                                      │
+│                                      ││ ▾ ?1 What does Redis cost per month?                                         │
+│                                      ││ ▾ ?2 Can we roll back?                                                       │
+│                                      ││ Alt+k ask · Enter steer & resume · Alt+1-9 choose · Alt+q 1-9 context        │
+│                                      ││ Quick reply: Why?                                                            ▐
+│                                      ││  Ask (keep paused)   Steer & resume                                          ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
 │                                      ││ QUESTION  Question                                                           │

@@ -146,11 +146,19 @@ func (d *DashboardState) PasteTarget() DashboardPasteTarget {
 		focus:    d.focus,
 	}
 	if d.focus == FocusNotifications {
+		if entry := d.activeNotification(); entry != nil && entry.decision != nil {
+			target.decisionID = entry.decision.DecisionID
+		}
 		if session, ok := d.DisplayedNotificationSessionID(); ok {
 			target.session = &session
 		}
 	} else if session, ok := d.CurrentSessionID(); ok {
 		target.session = &session
+		if d.focus == FocusSessionDecisions {
+			if card := d.sessionDecision(); card != nil {
+				target.decisionID = card.DecisionID
+			}
+		}
 	}
 	return target
 }
@@ -169,7 +177,7 @@ func (d *DashboardState) ApplyClipboardText(target *DashboardPasteTarget, text s
 // inputPasteTargetsEqual is DashboardPasteTarget's derived PartialEq.
 func inputPasteTargetsEqual(left, right *DashboardPasteTarget) bool {
 	if left.revision != right.revision || left.mode != right.mode ||
-		left.pane != right.pane || left.focus != right.focus ||
+		left.pane != right.pane || left.focus != right.focus || left.decisionID != right.decisionID ||
 		(left.session == nil) != (right.session == nil) {
 		return false
 	}
@@ -184,6 +192,13 @@ func (d *DashboardState) HandlePaste(pasted string) {
 	}
 	if d.componentModalOpen() {
 		d.handleComponentEvent(tea.PasteMsg{Content: pasted})
+		return
+	}
+	if d.focus == FocusSessionDecisions {
+		if card := d.sessionDecision(); card != nil && !d.decisionBlocked(card) {
+			d.decisionReplyMut(card.DecisionID, card.SessionID).paste(pasted)
+			d.inlineDecisions.edit()
+		}
 		return
 	}
 	if d.focus == FocusNotifications {

@@ -589,13 +589,11 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
-	if card := entry.decision; card != nil && card.IsReviewCheckin() && key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
-		d.recordEventHandled()
-		return d.activateDecisionControl(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk})
-	}
-	if card := entry.decision; card != nil && d.handleDecisionKey(key, card) {
-		d.recordEventHandled()
-		return DashboardActionNone{}
+	if card := entry.decision; card != nil {
+		if action := d.handleDecisionKey(key, card, false); action != nil {
+			d.recordEventHandled()
+			return action
+		}
 	}
 	if !d.canEditNotificationReply(entry) {
 		d.recordEventHandled()
@@ -605,6 +603,20 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		return DashboardActionNone{}
 	}
 	reply := d.replyMut(entry.identity(), sessionID)
+	if action := d.editQuickReply(reply, key); action != nil {
+		d.revealPriorityInput()
+		d.recordEventHandled()
+		return action
+	}
+	if command, ok := paneCommandForKey(key, d.focus); ok {
+		return d.runAvailableCommand(command)
+	}
+	d.revealPriorityInput()
+	d.recordEventHandled()
+	return DashboardActionNone{}
+}
+
+func (d *DashboardState) editQuickReply(reply *QuickReply, key tea.KeyPressMsg) DashboardAction {
 	before := reply.editor.SingleLinePromptText()
 	result := reply.editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
 	if reply.editor.SingleLinePromptText() != before {
@@ -618,13 +630,17 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 	default:
 	}
 	if !result.Consumed {
-		if command, ok := paneCommandForKey(key, d.focus); ok {
-			return d.runAvailableCommand(command)
-		}
+		return nil
 	}
-	d.revealPriorityInput()
-	d.recordEventHandled()
 	return DashboardActionNone{}
+}
+
+func (reply *QuickReply) paste(text string) {
+	before := reply.editor.SingleLinePromptText()
+	reply.editor.PasteSingleLinePrompt(text)
+	if reply.editor.SingleLinePromptText() != before {
+		reply.askID = ""
+	}
 }
 
 // revealPriorityInput keeps the active card's Quick Reply in view while the
@@ -640,11 +656,7 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	}
 	if entry := d.activeNotification(); entry != nil && d.canEditNotificationReply(entry) {
 		reply := d.replyMut(entry.identity(), d.notificationDestination(entry))
-		before := reply.editor.SingleLinePromptText()
-		reply.editor.PasteSingleLinePrompt(text)
-		if reply.editor.SingleLinePromptText() != before {
-			reply.askID = ""
-		}
+		reply.paste(text)
 		d.revealPriorityInput()
 	}
 }

@@ -1295,11 +1295,12 @@ func cycleControl[T comparable](current T, order []T, reverse bool) T {
 // DashboardPasteTarget is the identity of the dashboard input which requested
 // a background text paste.
 type DashboardPasteTarget struct {
-	revision uint64
-	mode     reflect.Type
-	session  *string
-	pane     PaneId
-	focus    Focus
+	decisionID string
+	revision   uint64
+	mode       reflect.Type
+	session    *string
+	pane       PaneId
+	focus      Focus
 }
 
 // quotaRenderedSelection is the selected quota row and the first and last

@@ -45,9 +45,9 @@
 │                                      ││┃ Context                                                                     ▐
 │                                      ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
 │                                      ││┃ ▾ ?2 Can we roll back?                                                      ▐
-│                                      ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   ▐
-│                                      ││┃ Quick reply:                                                          Send  ▐
-│                                      ││┃  Go to Session   Dismiss                                                    ▐
+│                                      ││┃ Alt+k ask · Enter steer · Alt+1-9 choose · Alt+q 1-9 context                ▐
+│                                      ││┃ Quick reply:                                                                ▐
+│                                      ││┃  Ask   Steer   Go to Session   Dismiss                                      ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -123,7 +123,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │                                      ││┃ Context                                                                     ▐
 │  ? Older question                  ⋯ ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
 │  Question  podman [5]  codex-1       ││┃ ▾ ?2 Can we roll back?                                                      ▐
-│  │ No messages yet                   ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   │
+│  │ No messages yet                   ││┃ Alt+k ask · Enter steer · Alt+1-9 choose · Alt+q 1-9 context                │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │

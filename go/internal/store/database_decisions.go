@@ -472,14 +472,12 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 }
 
 func checkDecisionRecipient(tx *Transaction, c core.DecisionCard) error {
-	if c.IsReviewCheckin() {
-		var archived bool
-		if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=?1", c.SessionID).Scan(&archived); err != nil {
-			return err
-		}
-		if archived {
-			return core.RefusalPreconditionf("target session is archived and cannot receive messages")
-		}
+	var archived bool
+	if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=?1", c.SessionID).Scan(&archived); err != nil {
+		return err
+	}
+	if archived {
+		return core.RefusalPreconditionf("target session is archived and cannot receive messages")
 	}
 	return nil
 }

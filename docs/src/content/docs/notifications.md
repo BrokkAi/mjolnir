@@ -23,6 +23,8 @@ Top-level agents use `propose_decision` to present an immutable headline and one
 
 Choose an option, send an inline Quick Reply, or dismiss an eligible card. The reply enters the session's durable mailbox as trusted user input: it reaches a running agent at its next tool boundary when hooks are configured, or wakes an idle session immediately. Agents can continue independent work while you decide. Decision Cards work independently of the GLiDE turn classifier.
 
+In the terminal, a Decision Card shares its Quick Reply draft between Priority and the conversation. **Ask** (`Alt+k`) sends a question and keeps the card open. **Steer** sends your instructions and closes the card. Neither button selects an option. While editing, `Enter` steers unless you’ve highlighted an option, in which case it confirms that option with your note. In a conversation, press `Esc` to leave the editor and use the left and right arrows to switch cards.
+
 On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. In the terminal, Alt+k asks even with an option highlighted. **Steer & resume** sends an instruction and unlocks the review. Enter confirms a highlighted option in the terminal or sends your reply and resumes review when no option is highlighted.
 
 ## Priority in the terminal and Web UI

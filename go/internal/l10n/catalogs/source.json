@@ -4343,17 +4343,17 @@
         "internal/cli/main.go"
       ]
     },
-    "Alt+1-9 choose option, Enter confirms": {
-      "in": [
-        "internal/tui/decision_cards.go"
-      ]
-    },
     "Alt+1-9 or Space choose option · Enter confirms": {
       "in": [
         "internal/chat/chat_elicitation.go"
       ]
     },
     "Alt+k ask · Enter steer & resume · Alt+1-9 choose": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Alt+k ask · Enter steer · Alt+1-9 choose": {
       "in": [
         "internal/tui/decision_cards.go"
       ]
@@ -4607,6 +4607,11 @@
       "in": [
         "internal/cli/clapparse.go",
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "Ask": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Ask (keep paused)": {
@@ -16318,6 +16323,11 @@
     "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Steer": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Steer & resume": {

@@ -743,7 +743,6 @@ func TestDecisionWrappedReviewActions(t *testing.T) {
 func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
 	d := decisionFixtureDashboard()
 	card := decisionFixtureCard("dec_1", "d1")
-	card.Kind = core.DecisionCardKindReviewCheckin
 	d.SetDecisionCards([]core.DecisionCard{card})
 	d.ShowPriority()
 	d.focus = FocusNotifications
@@ -857,12 +856,15 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	for range 10 {
 		d.HandleMouse(wheel)
 	}
+	draw()
+	d.HandleMouse(mouseAt(tea.MouseWheelMsg{Button: tea.MouseWheelUp}, at))
 	lines = draw()
 	d.decisionReplyMut(card.DecisionID, session.ID).editor.SetSingleLinePromptText("unsent inbox draft")
 	componentEventsClick(d, point(lines, "Use Redis"))
 	if d.Focus() != FocusSessionDecisions {
 		t.Fatalf("option click left Enter bound to %v", d.Focus())
 	}
+	d.HandleKey(key(tea.KeyEnd))
 	lines = draw()
 	appendCombinedGolden(&output, "choice selected in the scrolled pane", 120, 40, lines)
 	action := d.HandleKey(key(tea.KeyEnter))
@@ -922,12 +924,62 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
 		t.Fatal("confirmation crossed a replacement before the next frame")
 	}
+	d.SetDecisionCards([]core.DecisionCard{card, replacement})
 	draw()
-	d.HandleKey(key(tea.KeyEnd))
+	paste := d.PasteTarget()
+	d.SetDecisionCards([]core.DecisionCard{replacement})
+	draw()
+	if d.ApplyClipboardText(&paste, "other card") {
+		t.Fatal("clipboard read followed a replacement in the same session")
+	}
+	typeDecisionText(d, "keep both?")
+	lines = draw()
+	ask, ok := componentEventsClick(d, point(lines, "Ask")).(DashboardActionAskDecisionQuestion)
+	if !ok || ask.Question != "keep both?" || ask.DecisionID != replacement.DecisionID {
+		t.Fatalf("inline question %#v", ask)
+	}
+	d.HandlePaste("blocked")
+	d.DecisionResponseFinished(ask.DecisionID, ask.CommandID, fmt.Errorf("lost response"))
+	retry, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if !ok || retry.RequestID != ask.RequestID || retry.Question != ask.Question {
+		t.Fatalf("inline retry %#v", retry)
+	}
+	d.DecisionResponseFinished(retry.DecisionID, retry.CommandID, nil)
+	d.HandlePaste("use SL")
+	d.HandleKey(key(tea.KeyLeft))
+	d.HandleKey(key('Q'))
+	lines = draw()
+	steer, ok := componentEventsClick(d, point(lines, "Steer")).(DashboardActionRespondDecision)
+	if !ok || steer.DecisionID != replacement.DecisionID || steer.Kind != core.DecisionResponseKindNote || steer.Note != "use SQL" || steer.OptionID != "" {
+		t.Fatalf("inline steer %#v", steer)
+	}
+	d.DecisionResponseFinished(steer.DecisionID, steer.CommandID, fmt.Errorf("not delivered"))
+	d.HandleKey(key(tea.KeyEscape))
 	lines = draw()
 	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)
 	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" {
 		t.Fatalf("clicked confirmation %#v", answer)
+	}
+	checkin := decisionFixtureCard("review", session.ID)
+	checkin.Kind = core.DecisionCardKindReviewCheckin
+	checkin.ReviewRound = 3
+	d.SetDecisionCards([]core.DecisionCard{checkin})
+	draw()
+	d.HandleKey(key(tea.KeyEnd))
+	lines = draw()
+	componentEventsClick(d, point(lines, "Quick reply:"))
+	typeDecisionText(d, "Why?")
+	lines = draw()
+	appendCombinedGolden(&output, "review question in the conversation", 120, 40, lines)
+	questionAction, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if !ok || questionAction.Question != "Why?" || questionAction.DecisionID != checkin.DecisionID {
+		t.Fatalf("check-in question %#v", questionAction)
+	}
+	d.DecisionResponseFinished(checkin.DecisionID, questionAction.CommandID, nil)
+	typeDecisionText(d, "Proceed")
+	instruction, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if !ok || instruction.Kind != core.DecisionResponseKindNote || instruction.Note != "Proceed" || instruction.DecisionID != checkin.DecisionID {
+		t.Fatalf("check-in instruction %#v", instruction)
 	}
 	d.SetDecisionCards(nil)
 	draw()

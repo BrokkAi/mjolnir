@@ -441,6 +441,8 @@ func (d *DashboardState) settlePriorityView(
 		scroll := state.scroll
 		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
 		switch {
+		case state.revealInput && deck[active].decision != nil && span.reply >= 0:
+			scroll = decisionReplyScroll(scroll, height, span.reply, span.end)
 		case state.revealInput && span.reply >= 0 && inWindow(span.reply):
 			// The person is typing in a Quick reply that is in view.
 		case span.end-span.reveal <= height:

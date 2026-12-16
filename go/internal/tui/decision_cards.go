@@ -42,6 +42,8 @@ const (
 	decisionControlQA
 	decisionControlConfirm
 	decisionControlAsk
+	decisionControlReply
+	decisionControlSteer
 	decisionControlResume
 	decisionControlDismiss
 )
@@ -258,9 +260,11 @@ func decisionKeyDigit(key tea.KeyPressMsg) (int, bool) {
 	return int(character - '0'), character >= '1' && character <= '9'
 }
 
-func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.DecisionCard) bool {
+func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.DecisionCard, conversation bool) DashboardAction {
 	state := &d.notifications.decisions
 	state.ensure()
+	pressed := readPaneKey(key)
+	key.Mod, key.Code = pressed.modifiers, pressed.code
 	digit, isDigit := decisionKeyDigit(key)
 	if state.qaArmed != "" && state.qaArmed != card.DecisionID {
 		state.qaArmed = ""
@@ -268,26 +272,29 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 	if state.qaArmed == card.DecisionID {
 		state.qaArmed = ""
 		if key.Code == tea.KeyEscape {
-			return true
+			return DashboardActionNone{}
 		}
 		if isDigit {
 			if digit <= len(card.ContextQA) {
 				d.toggleDecisionContext(card, digit-1)
 			}
-			return true
+			return DashboardActionNone{}
 		}
+	}
+	if key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
+		return d.activateDecisionControl(SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: conversation, Kind: decisionControlAsk})
 	}
 	if key.Mod == tea.ModAlt && isDigit {
 		if !card.Suspended && digit <= len(card.Options) {
 			d.toggleDecisionOption(card, digit-1)
 		}
-		return true
+		return DashboardActionNone{}
 	}
 	if key.Mod == tea.ModAlt && (key.Code == 'q' || key.Code == 'Q') && len(card.ContextQA) > 0 {
 		state.qaArmed = card.DecisionID
-		return true
+		return DashboardActionNone{}
 	}
-	return false
+	return nil
 }
 
 func decisionQAKey(items []core.DecisionQA, index int) string {
@@ -360,7 +367,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 	}
 	switch gesture.command {
 	case CommandIdNotificationSend:
-		// The Send button beside Quick Reply sends the draft as a note, and
+		// The Steer button beside Quick Reply sends the draft as a note, and
 		// only a draft: confirming a highlighted option is Enter, or its own
 		// button.
 		if blank {
@@ -439,7 +446,7 @@ func (d *DashboardState) submitDecision(
 }
 
 func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) DashboardAction {
-	if !card.IsReviewCheckin() || d.decisionBlocked(card) {
+	if d.decisionBlocked(card) {
 		return DashboardActionNone{}
 	}
 	id := card.DecisionID
@@ -469,10 +476,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		return DashboardActionNone{}
 	}
 	if control.Conversation {
-		if d.inlineDecisions.area.Empty() || control.DecisionID != d.inlineDecisions.active || d.inlineDecisions.step != 0 {
-			return DashboardActionNone{}
-		}
-		if id, ok := d.CurrentSessionID(); !ok || id != card.SessionID || !d.ChatInputAvailable(id) {
+		if card != d.sessionDecision() {
 			return DashboardActionNone{}
 		}
 	} else {
@@ -490,6 +494,13 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		d.toggleDecisionOption(card, control.Index)
 	case decisionControlQA:
 		d.toggleDecisionContext(card, control.Index)
+	case decisionControlReply:
+		d.inlineDecisions.edit()
+	case decisionControlSteer:
+		text := d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText()
+		if strings.TrimSpace(text) != "" {
+			return d.submitDecision(card, core.DecisionResponseKindNote, "", text)
+		}
 	case decisionControlAsk:
 		return d.submitDecisionQuestion(card)
 	case decisionControlConfirm:
@@ -498,7 +509,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 			return DashboardActionNone{}
 		}
 		var note string
-		if !control.Conversation {
+		if !control.Conversation || d.inlineDecisions.editing {
 			note = strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
 		}
 		return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, note)
@@ -926,7 +937,7 @@ func decisionStatusText(
 	dashboard *DashboardState,
 	card *core.DecisionCard,
 	flight decisionInFlight,
-	inFlight, hasChoice, active, quickReply bool,
+	inFlight, hasChoice, active bool,
 ) (string, chat.Style) {
 	palette := chat.ThemePalette()
 	state := &dashboard.notifications.decisions
@@ -953,8 +964,8 @@ func decisionStatusText(
 	if !active {
 		return "", chat.Muted()
 	}
-	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
-	if quickReply && card.IsReviewCheckin() {
+	hints := []string{l10n.T("Alt+k ask · Enter steer · Alt+1-9 choose")}
+	if card.IsReviewCheckin() {
 		hints[0] = l10n.T("Alt+k ask · Enter steer & resume · Alt+1-9 choose")
 	}
 	if len(card.ContextQA) > 0 {
@@ -963,38 +974,66 @@ func decisionStatusText(
 	return strings.Join(hints, " · "), chat.Muted()
 }
 
-// sessionDecisionKey uses the last painted card identity, so a feed update
-// between frames cannot redirect a confirmation to its replacement.
-func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
+// sessionDecision uses the last painted card identity, so a feed update
+// between frames cannot redirect a reply to its replacement.
+func (d *DashboardState) sessionDecision() *core.DecisionCard {
 	pane := &d.inlineDecisions
 	id, ok := d.CurrentSessionID()
-	if !ok || pane.area.Empty() || !d.ChatInputAvailable(id) {
+	if !ok || pane.area.Empty() || pane.step != 0 || !d.ChatInputAvailable(id) {
 		return nil
 	}
 	card := d.decisionCard(pane.active)
-	if card == nil || card.SessionID != id || pane.step != 0 {
-		// No card owns this key until the next draw. The dashboard still
-		// handles pane navigation, including Tab in the same input batch.
+	if card == nil || card.SessionID != id {
 		return nil
 	}
-	pressed := readPaneKey(key)
-	key.Mod = pressed.modifiers
-	key.Code = pressed.code
-	if d.handleDecisionKey(key, card) {
-		return DashboardActionNone{}
+	return card
+}
+
+func (pane *inlineDecisionPane) edit() {
+	pane.editing, pane.revealInput = true, true
+}
+
+func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
+	card := d.sessionDecision()
+	if card == nil {
+		// Tab still navigates panes during a card change.
+		return nil
 	}
-	if key.Mod != 0 {
+	if action := d.handleDecisionKey(key, card, true); action != nil {
+		return action
+	}
+	pane := &d.inlineDecisions
+	pressed := readPaneKey(key)
+	if pressed.code == tea.KeyTab {
+		return nil
+	}
+
+	// Once typing starts the single-line editor owns horizontal motion.
+	// Escape restores card navigation without discarding the draft.
+	if !d.decisionBlocked(card) && (pane.editing || chat.IsCharKeyCode(pressed.code) || key.Text != "") {
+		reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
+		action := d.editQuickReply(reply, key)
+		if pressed.code == tea.KeyEscape {
+			pane.editing = false
+			return DashboardActionNone{}
+		}
+		if action != nil {
+			pane.edit()
+			return action
+		}
+	}
+	if pressed.modifiers != 0 {
 		return nil
 	}
 	height := pane.area.Dy() - 2
-	switch key.Code {
+	switch pressed.code {
 	case tea.KeyLeft:
 		pane.step = -1
 	case tea.KeyRight:
 		pane.step = 1
-	case tea.KeyUp, 'k':
+	case tea.KeyUp:
 		pane.top--
-	case tea.KeyDown, 'j':
+	case tea.KeyDown:
 		pane.top++
 	case tea.KeyPgUp:
 		pane.top -= height
@@ -1008,6 +1047,13 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		kind := decisionControlConfirm
 		if card.Suspended {
 			kind = decisionControlResume
+		} else if _, _, chosen := d.selectedDecisionOption(card); !chosen {
+			// Opening a long card must not send a hidden draft from Priority.
+			if !pane.editing && !d.decisionBlocked(card) {
+				pane.edit()
+				return DashboardActionNone{}
+			}
+			kind = decisionControlSteer
 		}
 		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: kind})
 	default:

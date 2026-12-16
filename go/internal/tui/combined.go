@@ -474,6 +474,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	dashboard.notificationsArea = nil
 	dashboard.inlineDecisions.area = uv.Rectangle{}
 	defer func() {
+		if dashboard.focus != FocusSessionDecisions || dashboard.inlineDecisions.area.Empty() {
+			dashboard.inlineDecisions.editing = false
+		}
 		if dashboard.inlineDecisions.area.Empty() {
 			// A popup or short viewport can hide the pane temporarily.
 			// Keep the reader's card and scroll position across that gap.
