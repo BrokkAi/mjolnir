@@ -50,8 +50,9 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, scope NativeScope) ([]client.WikiRow, error) {
 	out := []client.WikiRow{}
 	var f filter
-	prefix, join, hit, order := "", "", "NULL", ""
-	if match, ok := compileFTSMatch(parseQuery(query).groups); ok {
+	join, hit, order := "", "NULL", ""
+	match, ok := compileFTSMatch(parseQuery(query).groups)
+	if ok {
 		role := "m.role<>'tool'"
 		if includeToolMatches {
 			role = "1"
@@ -59,16 +60,12 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 		if userOnly {
 			role = "m.role='user'"
 		}
-		// Compute FTS scores once across the corpus. Materialize before
-		// grouping because snippet needs the matching FTS cursor.
-		prefix = `WITH hits AS MATERIALIZED (
- SELECT m.session_id,rank AS score,snippet(history_messages_fts,0,'','','…',20) AS excerpt
+		// SQLite takes m.id from the row with the minimum rank. Only render
+		// snippets for rows that pass the tab and visibility checks below.
+		join = ` LEFT JOIN (SELECT m.session_id,m.id,min(rank) AS best
  FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid
- WHERE history_messages_fts MATCH ? AND ` + role + `)
- `
-		// SQLite selects the excerpt from the same row as min(score).
-		join = " LEFT JOIN (SELECT session_id,excerpt,min(score) AS best FROM hits GROUP BY session_id) h ON h.session_id=s.session_id"
-		hit = "h.excerpt"
+ WHERE history_messages_fts MATCH ? AND ` + role + ` GROUP BY m.session_id) h ON h.session_id=s.session_id`
+		hit = "h.id"
 		f.args = append(f.args, match)
 		if !recent {
 			order = "h.best,"
@@ -77,7 +74,7 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 	if query != "" {
 		f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
 	}
-	rows, err := q.Query(prefix+`SELECT s.session_id,tool,title,project,source_key,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
+	rows, err := q.Query(`SELECT s.session_id,tool,title,project,source_key,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
  nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),
  (SELECT count(*) FROM history_messages m WHERE m.session_id=s.session_id),
  (SELECT substr(text,1,200) FROM history_messages m WHERE m.session_id=s.session_id AND role='user' ORDER BY sort_pos,item_key LIMIT 1),`+hit+`
@@ -89,8 +86,8 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 	for rows.Next() {
 		var row client.WikiRow
 		var path string
-		var start, end *int64
-		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &path, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &row.Snippet); err != nil {
+		var start, end, messageID *int64
+		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &path, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &messageID); err != nil {
 			return nil, err
 		}
 		row.Started, row.Ended = stamp(start), stamp(end)
@@ -122,6 +119,12 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 		case client.WikiSearchTabImport:
 			if row.Tool == mjolnirTool || row.Archived {
 				continue
+			}
+		}
+		if messageID != nil {
+			if err := q.QueryRow(`SELECT snippet(history_messages_fts,0,'','','…',20)
+ FROM history_messages_fts WHERE rowid=? AND history_messages_fts MATCH ?`, *messageID, match).Scan(&row.Snippet); err != nil {
+				return nil, err
 			}
 		}
 		out = append(out, row)

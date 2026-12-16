@@ -584,22 +584,32 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 
 func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 	isolatedHistory(t)
-	for i, text := range []string{"needle needle needle", "needle in a large haystack"} {
+	texts := []string{"needle needle needle", "needle in a large haystack"}
+	for i, text := range texts {
 		end := int64(i + 1)
 		id := fmt.Sprintf("row-%d", i)
 		row := store.HistorySource{ID: id, Harness: "codex", Native: fmt.Sprintf("Custom-Thread-%d", i), Tool: "codex", End: &end, Messages: []store.HistoryMessage{{Key: "a", Position: 1, Role: "user", Text: text}}}
+		row.Messages = append(row.Messages, store.HistoryMessage{Key: "b", Position: 2, Role: "assistant", Text: "a weaker match for needle at the end of the transcript"})
 		if err := store.UpsertPolledNativeSession(t.Context(), &row); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, c := range []struct {
-		query  string
-		recent bool
-		want   string
-	}{{"needle", false, "row-0"}, {"needle", true, "row-1"}, {"custom-thread-0", true, "row-0"}} {
+		query   string
+		recent  bool
+		want    string
+		snippet string
+	}{{"needle", false, "row-0", texts[0]}, {"needle", true, "row-1", texts[1]}, {"custom-thread-0", true, "row-0", ""}} {
 		rows, err := QueryRows(t.Context(), c.query, 1, nil, nil, nil, false, false, c.recent, "", NativeScope{})
 		if err != nil || len(rows) != 1 || rows[0].ID != c.want {
 			t.Fatalf("%+v: rows=%+v error=%v", c, rows, err)
+		}
+		var got string
+		if rows[0].Snippet != nil {
+			got = *rows[0].Snippet
+		}
+		if got != c.snippet {
+			t.Fatalf("snippet for %s = %q, want %q", c.want, got, c.snippet)
 		}
 	}
 }
