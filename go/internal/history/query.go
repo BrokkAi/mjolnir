@@ -61,6 +61,9 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 		case core.HistoryQuerySummarizeActions:
 			result, err = r.summarizeActions(q)
 		case core.HistoryQuerySearchHistory:
+			if !r.v4() && (q.IncludeSelf || q.Role != nil && *q.Role == "event") {
+				return core.RefusalUnusable("include_self and the event role require history v4")
+			}
 			result, err = r.search(q)
 		case core.HistoryQueryQueryActions:
 			result, err = r.actions(q)
@@ -68,6 +71,9 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 			if r.v4() && !q.Aggregate && (q.DefaultReadSlice() || q.SliceBegin != nil || q.SliceEnd != nil) {
 				result, err = r.readCanonical(q)
 			} else {
+				if q.Role != nil && *q.Role == "event" {
+					return core.RefusalUnusable("the event role requires a history v4 slice")
+				}
 				result, err = r.read(q)
 			}
 		case core.HistoryQueryGetSessionBrief:
@@ -348,6 +354,10 @@ func (r reader) searchRole(f *filter, role *string) {
 		case "event":
 			f.add("m.role='tool' AND NOT " + action)
 			return
+		default:
+			// Action identity takes precedence over the stored role,
+			// just as it does in historyRole.
+			f.add("NOT " + action)
 		}
 	}
 	f.role(role)
@@ -415,10 +425,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	if limit == 0 {
 		limit = 20
 	}
-	budget := int(min(q.MaxChars, 64000))
-	if budget == 0 {
-		budget = 16000
-	}
+	budget := textBudget(q.MaxChars)
 	excerptBudget := max(1, budget/limit)
 	// Keep transcript bodies out of the sort. Global searches return one
 	// excerpt per session. Scoped searches page through individual hits.
@@ -633,10 +640,7 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	}
 	defer rows.Close()
 	messages := []object{}
-	budget := int(min(q.MaxChars, 64000))
-	if budget == 0 {
-		budget = int(core.TextDefault())
-	}
+	budget := textBudget(q.MaxChars)
 	skim := q.MaxMessageChars != nil && *q.MaxMessageChars != 0
 	remaining := core.MaxResponseBytes
 	for k := int64(0); rows.Next(); k++ {

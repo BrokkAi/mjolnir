@@ -34,6 +34,19 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 			t.Fatalf("protocol %d index %v", version, got)
 		}
 	}
+	for _, raw := range []string{
+		`{"tool":"read_session","arguments":{"session_id":"s","role":"event","max_chars":18446744073709551615}}`,
+		`{"tool":"search_history","arguments":{"query":"retry","role":"event"}}`,
+	} {
+		query, err := core.DecodeHistoryQuery([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := core.HistoryRequest{Query: query}
+		if !Execute(t.Context(), req, nil, 125).IsError || Execute(t.Context(), req, nil, 126).IsError {
+			t.Fatalf("unexpected protocol acceptance for %s", raw)
+		}
+	}
 	// A v3 worker keeps using its role-relative continuation across daemon handoff.
 	const args = `{"session_id":"s","role":"assistant","slice_begin":0,"slice_end":2,"max_chars":1}`
 	legacy := queryAt(t, "read_session", args, 124)
@@ -50,6 +63,18 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 	counts := page["sessions"].([]any)[0].(object)["message_counts"].(object)
 	if counts["event"] != float64(1) || counts["tool"] != float64(1) {
 		t.Fatal(page)
+	}
+	// An action must override even an inconsistent stored role for hits and counts.
+	if _, err := db.Exec("UPDATE history_messages SET role='assistant' WHERE item_key='2'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"assistant", "dialogue"} {
+		args := fmt.Sprintf(`{"query":"retry","role":%q,"session_ids":["s"]}`, role)
+		page := queryV4(t, "search_history", args)
+		matches := page["sessions"].([]any)[0].(object)["hits"].([]any)
+		if len(matches) != 2 || matches[0].(object)["hits_in_session"] != float64(2) {
+			t.Fatalf("%s matched an action: %v", role, page)
+		}
 	}
 	hits := queryV4(t, "search_history", `{"query":"retry","role":"tool","context_messages":2}`)
 	hit := hits["sessions"].([]any)[0].(object)["hits"].([]any)[0].(object)

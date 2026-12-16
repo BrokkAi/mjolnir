@@ -39,6 +39,14 @@ func responseSize(data object, relay bool) int {
 	return len(b)
 }
 
+// Bound the wire value before converting it to a signed slice length.
+func textBudget(chars uint64) int {
+	if chars == 0 {
+		chars = core.TextDefault()
+	}
+	return int(min(chars, 64000))
+}
+
 func (r reader) readCanonical(q core.HistoryQueryReadSession) (object, error) {
 	id, err := r.resolve(q.SessionID)
 	if err != nil {
@@ -76,10 +84,7 @@ func (r reader) readCanonical(q core.HistoryQueryReadSession) (object, error) {
 	}
 	defer rows.Close()
 	messages := []object{}
-	budget := int(q.MaxChars)
-	if budget == 0 {
-		budget = int(core.TextDefault())
-	}
+	budget := textBudget(q.MaxChars)
 	used := 0
 	var last int64
 	for k := int64(0); rows.Next(); k++ {
