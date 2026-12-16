@@ -163,7 +163,12 @@ func IsLegacyPrivateTool(name string) bool {
 	case "get_session_brief", "search_sessions", "search_session":
 		return true
 	}
-	return slices.Contains(mjolnirMCPTools(MemoryMcpServer), name) || slices.Contains(mjolnirMCPTools(UtilMCPServer), name)
+	for _, server := range ReservedMcpServerNames {
+		if slices.Contains(mjolnirMCPTools(server), name) {
+			return true
+		}
+	}
+	return false
 }
 
 func mjolnirMCPMaxToolWords(tools []string) int {

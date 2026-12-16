@@ -60,7 +60,8 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 		}
 	}
 	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,settled,body_json)
- VALUES ('broken','bad',2,1,1,1,'{}'),
+ VALUES ('broken','terminal:t1',2,1,1,1,'{}'),
+ ('broken','readable-call',41,1,1,1,'{"kind":"tool","call":{"toolCallId":"c1","title":"shell","status":"completed","rawInput":{"command":"pwd"}},"terminal_refs":["t1"]}'),
  ('live','call',1,1,1,1,'{"kind":"tool","call":{"toolCallId":"call","title":"shell","status":"completed","rawInput":{"command":"pwd"}}}')`); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +83,9 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'readable'").Scan(&count); err != nil || count != 39 {
 		t.Fatalf("indexed %d readable messages: %v", count, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE session_id='broken' AND stable_id='readable-call'").Scan(&count); err != nil || count != 1 {
+		t.Errorf("call with broken terminal: want 1 action, got %d, err=%v", count, err)
 	}
 	var key string
 	var state string
@@ -361,7 +365,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := core.CurrentDataLayout().SessionsDir()
-	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ search_history(privatebare) ⇒ ok"],["tool","→ web_fetch(privateurl) ⇒ error — privatefailure"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 494) + `]`
+	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ search_history(privatebare) ⇒ ok"],["tool","→ web_fetch(privateurl) ⇒ error — privatefailure"],["tool","→ send_message(privateagent) ⇒ ok"],["tool","→ request_review(privatereview) ⇒ ok"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 492) + `]`
 	if _, err := db.Exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('moved','demo','2026-01-01')"); err != nil {
 		t.Fatal(err)
 	}

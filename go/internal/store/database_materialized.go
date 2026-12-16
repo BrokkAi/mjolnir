@@ -1340,6 +1340,7 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 	}
 	defer statement.Close()
 	var context []core.TranscriptItem
+	var decodeErr error
 	for _, id := range slices.Sorted(maps.Keys(idSet)) {
 		var body string
 		err := statement.QueryRow(sessionID, id).Scan(&body)
@@ -1351,13 +1352,14 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 		}
 		decoded, err := decodeTranscriptBody(body, sessionID)
 		if err != nil {
-			return err
+			decodeErr = err
+			continue
 		}
 		context = append(context, core.TranscriptItem{StableID: id, Body: decoded})
 	}
 	outputs := core.TerminalOutputsOf(append(derefTranscriptItems(items), context...))
 	applyTerminalOutputs(items, outputs)
-	return nil
+	return decodeErr
 }
 
 func applyTerminalOutputs(items []*core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) {

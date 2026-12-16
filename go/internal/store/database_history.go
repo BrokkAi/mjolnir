@@ -463,7 +463,6 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 		return b, err
 	}
 	defer rows.Close()
-	b.messages = make(map[string]HistoryMessage)
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return b, err
@@ -473,26 +472,34 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 		if item == nil {
 			return b, err
 		}
-		index := len(b.items)
 		b.items = append(b.items, item)
-		if tool, ok := item.Body.(core.TranscriptBodyTool); ok && len(tool.TerminalRefs)+len(tool.TerminalOutputs) > 0 {
-			err = hydrateTerminalOutputs(q, b.id, b.items[index:])
-		}
-		if errors.Is(err, errTranscriptDecode) {
-			b.unreadable = err
-			continue
-		}
 		if err != nil {
+			b.unreadable = err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return b, err
+	}
+	// Calls remain readable even if a separate terminal record is not.
+	if err := hydrateTerminalOutputs(q, b.id, b.items); err != nil {
+		if !errors.Is(err, errTranscriptDecode) {
 			return b, err
 		}
-		m, err := HistoryItem(b.items[index])
+		b.unreadable = err
+	}
+	b.messages = make(map[string]HistoryMessage, len(b.items))
+	for _, item := range b.items {
+		if item.Body == nil {
+			continue
+		}
+		m, err := HistoryItem(item)
 		if err != nil {
 			b.unreadable = err
 			continue
 		}
 		b.messages[item.StableID] = m
 	}
-	return b, rows.Err()
+	return b, nil
 }
 
 func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
