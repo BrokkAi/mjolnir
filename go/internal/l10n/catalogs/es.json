@@ -5354,6 +5354,7 @@
     "task_type `oracle` is reserved for the read-only oracle and cannot be spawned as a sub-agent": "task_type `oracle` está reservado para el oráculo de solo lectura y no se puede lanzar como subagente",
     "terminal authentication is required": "se requiere la autenticación del terminal",
     "terminal input closed during the startup splash": "la entrada del terminal se cerró durante la pantalla de inicio",
+    "terminal input identity needs an attachment and a positive sequence": "para identificar la entrada del terminal se necesitan un identificador de conexión y un número de secuencia positivo",
     "terminal wiki restore options require the direct daemon API": "las opciones de restauración del wiki del terminal requieren la API directa del daemon",
     "testing target %s": "prueba del destino %s",
     "the 1..9 range form is only valid for keys.switch_workspace": "la forma de rango 1..9 solo es válida para keys.switch_workspace",

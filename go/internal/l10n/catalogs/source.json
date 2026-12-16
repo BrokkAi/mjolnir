@@ -24951,6 +24951,11 @@
         "internal/cli/splash.go"
       ]
     },
+    "terminal input identity needs an attachment and a positive sequence": {
+      "in": [
+        "internal/server/server_api_terminal_operations_streams.go"
+      ]
+    },
     "terminal wiki restore options require the direct daemon API": {
       "in": [
         "internal/server/server_api_sessions.go"
