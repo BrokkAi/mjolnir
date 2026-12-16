@@ -1460,6 +1460,7 @@
     "Terminal": "Terminal",
     "Terminal (%s)": "Terminal (%s)",
     "Terminal for %s": "Terminal de %s",
+    "Terminal input may have reached the shell. Unsent input was discarded.": "L’entrée du terminal a peut-être atteint le shell. Les données non envoyées ont été abandonnées.",
     "Test notification requested.": "Notification de test demandée.",
     "That code is not correct. Check the six digits and try again.": "Ce code est incorrect. Vérifiez les six chiffres et réessayez.",
     "That is not a valid address. Use the form https://host:port.": "Cette adresse n'est pas valide. Utilisez la forme https://host:port.",
