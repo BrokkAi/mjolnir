@@ -26309,6 +26309,11 @@
         "internal/chat/speech.go"
       ]
     },
+    "wait requires native=true": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "waiting": {
       "in": [
         "internal/tui/combined.go",

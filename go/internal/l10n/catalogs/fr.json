@@ -5613,6 +5613,7 @@
     "view": "vue",
     "voice dictation could not use the microphone: %s": "la dictée vocale n'a pas pu utiliser le micro : %s",
     "voice dictation failed: %s": "la dictée vocale a échoué : %s",
+    "wait requires native=true": "wait nécessite native=true",
     "waiting": "en attente",
     "waiting for the daemon exit waiter (pid %s) to finish": "attente de la fin du processus d'attente de sortie du démon (pid %s)",
     "waiting for the daemon exit waiter to finish": "attente de la fin du processus d'attente de sortie du démon",

@@ -5613,6 +5613,7 @@
     "view": "alternar",
     "voice dictation could not use the microphone: %s": "o ditado por voz não conseguiu usar o microfone: %s",
     "voice dictation failed: %s": "o ditado por voz falhou: %s",
+    "wait requires native=true": "wait requer native=true",
     "waiting": "aguardando",
     "waiting for the daemon exit waiter (pid %s) to finish": "aguardando o término do processo de espera de saída do daemon (pid %s)",
     "waiting for the daemon exit waiter to finish": "aguardando o término do processo de espera de saída do daemon",
