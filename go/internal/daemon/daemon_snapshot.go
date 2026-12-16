@@ -399,7 +399,6 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		recoveredFailure   *string
 		legacyWorkerNotice *string
 		published          bool
-		activityChanged    bool
 	}
 	result := withOwner(r, func(owner *runtimeStateOwner) publication {
 		ctrl := owner.controller()
@@ -507,21 +506,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		} else {
 			delete(owner.backgroundPolicies, sessionID)
 		}
-		activity := func() ([]core.ElicitationRequest, uint64) {
-			var forms []core.ElicitationRequest
-			if tail := owner.transcripts.GetShared(sessionID); tail != nil {
-				forms = tail.Header.PendingElicitations
-			}
-			var revision uint64
-			if v := owner.sessions.GetShared(sessionID); v != nil && v.Operational != nil {
-				revision = v.Operational.Get().NotificationStack.Revision
-			}
-			return forms, revision
-		}
-		before, oldRevision := activity()
 		owner.publishView(sessionID, view)
-		after, revision := activity()
-		activityChanged := oldRevision != revision || !slices.EqualFunc(before, after, func(a, b core.ElicitationRequest) bool { return a.Equal(&b) })
 		profileID := owner.controller().State.Sessions.Index(sessionID).LastProfile
 		var workerPublication *core.WorkerPublication
 		if published := owner.sessions.GetShared(sessionID); published != nil && published.Connected && published.Operational != nil {
@@ -534,7 +519,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		rejected := r.rejectedLogins.Lock()
 		rejected.ObserveWorker(profileID, sessionID, workerPublication)
 		r.rejectedLogins.Unlock()
-		return publication{recoveredFailure: recoveredFailure, legacyWorkerNotice: legacyWorkerNotice, published: true, activityChanged: activityChanged}
+		return publication{recoveredFailure: recoveredFailure, legacyWorkerNotice: legacyWorkerNotice, published: true}
 	})
 	if !result.published {
 		return nil
@@ -557,9 +542,10 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		return err
 	}
 	r.publishRevision()
-	// The next worker view can already contain the answer. Publish the
-	// transition before consuming it, even when no dashboard is attached.
-	if result.activityChanged && r.activity.current.Load() != nil {
+	// The next worker view may already have cleared a reply, resolved
+	// a form or recovered a disconnect. Let the common projection decide
+	// what arrived before the session loop can overwrite this view.
+	if r.activity.current.Load() != nil {
 		_, err := r.captureRuntime()
 		return err
 	}

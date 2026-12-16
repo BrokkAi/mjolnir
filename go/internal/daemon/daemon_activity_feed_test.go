@@ -455,6 +455,14 @@ func TestActivityFeedEvictionRetiresOnlyTheActivityReminder(t *testing.T) {
 	if s.Cutoffs["parent"] != 12 || s.ReadThroughSeq != 0 || len(s.Rows) != activityWindow {
 		t.Fatalf("eviction: cutoff=%d shared=%d rows=%d", s.Cutoffs["parent"], s.ReadThroughSeq, len(s.Rows))
 	}
+	// The queued snapshot still has the evicted reply. It predates the
+	// cutoff and must not evict another event or replay that reply.
+	p.ActivityCutoffs = nil
+	seq := s.HighWaterSeq
+	reconcileActivity(&s, &p)
+	if s.HighWaterSeq != seq {
+		t.Fatal("stale capture replayed an evicted reply")
+	}
 	p.DecisionCards = core.NewSnapshotMap[string, core.DecisionCard]()
 	if project() == core.SessionAttentionImportant || len(s.Rows) != activityWindow || p.Records.GetShared("parent").ViewedThroughEventOrdinal != 3 {
 		t.Fatal("evicted completion kept the reminder or consumed the conversation receipt")
@@ -579,6 +587,13 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, connected := range []bool{false, true} {
+		v := readyStartupView()
+		v.Connected = connected
+		if err := state.publishSession(t.Context(), record.ID, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The first alert is displaced from the live browser list before
 	// either a dashboard or the Activity writer has seen any of them.
 	for i := range maxBrowserLaunchFailures + 1 {
@@ -598,7 +613,7 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 		state.activity.publish(s)
 	}
 	entries := state.activity.current.Load().feed.Entries
-	if len(entries) != maxBrowserLaunchFailures+4 {
+	if len(entries) != maxBrowserLaunchFailures+5 {
 		t.Fatalf("arrivals: %+v", entries)
 	}
 	for i, want := range []string{"First", "Second"} {
@@ -610,7 +625,10 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 	if e := entries[2]; e.Completion == nil || e.Completion.CompletedOrdinal != 3 {
 		t.Fatalf("lost a reply before follow-up: %+v", e)
 	}
-	if e := entries[3]; e.Kind != core.ActivityLaunch || e.LaunchID != "0" || e.Headline != "failure 0" || e.LaunchWorkspaceID != "project" {
+	if e := entries[3]; e.Kind != core.ActivityFailure || !e.Historical {
+		t.Fatalf("lost a transient disconnect: %+v", e)
+	}
+	if e := entries[4]; e.Kind != core.ActivityLaunch || e.LaunchID != "0" || e.Headline != "failure 0" || e.LaunchWorkspaceID != "project" {
 		t.Fatalf("displaced alert: %+v", e)
 	}
 }

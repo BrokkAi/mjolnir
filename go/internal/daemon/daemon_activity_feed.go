@@ -120,9 +120,6 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 			continue
 		}
 		for _, e := range card.Entries {
-			if e.CompletedOrdinal <= p.ActivityCutoffs[id] {
-				continue
-			}
 			e.Kind = core.NotificationKindImportant
 			if _, locating := e.Message.(core.EntryMessageLocating); locating || e.Message == nil {
 				e.Message = core.EntryMessageNone{}
@@ -135,11 +132,16 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 
 // Durable arrivals reserve their place first. A live projection can
 // refresh the payload at that position but cannot move it to the end.
-func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
+func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry, cutoffs map[string]uint64) (map[string]store.ActivityRow, []string) {
 	live := liveActivity(p)
 	result := map[string]store.ActivityRow{}
 	var keys []string
 	add := func(event core.ActivityFeedEntry) {
+		// A queued projection may predate a read or an eviction. Only the
+		// writer knows which completions have already left the unread prefix.
+		if event.Completion != nil && event.Completion.CompletedOrdinal <= cutoffs[event.SessionID] {
+			return
+		}
 		record := p.Records.GetShared(event.SessionID)
 		if record == nil && event.Kind != core.ActivityLaunch || record != nil && record.Archived {
 			return
@@ -266,7 +268,7 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
-	fresh, keys := activityCandidates(p, arrivals)
+	fresh, keys := activityCandidates(p, arrivals, s.Cutoffs)
 	for key, r := range s.Rows {
 		// Launches are one-shot arrivals, including attempts that never
 		// created a session. They have no corresponding live slot to free.

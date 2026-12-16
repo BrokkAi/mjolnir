@@ -822,6 +822,12 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 	previousConsumed := false
 	needsFrame := false
 	for {
+		switch event.(type) {
+		case tea.BlurMsg:
+			c.terminalBlurred = true
+		case tea.FocusMsg:
+			c.terminalBlurred = false
+		}
 		_, isMouse := event.(tea.MouseMsg)
 		if (previousConsumed && (isMouse || c.dashboard.ModalOpen())) || c.dashboard.NotificationInputNeedsFrame() {
 			c.loopStalls.phase(loopStallsPhaseDraw)

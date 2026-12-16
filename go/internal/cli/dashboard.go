@@ -491,6 +491,7 @@ type dashboardContext struct {
 	// drawnChatSessions are the sessions the last frame drew a conversation
 	// for. Read receipts follow what was on screen.
 	drawnChatSessions []string
+	terminalBlurred   bool // Terminals without focus reporting start active.
 	// startup is which conversation the surface opens on, and whether it is
 	// still the surface's choice to make.
 	startup           startupSession

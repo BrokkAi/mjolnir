@@ -460,6 +460,27 @@ func TestShutdownPersistenceBoundsASilentAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestWorkCompleteViewersFollowTerminalFocus(t *testing.T) {
+	dashboard := populatedDashboard()
+	active := titledPaneChat()
+	c := &dashboardContext{
+		dashboard: dashboard, chats: focusedChats(dashboard, active),
+		drawnChatSessions: []string{active.SessionID()}, events: make(chan terminalEvent, 1),
+		selection: chat.NewSelectionState(), autoAfk: &autoAfkReporter{},
+	}
+	for _, event := range []tea.Msg{tea.BlurMsg{}, tea.FocusMsg{}} {
+		var action tui.DashboardAction = tui.DashboardActionNone{}
+		var outcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+		if _, err := c.handleInputBatch(event, &action, &outcome); err != nil {
+			t.Fatal(err)
+		}
+		_, focused := event.(tea.FocusMsg)
+		if viewers := c.workCompleteViewers(); (len(viewers) != 0) != focused {
+			t.Fatalf("after %T work complete viewers = %v", event, viewers)
+		}
+	}
+}
+
 func TestHandleInputBatchPureMotionAndNonMotionCoalescing(t *testing.T) {
 	dashboard := populatedDashboard()
 	dashboard.ShowPriority()
