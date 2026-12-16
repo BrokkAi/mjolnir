@@ -5779,3 +5779,17 @@ func TestReviewRunsForwardMigration(t *testing.T) {
 		t.Fatal("missing history index")
 	}
 }
+
+func TestDecisionQuestionsForwardMigration(t *testing.T) {
+	conn := schemaTestWriter(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer conn.Close()
+	schemaTestExec(t, conn, `ALTER TABLE decision_card_appends DROP COLUMN user_question;
+ DELETE FROM schema_migrations WHERE version>=?1`, decisionCardQuestionsRevision)
+	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version=%d", decisionCardQuestionsRevision-1))
+	schemaTestExec(t, conn, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
+	schemaTestMust(t, migrateSchema(conn, nil))
+	schemaTestExpectState(t, schemaTestState(t, conn), schemaVersion, minimumCompatibleVersion)
+	if ok, err := tableHasColumn(conn, "decision_card_appends", "user_question"); err != nil || !ok {
+		t.Fatalf("question column: %v", err)
+	}
+}

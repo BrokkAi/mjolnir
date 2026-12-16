@@ -52,7 +52,8 @@ const sessionKeepS3Revision int64 = startupStepsMetadataIndexRevision + 1
 const descendantInterruptsRevision int64 = sessionKeepS3Revision + 1
 const workCompleteRevision int64 = descendantInterruptsRevision + 1
 const reviewRunsRevision int64 = workCompleteRevision + 1
-const historyStoreRevision int64 = reviewRunsRevision + 1
+const decisionCardQuestionsRevision int64 = reviewRunsRevision + 1
+const historyStoreRevision int64 = decisionCardQuestionsRevision + 1
 const schemaVersion int64 = historyStoreRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind

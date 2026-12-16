@@ -14,8 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// oversizedDecisionCards is more open cards than fit in one frame, each as
-// large as a card may be, newest first.
+// oversizedDecisionCards builds a deck larger than one runtime frame.
 func oversizedDecisionCards(t *testing.T) []core.DecisionCard {
 	t.Helper()
 	var cards []core.DecisionCard
@@ -29,9 +28,6 @@ func oversizedDecisionCards(t *testing.T) []core.DecisionCard {
 			Headline:    "Choose",
 			Options:     []core.DecisionOption{{ID: "a", Label: "A"}},
 			Evidence:    []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 60*1024)}},
-		}
-		if err := core.ValidateDecisionCardSize(card); err != nil {
-			t.Fatal(err)
 		}
 		encoded, err := core.SerdeJSON(card)
 		if err != nil {

@@ -966,6 +966,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return daemonfeed.LifecycleSuccessResumed{ProfileID: profileID, TargetID: targetID}, nil
 		})
 	case tui.DashboardActionNotificationSkip:
+	case tui.DashboardActionAskDecisionQuestion:
+		spawnDecisionQuestion(action, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRespondDecision:
 		spawnDecisionResponse(action, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionOpen:

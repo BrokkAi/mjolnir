@@ -396,6 +396,23 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 	if next.Kind != wiretypes.RuntimeFrameDelta || next.Changes.DecisionCardsDeferred || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
 		t.Fatalf("one new card among %d answered %+v", open, next)
 	}
+	// A single card may outgrow a runtime frame as its evidence grows.
+	large := strings.Repeat("x", core.MaxFrameBytes+1)
+	_, err = state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{
+		SessionID: lead.ID, DecisionID: "dec_card-extra", RequestID: "large",
+		Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: large}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := terminal.RuntimeChanges(ctx, &next.Cursor, false)
+	if err != nil || updated.Changes == nil || !updated.Changes.DecisionCardsDeferred {
+		t.Fatalf("card larger than one frame was not deferred: %v", err)
+	}
+	changes, _ := read(&next.Cursor, updated.Cursor)
+	if len(changes) != 1 || changes[0].Value == nil || len(changes[0].Value.Evidence) != 2 || changes[0].Value.Evidence[1].(core.DecisionEvidenceMarkdown).Text != large {
+		t.Fatal("single large card did not stream intact")
+	}
 }
 
 // The runtime history keeps up to thousands of publications. An open card that
@@ -902,6 +919,15 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 	if err = store.SaveSession(&lead); err != nil {
 		t.Fatal(err)
 	}
+	ask := store.AskDecisionQuestionInput{SessionID: lead.ID, DecisionID: card.DecisionID, RequestID: "ask", Question: "What changes?"}
+	asked, err := state.AskDecisionQuestion(t.Context(), ask)
+	if err != nil || asked.Duplicate || asked.Card.Status != core.DecisionCardStatusOpen || len(asked.Card.UserQuestions) != 1 {
+		t.Fatalf("ask: %#v %v", asked, err)
+	}
+	persisted, err := store.TurnReviewState(lead.ID)
+	if err != nil || len(persisted.ArmedRoots([]string{"/repo", "/other"})) != 2 {
+		t.Fatalf("question changed gate: %+v %v", persisted, err)
+	}
 	for _, in := range []store.RespondDecisionInput{
 		{Kind: core.DecisionResponseKindDismiss},
 		{Kind: core.DecisionResponseKindOption, OptionID: "missing"},
@@ -941,11 +967,19 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 		t.Fatalf("card not answered: %#v %v", card, err)
 	}
 	pending, err := store.PendingMailboxEvents(10)
-	if err != nil || len(pending) != 1 {
+	if err != nil || len(pending) != 2 {
 		t.Fatalf("mailbox: %#v %v", pending, err)
 	}
+	repeated, err := state.AskDecisionQuestion(t.Context(), ask)
+	if err != nil || !repeated.Duplicate || repeated.Card.Status != core.DecisionCardStatusAnswered {
+		t.Fatalf("retry after answer: %+v %v", repeated, err)
+	}
+	var question core.MailboxEvent
+	if err = json.Unmarshal([]byte(pending[0].EventJSON), &question); err != nil || question.Source != "decision-question" || question.IsDecisionResponse() || !question.Wake || !strings.Contains(core.RenderMailboxEvent(&question), ask.Question) {
+		t.Fatalf("question: %+v %v", question, err)
+	}
 	var event core.MailboxEvent
-	if err = json.Unmarshal([]byte(pending[0].EventJSON), &event); err != nil {
+	if err = json.Unmarshal([]byte(pending[1].EventJSON), &event); err != nil {
 		t.Fatal(err)
 	}
 	body, ok := event.Body.(core.MailboxEventBodySessionMessage)

@@ -1980,13 +1980,13 @@ func TestSeedFromSessionDecisionOrdering(t *testing.T) {
 		event := core.MailboxEvent{Source: source, Body: core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: text}}
 		return &core.TranscriptItem{Body: core.TranscriptBodyMessage{Event: &event}}
 	}
-	items := []*core.TranscriptItem{user("user:1", "first"), message("decision", "choice one"), message("other", "ignored"), user("user:2", "second"), message("decision", "choice two")}
+	items := []*core.TranscriptItem{user("user:1", "first"), message("decision", "choice one"), message("other", "ignored"), user("user:2", "second"), message("decision", "choice two"), message("decision-question", "still paused?")}
 	seed := SeedFromSession(&core.MaterializedSession{Transcript: items})
 	want := []core.UserMessage{core.UserMessagePrompt("first"), core.UserMessagePrompt("choice one"), core.UserMessagePrompt("second"), core.UserMessagePrompt("choice two")}
 	if seed.Task != "second" || !reflect.DeepEqual(seed.UserMessages, want) {
 		t.Fatalf("seed = %+v", seed)
 	}
-	seed = SeedFromSession(&core.MaterializedSession{Transcript: []*core.TranscriptItem{items[1], items[4]}})
+	seed = SeedFromSession(&core.MaterializedSession{Transcript: []*core.TranscriptItem{items[1], items[4], items[5]}})
 	if seed.Task != "choice two" {
 		t.Fatalf("fallback = %q", seed.Task)
 	}

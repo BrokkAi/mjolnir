@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestDecisionEvidenceAndSize(t *testing.T) {
+func TestDecisionEvidenceAndDelivery(t *testing.T) {
 	c := DecisionCard{Headline: "Question", Options: []DecisionOption{{ID: "yes", Label: "Yes"}}, Evidence: []DecisionEvidenceBlock{DecisionEvidenceTable{Headers: []string{"h"}, Rows: [][]string{{"v"}}}, DecisionEvidenceMarkdown{Text: "evidence"}}}
 	data, err := json.Marshal(c)
 	if err != nil {
@@ -19,9 +19,13 @@ func TestDecisionEvidenceAndSize(t *testing.T) {
 	if len(decoded.Evidence) != 2 {
 		t.Fatalf("lost evidence: %#v", decoded.Evidence)
 	}
-	c.Headline = strings.Repeat("x", MaxElicitationBytes)
-	if ValidateDecisionCardSize(c) == nil {
-		t.Fatal("oversized card accepted")
+	c.Headline = strings.Repeat("x", 128*1024)
+	if err := ValidateDecisionDelivery(c); err != nil {
+		t.Fatal(err)
+	}
+	c.Options[0].Consequence = strings.Repeat("x", RelayCommandByteBudget)
+	if ValidateDecisionDelivery(c) == nil {
+		t.Fatal("accepted an option that could not be delivered even without a note")
 	}
 }
 func TestDecisionContextCannotEscape(t *testing.T) {

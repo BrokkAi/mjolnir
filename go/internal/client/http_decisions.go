@@ -19,15 +19,21 @@ type DecisionResponse struct {
 }
 
 func (c *HttpDaemonClient) RespondDecision(ctx context.Context, sessionID, decisionID string, kind core.DecisionResponseKind, optionID, note string) (DecisionResponse, error) {
+	return c.postDecision(ctx, sessionID, decisionID, "respond", map[string]any{"kind": kind, "option_id": optionID, "note": note})
+}
+func (c *HttpDaemonClient) AskDecisionQuestion(ctx context.Context, sessionID, decisionID, requestID, question string) (DecisionResponse, error) {
+	return c.postDecision(ctx, sessionID, decisionID, "ask", map[string]string{"request_id": requestID, "question": question})
+}
+func (c *HttpDaemonClient) postDecision(ctx context.Context, sessionID, decisionID, operation string, body any) (DecisionResponse, error) {
 	segment, err := encodeSegment(decisionID)
 	if err != nil {
 		return DecisionResponse{}, err
 	}
-	path, err := sessionPath(sessionID, "/decisions/"+segment+"/respond")
+	path, err := sessionPath(sessionID, "/decisions/"+segment+"/"+operation)
 	if err != nil {
 		return DecisionResponse{}, err
 	}
-	return HttpPostJSON[DecisionResponse](ctx, c, path, map[string]any{"kind": kind, "option_id": optionID, "note": note})
+	return HttpPostJSON[DecisionResponse](ctx, c, path, body)
 }
 
 // DecisionCardStreamEvent is one line of the Decision Card stream: a card

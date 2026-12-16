@@ -314,6 +314,12 @@ type DashboardActionNotificationSkip struct {
 	Card NotificationCard
 }
 
+type DashboardActionAskDecisionQuestion struct {
+	SessionID, DecisionID, CommandID, RequestID, Question string
+}
+
+func (DashboardActionAskDecisionQuestion) isDashboardAction() {}
+
 // DashboardActionRespondDecision answers one Decision Card through the
 // daemon's respond endpoint. It is deliberately not a notification reply:
 // a card answer is not a prompt, and submitting it as one would leave the

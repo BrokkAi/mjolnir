@@ -83,7 +83,7 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 	tracker, _ := client.NewCriticalOperationTracker()
 	release := make(chan struct{})
 	reached := make(chan struct{})
-	spawnDecisionResponseWith(action, updates, tracker, func(context.Context) error {
+	spawnDecisionResponseWith(action.DecisionID, action.CommandID, updates, tracker, func(context.Context) error {
 		close(reached)
 		<-release
 		return &client.HttpApiError{Status: http.StatusConflict, Message: "resume it before sending a message"}

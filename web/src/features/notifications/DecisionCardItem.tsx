@@ -1,4 +1,5 @@
 import { ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
+import { newCommandId } from '../conversation/Composer';
 import { useState } from 'react';
 import type { DecisionCard, DecisionResponseKind, SessionRow } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
@@ -19,15 +20,25 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const selected = stored?.selected ?? undefined;
   const draft = stored?.draft ?? '';
   const setSelected = (optionId: string) => setDecisionDraft(card.decision_id, { selected: optionId });
-  const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text });
+  const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text, askId: undefined });
   const [expanded, setExpanded] = useState<string[]>([]);
   const pending = stored?.pending ?? false;
   const error = stored?.error ?? '';
-  const respond = async (kind: DecisionResponseKind, optionId?: string) => {
+  const respond = async (kind: DecisionResponseKind | 'ask', optionId?: string) => {
     // The store, not this component, owns `pending`: a remounted card must not resubmit.
     if (useUiStore.getState().decisionDrafts[card.decision_id]?.pending || card.suspended) return;
     setDecisionDraft(card.decision_id, { pending: true, error: null });
     try {
+      if (kind === 'ask') {
+        const requestId = stored?.askId ?? newCommandId();
+        setDecisionDraft(card.decision_id, { askId: requestId });
+        await dispatch({ action: 'ask-decision-question', session_id: card.session_id,
+          decision_id: card.decision_id, request_id: requestId, question: draft });
+        const current = useUiStore.getState().decisionDrafts[card.decision_id];
+        if (current) setDecisionDraft(card.decision_id, { pending: false, askId: undefined,
+          ...(current.draft === draft ? { draft: '' } : {}) });
+        return;
+      }
       await dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: card.decision_id,
         kind, ...(optionId ? { option_id: optionId } : {}), ...(kind === 'note' ? { note: draft } : {}) });
       clearDecisionDraft(card.decision_id);
@@ -67,9 +78,15 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       </>}
     </section>)}
     <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
-    <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
-      <input aria-label={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
-      <button className={button} disabled={card.suspended || pending || !draft.trim()}>{t('Send')}</button>
+    {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
+      <h3 className="font-semibold">{t('You asked')}</h3>
+      <p className="whitespace-pre-wrap break-words">{item.question}</p>
+    </section>)}
+    <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
+      <input aria-label={t('Quick Reply')} className="min-w-0 grow basis-40 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
+      {checkin && <button type="button" className={button} disabled={card.suspended || pending || !draft.trim()} onClick={() => void respond('ask')}>{t('Ask (keep paused)')}</button>}
+      <button type="submit" className={button} disabled={card.suspended || pending || !draft.trim()}>{checkin ? t('Steer & resume') : t('Send')}</button>
+      {checkin && <span className="w-full text-xs text-muted">{t('Enter sends your reply and resumes review.')}</span>}
     </form>
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>{t('Dismiss')}</button>}

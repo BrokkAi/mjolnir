@@ -205,62 +205,69 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		)
 	})
 
-	// Quick reply: this card's own draft, answered through RespondDecision.
+	// Check-ins put both actions below the draft. Translated button labels
+	// must never take columns from the editor or from navigation.
+	flight, inFlight := state.inFlight[card.DecisionID]
+	reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]
+	canSend := !blocked && reply != nil && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
+	send := streamButton{c.notificationControl(entry, CommandIdNotificationSend), l10n.T("Send"), canSend}
+	switch {
+	case inFlight && flight.done:
+		send.label = l10n.T("Sent")
+	case inFlight:
+		send.label = l10n.T("Sending…")
+	case card.IsReviewCheckin():
+		send.label = l10n.T("Steer & resume")
+	}
+
+	inlineSend := !card.IsReviewCheckin() && send.width()+1 < c.width
 	replyRow := len(stream.rows)
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		flight, inFlight := state.inFlight[card.DecisionID]
-		reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
-		canSend := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
-		sendLabel := " " + l10n.T("Send") + " "
-		switch {
-		case inFlight && flight.done:
-			sendLabel = " " + l10n.T("Sent") + " "
-		case inFlight:
-			sendLabel = " " + l10n.T("Sending…") + " "
+		if inlineSend {
+			sendArea := uv.Rect(row.Max.X-send.width(), row.Min.Y, send.width(), 1)
+			c.drawButtons(frame, sendArea, entry, []streamButton{send})
+			row.Max.X = sendArea.Min.X - 1
 		}
-		sendWidth := min(chat.RawLine(sendLabel).Width(), row.Dx())
-		sendArea := uv.Rect(max(row.Max.X-sendWidth, 0), row.Min.Y, sendWidth, 1)
 		label, labelWidth := quickReplyLabel()
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
-			uv.Rect(row.Min.X, row.Min.Y, min(labelWidth, row.Dx()), 1),
-		)
-		input := uv.Rect(row.Min.X+labelWidth, row.Min.Y, max(sendArea.Min.X-(row.Min.X+labelWidth+1), 0), 1)
-		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
-		if input.Dx() > 0 {
-			dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
+		if labelWidth < row.Dx() {
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
+				uv.Rect(row.Min.X, row.Min.Y, labelWidth, 1))
+			row.Min.X += labelWidth
 		}
-		c.registerControl(c.notificationControl(entry, CommandIdNotificationSend), entry, sendArea, canSend)
-		sendStyle := chat.Muted()
-		if canSend {
-			sendStyle = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
+		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
+		editor.DrawSingleLinePrompt(frame, row, !blocked && active && c.focused && !dashboard.ModalOpen())
+		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, row, !blocked)
 	})
+
+	if !inlineSend && !card.Suspended {
+		var actions []streamButton
+		if card.IsReviewCheckin() {
+			actions = append(actions, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canSend})
+		}
+		c.addButtonRows(stream, index, entry, append(actions, send))
+	}
 
 	// Buttons: confirm a highlighted option, resume or open the session,
 	// dismiss, skip.
-	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		var buttons []streamButton
-		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
-			buttons = append(buttons, streamButton{
-				SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
-				l10n.F("Confirm option %d", choice+1), !blocked,
-			})
-		}
-		if card.Suspended {
-			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, l10n.T("Resume"), true})
-		}
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
-		if !card.IsReviewCheckin() {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), !blocked})
-		}
-		// Only the Decisions inbox defers; Activity keeps the order.
-		if dashboard.PriorityTab() == PriorityTabDecisions {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
-		}
-		c.drawButtons(frame, row, entry, buttons)
-	})
+	var buttons []streamButton
+	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
+		buttons = append(buttons, streamButton{
+			SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
+			l10n.F("Confirm option %d", choice+1), !blocked,
+		})
+	}
+	if card.Suspended {
+		buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, l10n.T("Resume"), true})
+	}
+	buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
+	if !card.IsReviewCheckin() {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), !blocked})
+	}
+	// Only the Decisions inbox defers; Activity keeps the order.
+	if dashboard.PriorityTab() == PriorityTabDecisions {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+	}
+	c.addButtonRows(stream, index, entry, buttons)
 	return replyRow
 }
 
@@ -407,9 +414,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		if c.activeChat.SelectElicitationRequest(publishedRequestID) {
 			var natural int
 			natural, formOpen = c.activeChat.ElicitationHeight(c.width)
-			if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+			if formOpen && c.viewport.Dy() >= priorityFormChrome+priorityFormMinimum {
 				inlineForm = true
-				formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+				formHeight = min(max(natural, priorityFormMinimum), max(c.viewport.Dy()-priorityFormChrome-2, priorityFormMinimum))
 			}
 		}
 	}
@@ -501,7 +508,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		if headline != "" {
 			chrome++
 		}
-		available := max(c.height-chrome, 0)
+		available := max(c.viewport.Dy()-chrome, 0)
 		if available >= minimum {
 			height = min(max(natural, minimum), available)
 		}

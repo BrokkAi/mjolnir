@@ -312,3 +312,39 @@ it('reopens an Activity decision with a draft after returning', () => {
   expect(screen.getByText('Choose direction').closest('details')).toHaveAttribute('open');
   expect(screen.getByLabelText('Quick Reply')).toHaveValue('Keep this answer');
 });
+
+it('retries a question across remounts and leaves the check-in available for steering', async () => {
+  const checkin: DecisionCard = { ...card, kind: 'review_checkin', review_round: 3,
+    user_questions: [{ question: 'What changed?', asked_at_ms: 2 }] };
+  const dispatch = vi.fn().mockRejectedValueOnce(new Error('lost reply'))
+    .mockRejectedValueOnce(new Error('still offline')).mockResolvedValue(undefined);
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [checkin] });
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions' });
+  const first = render(<NotificationsView />);
+  expect(screen.getByText('What changed?')).toBeVisible();
+  const ask = () => screen.getByRole('button', { name: 'Ask (keep paused)' });
+  const input = () => screen.getByRole('textbox', { name: 'Quick Reply' });
+  fireEvent.change(input(), { target: { value: 'Why now?' } });
+  fireEvent.click(ask());
+  expect(input()).toBeDisabled();
+  expect(ask()).toBeDisabled();
+  await screen.findByText('lost reply');
+  expect(input()).toBeEnabled();
+  first.unmount();
+  render(<NotificationsView />);
+  expect(input()).toHaveValue('Why now?');
+  fireEvent.click(ask());
+  await screen.findByText('still offline');
+  expect(dispatch.mock.calls[0][0]).toEqual({ action: 'ask-decision-question', decision_id: 'd1',
+    session_id: 's1', question: 'Why now?', request_id: expect.any(String) });
+  expect(dispatch.mock.calls[1][0]).toEqual(dispatch.mock.calls[0][0]);
+  fireEvent.change(input(), { target: { value: 'Why now? More detail please.' } });
+  fireEvent.click(ask());
+  await waitFor(() => expect(input()).toHaveValue(''));
+  expect(dispatch.mock.calls[2][0].request_id).not.toBe(dispatch.mock.calls[0][0].request_id);
+  fireEvent.change(input(), { target: { value: 'Simplify' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Steer & resume' }));
+  await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith({ action: 'respond-decision',
+    decision_id: 'd1', session_id: 's1', kind: 'note', note: 'Simplify' }));
+});

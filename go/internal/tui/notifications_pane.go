@@ -167,6 +167,8 @@ func newNotificationsPane() NotificationsPane {
 
 // QuickReply is one session's detached reply editor.
 type QuickReply struct {
+	// Like the web draft, an unchanged question keeps its ID through retries.
+	askID   string
 	editor  *chat.ChatState
 	pending []ReplySubmission
 	error   *string
@@ -582,6 +584,12 @@ func (d *DashboardState) sessionBundleID(sessionID string) *string {
 	return &bundleID
 }
 
+// Decision cards have a single draft, locked while the daemon acknowledges
+// it. Ordinary notifications can still queue replies and restore failed ones.
+func (d *DashboardState) canEditNotificationReply(entry *NotificationEntry) bool {
+	return entry.allowsQuickReply() && (entry.decision == nil || !d.decisionBlocked(entry.decision))
+}
+
 // handleNotificationKey returns nil (Rust's None) when the key is not the
 // Notifications pane's to handle.
 func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAction {
@@ -605,19 +613,27 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
+	if card := entry.decision; card != nil && card.IsReviewCheckin() && key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
+		d.recordEventHandled()
+		return d.activateDecisionControl(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk})
+	}
 	if card := entry.decision; card != nil && d.handleDecisionKey(key, card) {
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	}
-	if entry.isFailure() {
-		// A failure has nothing to reply to: its keys are the pane's alone.
+	if !d.canEditNotificationReply(entry) {
 		d.recordEventHandled()
 		if command, ok := paneCommandForKey(key, d.focus); ok {
 			return d.runAvailableCommand(command)
 		}
 		return DashboardActionNone{}
 	}
-	result := d.replyMut(entry.identity(), sessionID).editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
+	reply := d.replyMut(entry.identity(), sessionID)
+	before := reply.editor.SingleLinePromptText()
+	result := reply.editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
+	if reply.editor.SingleLinePromptText() != before {
+		reply.askID = ""
+	}
 	switch action := result.Action.(type) {
 	case chat.ChatActionCycleFocus:
 		d.CycleFocus(action.Reverse)
@@ -646,9 +662,13 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	if _, form := d.NotificationFormSession(); form {
 		return
 	}
-	if entry := d.activeNotification(); entry != nil && entry.allowsQuickReply() {
-		sessionID := d.notificationDestination(entry)
-		d.replyMut(entry.identity(), sessionID).editor.PasteSingleLinePrompt(text)
+	if entry := d.activeNotification(); entry != nil && d.canEditNotificationReply(entry) {
+		reply := d.replyMut(entry.identity(), d.notificationDestination(entry))
+		before := reply.editor.SingleLinePromptText()
+		reply.editor.PasteSingleLinePrompt(text)
+		if reply.editor.SingleLinePromptText() != before {
+			reply.askID = ""
+		}
 		d.revealPriorityInput()
 	}
 }

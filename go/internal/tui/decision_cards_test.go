@@ -11,10 +11,12 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -473,6 +475,9 @@ func TestGoldenDecisionCards(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	now := decisionFixtureNow
 	primary := decisionFixtureCard("dec_1", "d1")
+	primary.Kind = core.DecisionCardKindReviewCheckin
+	primary.ReviewRound = 3
+	primary.UserQuestions = []core.DecisionUserQuestion{{Question: "What changes?"}}
 	primary.CreatedAtMs = now.Add(-5*time.Minute - 10*time.Second).UnixMilli()
 	suspended := decisionFixtureCard("dec_2", "d2")
 	suspended.CreatedAtMs = now.Add(-5*time.Minute - 20*time.Second).UnixMilli()
@@ -640,6 +645,144 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	enter, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
 	if !ok || enter.Kind != core.DecisionResponseKindOption || enter.OptionID != "redis" {
 		t.Fatalf("Enter: %#v", enter)
+	}
+}
+
+func TestDecisionAskKeepsNarrowCardActionsVisible(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.focus = FocusNotifications
+	text := strings.Join(drawn(d, 80, 110), "\n")
+	for _, label := range []string{"Go to Session", "Skip", "Ask (keep paused)"} {
+		if !strings.Contains(text, label) {
+			t.Fatalf("missing %s on narrow card:\n%s", label, text)
+		}
+	}
+	t.Cleanup(func() { l10n.Configure("") })
+	d.config.Mut().Language = "fr"
+	typeDecisionText(d, "bonjour")
+	text = strings.Join(drawn(d, 80, 110), "\n")
+	for _, label := range []string{"bonjour", "Demander (maintenir la pause)", "Guider et reprendre"} {
+		if !strings.Contains(text, label) {
+			t.Fatalf("missing %s on narrow French card:\n%s", label, text)
+		}
+	}
+	control := priorityCardControl(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID})
+	control.Index = priorityCardReply
+	if area, ok := d.surfaceForm.ControlArea(control); !ok || area.Dx() < len("bonjour") {
+		t.Fatal("no usable draft input on narrow French card")
+	}
+	d.HandleKey(altKey('2'))
+	card.Suspended = true
+	d.SetDecisionCards([]core.DecisionCard{card})
+	drawn(d, 80, 110)
+	if !d.surfaceForm.IsEnabled(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}) {
+		t.Fatal("suspended check-in lost Resume")
+	}
+}
+
+func TestDecisionWrappedReviewActions(t *testing.T) {
+	d := decisionFixtureDashboard()
+	d.config.Mut().Language = "fr"
+	l10n.Configure("fr")
+	t.Cleanup(func() { l10n.Configure("") })
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.focus = FocusNotifications
+	typeDecisionText(d, "Pourquoi ?")
+
+	const width = 22
+	rows := newRatatuiTestTerminal(width, 160).drawPriority(d, nil)
+	ask := SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}
+	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "d1", DecisionID: card.DecisionID}
+	for _, action := range []struct {
+		control SurfaceControl
+		label   string
+	}{{ask, "Demander (maintenir la pause)"}, {send, "Guider et reprendre"}} {
+		area, ok := d.surfaceForm.ControlArea(action.control)
+		if !ok || area.Dy() < 2 || !d.surfaceForm.IsEnabled(action.control) {
+			t.Fatalf("%s missing or disabled at %v", action.label, area)
+		}
+		var parts []string
+		for y := area.Min.Y; y < area.Max.Y; y++ {
+			parts = append(parts, strings.TrimSpace(string([]rune(rows[y])[area.Min.X:area.Max.X])))
+			if hit, ok := d.surfaceForm.ControlAt(area.Min.X+1, y); !ok || hit != action.control {
+				t.Fatalf("row %d of %s hits %v", y, action.label, hit)
+			}
+		}
+		if strings.Join(parts, " ") != action.label {
+			t.Fatalf("wrapped %q as %q", action.label, parts)
+		}
+	}
+
+	// Scroll to the second line of Ask, leaving its first line above the pane.
+	full, _ := d.surfaceForm.ControlArea(ask)
+	terminal := newRatatuiTestTerminal(width, 8)
+	viewport := priorityStreamArea(d, uv.Rect(0, 0, width, terminal.height))
+	state := d.notifications.priority.current()
+	state.scroll = full.Min.Y + 1 - viewport.Min.Y
+	state.scrollPending = true
+	terminal.drawPriority(d, nil)
+	clipped, ok := d.surfaceForm.ControlArea(ask)
+	if !ok || clipped.Min.Y != viewport.Min.Y || clipped.Dy() != full.Dy()-1 {
+		t.Fatalf("wrapped button %v clipped to %v in %v", full, clipped, viewport)
+	}
+	action := paneControlsClick(d, uv.Pos(clipped.Min.X+1, clipped.Min.Y))
+	if sent, ok := action.(DashboardActionAskDecisionQuestion); !ok || sent.Question != "Pourquoi ?" {
+		t.Fatalf("click on continuation sent %#v", action)
+	}
+}
+
+func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	d.HandleKey(altKey('2'))
+	typeDecisionText(d, "why?")
+	control := SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlAsk}
+	drawn(d, 120, 70)
+	if !d.surfaceForm.IsEnabled(control) {
+		t.Fatal("Ask disabled")
+	}
+	first := d.activateSurfaceControl(control).(DashboardActionAskDecisionQuestion)
+	typeDecisionText(d, " more")
+	d.pasteNotificationReply(" pasted")
+	d.DecisionResponseFinished("dec_1", first.CommandID, fmt.Errorf("lost response"))
+	if d.NotificationHasRecoverableReply() {
+		t.Fatal("pending edits created a second draft")
+	}
+	d.HandleKey(key(tea.KeyLeft))
+	retry := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if first.RequestID == "" || retry.RequestID != first.RequestID || retry.Question != "why?" {
+		t.Fatalf("retry: %+v", retry)
+	}
+	d.DecisionResponseFinished("dec_1", retry.CommandID, fmt.Errorf("lost response"))
+	d.HandleKey(key(tea.KeyEnd))
+	d.pasteNotificationReply(" more")
+	next := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if next.RequestID == retry.RequestID || next.Question != "why? more" {
+		t.Fatalf("new question: %+v", next)
+	}
+	d.DecisionResponseFinished("dec_1", next.CommandID, nil)
+	if d.NotificationHasRecoverableReply() {
+		t.Fatal("the original question can be restored as a duplicate")
+	}
+	if d.decisionBlocked(&card) || d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText() != "" {
+		t.Fatal("ask left flight or draft")
+	}
+	confirm := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if confirm.OptionID != "redis" {
+		t.Fatalf("option lost: %+v", confirm)
 	}
 }
 

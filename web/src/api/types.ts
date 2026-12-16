@@ -956,7 +956,8 @@ export interface DecisionCard {
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
   evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[]; suspended?: boolean;
   /** A review check-in cannot be dismissed. */
-  kind?: 'review_checkin'; review_root?: string; review_round?: number;
+  kind?: 'review_checkin'; review_root?: string; review_round?: number; review_id?: string;
+  user_questions?: { question: string; asked_at_ms: number }[];
 }
 
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
@@ -2006,6 +2007,7 @@ export interface NewSessionAction {
 
 /** `destroy` is deliberately absent: it is `#[serde(skip)]`; use `destroySession`. */
 export type ControllerAction =
+  | { action: 'ask-decision-question'; session_id: string; decision_id: string; request_id: string; question: string }
   | { action: 'respond-decision'; session_id: string; decision_id: string; kind: DecisionResponseKind; option_id?: string; note?: string }
   | { action: 'push-subscribe'; subscription: PushSubscriptionJson }
   | { action: 'push-renew'; old_endpoint: string; subscription: PushSubscriptionJson }

@@ -192,13 +192,12 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", core.MaxElicitationBytes)}}}}
-	if _, err = appendDecisionContextWith(conn, a); err == nil {
-		t.Fatal("oversized append accepted")
-	}
-	var n int
-	if err = conn.QueryRow("SELECT count(*) FROM decision_card_appends").Scan(&n); err != nil || n != 0 {
-		t.Fatalf("append rollback %d: %v", n, err)
+	evidence := strings.Repeat("x", 128*1024)
+	a := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: evidence}}}}
+	got, err := appendDecisionContextWith(conn, a)
+	schemaTestMust(t, err)
+	if len(got.Evidence) != 1 || got.Evidence[0].(core.DecisionEvidenceMarkdown).Text != evidence {
+		t.Fatal("lost large evidence append")
 	}
 }
 
@@ -317,10 +316,6 @@ func TestDecisionParallelAppendReplay(t *testing.T) {
 	var n int
 	if err = conn.QueryRow("SELECT count(*) FROM decision_card_appends").Scan(&n); err != nil || n != 2 {
 		t.Fatalf("rows %d: %v", n, err)
-	}
-	large := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "too-big", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", core.MaxElicitationBytes)}}}}
-	if _, err = appendDecisionContextWith(conn, large); err == nil {
-		t.Fatal("whole-card bound not enforced")
 	}
 }
 
@@ -1276,5 +1271,73 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	got := saved.ReviewChains["/repo"]
 	if !got.IsArmed() || got.CheckinDecisionID != nil {
 		t.Fatalf("gate: %#v", got)
+	}
+}
+
+func TestDecisionQuestionsOnLargeCheckin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	conn, err := open(path)
+	schemaTestMust(t, err)
+	defer conn.Close()
+	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
+	large := strings.Repeat("x", 128*1024)
+	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, large)
+	schemaTestMust(t, err)
+	for i, question := range []string{"?", large} {
+		_, err = askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: fmt.Sprint(i), Question: question})
+		schemaTestMust(t, err)
+	}
+	_, err = appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "answer", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: large}}}})
+	schemaTestMust(t, err)
+	got, err := readDecision(conn, "lead", card.DecisionID)
+	schemaTestMust(t, err)
+	if got.Status != core.DecisionCardStatusOpen || len(got.UserQuestions) != 2 || got.UserQuestions[0].Question != "?" || got.UserQuestions[1].Question != large || len(got.ContextQA) != 1 || got.ContextQA[0].Answer != large || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 2 {
+		t.Fatal("large check-in lost questions, context or delivery")
+	}
+}
+
+func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	conn, err := open(path)
+	schemaTestMust(t, err)
+	defer conn.Close()
+	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
+	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, "finding")
+	schemaTestMust(t, err)
+	ask := AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Question: " Why? "}
+	schemaTestExec(t, conn, `CREATE TRIGGER refuse BEFORE INSERT ON mailbox_outbox BEGIN SELECT RAISE(ABORT,'injected');END`)
+	if _, err := askDecisionQuestionWith(conn, ask); err == nil || schemaTestInt(t, conn, "SELECT count(*) FROM decision_card_appends") != 0 {
+		t.Fatal("question survived mailbox failure")
+	}
+	schemaTestExec(t, conn, "DROP TRIGGER refuse;UPDATE sessions SET archived=1")
+	if _, err := askDecisionQuestionWith(conn, ask); err == nil {
+		t.Fatal("archived ask")
+	}
+	schemaTestExec(t, conn, "UPDATE sessions SET archived=0")
+	_, err = askDecisionQuestionWith(conn, ask)
+	schemaTestMust(t, err)
+	appended, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Simpler"}}}})
+	if err != nil || len(appended.ContextQA) != 1 || len(appended.UserQuestions) != 1 || appended.UserQuestions[0].Question != "Why?" {
+		t.Fatalf("context: %+v %v", appended, err)
+	}
+	_, err = withdrawReviewCheckinDecisionWith(conn, "lead", card.DecisionID, nil)
+	schemaTestMust(t, err)
+	replay, err := askDecisionQuestionWith(conn, ask)
+	if err != nil || !replay.Duplicate {
+		t.Fatalf("duplicate: %+v %v", replay, err)
+	}
+	ask.Question = "different"
+	for _, id := range []string{"same", "new"} {
+		ask.RequestID = id
+		if _, err := askDecisionQuestionWith(conn, ask); err == nil {
+			t.Fatal("accepted after withdrawal")
+		}
+	}
+	if schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 1 {
+		t.Fatal("extra question mail")
 	}
 }

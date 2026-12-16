@@ -22,13 +22,22 @@ type dashboardIoUpdateDecisionResponse struct {
 
 func (dashboardIoUpdateDecisionResponse) isDashboardIoUpdate() {}
 
+func spawnDecisionQuestion(action tui.DashboardActionAskDecisionQuestion, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+	spawnDecisionResponseWith(action.DecisionID, action.CommandID, updates, tracker, func(ctx context.Context) error {
+		_, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (client.DecisionResponse, error) {
+			return api.AskDecisionQuestion(ctx, action.SessionID, action.DecisionID, action.RequestID, action.Question)
+		})
+		return err
+	})
+}
+
 // spawnDecisionResponse sends a card response off the event loop.
 func spawnDecisionResponse(
 	action tui.DashboardActionRespondDecision,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	spawnDecisionResponseWith(action, updates, tracker, func(ctx context.Context) error {
+	spawnDecisionResponseWith(action.DecisionID, action.CommandID, updates, tracker, func(ctx context.Context) error {
 		_, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (struct{}, error) {
 			_, err := api.RespondDecision(ctx, action.SessionID, action.DecisionID, action.Kind, action.OptionID, action.Note)
 			return struct{}{}, err
@@ -40,7 +49,7 @@ func spawnDecisionResponse(
 // spawnDecisionResponseWith runs respond off the caller's thread and
 // reports its outcome on updates.
 func spawnDecisionResponseWith(
-	action tui.DashboardActionRespondDecision,
+	decisionID, commandID string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 	respond func(ctx context.Context) error,
@@ -52,7 +61,7 @@ func spawnDecisionResponseWith(
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) { return struct{}{}, respond(ctx) },
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateDecisionResponse{decisionID: action.DecisionID, commandID: action.CommandID, err: err}
+			return dashboardIoUpdateDecisionResponse{decisionID: decisionID, commandID: commandID, err: err}
 		},
 	)
 }
