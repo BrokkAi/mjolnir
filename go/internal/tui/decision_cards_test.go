@@ -934,10 +934,11 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 		t.Fatal("clipboard read followed a replacement in the same session")
 	}
 	d.HandleKey(ctrlKey('r'))
-	typeDecisionText(d, "keep both?")
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyKp2, Mod: tea.ModNumLock})
+	typeDecisionText(d, " weeks?")
 	lines = draw()
 	ask, ok := componentEventsClick(d, point(lines, "Ask")).(DashboardActionAskDecisionQuestion)
-	if !ok || ask.Question != "keep both?" || ask.DecisionID != replacement.DecisionID {
+	if !ok || ask.Question != "2 weeks?" || ask.DecisionID != replacement.DecisionID {
 		t.Fatalf("inline question %#v", ask)
 	}
 	d.HandlePaste("blocked")
