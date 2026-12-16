@@ -944,4 +944,39 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	if after := w.State(); after.Version != failed.Version || after.Successful >= failed.Finished {
 		t.Fatalf("ordinary search masked failed scan: %+v -> %+v", failed, after)
 	}
+	// A failed startup can recover on explicit retry, independently of
+	// the still unreadable native transcript.
+	cancel()
+	<-done
+	if _, err := db.Exec("DELETE FROM history_meta WHERE key='legacy_complete'"); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := core.SessionIndexDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, []byte("broken archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	retry := SpawnWikiIndexer()
+	retryCtx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); retry.RunWarm(retryCtx) }()
+	defer func() { stop(); <-stopped }()
+	if err := retry.SyncNow(retryCtx, false); err == nil {
+		t.Fatal("missed unreadable archive")
+	}
+	if err := os.Rename(archive, archive+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := retry.SyncNow(retryCtx, true); err == nil {
+		t.Fatal("missed unreadable native source")
+	}
+	if err := retry.SyncNow(retryCtx, false); err != nil {
+		t.Fatalf("native failure masked archive recovery: %v", err)
+	}
+	if state := retry.State(); state.Successful != archiveGeneration || state.Finished <= state.Successful {
+		t.Fatalf("incorrect recovery: %+v", state)
+	}
+
 }

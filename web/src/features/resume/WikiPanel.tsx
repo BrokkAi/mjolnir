@@ -267,24 +267,28 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
     try {
       let status = await startWikiSync();
       if (controller.signal.aborted) return;
-      setSyncStatus(status);
       const { epoch, target } = status;
       if (target == null) throw new Error(t('Index sync failed.'));
       while (!controller.signal.aborted && status.finished < target) {
+        setSyncStatus({ ...status, running: status.started === target ? status.running : null, outcome: null });
         const next = await watchWikiSync(status.epoch, status.version, controller.signal);
         if (controller.signal.aborted) return;
         if (next.epoch !== epoch) throw new Error(t('Index sync failed.'));
         status = next;
-        setSyncStatus(next);
       }
-      if (status.successful < target && status.outcome && status.outcome !== 'succeeded') {
-        setSyncError(tf('Sync failed: %s', status.outcome.failed));
-        return;
+      if (status.successful < target) {
+        throw new Error(status.outcome && status.outcome !== 'succeeded'
+          ? tf('Sync failed: %s', status.outcome.failed)
+          : t('Index sync failed.'));
       }
+      setSyncStatus({ ...status, running: null, outcome: 'succeeded' });
       pushToast('success', t('History index synced.'));
       await runSearch(query);
     } catch (error) {
-      if (!controller.signal.aborted) setSyncError(describe(error));
+      if (!controller.signal.aborted) {
+        setSyncStatus(null);
+        setSyncError(describe(error));
+      }
     } finally {
       if (!controller.signal.aborted) setSyncing(false);
     }

@@ -133,7 +133,7 @@ func (w WikiIndexer) RunWarm(ctx context.Context) {
 			s.Started++
 			s.Running = &client.WikiSyncProgress{Phase: "history"}
 		})
-		err := poll(ctx, pass.Started > archiveGeneration)
+		err := w.poll(ctx, pass)
 		if ctx.Err() != nil {
 			return
 		}
@@ -152,15 +152,23 @@ func (w WikiIndexer) RunWarm(ctx context.Context) {
 		})
 	}
 }
-func poll(ctx context.Context, native bool) error {
+func (w WikiIndexer) poll(ctx context.Context, pass WikiSyncState) error {
 	if err := core.ReachTestHook("sessionwiki_sync_pass"); err != nil {
 		return err
 	}
-	legacyErr := store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
-	if !native {
-		return legacyErr
+	var archiveErr error
+	if pass.Successful < archiveGeneration {
+		archiveErr = store.ImportLegacyHistory(ctx, nativeparser.ResolveWikiNative)
+		if pass.Started == archiveGeneration {
+			return archiveErr
+		}
+		if archiveErr == nil {
+			// Publish archive recovery independently of the native scan.
+			// Outcome still belongs to the last finished generation.
+			w.update(func(s *WikiSyncState) { s.Successful = archiveGeneration })
+		}
 	}
-	return errors.Join(legacyErr, pollNative(ctx))
+	return errors.Join(archiveErr, pollNative(ctx))
 }
 
 func pollNative(ctx context.Context) error {
