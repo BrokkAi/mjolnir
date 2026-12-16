@@ -415,9 +415,6 @@ test('move from a gone source shows the Resume command without confirmation', as
 });
 
 test('targets and quota render readings and post their refresh actions', async ({ browser }) => {
-  server.handle('GET', '/api/v1/usage/report', () => ({
-    json: { since_ms: 0, until_ms: 0, hours: [], profiles: ['p1'], sessions: [], internal_usage: [], cost_usd_ticks: { Ok: 0 } },
-  }));
   const quota = {
     summary: 'fake subscription quota',
     stale: false,
