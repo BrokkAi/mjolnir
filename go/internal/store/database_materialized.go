@@ -1903,20 +1903,16 @@ func hydrateFullToolTerminalOutputs(connection Queryer, dataDir string, sessionI
 		var terminalBody core.TranscriptBody
 		if offset != nil && length != nil {
 			terminalBody, err = ReadToolDetail(dataDir, sessionID, id, *offset, *length)
-			if err != nil {
-				reason := err.Error()
-				return &reason, nil
-			}
 		} else {
-			inline, err := decodeTranscriptBody(inlineJSON, sessionID)
-			if err != nil {
-				return nil, err
-			}
-			if core.TranscriptBodyHasTrimmedDetail(inline) {
-				reason := "full referenced terminal detail is not stored locally"
-				return &reason, nil
-			}
-			terminalBody = inline
+			terminalBody, err = decodeTranscriptBody(inlineJSON, sessionID)
+		}
+		if err != nil {
+			reason := err.Error()
+			return &reason, nil
+		}
+		if core.TranscriptBodyHasTrimmedDetail(terminalBody) {
+			reason := "full referenced terminal detail is not stored locally"
+			return &reason, nil
 		}
 		context = append(context, core.TranscriptItem{StableID: id, Body: terminalBody})
 	}

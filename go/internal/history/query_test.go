@@ -84,10 +84,14 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'readable'").Scan(&count); err != nil || count != 39 {
 		t.Fatalf("indexed %d readable messages: %v", count, err)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE session_id='broken' AND stable_id='readable-call'").Scan(&count); err != nil || count != 1 {
-		t.Errorf("call with broken terminal: want 1 action, got %d, err=%v", count, err)
-	}
 	var key string
+	if err := db.QueryRow("SELECT action_key FROM history_actions WHERE session_id='broken' AND stable_id='readable-call'").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	broken := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q}`, key))
+	if broken["detail_available"] != false || broken["command_preview"] != "pwd" {
+		t.Fatalf("unreadable terminal lookup %v", broken)
+	}
 	var state string
 	if err := db.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id='broken'").Scan(&state); err != nil || state != "unreadable" {
 		t.Fatalf("damaged session state %q: %v", state, err)
