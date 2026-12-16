@@ -79,7 +79,7 @@ export function LazyMessage({
 
   const renderMessage = () => {
     if (!visible) return <div className="h-5" />;
-    if (summary && !expanded && text !== null) return <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-[13px] text-fg">{text || t('Message not available.')}</p>;
+    if (summary && !expanded && text !== null) return <MarkdownContent compact className="mt-1 line-clamp-2" text={text || t('Message not available.')} />;
     if (error) {
       return (
         <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 p-2">
@@ -223,7 +223,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
           {form && part === 'form' && (
             <div className="min-w-0">
               <div className="flex min-w-0 items-start gap-2">
-                {!expanded && <p className="min-w-0 flex-1 line-clamp-2 break-words text-[13px] text-fg">{form.message}</p>}
+                {!expanded && <MarkdownContent compact className="flex-1 line-clamp-2" text={form.message} />}
                 <button
                   type="button"
                   onClick={toggle}
@@ -246,9 +246,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
             </div>
           )}
           {part === 'fallback' && fallbackPreview && (
-            <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
-              {fallbackPreview}
-            </p>
+            <MarkdownContent compact className="line-clamp-3" text={fallbackPreview} />
           )}
           {part === 'fallback' && !fallbackPreview && (showHeader || !failure) && (
             <p className="text-[13px] text-muted">

@@ -94,7 +94,8 @@ test('Activity orders notifications, expands the full message, offers Open, Dism
     await expect(cards.nth(0)).toHaveAttribute('data-testid', 'notification-n2');
     await expect(cards.nth(1)).toHaveAttribute('data-testid', 'notification-n1');
 
-    // The full message loads lazily and renders Markdown.
+    // The lazy preview and expanded message share the same rendered text.
+    await expect(cards.nth(1).locator('strong', { hasText: 'Full' })).toBeVisible();
     await cards.nth(1).getByRole('button', { name: 'Show full message' }).click();
     await expect(cards.nth(1).locator('strong', { hasText: 'Full' })).toBeVisible();
     expect(server.requests('GET', '/api/v1/sessions/n1/notification-message')).toHaveLength(1);
@@ -145,7 +146,10 @@ test('Priority interleaves decisions and notifications, groups decisions by sess
       meta: {
         decision_cards: [
           decisionCard('newest', NOW - 10_000, { kind: 'review_checkin', review_round: 2, review_root: '/work/trees/feature-x' }),
-          decisionCard('middle', NOW - 30_000),
+          decisionCard('middle', NOW - 30_000, {
+            summary: 'Try **both**.', recommendation: 'Pick `one`.',
+            options: [{ id: 'a', label: '[**Alpha**](https://example.org)', consequence: 'Keeps *all* changes.' }],
+          }),
           decisionCard('oldest', NOW - 120_000),
         ],
       },
@@ -182,7 +186,12 @@ test('Priority interleaves decisions and notifications, groups decisions by sess
     ]);
     expect(postedActions(server).filter(body => body.action === 'respond-decision')).toHaveLength(0);
     await expect(checkin.getByRole('button', { name: 'Steer & resume' })).toBeVisible();
+    await expect(items.nth(2).locator('summary strong')).toHaveText('both');
     await items.nth(2).locator('summary').click();
+    await expect(items.nth(2).locator('section code')).toHaveText('one');
+    await expect(items.nth(2).locator('button strong')).toHaveText('Alpha');
+    await expect(items.nth(2).locator('button a')).toHaveCount(0);
+    await expect(items.nth(2).locator('em')).toHaveText('all');
     await expect(items.nth(2).getByRole('button', { name: 'Dismiss' })).toBeVisible();
 
     // Decisions groups the cards by session and leaves inferred questions in Activity.
@@ -463,7 +472,7 @@ test('attachments upload, queued prompts remove, and the session diff sheet list
 test('Activity shows user choices and dismissals as read-only events on a phone', async ({ browser }) => {
   const entries = [
     { kind: 'response', session_id: 'inbox', decision_id: 'one', created_at_ms: NOW - 100, seq: 1,
-      headline: 'Pick a color', response: { choice: 'Green', note: 'Use the lighter shade' } },
+      headline: 'Pick a **color**', response: { choice: '`Green`', note: 'Use the *lighter* shade' } },
     { kind: 'response', session_id: 'inbox', decision_id: 'two', created_at_ms: NOW, seq: 2,
       headline: 'Try again?', response: { dismissed: true } },
   ];
@@ -482,7 +491,9 @@ test('Activity shows user choices and dismissals as read-only events on a phone'
     await expect(cards).toHaveCount(2);
     await expect(cards.nth(0)).toContainText('Your decision');
     await expect(cards.nth(0)).toContainText('Pick a color');
-    await expect(cards.nth(0)).toContainText('Green');
+    await expect(cards.nth(0).locator('strong')).toHaveText('color');
+    await expect(cards.nth(0).locator('code')).toHaveText('Green');
+    await expect(cards.nth(0).locator('em')).toHaveText('lighter');
     await expect(cards.nth(0)).toContainText('Use the lighter shade');
     await expect(cards.nth(1)).toContainText('Try again?');
     await expect(cards.nth(1)).toContainText('Dismissed');

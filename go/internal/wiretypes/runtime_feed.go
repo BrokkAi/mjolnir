@@ -283,6 +283,7 @@ type DashboardIdleSnapshot struct {
 }
 
 type RuntimeProjection struct {
+	ActivityNativeSeq    int64                                           `json:"-"`
 	ActivityLaunches     []core.ActivityFeedEntry                        `json:"-"`
 	ActivityFailureTimes core.SnapshotMap[string, int64]                 `json:"-"`
 	ActivityForms        []core.ActivityFeedEntry                        `json:"-"`

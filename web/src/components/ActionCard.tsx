@@ -1,6 +1,6 @@
 import { useId, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react';
 import { t, tc } from '../l10n';
-import { MarkdownContent } from './MarkdownContent';
+import { InlineMarkdown, MarkdownContent } from './MarkdownContent';
 
 export const CARD_BUTTON_CLASS = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 export const CARD_PRIMARY_BUTTON_CLASS = 'min-h-10 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50';
@@ -21,7 +21,7 @@ export function ActionCardOption({ index, label, recommended, description, markd
   const long = !!preview && (preview.length > 480 || preview.split('\n').length > 6);
   const header = <>
     {multiple && <span aria-hidden>{selected ? '☑ ' : '☐ '}</span>}
-    <span className="font-semibold">{index + 1}. {label}</span>{' '}
+    <span className="font-semibold">{index + 1}. {markdownDescription ? <InlineMarkdown text={label} /> : label}</span>{' '}
     {recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
     {showShortcut && index < 9 && <span className="float-right text-xs text-muted">⌘{index + 1} / Ctrl+{index + 1}</span> /* l10n-ignore: key names */}
   </>;

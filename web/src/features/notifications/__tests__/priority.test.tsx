@@ -1859,6 +1859,20 @@ describe('Decisions tab', () => {
     expect(screen.getByText('All caught up')).toBeInTheDocument();
   });
 
+  it('keeps a formatted launch event after dismissing its live alert', () => {
+    hydrate([], []);
+    const error = 'Failed to clone `project`.';
+    useSessionStore.setState(state => ({ meta: { ...state.meta!,
+      launch_failures: [{ id: 'attempt', workspace_id: 'w1', error }],
+      activity_feed: { incarnation: 'fifo', revision: 1, high_water_seq: 1, read_through_seq: 0,
+        entries: [{ kind: 'launch', seq: 1, session_id: '', created_at_ms: 1, launch_id: 'attempt', headline: error }] },
+    } }));
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
+    expect(screen.getByText('project').tagName).toBe('CODE');
+    expect(screen.queryByRole('button', { name: 'Dismiss launch failure' })).not.toBeInTheDocument();
+  });
+
   it('shows All caught up when the only launch failure belongs to a muted session', () => {
     hydrate([liveRow('muted', { notifications_ignored: true })], []);
     useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: [

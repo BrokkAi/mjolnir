@@ -1,39 +1,39 @@
 === Activity: compact cards and the selected card (120x60) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Important update ─────────────────────────────────────────────────╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
-│ Create   Open   Filter: _____________││                                                                              │
-│                                      │││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions               │││ Which approach should we take?                                              ▐
-│  4m ago  Which storage backend shoul…│││ The question stays here until you answer or clear it.                       ▐
-│                                      ││                                                                              ▐
-│hel ──────────────────────────────────│││ ? Newest question · hel · age unknown                                       ▐
-│  ? Decider d1                      ⋯ │││ Which approach should we take?                                              ▐
-│  Question  podman [1]  codex-1       │││ The question stays here until you answer or clear it.                       ▐
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ? Older question · hel · age unknown                                        │
+│ Create   Open   Filter: _____________│││ Which approach should we take?                                              │
+│                                      │││ The question stays here until you answer or clear it.                       │
+│› Priority  2 decisions               ││                                                                              │
+│  4m ago  Which storage backend shoul…│││ ? Newest question · hel · age unknown                                       ▐
+│                                      │││ Which approach should we take?                                              ▐
+│hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       ▐
+│  ? Decider d1                      ⋯ ││                                                                              ▐
+│  Question  podman [1]  codex-1       │││ Decider d1  DECISION  default · 5m ago                                      ▐
+│  │ No messages yet                   │││ Which storage backend should the cache use?                                 ▐
+│  │                                   │││ Both pass the load test; they differ in what they cost to run.              ▐
+│                                      │││                                                                             ▐
+│  ? Decider d2                      ⋯ │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  Question  podman [2]  codex-1       │││ …                                                                           ▐
 │  │ No messages yet                   ││                                                                              ▐
-│  │                                   │││ Decider d1  DECISION  default · 5m ago                                      ▐
-│                                      │││ Which storage backend should the cache use?                                 ▐
-│  ? Decider d2                      ⋯ │││ Both pass the load test; they differ in what they cost to run.              ▐
-│  Question  podman [2]  codex-1       │││ Recommendation: Postgres, because it is one fewer service to operate.       ▐
-│  │ No messages yet                   │││                                                                             ▐
-│  │                                   │││ Load test…                                                                  ▐
-│                                      ││                                                                              ▐
-│  ! Important update                ⋯ ││┃ Decider d2  DECISION  default · 4m ago                                      ▐
-│  Idle  podman [3]  codex-1           ││┃ Which storage backend should the cache use?                                 ▐
-│  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              ▐
-│  │                                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
-│                                      ││┃                                                                             ▐
-│  ? Newest question                 ⋯ ││┃ Load test                                                                   ▐
-│  Question  podman [4]  codex-1       ││┃ Backend   p50   p99                                                         ▐
-│  │ No messages yet                   ││┃ ────────  ────  ─────                                                       ▐
-│  │                                   ││┃ Postgres  2 ms  14 ms                                                       ▐
-│                                      ││┃ Redis     1 ms  10 ms                                                       ▐
-│  ? Older question                  ⋯ ││┃ 1M keys, 8 clients.                                                         ▐
-│  Question  podman [5]  codex-1       ││┃                                                                             ▐
-│  │ No messages yet                   ││┃ Notes                                                                       ▐
-│  │                                   ││┃ Risk                                                                        ▐
-│                                      ││┃ Redis needs a **new** on-call runbook.                                      ▐
+│  │                                   ││┃ Decider d2  DECISION  default · 4m ago                                      ▐
+│                                      ││┃ Which storage backend should the cache use?                                 ▐
+│  ! Important update                ⋯ ││┃ Both pass the load test; they differ in what they cost to run.              ▐
+│  Idle  podman [3]  codex-1           ││┃                                                                             ▐
+│  │ No messages yet                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  │                                   ││┃                                                                             ▐
+│                                      ││┃ Load test                                                                   ▐
+│  ? Newest question                 ⋯ ││┃ Backend   p50   p99                                                         ▐
+│  Question  podman [4]  codex-1       ││┃ ────────  ────  ─────                                                       ▐
+│  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       ▐
+│  │                                   ││┃ Redis     1 ms  10 ms                                                       ▐
+│                                      ││┃ 1M keys, 8 clients.                                                         ▐
+│  ? Older question                  ⋯ ││┃                                                                             ▐
+│  Question  podman [5]  codex-1       ││┃ Notes                                                                       ▐
+│  │ No messages yet                   ││┃ # Risk                                                                      ▐
+│  │                                   ││┃                                                                             ▐
+│                                      ││┃ Redis needs a new on-call runbook.                                          ▐
 │                                      ││┃                                                                             ▐
 │                                      ││┃   1  Use Postgres  recommended                                              ▐
 │                                      ││┃      No new service; p99 is 4 ms slower.                                    ▐
@@ -60,25 +60,25 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Important update ─────────────────────────────────────────────────╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
-│ Create   Open   Filter: _____________▐│                                                                              ▐
-│                                      ▐││ ? Older question · hel · age unknown                                        ▐
-│› Priority  2 decisions               ▐││ Which approach should we take?                                              ▐
-│  4m ago  Which storage backend shoul…▐││ The question stays here until you answer or clear it.                       ▐
-│                                      ▐│                                                                              ▐
-│hel ──────────────────────────────────▐│┃ ? Newest question · hel · age unknown                                       ▐
-│  ? Decider d1                      ⋯ ▐│┃ Which approach should we take?                                              ▐
-│  Question  podman [1]  codex-1       ▐│┃ The question stays here until you answer or clear it.                       ▐
-│  │ No messages yet                   ▐│┃ Quick reply:                                                          Send  ▐
-│  │                                   ▐│┃  Go to Session   Dismiss                                                    │
-│                                      ▐│                                                                              │
-│  ? Decider d2                      ⋯ ▐││ Decider d1  DECISION  default · 5m ago                                      │
-│  Question  podman [2]  codex-1       ▐││ Which storage backend should the cache use?                                 │
-│  │ No messages yet                   ▐││ Both pass the load test; they differ in what they cost to run.              │
-│  │                                   ▐││ Recommendation: Postgres, because it is one fewer service to operate.       │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ ? Older question · hel · age unknown                                        │
+│ Create   Open   Filter: _____________▐││ Which approach should we take?                                              │
+│                                      ▐││ The question stays here until you answer or clear it.                       ▐
+│› Priority  2 decisions               ▐│                                                                              ▐
+│  4m ago  Which storage backend shoul…▐│┃ ? Newest question · hel · age unknown                                       ▐
+│                                      ▐│┃ Which approach should we take?                                              ▐
+│hel ──────────────────────────────────▐│┃ The question stays here until you answer or clear it.                       ▐
+│  ? Decider d1                      ⋯ ▐│┃ Quick reply:                                                          Send  ▐
+│  Question  podman [1]  codex-1       ▐│┃  Go to Session   Dismiss                                                    ▐
+│  │ No messages yet                   ▐│                                                                              ▐
+│  │                                   ▐││ Decider d1  DECISION  default · 5m ago                                      ▐
+│                                      ▐││ Which storage backend should the cache use?                                 │
+│  ? Decider d2                      ⋯ ▐││ Both pass the load test; they differ in what they cost to run.              │
+│  Question  podman [2]  codex-1       ▐││                                                                             │
+│  │ No messages yet                   ▐││ Recommendation: Postgres, because it is one fewer service to operate.       │
+│  │                                   ▐││ …                                                                           │
 │                                      ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │  ! Important update                ⋯ ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Idle  podman [3]  codex-1           ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -98,32 +98,32 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │ Create   Open   Filter: _____________││┃  DECISION  default · Decider d2 · 4m ago                                    │
 │                                      ││┃ Which storage backend should the cache use?                                 │
 │› Priority  2 decisions               ││┃ Both pass the load test; they differ in what they cost to run.              │
-│  4m ago  Which storage backend shoul…││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│                                      ││┃                                                                             │
-│hel ──────────────────────────────────││┃ Load test                                                                   │
-│  ? Decider d1                      ⋯ ││┃ Backend   p50   p99                                                         │
-│  Question  podman [1]  codex-1       ││┃ ────────  ────  ─────                                                       │
-│  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       │
-│  │                                   ││┃ Redis     1 ms  10 ms                                                       │
-│                                      ││┃ 1M keys, 8 clients.                                                         │
-│  ? Decider d2                      ⋯ ││┃                                                                             │
-│  Question  podman [2]  codex-1       ││┃ Notes                                                                       │
-│  │ No messages yet                   ││┃ Risk                                                                        │
-│  │                                   ││┃ Redis needs a **new** on-call runbook.                                      │
+│  4m ago  Which storage backend shoul…││┃                                                                             │
+│                                      ││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
+│hel ──────────────────────────────────││┃                                                                             │
+│  ? Decider d1                      ⋯ ││┃ Load test                                                                   │
+│  Question  podman [1]  codex-1       ││┃ Backend   p50   p99                                                         │
+│  │ No messages yet                   ││┃ ────────  ────  ─────                                                       │
+│  │                                   ││┃ Postgres  2 ms  14 ms                                                       │
+│                                      ││┃ Redis     1 ms  10 ms                                                       │
+│  ? Decider d2                      ⋯ ││┃ 1M keys, 8 clients.                                                         │
+│  Question  podman [2]  codex-1       ││┃                                                                             │
+│  │ No messages yet                   ││┃ Notes                                                                       │
+│  │                                   ││┃ # Risk                                                                      │
 │                                      ││┃                                                                             ▐
-│  ! Important update                ⋯ ││┃   1  Use Postgres  recommended                                              ▐
-│  Idle  podman [3]  codex-1           ││┃      No new service; p99 is 4 ms slower.                                    ▐
-│  │ No messages yet                   ││┃   2  Use Redis                                                              ▐
-│  │                                   ││┃      Faster, but adds a service to run.                                     ▐
-│                                      ││┃   3  Decide later                                                           ▐
-│  ? Newest question                 ⋯ ││┃      Blocks the migration.                                                  ▐
-│  Question  podman [4]  codex-1       ││┃                                                                             ▐
-│  │ No messages yet                   ││┃ Context                                                                     ▐
-│  │                                   ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
-│                                      ││┃ ▾ ?2 Can we roll back?                                                      ▐
-│  ? Older question                  ⋯ ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   ▐
-│  Question  podman [5]  codex-1       ││┃ Quick reply:                                                          Send  ▐
-│  │ No messages yet                   ││┃  Go to Session   Dismiss   Skip                                             ▐
+│  ! Important update                ⋯ ││┃ Redis needs a new on-call runbook.                                          ▐
+│  Idle  podman [3]  codex-1           ││┃                                                                             ▐
+│  │ No messages yet                   ││┃   1  Use Postgres  recommended                                              ▐
+│  │                                   ││┃      No new service; p99 is 4 ms slower.                                    ▐
+│                                      ││┃   2  Use Redis                                                              ▐
+│  ? Newest question                 ⋯ ││┃      Faster, but adds a service to run.                                     ▐
+│  Question  podman [4]  codex-1       ││┃   3  Decide later                                                           ▐
+│  │ No messages yet                   ││┃      Blocks the migration.                                                  ▐
+│  │                                   ││┃                                                                             ▐
+│                                      ││┃ Context                                                                     ▐
+│  ? Older question                  ⋯ ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│  Question  podman [5]  codex-1       ││┃ ▾ ?2 Can we roll back?                                                      ▐
+│  │ No messages yet                   ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -160,20 +160,20 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Important update ─────────────────────────────────────────────────╮
 │ default ?2                         ≡ ││ Activity (0)   Decisions (1)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ Which approach should we take?                                              │
-│ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       ▐
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ The question stays here until you answer or clear it.                       │
+│ Create   Open   Filter: _____________││                                                                              │
+│                                      │││ ? Older question · hel · age unknown                                        ▐
+│› Priority  1 decision                │││ Which approach should we take?                                              ▐
+│  3m ago  Round 3 is not converging   │││ The question stays here until you answer or clear it.                       ▐
 │                                      ││                                                                              ▐
-│› Priority  1 decision                │││ ? Older question · hel · age unknown                                        ▐
-│  3m ago  Round 3 is not converging   │││ Which approach should we take?                                              ▐
-│                                      │││ The question stays here until you answer or clear it.                       ▐
-│hel ──────────────────────────────────││                                                                              ▐
-│  ! Important update                ⋯ │││ ? Newest question · hel · age unknown                                       ▐
-│  Idle  podman [1]  codex-1           │││ Which approach should we take?                                              ▐
-│  │ No messages yet                   │││ The question stays here until you answer or clear it.                       ▐
-│  │                                   ││                                                                              ▐
-│                                      ││┃ Decider d1  Review check-in (round 3)  mj-1891-worktree · default · 3m ago  ▐
-│  ? Newest question                 ⋯ ││┃ Round 3 is not converging                                                   ▐
-│  Question  podman [2]  codex-1       ││┃ Both pass the load test; they differ in what they cost to run.              ▐
+│hel ──────────────────────────────────│││ ? Newest question · hel · age unknown                                       ▐
+│  ! Important update                ⋯ │││ Which approach should we take?                                              ▐
+│  Idle  podman [1]  codex-1           │││ The question stays here until you answer or clear it.                       ▐
+│  │ No messages yet                   ││                                                                              ▐
+│  │                                   ││┃ Decider d1  Review check-in (round 3)  mj-1891-worktree · default · 3m ago  ▐
+│                                      ││┃ Round 3 is not converging                                                   ▐
+│  ? Newest question                 ⋯ ││┃ Both pass the load test; they differ in what they cost to run.              ▐
+│  Question  podman [2]  codex-1       ││┃                                                                             ▐
 │  │ No messages yet                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
 │  │                                   ││┃                                                                             ▐
 │                                      ││┃   1  Continue                                                               ▐

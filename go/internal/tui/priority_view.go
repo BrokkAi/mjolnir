@@ -104,7 +104,7 @@ type streamRow struct {
 	// the controls on screen.
 	paint          func(frame *chat.Frame, row uv.Rectangle)
 	previewMessage bool
-	previewPaint   string
+	previewPaint   chat.Line
 	previewFocus   *chat.Line
 }
 
@@ -719,7 +719,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 		area := uv.Rect(textX, y, context.width, 1)
 		if row.previewMessage {
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(row.previewPaint)), area)
+			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(row.previewPaint)), area)
 		} else if row.previewFocus != nil {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(*row.previewFocus)), area)
 		} else if row.paint != nil {

@@ -1706,6 +1706,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	}
 	epilogue.record(&outcome, "shut down controller daemon session manager", errorResult(managerShutdown.Shutdown(background)))
 	epilogue.record(&outcome, "drain role assignment sync", errorResult(state.shutdownRoleSync(background)))
+	// All producers, HTTP handlers and the Activity tracker have joined.
+	// Finalize already accepted work before releasing the database writer.
+	epilogue.record(&outcome, "persist pending Activity", errorResult(state.drainActivity()))
 	epilogue.finish()
 	return outcome.Err
 }

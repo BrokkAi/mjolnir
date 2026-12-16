@@ -5,6 +5,7 @@
 import { TriangleAlert, X } from 'lucide-react';
 import type { SessionRow, ViewerLaunchFailure } from '../api/types';
 import { t } from '../l10n';
+import { MarkdownContent } from './MarkdownContent';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useUiStore } from '../stores/useUiStore';
 import { useVisibleLaunchFailures } from './shell/useSessionSelectors';
@@ -49,10 +50,13 @@ export function LaunchFailureAlert({ failure, rows, from, showHeader = true, his
         <p className={from === 'priority' && !showHeader ? 'sr-only' : 'break-words text-[13px] font-semibold text-fg'}>
           {t('A session could not be started')}
         </p>
-        <p className="mt-0.5 break-words text-[13px] text-fg">
-          {failure.error ||
-            t('Check the project and target, then retry. Details are in the daemon logs.')}
-        </p>
+        {from === 'priority' && failure.error ? (
+          <MarkdownContent text={failure.error} compact className="mt-0.5" />
+        ) : (
+          <p className="mt-0.5 break-words text-[13px] text-fg">
+            {failure.error || t('Check the project and target, then retry. Details are in the daemon logs.')}
+          </p>
+        )}
       </div>
       {failure.session_id && rows[failure.session_id] && (
         <button

@@ -573,11 +573,9 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 		reason := "failure " + id
 		state.recordBrowserAction(nil, nil, &server.ViewerLaunchFailure{ID: id, WorkspaceID: "project", Error: &reason})
 	}
+	// Handoff cancels the tracker before it has reconciled any of these.
 	for range 2 {
-		if _, err := state.captureRuntime(); err != nil {
-			t.Fatal(err)
-		}
-		if err := state.flushActivity(); err != nil {
+		if err := state.drainActivity(); err != nil {
 			t.Fatal(err)
 		}
 		s, err = store.LoadActivityState()
@@ -620,5 +618,60 @@ func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
 	entries := o.current.Load().feed.Entries
 	if len(entries) != 2 || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
 		t.Fatalf("muted Activity: %+v", entries)
+	}
+}
+
+func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
+	isolateTestStore(t)
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner := runtimeTestSession("owner", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateFollowingStore(t)
+	persisted, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(persisted)
+	view := nativeAgentTestView("child", 1, 1)
+	publish := func(requests ...core.ElicitationRequest) {
+		view.Projection.PendingElicitations = requests
+		body, err := core.SerdeJSON(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = store.DatabaseWriterExecute(writer.Writer(), "publish native input", func(c *store.Connection) (struct{}, error) {
+			_, err := c.Exec("INSERT INTO native_agents(owner,child,staging,body) VALUES('owner','child',0,?) ON CONFLICT(owner,child,staging) DO UPDATE SET body=excluded.body", string(body))
+			return struct{}{}, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(attnRequest("first", "Which region?"))
+	publish()
+	publish(attnRequest("second", "Which color?"))
+	for range 2 {
+		if err := state.drainActivity(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var forms []core.ActivityFeedEntry
+	for _, e := range state.activity.current.Load().feed.Entries {
+		if e.Native {
+			forms = append(forms, e)
+		}
+	}
+	if len(forms) != 2 || !forms[0].Historical || forms[1].Historical || *forms[0].FormMessage != "Which region?" || *forms[1].FormMessage != "Which color?" {
+		t.Fatalf("native requests: %+v", forms)
+	}
+	if pending, err := store.LoadNativeArrivals(0, state.activity.current.Load().state.NativeSeq); err != nil || len(pending) != 0 {
+		t.Fatalf("consumed native requests: %+v %v", pending, err)
 	}
 }

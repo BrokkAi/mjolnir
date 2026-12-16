@@ -70,7 +70,7 @@ func activityKey(e core.ActivityFeedEntry) string {
 	panic("unknown Activity kind")
 }
 
-func activityCandidates(p *wiretypes.RuntimeProjection, decisions []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
+func activityCandidates(p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
 	var keys []string
 	result := map[string]store.ActivityRow{}
 	add := func(e core.ActivityFeedEntry, muted bool) {
@@ -92,14 +92,41 @@ func activityCandidates(p *wiretypes.RuntimeProjection, decisions []core.Activit
 			add(launch, false)
 		}
 	}
+	formStart := len(keys)
 	for _, form := range p.ActivityForms {
 		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
 			add(form, record.NotificationsIgnored)
 		}
 	}
+	// Keep committed arrivals ahead of still-open requests when timestamps
+	// tie. Only the latest occurrence of a reused request ID can be live.
+	liveForms := keys[formStart:]
+	keys = keys[:formStart:formStart]
+	lastNative := map[string]int{}
+	for i, event := range arrivals {
+		if event.Native {
+			lastNative[activityKey(event)] = i
+		}
+	}
 	// The live projection can add actions but cannot reorder or erase a
 	// committed arrival. It also seeds cards already open at upgrade.
-	for _, event := range decisions {
+	for i, event := range arrivals {
+		if event.Kind == core.ActivityForm {
+			// A native request can both open and close between publications.
+			// A live match already has a slot. Only missing occurrences need a
+			// new historical row, with a temporary key until assigned a sequence.
+			key := activityKey(event)
+			if live, ok := result[key]; ok && lastNative[key] == i && !replacedActivity(store.ActivityRow{ActivityFeedEntry: event}, live) {
+				continue
+			}
+			if record := p.Records.GetShared(event.SessionID); record != nil && !record.Archived && !record.NotificationsIgnored {
+				key := fmt.Sprintf("arrival:%d", i)
+				event.Historical = true
+				keys = append(keys, key)
+				result[key] = store.ActivityRow{ActivityFeedEntry: event, State: store.ActivityRetained}
+			}
+			continue
+		}
 		if record := p.Records.GetShared(event.SessionID); record != nil && !record.Archived {
 			muted := record.NotificationsIgnored && !event.ReviewCheckin
 			if !muted || event.Kind != core.ActivityResponse {
@@ -107,6 +134,7 @@ func activityCandidates(p *wiretypes.RuntimeProjection, decisions []core.Activit
 			}
 		}
 	}
+	keys = append(keys, liveForms...)
 	for _, c := range p.DecisionCards.All() {
 		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
 	}
@@ -236,8 +264,8 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
-func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, decisions ...core.ActivityFeedEntry) {
-	fresh, keys := activityCandidates(p, decisions)
+func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
+	fresh, keys := activityCandidates(p, arrivals)
 	for key, r := range s.Rows {
 		// Launches are one-shot arrivals, including attempts that never
 		// created a session. They have no corresponding live slot to free.
@@ -361,7 +389,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, d
 		r := fresh[key]
 		s.HighWaterSeq++
 		r.Seq = s.HighWaterSeq
-		if r.Kind == core.ActivityResponse {
+		if r.Kind == core.ActivityResponse || r.Historical {
 			r.Historical = true
 			key = activityKey(r.ActivityFeedEntry)
 		}
@@ -437,16 +465,27 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through ui
 			if i < len(pending) {
 				snapshot = &pending[i]
 			}
-			var decisions []core.ActivityFeedEntry
+			var arrivals []core.ActivityFeedEntry
 			if snapshot.ActivityDecisionSeq > after.DecisionSeq {
 				var err error
-				decisions, err = store.LoadDecisionActivity(after.DecisionSeq, snapshot.ActivityDecisionSeq)
+				arrivals, err = store.LoadDecisionActivity(after.DecisionSeq, snapshot.ActivityDecisionSeq)
 				if err != nil {
 					return nil, err
 				}
 				after.DecisionSeq = snapshot.ActivityDecisionSeq
 			}
-			reconcileActivity(&after, snapshot, decisions...)
+			if snapshot.ActivityNativeSeq > after.NativeSeq {
+				native, err := store.LoadNativeArrivals(after.NativeSeq, snapshot.ActivityNativeSeq)
+				if err != nil {
+					return nil, err
+				}
+				for _, a := range native {
+					form := wiretypes.CardFormNative(a.Source, a.Generation, a.Request, a.Raised, a.Message)
+					arrivals = append(arrivals, core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: nativeFormRoute(snapshot, a.Owner, nil), Holder: a.Owner, Native: true, RequestID: form.RequestID, CreatedAtMs: a.Raised, FormMessage: &form.Message})
+				}
+				after.NativeSeq = snapshot.ActivityNativeSeq
+			}
+			reconcileActivity(&after, snapshot, arrivals...)
 		}
 	}
 	advanceActivity(&after, through)
@@ -492,6 +531,16 @@ func (r *RuntimeState) flushActivity() error {
 		r.feed.Unlock()
 	}
 	return err
+}
+
+// After the producers stop there is no competing reader or writer.
+// Capture any launch errors recorded after the tracker stopped, then
+// commit the remaining prefix in the shutdown path that owns the writer.
+func (r *RuntimeState) drainActivity() error {
+	if _, err := r.captureRuntime(); err != nil {
+		return err
+	}
+	return r.flushActivity()
 }
 
 func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {

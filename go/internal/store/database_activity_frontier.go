@@ -89,11 +89,62 @@ func migrateActivityResponses(c *Connection) error {
 			return err
 		}
 	}
-	if _, err = tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
+	if _, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS activity_native_arrivals (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, source TEXT NOT NULL,
+ generation INTEGER NOT NULL, request TEXT NOT NULL, raised INTEGER, message TEXT
+ ) STRICT;
+ INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
  PRAGMA user_version=%[1]d;`, activityResponsesRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// A watch may coalesce the commits that open and close an input request.
+// Queue the prompt in the transaction that publishes the native summary.
+// Replaying an existing request or updating its text is not an arrival.
+func recordNativeArrival(tx *Transaction, old, next *core.NativeAgentSummary, through int64) (int64, error) {
+	if next == nil || !next.PendingInput || next.PendingInputRequestID == nil || next.Agent.State != core.NativeAgentStateRunning {
+		return through, nil
+	}
+	if old != nil && old.GenerationOrdinal == next.GenerationOrdinal && committedOptionalEqual(old.PendingInputRequestID, next.PendingInputRequestID) && committedOptionalEqual(old.PendingInputRaisedAtMs, next.PendingInputRaisedAtMs) {
+		return through, nil
+	}
+	err := tx.QueryRow(`INSERT INTO activity_native_arrivals(owner,source,generation,request,raised,message) VALUES(?,?,?,?,?,?) RETURNING seq`,
+		next.Agent.OwnerSessionID, next.Agent.ViewID(), next.GenerationOrdinal, *next.PendingInputRequestID, next.PendingInputRaisedAtMs, next.PendingInputMessage).Scan(&through)
+	return through, err
+}
+
+type NativeArrival struct {
+	Owner, Source, Request, Message string
+	Generation                      uint64
+	Raised                          int64
+}
+
+func LoadNativeArrivals(after, through int64) ([]NativeArrival, error) {
+	c, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return nativeArrivals(c, after, through)
+}
+
+func nativeArrivals(q Queryer, after, through int64) ([]NativeArrival, error) {
+	rows, err := q.Query(`SELECT owner,source,generation,request,coalesce(raised,0),coalesce(message,'') FROM activity_native_arrivals WHERE seq>? AND seq<=? ORDER BY seq`, after, through)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []NativeArrival
+	for rows.Next() {
+		var a NativeArrival
+		if err := rows.Scan(&a.Owner, &a.Source, &a.Generation, &a.Request, &a.Raised, &a.Message); err != nil {
+			return nil, err
+		}
+		result = append(result, a)
+	}
+	return result, rows.Err()
 }
 
 func LoadDecisionActivity(after, through int64) ([]core.ActivityFeedEntry, error) {
@@ -168,6 +219,7 @@ type ActivityRow struct {
 // ActivityState includes tombstones for live events outside the visible window.
 // The daemon publishes only retained rows. Never mutate a committed snapshot.
 type ActivityState struct {
+	NativeSeq                                                 int64 // in-memory cursor, consumed rows are deleted in the same commit
 	DecisionSeq                                               int64
 	LegacyImportant                                           map[string]uint64
 	Revision, ReadThroughSeq, HighWaterSeq, EvictedThroughSeq uint64
@@ -273,6 +325,11 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 	}
 	if n != 1 || after.Revision != before.Revision+1 {
 		return errors.New("stale Activity revision")
+	}
+	if after.NativeSeq > before.NativeSeq {
+		if _, err := tx.Exec("DELETE FROM activity_native_arrivals WHERE seq<=?", after.NativeSeq); err != nil {
+			return err
+		}
 	}
 	// A reused slot moves its prior event to a history key at the
 	// same sequence. Free all changed slots before inserting either row.

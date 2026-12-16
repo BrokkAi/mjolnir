@@ -4725,7 +4725,7 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 			}
 			c := streamContext{dashboard: d, width: width}
 			stream := priorityStream{}
-			c.addNotificationPreview(&stream, 0, priorityCardKey{sessionID: "probe"}, text.String())
+			c.addNotificationPreview(&stream, 0, priorityCardKey{sessionID: "probe"}, "", text.String())
 			var parts []chat.SelectableText
 			for _, row := range stream.rows {
 				if row.continuation {

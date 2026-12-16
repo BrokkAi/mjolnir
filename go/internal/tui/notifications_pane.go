@@ -88,12 +88,16 @@ type NotificationsPane struct {
 // wrappedTextEntry is one card text's wrapped rows, grouped by source
 // line, with the source line each group wraps.
 type wrappedTextEntry struct {
-	text    string
-	width   int
-	logical []string
-	parts   []chat.SelectableText
-	hashes  []uint64
-	rows    int
+	prefix   string
+	theme    core.UiTheme
+	ascii    bool
+	language l10n.Localizer
+	text     string
+	width    int
+	logical  []string
+	parts    []chat.SelectableText
+	hashes   []uint64
+	rows     int
 }
 
 // notificationMessageKey is where a message was read from.
@@ -1210,25 +1214,29 @@ func (d *DashboardState) pruneNotificationCaches(deck []NotificationEntry) {
 // wrappedNotificationText wraps text to width, reusing the event's last
 // layout when neither its text nor the width changed. Scrolling and
 // redraws therefore never re-wrap a card whose words stayed put.
-func (d *DashboardState) wrappedNotificationText(key priorityCardKey, text string, width int) wrappedTextEntry {
+func (d *DashboardState) wrappedNotificationText(key priorityCardKey, prefix, text string, width int) wrappedTextEntry {
 	pane := &d.notifications
 	if pane.wrappedCache == nil {
 		pane.wrappedCache = map[priorityCardKey]wrappedTextEntry{}
 	}
-	if entry, ok := pane.wrappedCache[key]; ok && entry.text == text && entry.width == width {
+	theme, ascii, language := chat.Current(), chat.ASCII(), l10n.Current()
+	if entry, ok := pane.wrappedCache[key]; ok && entry.prefix == prefix && entry.text == text && entry.width == width && entry.theme == theme && entry.ascii == ascii && entry.language == language {
 		return entry
 	}
-	logical := strings.Split(text, "\n")
-	parts := make([]chat.SelectableText, 0, len(logical))
-	hashes := make([]uint64, 0, len(logical))
-	rows := 0
-	for _, line := range logical {
-		part := chat.NewSelectableText(line, width)
-		rows += len(part.Rows())
-		parts = append(parts, part)
-		hashes = append(hashes, priorityTextHash(line))
+	entry := wrappedTextEntry{prefix: prefix, text: text, width: width, theme: theme, ascii: ascii, language: language}
+	for i, md := range chat.MarkdownLines(text, width, chat.Style{}) {
+		line, indent := md.Line, md.ContinuationIndent
+		if i == 0 && prefix != "" {
+			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)
+		}
+
+		part := chat.NewSelectableStyledText(line, width, indent)
+		content := line.String()
+		entry.rows += len(part.Rows())
+		entry.parts = append(entry.parts, part)
+		entry.logical = append(entry.logical, content)
+		entry.hashes = append(entry.hashes, priorityTextHash(content))
 	}
-	entry := wrappedTextEntry{text: text, width: width, logical: logical, parts: parts, hashes: hashes, rows: rows}
 	pane.wrappedCache[key] = entry
 	return entry
 }

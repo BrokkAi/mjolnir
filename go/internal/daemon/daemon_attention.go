@@ -618,39 +618,16 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			}
 			form = wiretypes.CardFormNative(source, native.GenerationOrdinal, *req, raised, message)
 		}
-		current := owner
-		visited := map[string]struct{}{}
-		display := ""
-		for {
-			if _, seen := visited[current]; seen {
-				break
-			}
-			visited[current] = struct{}{}
-			record := runtimeArg.Records.GetShared(current)
-			if record == nil || !record.State.IsActive() {
-				break
-			}
+		display := nativeFormRoute(runtimeArg, owner, func(current string, eligible bool) {
 			questions[current] = struct{}{}
-			if display == "" && native.PendingInputRequestID != nil {
-				// A session's own request takes precedence over any descendant.
+			if eligible && native.PendingInputRequestID != nil {
 				selected, held := nativeForms[current]
-				if !held || (current == native.Agent.OwnerSessionID && selected.owner != current) {
+				if !held || (current == owner && selected.owner != current) {
 					nativeForms[current] = nativeForm{owner: owner, form: form}
 				}
-				if !record.NotificationsIgnored {
-					display = current
-				}
 			}
-			parent := runtimeArg.Subagents.GetShared(current)
-			if parent == nil {
-				break
-			}
-			current = parent.ParentSessionID
-		}
+		})
 		if native.PendingInputRequestID != nil {
-			if display == "" {
-				display = owner // suppressed until this occurrence resolves
-			}
 			addForm(display, owner, form)
 		}
 	}
@@ -1146,4 +1123,37 @@ func liveQuestionMessage(live *core.RelayOperationalState) (string, bool) {
 		return "", false
 	}
 	return live.QuestionMessage()
+}
+
+// Native requests are displayed at the first unmuted active ancestor.
+// Every ancestor still inherits the waiting state while the request is live.
+func nativeFormRoute(p *wiretypes.RuntimeProjection, owner string, visit func(string, bool)) string {
+	current := owner
+	visited := map[string]struct{}{}
+	display := ""
+	for {
+		if _, seen := visited[current]; seen {
+			break
+		}
+		visited[current] = struct{}{}
+		record := p.Records.GetShared(current)
+		if record == nil || !record.State.IsActive() {
+			break
+		}
+		if visit != nil {
+			visit(current, display == "")
+		}
+		if display == "" && !record.NotificationsIgnored {
+			display = current
+		}
+		parent := p.Subagents.GetShared(current)
+		if parent == nil {
+			break
+		}
+		current = parent.ParentSessionID
+	}
+	if display == "" {
+		return owner
+	}
+	return display
 }

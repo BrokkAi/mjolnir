@@ -3,6 +3,7 @@
 // The shell reports activity for auto-AFK; `operatorPresence` owns the AFK
 // request so this button and the desktop app's controls agree.
 
+import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownContent';
 import { CheckCircle2 } from 'lucide-react';
 import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -47,8 +48,8 @@ function ActivityDecision({ card, row, workspaceName, showHeader, now }: {
         {showHeader && <span className="mr-2 text-xs text-muted">
           <span data-priority-session-name>{row.title || row.id}</span>{workspaceName ? ` · ${workspaceName}` : ''} · {t('Decision')} · {relativeTime(card.created_at_ms, now)}
         </span>}
-        <h2 className="inline">{card.headline}</h2>
-        {card.summary && <p className="line-clamp-2 break-words text-sm font-normal text-muted group-open:hidden">{card.summary}</p>}
+        <h2 className="inline"><InlineMarkdown text={card.headline} /></h2>
+        {card.summary && <p className="line-clamp-2 break-words text-sm font-normal text-muted group-open:hidden"><InlineMarkdown text={card.summary} /></p>}
       </summary>
       <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} showSession={false} showHeadline={false} />
     </details>
@@ -696,10 +697,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                           {showHeader && <><span data-priority-session-name>{sessionName}</span>{workspace ? ` · ${workspace}` : ''} · </>}
                           {entry.label} · {relativeTime(entry.timestampMs, now)}
                         </div>
-                        {entry.headline && <h2 className="font-semibold">{entry.headline}</h2>}
+                        {entry.headline && <MarkdownContent compact className="font-semibold" text={entry.headline} />}
                         {response?.dismissed && <p>{t('Dismissed')}</p>}
-                        {response?.choice && <p>{response.choice}</p>}
-                        {response?.note && <p className="whitespace-pre-wrap">{response.note}</p>}
+                        {response?.choice && <MarkdownContent compact text={response.choice} />}
+                        {response?.note && <MarkdownContent compact text={response.note} />}
                         <button type="button" className="text-xs text-muted hover:underline" onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
                       </li>
                     );
