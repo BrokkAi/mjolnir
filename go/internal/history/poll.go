@@ -300,8 +300,8 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 }
 
 func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind core.HarnessKind, root string, e nativeEntry, old indexedSource) error {
-	native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
-	if !ok || !definitive || native == "" {
+	native, child := nativeparser.HistoryIdentity(a, e.path)
+	if native == "" {
 		return errors.New("could not read native session identity")
 	}
 	id := store.NativeHistoryID(kind.ID(), native)
@@ -313,6 +313,10 @@ func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind
 		return nil
 	}
 	p.claimed[id] = true
+	if child {
+		p.ignored = append(p.ignored, id)
+		return nil
+	}
 	// SQLite is a fallback. A damaged, newly moved rollout may
 	// still own this thread even if its header could not be read.
 	if _, fallback := a.(*nativeparser.CodexHistory); fallback && p.uncertain[a.Name()] && p.inventoried[a.Name()][id] {

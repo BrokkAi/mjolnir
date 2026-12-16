@@ -569,13 +569,18 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE text='obsolete'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("missing fallback: %d %v", count, err)
 	}
-	child := strings.Replace(string(raw), `"payload": {`, `"payload": {"source":{"subagent":{}},`, 1)
-	if err := os.WriteFile(path, []byte(child), 0600); err != nil {
-		t.Fatal(err)
-	}
-	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='synthetic-text-results'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("reclassified child count %d: %v", count, err)
+	// A definitive child header excludes the thread even while Codex is
+	// appending a partial record. Parsing that tail would fail the scan.
+	header, _, _ := strings.Cut(string(raw), "\n")
+	for _, marker := range []string{`"source":{"subagent":{}}`, `"thread_source":"subagent"`} {
+		child := strings.Replace(header, `"payload": {`, `"payload": {`+marker+",", 1)
+		if err := os.WriteFile(path, []byte(child+"\n"+`{"type":`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run()
+		if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='synthetic-text-results'").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("reclassified child count %d: %v", count, err)
+		}
 	}
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
