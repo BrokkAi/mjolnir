@@ -7307,7 +7307,7 @@ CREATE TABLE IF NOT EXISTS history_meta (
 CREATE TABLE IF NOT EXISTS history_sessions (
     session_id        TEXT PRIMARY KEY,
     source            TEXT NOT NULL,          -- validated in Go: 'mjolnir' | 'native' | 'legacy_wiki'
-    backfill_state    TEXT NOT NULL DEFAULT 'complete', -- validated in Go: 'complete' | 'partial'
+    backfill_state    TEXT NOT NULL DEFAULT 'complete', -- 'complete' | 'partial' | 'unreadable'
     backfill_pos INTEGER NOT NULL DEFAULT 0,
     backfill_key TEXT NOT NULL DEFAULT '',
     tool              TEXT NOT NULL,

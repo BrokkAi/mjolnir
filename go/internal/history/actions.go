@@ -127,7 +127,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 			if params != nil {
 				action["input"] = json.RawMessage(*params)
 			}
-			if warm && (q.IncludeOutput || q.IncludeInput && params == nil) {
+			if warm && (!retained || q.IncludeOutput) {
 				if err := loadDetail(action, id, stable, q); err != nil {
 					return nil, err
 				}

@@ -51,6 +51,40 @@ func queryHistory(t *testing.T, tool, args string) object {
 	return result
 }
 
+func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
+	db := isolatedHistory(t)
+	for _, id := range []string{"broken", "live"} {
+		rec := store.TestSession(id, "demo")
+		if err := store.SaveSessionTo(store.DatabasePath(), &rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,settled,body_json)
+ VALUES ('broken','bad',1,1,1,1,'{}'),
+ ('live','call',1,1,1,1,'{"kind":"tool","call":{"toolCallId":"call","title":"shell","status":"completed","rawInput":{"command":"pwd"}}}')`); err != nil {
+		t.Fatal(err)
+	}
+	// One batch per session, then the completion marker.
+	for i := range 3 {
+		done, err := store.BackfillHistoryBatch(t.Context())
+		if err != nil || done != (i == 2) {
+			t.Fatalf("batch %d done=%v err=%v", i, done, err)
+		}
+	}
+	var key string
+	var state string
+	if err := db.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id='broken'").Scan(&state); err != nil || state != "unreadable" {
+		t.Fatalf("damaged session state %q: %v", state, err)
+	}
+	if err := db.QueryRow("SELECT action_key FROM history_actions WHERE session_id='live'").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	meta := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q}`, key))
+	if meta["detail_available"] != true || meta["input"] != nil || meta["output"] != nil {
+		t.Fatalf("metadata lookup %v", meta)
+	}
+}
+
 func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	db := isolatedHistory(t)
 	exec := func(stmt string, args ...any) {

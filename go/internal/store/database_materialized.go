@@ -3795,6 +3795,8 @@ func advanceViewedThroughEventOrdinalTo(path string, sessionID string, through u
 	return receipt, nil
 }
 
+var errTranscriptDecode = errors.New("parse materialized transcript body")
+
 // decodeTranscriptBody decodes a stored transcript body, merging runs of
 // streamed text chunks.
 //
@@ -3804,7 +3806,7 @@ func advanceViewedThroughEventOrdinalTo(path string, sessionID string, through u
 func decodeTranscriptBody(bodyJSON string, sessionID string) (core.TranscriptBody, error) {
 	body, err := core.DecodeTranscriptBody([]byte(bodyJSON))
 	if err != nil {
-		return nil, fmt.Errorf("parse materialized transcript body for session %s: %w", sessionID, err)
+		return nil, fmt.Errorf("%w for session %s: %w", errTranscriptDecode, sessionID, err)
 	}
 	switch decoded := body.(type) {
 	case core.TranscriptBodyAgent:

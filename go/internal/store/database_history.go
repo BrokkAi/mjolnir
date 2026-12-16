@@ -395,11 +395,12 @@ func archiveHistory(tx *Transaction, id string) {
 const historyBatchSize = 16
 
 type historyBatch struct {
-	id       string
-	pos      uint64
-	key      string
-	items    []*core.TranscriptItem
-	messages []HistoryMessage
+	id         string
+	pos        uint64
+	key        string
+	items      []*core.TranscriptItem
+	messages   []HistoryMessage
+	unreadable error
 }
 
 func BackfillHistoryBatch(ctx context.Context) (bool, error) {
@@ -441,23 +442,31 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 			floor = *boundary
 		}
 	}
-	b.items, err = queryStoredTranscriptItems(q, b.id, historySelectItems+"AND (position,stable_id)>(?2,?3) AND position>?4 ORDER BY position,stable_id LIMIT ?5", b.id, b.pos, b.key, floor, historyBatchSize)
+	items, err := queryStoredTranscriptItems(q, b.id, historySelectItems+"AND (position,stable_id)>(?2,?3) AND position>?4 ORDER BY position,stable_id LIMIT ?5", b.id, b.pos, b.key, floor, historyBatchSize)
+	if err == nil {
+		err = hydrateTerminalOutputs(q, b.id, items)
+	}
+	// A malformed body is local to this session. Database failures still
+	// retry the same batch without advancing the durable cursor.
+	if errors.Is(err, errTranscriptDecode) {
+		b.unreadable = err
+		return b, nil
+	}
 	if err != nil {
 		return b, err
 	}
-	if err := hydrateTerminalOutputs(q, b.id, b.items); err != nil {
-		return b, err
-	}
-	for _, item := range b.items {
+	for _, item := range items {
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
 		m, err := HistoryItem(item)
 		if err != nil {
-			return b, err
+			b.unreadable = err
+			return b, nil
 		}
 		b.messages = append(b.messages, m)
 	}
+	b.items = items
 	return b, nil
 }
 
@@ -508,7 +517,13 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 		if err := rememberHistoryOwnership(q, b.id); err != nil {
 			return false, err
 		}
-		_, err = q.Exec("UPDATE history_sessions SET backfill_state='complete' WHERE session_id=?", b.id)
+		state := "complete"
+		if b.unreadable != nil {
+			// Automatic archival requires a complete projection.
+			state = "unreadable"
+			slog.Error("could not index session transcript", "session_id", b.id, "error", b.unreadable)
+		}
+		_, err = q.Exec("UPDATE history_sessions SET backfill_state=? WHERE session_id=?", state, b.id)
 	}
 	if err != nil {
 		return false, err

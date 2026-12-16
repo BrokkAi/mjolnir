@@ -499,7 +499,7 @@ In `go/internal/store/database_schema.go` (strictly following `AGENTS.md:614-630
     CREATE TABLE IF NOT EXISTS history_sessions (
         session_id        TEXT PRIMARY KEY,
         source            TEXT NOT NULL,          -- validated in Go: 'mjolnir' | 'native' | 'legacy_wiki'
-        backfill_state    TEXT NOT NULL DEFAULT 'complete', -- validated in Go: 'complete' | 'partial'
+        backfill_state    TEXT NOT NULL DEFAULT 'complete', -- 'complete' | 'partial' | 'unreadable'
         tool              TEXT NOT NULL,
         harness           TEXT NOT NULL DEFAULT '',
         root_key          TEXT NOT NULL DEFAULT '', -- typed discovery root for native polling
