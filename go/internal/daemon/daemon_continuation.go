@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -85,9 +86,10 @@ func (p *pending) release() {
 }
 
 type quotaRetry struct {
-	revision *uint64
-	failures uint32
-	after    time.Time
+	waitForWork bool
+	revision    *uint64
+	failures    uint32
+	after       time.Time
 	// panicked holds the evidence of a task that panicked. Scheduling is
 	// blocked while the same evidence is presented, even after the backoff.
 	panicked      bool
@@ -119,6 +121,16 @@ func (e quotaEvidence) assessmentRevision() *uint64 {
 	}
 	revision := assessment.Revision
 	return &revision
+}
+
+func (r quotaRetry) blocked(view *client.ManagedSessionView, now time.Time) bool {
+	if r.panickedFor(view) {
+		return true
+	}
+	if !equalOptions(r.revision, optionalAssessmentRevision(view)) {
+		return false
+	}
+	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().Facts().QuotaMoveWorkInFlight()
 }
 
 func (r quotaRetry) panickedFor(view *client.ManagedSessionView) bool {
@@ -961,11 +973,8 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 		revision, assessedBefore := s.assessed[id]
 		newCompletion = !assessedBefore || revision != workerAssessment.Revision
 	}
-	currentRevision := optionalAssessmentRevision(&view)
 	retry, retrying := s.retryAfter[id]
-	panicked := retrying && retry.panickedFor(&view)
-	retryReady := retrying && !panicked && (!equalOptions(retry.revision, currentRevision) || !retry.after.After(now))
-	retryBlocked := retrying && (panicked || equalOptions(retry.revision, currentRevision) && retry.after.After(now))
+	retryBlocked := retrying && retry.blocked(&view, now)
 	if key, deferred := s.admissionDeferred[id]; deferred && !equalOptions(key, completed) {
 		delete(s.admissionDeferred, id)
 	}
@@ -974,7 +983,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	// Reconciling an unanswered schedule does not need the claim, but an
 	// answer-only claim still decides what the reconciliation may plan.
 	owner := env.claim(id)
-	if !retryBlocked && (reconcile || newCompletion || admissionRetry || retryReady) &&
+	if !retryBlocked && (reconcile || newCompletion || admissionRetry || retrying) &&
 		schedulingEligible(env, id, &view) && (reconcile || owner.answers()) {
 		upgradeWork, err := s.gate.EnterUnlessDraining("quota assessment")
 		if err != nil {
@@ -1189,8 +1198,16 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 		s.pending[id] = p
 		kept = true
 	case outcomeQuotaPrepared:
+		if errors.Is(outcome.value.Err, controller.ErrQuotaMoveBusy) {
+			s.deferQuotaMove(id, p)
+			return
+		}
 		kept = s.handlePrepared(id, epoch, p, outcome.value)
 	case outcomeSubmitted:
+		if errors.Is(outcome.value.Err, controller.ErrQuotaMoveBusy) {
+			s.deferQuotaMove(id, p)
+			return
+		}
 		if outcome.value.Err == nil {
 			delete(s.retryAfter, id)
 			view := p.view
@@ -1208,6 +1225,15 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 			s.publish(id, p.view, false)
 		}
 	}
+}
+
+// A worker update can settle the work without changing the assessment.
+// The tick also covers completion racing preparation or admission.
+func (s *continuationService) deferQuotaMove(id string, p *pending) {
+	s.retryAfter[id] = quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
+	slog.Info("quota Move deferred until active work finishes", "session_id", id)
+	// Submission may have outlived the turn that triggered it.
+	s.publish(id, s.latest[id], false)
 }
 
 // handlePrepared acts on what the quota resolver planned for a session and
@@ -1294,7 +1320,7 @@ func (s *continuationService) handleTick() {
 				continue
 			}
 			retry, retrying := s.retryAfter[id]
-			if retrying && (retry.panickedFor(&view) || retry.after.After(time.Now())) {
+			if retrying && retry.blocked(&view, time.Now()) {
 				continue
 			}
 			if schedulingEligible(env, id, &view) &&
@@ -1311,7 +1337,7 @@ func (s *continuationService) handleTick() {
 			if !found {
 				continue
 			}
-			if retry.panickedFor(&view) || retry.after.After(time.Now()) {
+			if retry.blocked(&view, time.Now()) {
 				continue
 			}
 			if schedulingEligible(env, id, &view) &&
@@ -1397,8 +1423,7 @@ func (s *continuationService) dueRecovery(id string) {
 	if _, busy := s.pending[id]; busy {
 		return
 	}
-	if retry, retrying := s.retryAfter[id]; retrying &&
-		(retry.panickedFor(&view) || equalOptions(retry.revision, optionalAssessmentRevision(&view)) && retry.after.After(time.Now())) {
+	if retry, retrying := s.retryAfter[id]; retrying && retry.blocked(&view, time.Now()) {
 		return
 	}
 	if view.Snapshot == nil {

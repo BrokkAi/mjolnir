@@ -25,6 +25,7 @@ type continuationOraclePlanOptions struct {
 	childKind       *core.SubagentKind
 	resetAfterHours int64
 	protocol        uint32
+	running         bool
 	noDestination   bool
 	priorFailedMove bool
 }
@@ -66,6 +67,9 @@ func continuationOracleView(t *testing.T, options continuationOraclePlanOptions)
 		t.Fatal(err)
 	}
 	session := runtimeTestSession(options.id, core.DefaultWorkspaceID, core.SessionStateParked)
+	if options.running {
+		session.State = core.SessionStateRunning
+	}
 	session.HarnessKind = core.HarnessKindClaude
 	session.LastProfile = "source"
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, session.ID)}
@@ -528,5 +532,76 @@ func TestFailedOracleMoveRecordsOracleFallbackAdviceOnce(t *testing.T) {
 	}
 	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Hard-won: 0ae2581f: a distant quota stop was consumed while two commands were still running.
+func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	state, view := continuationOracleView(t, continuationOraclePlanOptions{
+		id: "one", resetAfterHours: 120, running: true,
+	})
+	remote := continuationRemote(t)
+	state.sessionManager = remote.Control
+	env := continuationEnvironment(remote)
+	env.profile = func(string) (string, bool) { return "source", true }
+	var preparations, admissions atomic.Int64
+	env.quota = func(ctx context.Context, id string, current client.ManagedSessionView, answerOnly bool) (plan, error) {
+		preparations.Add(1)
+		return prepare(ctx, state, id, &current, answerOnly)
+	}
+	moved := make(chan core.MoveSessionRequest, 1)
+	env.startQuotaMove = func(_ context.Context, request core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
+		defer work.Release()
+		if admissions.Add(1) == 1 {
+			// Work started after preparation and finished before the
+			// controller returned. There will be no further worker update.
+			return core.MoveOutcome{Outcome: controller.QuotaMoveDeferred}, nil
+		}
+		moved <- request
+		return core.MoveOutcome{Outcome: "completed"}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	gate := core.NewGate()
+	updates, task := spawnWithGate(env, *remote.Updates, ctx, gate)
+	defer continuationFinish(t, remote, cancel, task)
+	publish := func(commands int, tool bool) {
+		t.Helper()
+		next := core.DeepClone(view)
+		op := next.Snapshot.Operational.Mut()
+		op.BackgroundCommands = make([]core.BackgroundCommand, commands)
+		unneeded := false
+		op.BackgroundNeeded = &unneeded
+		if tool {
+			op.ToolsInFlight = []core.InFlightToolCall{{StartedAtMs: core.EpochMillis()}}
+		}
+		if err := remote.Publisher.Publish(ctx, "one", next); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			update := continuationReceive(t, &updates)
+			op := update.View.Snapshot.Operational.Get()
+			if len(op.BackgroundCommands) == commands && (len(op.ToolsInFlight) > 0) == tool && op.Activity.Kind != core.ActivityStateCheckingQuota {
+				return
+			}
+		}
+	}
+	publish(2, false)
+	publish(1, false)
+	publish(0, true)
+	if preparations.Load() != 1 || admissions.Load() != 0 || len(gate.ActiveLabels()) != 0 {
+		t.Fatal("retried or held admission while work was still running")
+	}
+	publish(0, false)
+	select {
+	case request := <-moved:
+		if !equalOptionalString(request.Preparation.Selection.ProfileID, "destination") {
+			t.Fatal("wrong destination after waiting")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("unchanged quota assessment did not retry after work finished")
 	}
 }

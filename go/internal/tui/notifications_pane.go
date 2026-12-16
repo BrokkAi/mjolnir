@@ -302,37 +302,21 @@ type SkippedCardLegacy struct{ Value NotificationCard }
 // SkippedCardDecision is a deferred Decision Card, by decision id.
 type SkippedCardDecision struct{ Value string }
 
-// SkippedCardElicitation is a deferred vanilla elicitation request, by the
+// SkippedCardRequest is a deferred input request, by the
 // session its card belongs to and that request's id.
-type SkippedCardElicitation struct {
+type SkippedCardRequest struct {
 	SessionID string
 	RequestID string
 }
-
-type SkippedCardGlide struct {
-	SessionID        string
-	Target           core.NotificationDismissal
-	SinceMs          int64
-	CompletedOrdinal uint64
-}
-
-func publishedCardLatestOrdinal(card *wiretypes.NotificationCard) uint64 {
-	if card == nil || len(card.Entries) == 0 {
-		return 0
-	}
-	return card.Entries[len(card.Entries)-1].CompletedOrdinal
-}
-
-func (SkippedCardGlide) isSkippedCard() {}
 
 type SkippedCardWorkComplete struct{ SessionID, EpisodeID string }
 
 func (SkippedCardWorkComplete) isSkippedCard() {}
 
-func (SkippedCardPublished) isSkippedCard()   {}
-func (SkippedCardLegacy) isSkippedCard()      {}
-func (SkippedCardDecision) isSkippedCard()    {}
-func (SkippedCardElicitation) isSkippedCard() {}
+func (SkippedCardPublished) isSkippedCard() {}
+func (SkippedCardLegacy) isSkippedCard()    {}
+func (SkippedCardDecision) isSkippedCard()  {}
+func (SkippedCardRequest) isSkippedCard()   {}
 
 // skippedCardEqual is SkippedCard's derived PartialEq.
 func skippedCardEqual(a, b SkippedCard) bool {
@@ -346,20 +330,8 @@ func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
 	if c.key.decisionID != "" {
 		return SkippedCardDecision{Value: c.key.decisionID}
 	}
-	if reqID, ok := d.elicitationRequestID(c.action.SessionID, AttentionLevelWaiting, c.published); ok {
-		return SkippedCardElicitation{SessionID: c.action.SessionID, RequestID: reqID}
-	}
-	if c.published == nil || (c.published.Badge == core.NotificationKindNeedsInput && c.published.DecisionForm() == nil) {
-		since := int64(0)
-		if c.published != nil {
-			since = c.published.SinceMs
-		}
-		return SkippedCardGlide{
-			SessionID:        c.action.SessionID,
-			Target:           c.action.Target,
-			SinceMs:          since,
-			CompletedOrdinal: publishedCardLatestOrdinal(c.published),
-		}
+	if reqID, ok := d.inputRequestID(c.action.SessionID, AttentionLevelWaiting, c.published); ok {
+		return SkippedCardRequest{SessionID: c.action.SessionID, RequestID: reqID}
 	}
 	if c.published != nil {
 		return SkippedCardPublished{Value: c.action.SessionID}
@@ -371,29 +343,17 @@ func (d *DashboardState) pruneSkippedCards() {
 	published := d.publishedCards
 	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
 		switch skipped := card.(type) {
-		case SkippedCardGlide:
-			if published == nil {
-				if servedPresentationAttention(d, skipped.SessionID) != AttentionLevelWaiting {
-					return true
-				}
-				target, ok := d.notificationDismissalTarget(skipped.SessionID)
-				return (!ok && skipped.Target != nil) || !notificationDismissalEqual(target, skipped.Target)
-			}
-			card := published.GetShared(skipped.SessionID)
-			return card == nil || card.Badge != core.NotificationKindNeedsInput || card.DecisionForm() != nil ||
-				card.SinceMs != skipped.SinceMs || publishedCardLatestOrdinal(card) != skipped.CompletedOrdinal ||
-				!notificationDismissalEqual(card.Dismissal, skipped.Target)
 		case SkippedCardWorkComplete:
 			notice := d.verdict(skipped.SessionID).WorkComplete
 			return notice == nil || notice.EpisodeID != skipped.EpisodeID
 		case SkippedCardPublished:
 			return published == nil || published.GetShared(skipped.Value) == nil
-		case SkippedCardElicitation:
+		case SkippedCardRequest:
 			if published != nil {
-				form := published.GetShared(skipped.SessionID).DecisionForm()
-				return form == nil || form.RequestID != skipped.RequestID
+				card := published.GetShared(skipped.SessionID)
+				return card == nil || card.Form == nil || card.Form.RequestID != skipped.RequestID
 			}
-			reqID, ok := d.elicitationRequestID(skipped.SessionID, AttentionLevelWaiting, nil)
+			reqID, ok := d.inputRequestID(skipped.SessionID, AttentionLevelWaiting, nil)
 			return !ok || reqID != skipped.RequestID
 		default:
 			return false
@@ -458,14 +418,6 @@ func (e *NotificationEntry) matches(card *CardIdentity) bool {
 // whose liveness comes from the session's pending requests.
 func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped SkippedCard) bool {
 	switch skipped := skipped.(type) {
-	case SkippedCardGlide:
-		if !d.entryIsGlideQuestion(entry) || entry.sessionID != skipped.SessionID || !notificationDismissalEqual(entry.target, skipped.Target) {
-			return false
-		}
-		if entry.published == nil {
-			return skipped.SinceMs == 0 && skipped.CompletedOrdinal == 0
-		}
-		return entry.published.SinceMs == skipped.SinceMs && publishedCardLatestOrdinal(entry.published) == skipped.CompletedOrdinal
 	case SkippedCardWorkComplete:
 		return entry.sessionID == skipped.SessionID && entry.workComplete != nil && entry.workComplete.EpisodeID == skipped.EpisodeID
 	case SkippedCardPublished:
@@ -476,14 +428,22 @@ func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped Skip
 			reflect.DeepEqual(entry.target, skipped.Value.Target)
 	case SkippedCardDecision:
 		return entry.decision != nil && entry.decision.DecisionID == skipped.Value
-	case SkippedCardElicitation:
+	case SkippedCardRequest:
 		if entry.sessionID != skipped.SessionID || entry.decision != nil {
 			return false
 		}
-		reqID, ok := d.elicitationRequestID(entry.sessionID, entry.level, entry.published)
+		reqID, ok := d.inputRequestID(entry.sessionID, entry.level, entry.published)
 		return ok && reqID == skipped.RequestID
 	}
 	return false
+}
+
+// inputRequestID identifies the explicit request for Skip, including native input.
+func (d *DashboardState) inputRequestID(sessionID string, level AttentionLevel, published *wiretypes.NotificationCard) (string, bool) {
+	if nativeInput(published) {
+		return published.Form.RequestID, true
+	}
+	return d.elicitationRequestID(sessionID, level, published)
 }
 
 // elicitationRequestID returns the request ID driving an elicitation entry:
@@ -544,18 +504,25 @@ func (d *DashboardState) entryIsElicitation(entry *NotificationEntry) bool {
 }
 
 func (d *DashboardState) entryIsGlideQuestion(entry *NotificationEntry) bool {
-	return entry.decision == nil && entry.workComplete == nil && entry.event.kind != priorityEventCompletion && entry.level == AttentionLevelWaiting && !d.entryIsElicitation(entry)
+	return entry.event.kind != priorityEventCompletion && entry.level == AttentionLevelWaiting && !d.entryIsDecision(entry)
 }
 
-// entryIsDecision is the one predicate for the Decisions tab: a Decision
-// Card, or a vanilla elicitation beside it.
+func nativeInput(card *wiretypes.NotificationCard) bool {
+	return card != nil && card.Badge == core.NotificationKindNeedsInput && card.Form != nil && card.Form.IsNative()
+}
+
+// Inferred needs-input turns belong only in Activity. A waiting badge alone
+// does not establish that the agent has an explicit request open.
 func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
-	return entry.decision != nil || entry.workComplete != nil || d.entryIsElicitation(entry) || d.entryIsGlideQuestion(entry)
+	return entry.event.kind != priorityEventCompletion && d.candidateIsDecision(&priorityCandidate{
+		id: entry.sessionID, level: entry.level, published: entry.published,
+		decision: entry.decision, workComplete: entry.workComplete,
+	})
 }
 
 // candidateIsDecision is [DashboardState.entryIsDecision] for a candidate.
 func (d *DashboardState) candidateIsDecision(candidate *priorityCandidate) bool {
-	return candidate.decision != nil || candidate.workComplete != nil || d.candidateIsElicitation(candidate) || (candidate.level == AttentionLevelWaiting && (candidate.published == nil || candidate.published.DecisionForm() == nil))
+	return candidate.decision != nil || candidate.workComplete != nil || d.candidateIsElicitation(candidate) || nativeInput(candidate.published)
 }
 
 func (d *DashboardState) quickReplyMut(sessionID string) *QuickReply {

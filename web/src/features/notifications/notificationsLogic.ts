@@ -381,7 +381,7 @@ export function activityEntries(
 /** One thing the Decisions tab asks the person to answer, newest first. */
 export type DecisionEntry =
   | { kind: 'decision'; id: string; key: string; timestampMs: number; card: DecisionCard }
-  | { kind: 'elicitation' | 'question' | 'work_complete'; id: string; key: string; timestampMs: number; row: SessionRow };
+  | { kind: 'elicitation' | 'native' | 'work_complete'; id: string; key: string; timestampMs: number; row: SessionRow };
 
 export interface DecisionSessionGroup {
   sessionId: string;
@@ -410,7 +410,6 @@ export function decisionSessionGroups(
   cards: readonly DecisionCard[],
   rowById: ReadonlyMap<string, SessionRow>,
   elicitationRows: readonly SessionRow[] = [],
-  accepted: Record<string, AcceptedDismissal> = {},
   acceptedWork: Record<string, string> = {},
   skipped: readonly string[] = [],
 ): DecisionSessionGroup[] {
@@ -443,9 +442,18 @@ export function decisionSessionGroups(
   }
   for (const row of rowById.values()) {
     if (notificationsIgnored(row)) continue;
-    const question = row.notification_card?.badge === "needs_input" && !row.notification_card.has_decision_form && !acceptedMatches(row, accepted);
-    const hasDecision = Boolean(bySession.get(row.id)?.cards.length);
-    if (question || visibleWorkComplete(row, hasDecision, acceptedWork)) groupFor(row.id, row);
+    // A needs_input badge alone can be an inferred question. Keep those
+    // completions in Activity, even when an explicit request shares the row.
+    const notification = row.notification_card;
+    if (notification?.badge === 'needs_input' && notification.form?.source === 'native') {
+      const key = `native:${row.id}:${notification.form.request_id}`;
+      groupFor(row.id, row).entries.push({ kind: 'native', id: key, key, row, timestampMs: elicitationTimestamp(row) });
+    }
+    const work = row.verdict?.work_complete;
+    if (work && visibleWorkComplete(row, Boolean(bySession.get(row.id)?.cards.length), acceptedWork)) {
+      const key = workCompleteEntryId(row.id, work.episode_id);
+      groupFor(row.id, row).entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
+    }
   }
   const groups = Array.from(bySession.values());
   for (const group of groups) {
@@ -454,13 +462,14 @@ export function decisionSessionGroups(
         right.created_at_ms - left.created_at_ms ||
         (left.decision_id < right.decision_id ? -1 : left.decision_id > right.decision_id ? 1 : 0),
     );
-    const entries: DecisionEntry[] = group.cards.map(card => ({
+    const entries = group.entries;
+    for (const card of group.cards) entries.push({
       kind: 'decision',
       key: `decision:${card.decision_id}`,
       id: card.decision_id,
       timestampMs: card.created_at_ms,
       card,
-    }));
+    });
     if (group.elicitation) {
       entries.push({
         kind: 'elicitation',
@@ -470,27 +479,7 @@ export function decisionSessionGroups(
         row: group.elicitation,
       });
     }
-    const row = group.row;
-    const notification = row.notification_card;
-    if (!notificationsIgnored(row) && notification?.badge === 'needs_input' && !notification.has_decision_form && !acceptedMatches(row, accepted)) {
-      const latest = notification.entries[notification.entries.length - 1];
-      const latestOrdinal = latest?.completed_ordinal ?? 0;
-      const latestCompletedAt = latest?.completed_at_ms ?? 0;
-      const identity =
-        notification.dismissal != null
-          ? JSON.stringify(notification.dismissal)
-          : latestOrdinal > 0 || latestCompletedAt > 0
-            ? `${notification.since_ms ?? 0}:${latestOrdinal}:${latestCompletedAt}`
-            : `${notification.since_ms ?? 0}:${row.question_message ?? ''}`;
-      const key = `question:${row.id}:${identity}`;
-      entries.push({ kind: 'question', id: key, key, row, timestampMs: notification.since_ms ?? sessionTimestamp(row) });
-    }
-    const work = row.verdict?.work_complete;
-    if (work && visibleWorkComplete(row, group.cards.length > 0, acceptedWork)) {
-      const key = workCompleteEntryId(row.id, work.episode_id);
-      entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
-    }
-    const rank = { decision: 0, elicitation: 1, question: 2, work_complete: 3 };
+    const rank = { decision: 0, elicitation: 1, native: 2, work_complete: 3 };
     entries.sort(
       (left, right) =>
         skipRank(left.key) - skipRank(right.key) ||
@@ -498,7 +487,6 @@ export function decisionSessionGroups(
         rank[left.kind] - rank[right.kind] ||
         (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
     );
-    group.entries = entries;
     group.newestTimestampMs = entries[0]?.timestampMs ?? 0;
   }
   const orderedGroups = groups.flatMap(group => {

@@ -1151,6 +1151,23 @@ const (
 	MovePurposeChildQuotaRetry
 )
 
+// A top-level automatic Move waits for actual completion, even when Jev
+// considers leftover processes unnecessary for the answer.
+func (facts ActivityFacts) forQuotaMove() ActivityFacts {
+	facts.BackgroundNeeded = nil
+	return facts
+}
+
+// QuotaMoveWorkInFlight identifies work whose completion can unblock the
+// switch. Queued prompts travel with the Move. Unknown provider state still
+// fails admission but is not a job we can wait for.
+func (facts ActivityFacts) QuotaMoveWorkInFlight() bool {
+	check := facts.forQuotaMove()
+	check.QueuedCommands = 0
+	quiet := QuietAt(&check, EpochMillis())
+	return quiet.WorkInFlight() && quiet.NoReason != quietProviderUnknown
+}
+
 // SafeToMove is the shared interruption decision for Move preparation and
 // source-lease validation.
 func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
@@ -1158,7 +1175,8 @@ func SafeToMove(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) 
 	case MovePurposeManual:
 		return SafeToReplace(facts, harness)
 	case MovePurposeQuotaRetry:
-		return facts.Execution != RelayExecutionStateClosed && SafeToReplace(facts, harness)
+		check := facts.forQuotaMove()
+		return check.Execution != RelayExecutionStateClosed && SafeToReplace(&check, harness)
 	case MovePurposeChildQuotaRetry:
 		if facts.Execution == RelayExecutionStateClosed || facts.CheckpointOnly {
 			return false

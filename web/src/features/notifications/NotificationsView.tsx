@@ -302,8 +302,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   }, [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
-    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedDismissals, acceptedWork, skipped),
-    [elicitationRows, rowMap, visibleCards, acceptedDismissals, acceptedWork, skipped],
+    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedWork, skipped),
+    [elicitationRows, rowMap, visibleCards, acceptedWork, skipped],
   );
   const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
   const orderedDecisionKey = orderedDecisions.map(entry => entry.id).join("\n");

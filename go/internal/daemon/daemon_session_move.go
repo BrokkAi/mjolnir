@@ -442,6 +442,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 				preparation.Selection.SessionID,
 				preparation.Fingerprint,
 				operational,
+				facts.isSubagent,
 			)
 			if err != nil {
 				return core.MovePreparation{}, err
