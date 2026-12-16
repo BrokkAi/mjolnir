@@ -606,6 +606,10 @@ le code de sortie, la durée et un extrait de l’erreur si disponibles. La sort
 complète peut expirer. Pour les appels `spawn_*`, `--input` fournit tous les
 paramètres enregistrés en masquant les secrets, même après expiration des détails.
 
+La reprise d’une session Mjolnir conserve les identifiants des actions. Une fois
+que Mjolnir a réindexé une transcription native modifiée, relancez
+`mj history actions` pour obtenir les nouveaux identifiants.
+
 Réglez le délai dans `config.toml`. L’historique des sessions dans les paramètres
 estime l’espace disque que vous récupéreriez.
 

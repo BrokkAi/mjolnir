@@ -92,6 +92,7 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 - 2026-12-15. The legacy worker methods keep absolute message continuations, literal matching, Markdown briefs and wiki rows. New action detail limits apply to each ordinary input and output after redaction. A truncated JSON value is returned as a string preview with `input_truncated`, while full retained spawn parameters are independent of that limit.
 
 - 2026-12-15. The user selected reader-reported completeness. Readers can return recoverable messages for inspection while flagging malformed source records. Polling keeps the previous transcript and change token until a complete read succeeds. Shared stores supersede stale files. An inaccessible root cannot establish that a conversation disappeared.
+- 2026-12-15. Keep action IDs for settled Mjolnir items restored under the same stable ID. Native readers share only a message position, so each successfully replaced transcript gets fresh action IDs. A skipped or failed read preserves the previous IDs.
 - 2026-12-15. The source migration now finishes the read-only legacy import under the controller guard. The destination receives history inside the main database. The SSH tests cover a locked destination index and restarting interrupted publication.
 
 - Decision: Store durable session history directly inside `mj.sqlite3` (next free schema revision) instead of a second SQLite database, and drop ongoing wire compatibility with standalone `brokk-sessionwiki 0.34.30`.

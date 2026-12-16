@@ -96,6 +96,11 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 		if err := importParent(q, s, "native"); err != nil {
 			return err
 		}
+		// Native message keys are positions. A replacement can put a different
+		// call at the same position, so action IDs belong to one snapshot.
+		if _, err := q.Exec("DELETE FROM history_actions WHERE session_id=?", s.ID); err != nil {
+			return err
+		}
 		for _, m := range s.Messages {
 			if err := writeHistoryMessage(q, s.ID, m); err != nil {
 				return err

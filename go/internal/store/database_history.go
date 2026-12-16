@@ -338,7 +338,10 @@ func replaceHistoryIn(q Queryer, id string, items []*core.TranscriptItem) error 
 	if ok, err := historyParent(q, id); !ok || err != nil {
 		return err
 	}
-	if _, err := q.Exec("DELETE FROM history_messages WHERE session_id=?", id); err != nil {
+	// The restored items are already in this transaction. Keep matching rows
+	// so the upsert preserves their action IDs across suspend and resume.
+	if _, err := q.Exec(`DELETE FROM history_messages WHERE session_id=?1 AND item_key NOT IN (
+ SELECT stable_id FROM materialized_transcript_items WHERE session_id=?1 AND settled=1)`, id); err != nil {
 		return err
 	}
 	if _, err := q.Exec("UPDATE history_sessions SET clear_pos=0,started_at_ms=NULL,ended_at_ms=NULL,backfill_state='complete' WHERE session_id=?", id); err != nil {

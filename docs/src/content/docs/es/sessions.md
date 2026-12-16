@@ -606,6 +606,10 @@ disponibles. La salida completa puede caducar. En las llamadas `spawn_*`,
 `--input` devuelve todos los parámetros registrados con los secretos ocultos
 incluso después de que caduque el detalle original.
 
+Al reanudar una sesión de Mjolnir se conservan los ID de las acciones. Cuando
+Mjolnir vuelva a indexar una transcripción nativa modificada, ejecuta
+`mj history actions` de nuevo para obtener los nuevos ID.
+
 Configura la antigüedad en `config.toml`. El historial de sesiones de Ajustes
 estima el espacio que recuperarías.
 

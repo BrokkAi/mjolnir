@@ -604,6 +604,9 @@ and any known exit status, duration and error excerpt. Full output may expire.
 For `spawn_*` calls, `--input` returns all recorded parameters with secrets
 redacted, even after the original detail expires.
 
+Resuming a Mjolnir session preserves action IDs. When Mjolnir reindexes a
+changed native transcript, run `mj history actions` again to get its new IDs.
+
 Set the age threshold in `config.toml`. Session History in Settings estimates
 how much disk space the change would reclaim.
 

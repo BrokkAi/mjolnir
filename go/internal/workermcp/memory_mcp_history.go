@@ -336,7 +336,7 @@ func historyToolDefinitions() []any {
 			"session_id",
 		),
 		tool("query_actions", "List or summarize tool calls across visible indexed sessions. Drill into one action_id with include_input or include_output. output_limit bounds each redacted preview in bytes. History covers top-level sessions. Full redacted spawn_* inputs survive archival. Other protected MCP payloads are withheld.", jsonvalue.Object{
-			{Key: "action_id", Value: str("Action to inspect.")},
+			{Key: "action_id", Value: str("Action to inspect. List actions again if a native transcript refresh expired the ID.")},
 			{Key: "session_id", Value: id},
 			{Key: "session_ids", Value: jsonvalue.Object{{Key: "type", Value: "array"}, {Key: "items", Value: jsonvalue.Object{{Key: "type", Value: "string"}}}}},
 			{Key: "project", Value: str("Project path.")},

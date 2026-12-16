@@ -449,12 +449,17 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 			t.Fatalf("lost live action on unreadable move: %d %v", count, err)
 		}
 	}
-	if err := os.WriteFile(path2, raw, 0600); err != nil {
+	// Another call now occupies the same position in the complete file.
+	updated := strings.NewReplacer("call-spawn", "call-replacement", "the entire brief", "replacement brief").Replace(string(raw))
+	if err := os.WriteFile(path2, []byte(updated), 0600); err != nil {
 		t.Fatal(err)
 	}
 	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND source_key=? AND archived_at_ms IS NULL", key, path2).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("lost action after completed move: %d %v", count, err)
+	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=?", key).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("reused action ID after replacement: %d %v", count, err)
+	}
+	if err := db.QueryRow("SELECT params_json FROM history_sessions JOIN history_actions USING(session_id) WHERE tool_name='spawn_agent' AND source_key=? AND archived_at_ms IS NULL", path2).Scan(&params); err != nil || !strings.Contains(params, "replacement brief") {
+		t.Fatalf("lost action after completed move: %s %v", params, err)
 	}
 	// An individual disappearance in a complete inventory releases the
 	// thread to SQLite. A returning rollout classified as a child must

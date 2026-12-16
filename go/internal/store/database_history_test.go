@@ -33,6 +33,16 @@ func TestHistoryRetainsOnlyRootSpawnAfterClearAndDestroy(t *testing.T) {
 	}
 	var action string
 	usageMust(t, db.QueryRow("SELECT action_key FROM history_actions WHERE stable_id='last'").Scan(&action))
+	// Restore the same checkpoint after a newer tool call was projected.
+	cut, err := LoadMaterializedSessionFrom(path, "root")
+	usageMust(t, err)
+	newer := *cut
+	newer.AppliedEventOrdinal++
+	later := *cut.Transcript[len(cut.Transcript)-1]
+	later.StableID, later.Position = "later", 4
+	newer.Transcript = append(newer.Transcript, &later)
+	usageMust(t, SaveMaterializedSessionTo(path, &newer))
+	usageMust(t, SaveMaterializedSessionTo(path, cut))
 	for _, id := range []string{"child", "root"} {
 		usageMust(t, deleteSessionFrom(path, id))
 	}

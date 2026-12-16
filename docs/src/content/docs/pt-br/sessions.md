@@ -639,6 +639,10 @@ quando disponíveis, o status de saída, a duração e um trecho do erro. A saí
 completa pode expirar. Nas chamadas `spawn_*`, `--input` devolve todos os
 parâmetros registrados com os segredos ocultos, mesmo após a expiração dos detalhes.
 
+Ao retomar uma sessão do Mjolnir, os IDs das ações são mantidos. Quando o
+Mjolnir reindexar uma transcrição nativa alterada, execute `mj history actions`
+novamente para obter os novos IDs.
+
 Defina o prazo em `config.toml`. O histórico de sessões nas configurações estima
 quanto espaço você recuperaria.
 
