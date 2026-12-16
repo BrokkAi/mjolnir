@@ -294,6 +294,43 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	}
 }
 
+func TestHistoryManagedCheckpointRetainsProjectAndTerminalExit(t *testing.T) {
+	db := isolatedHistory(t)
+	rec := store.TestSession("managed", "demo")
+	repo := t.TempDir()
+	root := filepath.Join(repo, ".mj", "clones", rec.ID)
+	rec.ManagedWorktree = &core.ManagedWorktree{
+		Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: repo, SourceRepository: repo,
+		WorktreeRoot: root, Branch: "feature", Target: core.ManagedWorktreeTargetLocal{},
+	}
+	if err := store.SaveSessionTo(store.DatabasePath(), &rec); err != nil {
+		t.Fatal(err)
+	}
+	code := uint32(7)
+	err := store.SeedHistoryFromCheckpoint(rec.ID, rec.Checkpoint.Sha256, func() (*core.CanonicalSessionSnapshot, error) {
+		return &core.CanonicalSessionSnapshot{Transcript: []core.CanonicalTranscriptItem{
+			{StableID: "call", Position: 1, Body: core.CanonicalTranscriptBodyTool{
+				Call: json.RawMessage(`{"toolCallId":"call","title":"shell","status":"completed"}`), TerminalRefs: []string{"term"},
+			}},
+			{StableID: "terminal:term", Position: 2, Body: core.CanonicalTranscriptBodyTerminalOutput{
+				Record: core.CanonicalTerminalOutput{TerminalID: "term", ExitCode: &code},
+			}},
+		}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var project string
+	var failed bool
+	var exit int
+	if err := db.QueryRow("SELECT project,is_error,exit_code FROM history_sessions JOIN history_actions USING(session_id)").Scan(&project, &failed, &exit); err != nil {
+		t.Fatal(err)
+	}
+	if !core.PathEqual(project, root) || !failed || exit != 7 {
+		t.Fatalf("checkpoint project=%q failed=%v exit=%v", project, failed, exit)
+	}
+}
+
 func TestHistoryLegacyArchiveImport(t *testing.T) {
 	db := isolatedHistory(t)
 	path, err := core.SessionIndexDBPath()
@@ -321,7 +358,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		if id == "foreign" || id == "moved" {
 			dir = t.TempDir()
 		}
-		_, err = old.Exec(`INSERT INTO archive VALUES(?,?,'mjolnir','project','title',NULL,NULL,'2020-01-01T00:00:00Z',?,?)`, id, filepath.Join(dir, id), transcript, kind)
+		_, err = old.Exec(`INSERT INTO archive VALUES(?,?,'mjolnir','project','title',NULL,NULL,datetime('now'),?,?)`, id, filepath.Join(dir, id), transcript, kind)
 		if err != nil {
 			t.Fatal(err)
 		}

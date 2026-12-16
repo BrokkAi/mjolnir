@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,17 +41,25 @@ func historySavepoint(tx *Transaction, id string, write func() error) {
 }
 
 func historyParent(q Queryer, id string) (bool, error) {
-	var title, harness, profile, target, dir, native string
+	var title, harness, profile, target, native string
+	var record core.SessionRecord
+	var managed []byte
 	var override, acp *string
 	err := q.QueryRow(`SELECT title,session_title_override,acp_session_title,harness_kind,last_profile,target_template_id,
- coalesce(CAST(project_directory AS TEXT),''),coalesce(native_session_id,'') FROM sessions s
- WHERE session_id=? AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=s.session_id)`, id).Scan(&title, &override, &acp, &harness, &profile, &target, &dir, &native)
+ CAST(project_directory AS TEXT),managed_worktree,coalesce(native_session_id,'') FROM sessions s
+ WHERE session_id=? AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=s.session_id)`, id).Scan(&title, &override, &acp, &harness, &profile, &target, &record.ProjectDirectory, &managed, &native)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	if managed != nil {
+		if err := json.Unmarshal(managed, &record.ManagedWorktree); err != nil {
+			return false, err
+		}
+	}
+	dir, _ := record.RecordCheckout().ProjectDirectory()
 	_, err = q.Exec(`INSERT INTO history_sessions(session_id,source,backfill_state,tool,harness,profile,target,project,title,native_id)
  VALUES(?,'mjolnir',CASE WHEN EXISTS(SELECT 1 FROM history_meta WHERE key='live_complete') THEN 'complete' ELSE 'partial' END,'mjolnir',?,?,?,?,?,?)
  ON CONFLICT(session_id) DO UPDATE SET harness=excluded.harness,profile=excluded.profile,target=excluded.target,project=excluded.project,
@@ -349,6 +358,12 @@ func replaceHistoryIn(q Queryer, id string, items []*core.TranscriptItem) error 
 	}
 	if err := rememberHistoryOwnership(q, id); err != nil {
 		return err
+	}
+	// A complete checkpoint can carry the final exit status in a separate
+	// terminal item, even when there are no materialized rows to query.
+	if outputs := core.TerminalOutputsOf(derefTranscriptItems(items)); outputs.HasStandalone() {
+		items = slices.Clone(items)
+		applyTerminalOutputs(items, outputs)
 	}
 	return projectHistoryItems(q, id, items, false)
 }

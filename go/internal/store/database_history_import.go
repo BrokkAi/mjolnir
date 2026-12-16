@@ -145,7 +145,11 @@ func legacyTime(s *string) *int64 {
 	}
 	t, err := time.Parse(time.RFC3339Nano, *s)
 	if err != nil {
-		return nil
+		// The archive writer also used SQLite datetime('now'), in UTC.
+		t, err = time.Parse(time.DateTime, *s)
+		if err != nil {
+			return nil
+		}
 	}
 	ms := t.UnixMilli()
 	return &ms

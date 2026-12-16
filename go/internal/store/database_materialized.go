@@ -1358,6 +1358,11 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 		context = append(context, core.TranscriptItem{StableID: id, Body: decoded})
 	}
 	outputs := core.TerminalOutputsOf(append(derefTranscriptItems(items), context...))
+	applyTerminalOutputs(items, outputs)
+	return nil
+}
+
+func applyTerminalOutputs(items []*core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) {
 	for i, item := range items {
 		tool, ok := item.Body.(core.TranscriptBodyTool)
 		if !ok {
@@ -1368,7 +1373,6 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 		copied.Body = tool
 		items[i] = &copied
 	}
-	return nil
 }
 
 const filteredTranscriptMatch = `session_id = ?1 AND update_ordinal > ?2
