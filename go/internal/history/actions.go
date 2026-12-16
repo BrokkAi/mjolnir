@@ -18,7 +18,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	if err := r.scope(&f, q.Project, q.SessionID, q.SessionIDs); err != nil {
 		return nil, err
 	}
-	if err := f.bounds(q.Since, q.Until, "a.started_at_ms", "a.started_at_ms"); err != nil {
+	if err := f.bounds(q.Since, q.Until, "coalesce(a.started_at_ms,s.started_at_ms,s.ended_at_ms)", "coalesce(a.started_at_ms,s.ended_at_ms,s.started_at_ms)"); err != nil {
 		return nil, err
 	}
 	if q.ActionID != nil {
@@ -72,12 +72,21 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	}
 	if position != "" {
 		stamp, key, ok := strings.Cut(position, ".")
-		at, err := strconv.ParseInt(stamp, 10, 64)
-		if !ok || key == "" || err != nil {
+		if !ok || key == "" {
 			return nil, errors.New("invalid action cursor")
 		}
-		from += " AND (a.started_at_ms,a.action_key)<(?,?)"
-		f.args = append(f.args, at, key)
+		// SQLite sorts undated actions last. An empty stamp marks that group.
+		if stamp == "" {
+			from += " AND a.started_at_ms IS NULL AND a.action_key<?"
+			f.args = append(f.args, key)
+		} else {
+			at, err := strconv.ParseInt(stamp, 10, 64)
+			if err != nil {
+				return nil, errors.New("invalid action cursor")
+			}
+			from += " AND ((a.started_at_ms,a.action_key)<(?,?) OR a.started_at_ms IS NULL)"
+			f.args = append(f.args, at, key)
+		}
 	}
 	result := object{}
 	actions := []object{}
@@ -89,10 +98,14 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	}
 	defer rows.Close()
 	var key string
-	var at int64
+	var at *int64
 	for rows.Next() {
 		if q.ActionID == nil && len(actions) >= int(q.Limit) {
-			result["next_cursor"] = encode(strconv.FormatInt(at, 10) + "." + key)
+			stamp := ""
+			if at != nil {
+				stamp = strconv.FormatInt(*at, 10)
+			}
+			result["next_cursor"] = encode(stamp + "." + key)
 			break
 		}
 		var id, stable, name, status, signal, preview, snippet string

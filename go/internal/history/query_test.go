@@ -147,6 +147,13 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		t.Fatalf("scoped %v", scoped)
 	}
 	// Resumed workers still use flat hits and absolute message indices.
+	reply := Execute(t.Context(), core.HistoryRequest{Query: core.HistoryQuerySearchSession{
+		SessionID: "first-session", Query: "retry", Limit: 1,
+	}}, nil)
+	var envelope object
+	if err := json.Unmarshal(reply.Value, &envelope); err != nil || envelope["index_state"] != "backfilling" || envelope["data"] == nil {
+		t.Fatalf("worker response %s: %v", reply.Value, err)
+	}
 	legacy := func(start int) object {
 		return queryHistory(t, "search_session", fmt.Sprintf(`{"session_id":"first-session","query":"RETR","context":1,"limit":1,"start":%d}`, start))
 	}
@@ -197,7 +204,14 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	add("new", 6, 10)
 	cursor = pageActions("b", cursor)
 	exec("DELETE FROM history_actions WHERE action_key IN ('c','b','new')")
-	pageActions("opaque", cursor)
+	add("epoch", 7, 0)
+	exec(`INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status)
+ SELECT item_key,session_id,id,'shell','completed' FROM history_messages WHERE session_id='first-session' AND item_key IN ('8','9')`)
+	cursor = pageActions("opaque", cursor)
+	cursor = pageActions("epoch", cursor)
+	cursor = pageActions("9", cursor)
+	pageActions("8", cursor)
+	exec("DELETE FROM history_actions WHERE action_key IN ('epoch','8','9')")
 	// A checkout path can be shared by unrelated bundles.
 	exec("UPDATE history_sessions SET project='/workspace/same'")
 	exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES('second-session','other','2026-01-01')")
@@ -295,7 +309,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	}
 	path := filepath.Join(dir, "rollout-2026-05-06T12-00-00-019eb9b2-1466-7e93-8b85-5b596295e96b.jsonl")
 	raw = append(raw, []byte(`
-{"timestamp":"2026-05-06T12:01:00Z","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"call-spawn","arguments":"{\"instructions\":\"the entire brief\",\"token\":\"never-save\"}"}}
+{"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"call-spawn","arguments":"{\"instructions\":\"the entire brief\",\"token\":\"never-save\"}"}}
 `)...)
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -329,6 +343,11 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	var fallback string
 	if err := db.QueryRow("SELECT text FROM history_messages WHERE text IN ('fallback','obsolete') ORDER BY text DESC").Scan(&fallback); err != nil || fallback != "fallback" {
 		t.Fatalf("SQLite source %q: %v", fallback, err)
+	}
+	// The rollout dates the session but omits the tool timestamp.
+	page := queryHistory(t, "query_actions", `{"tool":"spawn_agent","since":"2026-05-06"}`)
+	if rows := page["actions"].([]any); len(rows) != 1 || rows[0].(object)["started_at_ms"] != nil {
+		t.Fatalf("undated native action %v", page)
 	}
 	var id, key, params string
 	if err := db.QueryRow("SELECT session_id,action_key,params_json FROM history_actions WHERE tool_name='spawn_agent'").Scan(&id, &key, &params); err != nil {

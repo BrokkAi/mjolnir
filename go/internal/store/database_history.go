@@ -222,7 +222,7 @@ func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
 		params = &s
 	}
 	_, err = q.Exec(`INSERT INTO history_actions(action_key,session_id,message_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,started_at_ms,command_preview,error_snippet,params_json)
- VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,coalesce(?,''),?,coalesce(?,0),?,?,?)
+ VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,coalesce(?,''),?,?,?,?,?)
  ON CONFLICT(message_id) DO UPDATE SET stable_id=excluded.stable_id,tool_name=excluded.tool_name,status=excluded.status,is_error=excluded.is_error,
  exit_code=excluded.exit_code,signal=excluded.signal,duration_ms=excluded.duration_ms,started_at_ms=excluded.started_at_ms,
  command_preview=excluded.command_preview,error_snippet=excluded.error_snippet,params_json=excluded.params_json`,

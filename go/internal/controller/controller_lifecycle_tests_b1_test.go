@@ -404,7 +404,21 @@ func TestSessionMirrorDestroyRemovesArchivesAndOnlyItsMirror(t *testing.T) {
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 
 	PersistControllerFixture(&controller)
-	err := store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+	// The archive is the only copy. Even forced removal must wait for
+	// a verified transcript to reach the store.
+	db, err := store.OpenConnection(store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	_, err = db.Exec("CREATE TRIGGER reject_seed BEFORE INSERT ON history_sessions BEGIN SELECT RAISE(ABORT,'reject seed'); END")
+	requireNoError(t, err)
+	if err := removeSessionCheckpointArchives(sessions, sessionID, &current, true); err == nil || !strings.Contains(err.Error(), "reject seed") {
+		t.Fatalf("checkpoint retention error = %v", err)
+	}
+	_, err = os.Stat(current.ArchivePath)
+	requireNoError(t, err)
+	_, err = db.Exec("DROP TRIGGER reject_seed")
+	requireNoError(t, err)
+	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
 		_, err := controller.forceDestroySessionWith(ctx, sessionID, core.ProcessExecutor{}, BranchDispositionDelete, func(string) error { return nil })
 		return err
 	})

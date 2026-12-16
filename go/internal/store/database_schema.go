@@ -7355,7 +7355,7 @@ CREATE TABLE IF NOT EXISTS history_actions (
     exit_code       INTEGER,
     signal          TEXT NOT NULL DEFAULT '',
     duration_ms     INTEGER,
-    started_at_ms   INTEGER NOT NULL,
+    started_at_ms   INTEGER,                 -- native records may omit the timestamp
     command_preview TEXT NOT NULL DEFAULT '', -- large/variable payload columns LAST
     error_snippet   TEXT NOT NULL DEFAULT '',
     params_json     TEXT                      -- NULL for ordinary calls; full redacted JSON params for spawn_* calls

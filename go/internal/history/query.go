@@ -23,11 +23,7 @@ func Execute(ctx context.Context, req core.HistoryRequest, caller *string) core.
 	return ExecuteWithPricing(ctx, req, caller, store.UsagePricingContext{})
 }
 func ExecuteWithPricing(ctx context.Context, req core.HistoryRequest, caller *string, pricing store.UsagePricingContext) core.HistoryResult {
-	result, err := Query(ctx, req.Query, caller, pricing)
-	if err != nil {
-		return core.HistoryResultFailed(req.RequestID, err)
-	}
-	wrapped, err := json.Marshal(object{"data": result})
+	wrapped, err := queryJSON(ctx, req.Query, caller, pricing, true)
 	if err != nil {
 		return core.HistoryResultFailed(req.RequestID, err)
 	}
@@ -42,6 +38,10 @@ type reader struct {
 }
 
 func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext) (json.RawMessage, error) {
+	return queryJSON(ctx, query, caller, pricing, false)
+}
+
+func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext, relay bool) (json.RawMessage, error) {
 	if err := query.Validate(); err != nil {
 		return nil, err
 	}
@@ -76,6 +76,10 @@ func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing
 		var ready bool
 		if err = db.QueryRow("SELECT count(*)=2 FROM history_meta WHERE key IN ('live_complete','legacy_complete')").Scan(&ready); err != nil {
 			return err
+		}
+		if relay {
+			// Workers forward this envelope unchanged to MCP clients.
+			result = object{"data": result}
 		}
 		result["index_state"] = "backfilling"
 		if ready {

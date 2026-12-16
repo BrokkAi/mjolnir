@@ -159,9 +159,14 @@ func isManagedCheckpointArchiveName(name string) bool {
 // session ID equals `session_id`, so a session whose ID is a prefix of this
 // one is never touched. Retained Move sources are workspaces and checkouts
 // recorded in the database, not archive files, so they are not affected.
-func removeSessionCheckpointArchives(directory string, sessionID string, current *core.CheckpointMetadata) error {
+func removeSessionCheckpointArchives(directory string, sessionID string, current *core.CheckpointMetadata, force bool) error {
 	if current != nil {
-		RetainCheckpointHistory(sessionID, current, nil)
+		if err := RetainCheckpointHistory(sessionID, current, nil); err != nil {
+			if !force || !errors.Is(err, errUnverifiedCheckpoint) {
+				return fmt.Errorf("retain checkpoint history: %w", err)
+			}
+			slog.Warn("forced destroy is discarding an unverifiable checkpoint", "session_id", sessionID, "error", err)
+		}
 		if err := os.Remove(current.ArchivePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove session recovery archive %s: %w", current.ArchivePath, err)
 		}
@@ -189,22 +194,22 @@ func removeSessionCheckpointArchives(directory string, sessionID string, current
 	return nil
 }
 
+var errUnverifiedCheckpoint = errors.New("checkpoint verification failed")
+
 // RetainCheckpointHistory recovers a top-level session whose only surviving
 // transcript is in a checkpoint. The writer verifies it is still current.
-func RetainCheckpointHistory(id string, current *core.CheckpointMetadata, cancelled checkpoint.ArchivePurgeCancel) {
-	if err := store.SeedHistoryFromCheckpoint(id, current.Sha256, func() (*core.CanonicalSessionSnapshot, error) {
+func RetainCheckpointHistory(id string, current *core.CheckpointMetadata, cancelled checkpoint.ArchivePurgeCancel) error {
+	return store.SeedHistoryFromCheckpoint(id, current.Sha256, func() (*core.CanonicalSessionSnapshot, error) {
 		verified, err := checkpoint.VerifyArchiveStreamingUnless(current.ArchivePath, cancelled)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errUnverifiedCheckpoint, err)
 		}
 		if cancelled != nil && cancelled() {
 			return nil, checkpoint.ArchiveReadCancelled{}
 		}
 		if verified.ArchiveSha256 != current.Sha256 {
-			return nil, errors.New("checkpoint digest differs from the recorded archive")
+			return nil, fmt.Errorf("%w: checkpoint digest differs from the recorded archive", errUnverifiedCheckpoint)
 		}
 		return &verified.CanonicalSession, nil
-	}); err != nil && !checkpoint.ArchiveVerificationCancelled(err) {
-		slog.Error("could not retain checkpoint history", "session_id", id, "error", err)
-	}
+	})
 }

@@ -3932,7 +3932,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 		slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
 		return "", false, err
 	}
-	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
+	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint, false); err != nil {
 		return "", false, err
 	}
 	if err := removeSessionMirrorData(sessionID); err != nil {
@@ -4425,7 +4425,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
 			return DestroyOutcome{}, err
 		}
-		if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
+		if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint, true); err != nil {
 			return DestroyOutcome{}, err
 		}
 		if warnings, err := CleanupSessionHostSnapshotCache(sessionID, executor); err != nil {
@@ -4798,7 +4798,7 @@ func finishRetiredSessionDestroy(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, checkpoint); err != nil {
+	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, checkpoint, true); err != nil {
 		return err
 	}
 	if err := removeSessionMirrorData(sessionID); err != nil {

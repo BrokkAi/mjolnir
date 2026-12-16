@@ -946,7 +946,9 @@ func (r *RuntimeState) retainCheckpointHistory(ctx context.Context) {
 			return
 		}
 		if rec.State == core.SessionStateStopped && rec.Checkpoint != nil {
-			controller.RetainCheckpointHistory(rec.ID, rec.Checkpoint, cancelled)
+			if err := controller.RetainCheckpointHistory(rec.ID, rec.Checkpoint, cancelled); err != nil && !cancelled() {
+				slog.Error("could not retain checkpoint history", "session_id", rec.ID, "error", err)
+			}
 		}
 	}
 }
