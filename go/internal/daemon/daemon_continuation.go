@@ -85,9 +85,10 @@ func (p *pending) release() {
 }
 
 type quotaRetry struct {
-	revision *uint64
-	failures uint32
-	after    time.Time
+	waitForWork bool
+	revision    *uint64
+	failures    uint32
+	after       time.Time
 	// panicked holds the evidence of a task that panicked. Scheduling is
 	// blocked while the same evidence is presented, even after the backoff.
 	panicked      bool
@@ -119,6 +120,16 @@ func (e quotaEvidence) assessmentRevision() *uint64 {
 	}
 	revision := assessment.Revision
 	return &revision
+}
+
+func (r quotaRetry) blocked(view *client.ManagedSessionView, now time.Time) bool {
+	if r.panickedFor(view) {
+		return true
+	}
+	if !equalOptions(r.revision, optionalAssessmentRevision(view)) {
+		return false
+	}
+	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().Facts().HasBackgroundWork()
 }
 
 func (r quotaRetry) panickedFor(view *client.ManagedSessionView) bool {
@@ -961,11 +972,8 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 		revision, assessedBefore := s.assessed[id]
 		newCompletion = !assessedBefore || revision != workerAssessment.Revision
 	}
-	currentRevision := optionalAssessmentRevision(&view)
 	retry, retrying := s.retryAfter[id]
-	panicked := retrying && retry.panickedFor(&view)
-	retryReady := retrying && !panicked && (!equalOptions(retry.revision, currentRevision) || !retry.after.After(now))
-	retryBlocked := retrying && (panicked || equalOptions(retry.revision, currentRevision) && retry.after.After(now))
+	retryBlocked := retrying && retry.blocked(&view, now)
 	if key, deferred := s.admissionDeferred[id]; deferred && !equalOptions(key, completed) {
 		delete(s.admissionDeferred, id)
 	}
@@ -974,7 +982,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	// Reconciling an unanswered schedule does not need the claim, but an
 	// answer-only claim still decides what the reconciliation may plan.
 	owner := env.claim(id)
-	if !retryBlocked && (reconcile || newCompletion || admissionRetry || retryReady) &&
+	if !retryBlocked && (reconcile || newCompletion || admissionRetry || retrying) &&
 		schedulingEligible(env, id, &view) && (reconcile || owner.answers()) {
 		upgradeWork, err := s.gate.EnterUnlessDraining("quota assessment")
 		if err != nil {
@@ -1265,7 +1273,12 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 		}
 	}
 	releaseMoveReservation(result.Value)
-	if result.Err == nil && owner.modeChanged(p.answerOnly) {
+	if errors.Is(result.Err, errQuotaMoveBusy) {
+		// A worker update can settle the work without changing the assessment.
+		// The tick also covers a completion racing this preparation.
+		s.retryAfter[id] = quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
+		slog.Info("quota Move deferred until background work finishes", "session_id", id)
+	} else if result.Err == nil && owner.modeChanged(p.answerOnly) {
 		s.recheckAfterClaimChange(id, p)
 	} else {
 		slog.Warn("quota recovery could not be scheduled", "session_id", id, "result", describePlanResult(result))
@@ -1294,7 +1307,7 @@ func (s *continuationService) handleTick() {
 				continue
 			}
 			retry, retrying := s.retryAfter[id]
-			if retrying && (retry.panickedFor(&view) || retry.after.After(time.Now())) {
+			if retrying && retry.blocked(&view, time.Now()) {
 				continue
 			}
 			if schedulingEligible(env, id, &view) &&
@@ -1311,7 +1324,7 @@ func (s *continuationService) handleTick() {
 			if !found {
 				continue
 			}
-			if retry.panickedFor(&view) || retry.after.After(time.Now()) {
+			if retry.blocked(&view, time.Now()) {
 				continue
 			}
 			if schedulingEligible(env, id, &view) &&
@@ -1397,8 +1410,7 @@ func (s *continuationService) dueRecovery(id string) {
 	if _, busy := s.pending[id]; busy {
 		return
 	}
-	if retry, retrying := s.retryAfter[id]; retrying &&
-		(retry.panickedFor(&view) || equalOptions(retry.revision, optionalAssessmentRevision(&view)) && retry.after.After(time.Now())) {
+	if retry, retrying := s.retryAfter[id]; retrying && retry.blocked(&view, time.Now()) {
 		return
 	}
 	if view.Snapshot == nil {

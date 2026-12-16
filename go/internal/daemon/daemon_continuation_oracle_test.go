@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,7 @@ type continuationOraclePlanOptions struct {
 	childKind       *core.SubagentKind
 	resetAfterHours int64
 	protocol        uint32
+	running         bool
 	noDestination   bool
 	priorFailedMove bool
 }
@@ -66,6 +68,9 @@ func continuationOracleView(t *testing.T, options continuationOraclePlanOptions)
 		t.Fatal(err)
 	}
 	session := runtimeTestSession(options.id, core.DefaultWorkspaceID, core.SessionStateParked)
+	if options.running {
+		session.State = core.SessionStateRunning
+	}
 	session.HarnessKind = core.HarnessKindClaude
 	session.LastProfile = "source"
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, session.ID)}
@@ -528,5 +533,75 @@ func TestFailedOracleMoveRecordsOracleFallbackAdviceOnce(t *testing.T) {
 	}
 	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Hard-won: 0ae2581f: a distant quota stop was consumed while two commands were still running.
+func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	state, view := continuationOracleView(t, continuationOraclePlanOptions{
+		id: "one", resetAfterHours: 120, running: true,
+	})
+	remote := continuationRemote(t)
+	state.sessionManager = remote.Control
+	env := continuationEnvironment(remote)
+	env.profile = func(string) (string, bool) { return "source", true }
+	type attempt struct {
+		plan plan
+		err  error
+	}
+	attempts := make(chan attempt, 3)
+	env.quota = func(ctx context.Context, id string, current client.ManagedSessionView, answerOnly bool) (plan, error) {
+		p, err := prepare(ctx, state, id, &current, answerOnly)
+		attempts <- attempt{p, err}
+		if err != nil {
+			return nil, err
+		}
+		releaseMoveReservation(p)
+		return planObsolete{}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	gate := core.NewGate()
+	updates, task := spawnWithGate(env, *remote.Updates, ctx, gate)
+	defer continuationFinish(t, remote, cancel, task)
+	publish := func(commands int) {
+		t.Helper()
+		next := core.DeepClone(view)
+		next.Snapshot.Operational.Mut().BackgroundCommands = make([]core.BackgroundCommand, commands)
+		if err := remote.Publisher.Publish(ctx, "one", next); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			update := continuationReceive(t, &updates)
+			op := update.View.Snapshot.Operational.Get()
+			if len(op.BackgroundCommands) == commands && op.Activity.Kind != core.ActivityStateCheckingQuota {
+				return
+			}
+		}
+	}
+	publish(2)
+	select {
+	case got := <-attempts:
+		if !errors.Is(got.err, errQuotaMoveBusy) {
+			t.Fatalf("busy preparation = %+v, %v", got.plan, got.err)
+		}
+	default:
+		t.Fatal("missing initial quota assessment")
+	}
+	publish(1)
+	if len(attempts) != 0 || len(gate.ActiveLabels()) != 0 {
+		t.Fatal("retried or held admission while a command was still running")
+	}
+	publish(0)
+	select {
+	case got := <-attempts:
+		if move, ok := got.plan.(planMove); !ok || move.destination != "destination" {
+			t.Fatalf("idle preparation = %+v, %v", got.plan, got.err)
+		}
+	default:
+		t.Fatal("unchanged quota assessment did not retry when work finished")
 	}
 }

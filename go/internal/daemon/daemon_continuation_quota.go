@@ -1225,6 +1225,10 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 			}, nil
 		}
 		reservation.Release()
+		if errors.Is(err, errQuotaMoveBusy) {
+			// The source blocks every destination. Leave the assessment unanswered.
+			return nil, err
+		}
 		refused = true
 		preparationRefused(&fallback.Notice, id, candidate.ProfileID, err, fmt.Sprintf("quota-move-prepare-%s-%d", id, turn.CompletedOrdinal))
 	}

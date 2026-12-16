@@ -438,6 +438,9 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 				!equalOptionalString(operational.Continuation.CompletedCommandID, quota.CompletedCommandID) {
 				return core.MovePreparation{}, errors.New("quota Move source frontier changed during preparation")
 			}
+			if purpose == core.MovePurposeQuotaRetry && !preparation.SourceUnavailable && operational.Facts().HasBackgroundWork() {
+				return core.MovePreparation{}, errQuotaMoveBusy
+			}
 			fingerprint, err := controller.QuotaMoveFingerprint(
 				preparation.Selection.SessionID,
 				preparation.Fingerprint,
@@ -456,6 +459,8 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 func equalOptionalString(value *string, expected string) bool {
 	return value != nil && *value == expected
 }
+
+var errQuotaMoveBusy = errors.New("waiting for background work before automatic Move")
 
 func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, profileID string, quota *core.QuotaRecovery) (core.MoveSessionRequest, error) {
 	preparation, err := r.prepareMoveSessionFor(ctx, core.MoveSelection{

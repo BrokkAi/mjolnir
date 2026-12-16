@@ -668,6 +668,15 @@ const (
 	quietBackground      QuietReason = "background work"
 )
 
+// HasBackgroundWork reports work that must settle even if a turn or tool
+// currently takes precedence in Classify. Only the provider can settle its
+// native tasks. Jev can release leftover processes.
+func (facts ActivityFacts) HasBackgroundWork() bool {
+	return facts.ActiveUserShells > 0 || facts.AntigravityTaskStartedAtMs != nil ||
+		((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) &&
+			(facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0))
+}
+
 func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	no := func(reason QuietReason) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
 	if facts.Execution == RelayExecutionStateClosed {
@@ -702,11 +711,7 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	if facts.ActiveUserShells > 0 {
 		return no(quietUserShell)
 	}
-	// Only the provider can settle work it owns. For leftover processes we
-	// also take Jev's judgment into account.
-	if state.Kind == ActivityStateBackground ||
-		((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) &&
-			(facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) {
+	if facts.HasBackgroundWork() {
 		return no(quietBackground)
 	}
 	if state.HasWorkInFlight() {
