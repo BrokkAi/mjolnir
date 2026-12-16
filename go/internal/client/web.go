@@ -104,10 +104,15 @@ func (v BrowserTranscriptEntry) MarshalJSON() ([]byte, error) {
 	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
-// WordedIn is the entry as a reader of l's language sees it: a line recorded
-// with its words is worded again in l, and any other entry is returned as it
-// is.
+// WordedIn is the entry as a reader of l's language sees it: a tool row's
+// generated label is worded again in l, and a line recorded with its words is
+// worded in l too; any other entry is returned as it is.
 func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntry {
+	if e.Role == "tool" && e.ToolStatus != nil {
+		if state, ok := toolStatusLabel(l, *e.ToolStatus); ok {
+			e.Label = l.Tc("transcript role", "Tool") + " · " + state
+		}
+	}
 	if e.Words == nil || e.Words.IsZero() {
 		return e
 	}
@@ -118,6 +123,21 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 	}
 	e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
 	return e
+}
+
+// toolStatusLabel is the translated state named by a tool row's label, for
+// the states the terminal names in the reader's language.
+func toolStatusLabel(l l10n.Localizer, state string) (string, bool) {
+	switch state {
+	case ToolStatusName(core.ToolStatusCompleted):
+		return l.Tc("tool status", "done"), true
+	case ToolStatusName(core.ToolStatusFailed):
+		return l.Tc("tool status", "failed"), true
+	case ToolStatusName(core.ToolStatusPending):
+		return l.Tc("tool status", "running"), true
+	default:
+		return "", false
+	}
 }
 
 // Identity is the entry's stable id, or its ordinal when it has none.

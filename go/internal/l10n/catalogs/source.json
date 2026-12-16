@@ -1055,17 +1055,20 @@
     "tool status": {
       "done": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       },
       "failed": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       },
       "running": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       }
     },
@@ -1092,7 +1095,8 @@
       },
       "Tool": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       }
     },
