@@ -1169,10 +1169,12 @@ func TestActivityWorkCompleteBodyClickSelectsAndExpandsCard(t *testing.T) {
 func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	d := decisionCardOnlyDashboard()
 	now := decisionFixtureNow.UnixMilli()
-	// Add an open Decision Card on q1, a GLiDE prose question on d2, and a Work
+	// Add an open Decision Card on q1, a native input request on d2, and a Work
 	// Complete card on d1 so Decisions has all three card kinds visible.
 	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_open", "q1", now-1_000)})
+	form := wiretypes.CardFormNative("agent", 1, "req", now-5_000, "Confirm?")
 	qCard := wiretypes.NotificationCard{
+		Form:    &form,
 		SinceMs: now - 5_000,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: []core.NotificationStackEntry{{
@@ -1185,7 +1187,7 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	}
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert("d2", qCard)
-	d.publishedCards = &cards
+	d.SetNotificationCards(&cards)
 	attn := core.NewSnapshotMap[string, core.SessionAttention]()
 	for id, level := range d.servedAttention.Get().All() {
 		attn.Insert(id, *level)
@@ -1231,14 +1233,18 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 		t.Fatalf("clicking Work Complete Decisions header gave active=%v, want %+v", active, *workKey)
 	}
 
-	// Now click the inactive GLiDE prose-question header.
+	// Now click the inactive native request header.
 	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
 	questionHeader, ok := d.surfaceForm.ControlArea(priorityCardControl(*questionKey))
 	if !ok {
-		t.Fatalf("prose-question Decisions header missing clickable control for key %+v", *questionKey)
+		t.Fatalf("native request Decisions header missing clickable control for key %+v", *questionKey)
 	}
 	paneControlsClick(d, uv.Pos(questionHeader.Min.X, questionHeader.Min.Y))
 	if active := d.notifications.priority.current().active; active == nil || *active != *questionKey {
-		t.Fatalf("clicking prose-question Decisions header gave active=%v, want %+v", active, *questionKey)
+		t.Fatalf("clicking native request Decisions header gave active=%v, want %+v", active, *questionKey)
+	}
+	d.SetDecisionCards(nil)
+	if title, _, ok := d.newestDecisionPreview(); !ok || title != form.Message {
+		t.Fatalf("expected the native request alone in the preview, got %q", title)
 	}
 }

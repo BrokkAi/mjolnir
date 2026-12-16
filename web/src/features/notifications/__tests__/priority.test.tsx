@@ -265,7 +265,7 @@ describe('Priority feed', () => {
     } finally { stop(); }
   });
 
-  it('keeps a session’s prose question beside its open Decision Card in Decisions', () => {
+  it('keeps prose questions in Activity when the session also has a Decision Card', () => {
     hydrate(
       [
         liveRow('s1', { title: 'Proposed', attention: 'needs_input', notification_card: notification({ since_ms: NOW - 5_000 }) }),
@@ -282,7 +282,7 @@ describe('Priority feed', () => {
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (4)' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
     expect(screen.queryAllByTestId(/^notification-/)).toHaveLength(0);
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
@@ -2733,26 +2733,30 @@ it('projects questions and work complete, suppresses phantom activity, and defer
   expect(projectActivity([cardRow], cards, []).map(entry => entry.id)).toEqual(['decision:d']);
   expect(projectActivity([cardRow], [], []).map(entry => entry.id)).toEqual(['notification:card']);
   const entries = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation]));
-  expect(new Set(entries.map(entry => entry.kind))).toEqual(new Set(['decision', 'question', 'work_complete', 'elicitation']));
+  expect(new Set(entries.map(entry => entry.kind))).toEqual(new Set(['decision', 'work_complete', 'elicitation']));
   const skipped = entries[0].key;
-  const deferred = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, {}, [skipped]));
+  const deferred = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, [skipped]));
   expect(deferred.at(-1)?.key).toBe(skipped);
-  expect(flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, { work: 'ep' })).some(entry => entry.kind === 'work_complete')).toBe(false);
+  expect(flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], { work: 'ep' })).some(entry => entry.kind === 'work_complete')).toBe(false);
 });
 
-it('offers question reply and dismissal without suspend', async () => {
-  const row = liveRow('q', { attention: 'needs_input', notification_card: notification() });
+it('keeps only the explicit native request in Decisions when a stack also has inferred questions', async () => {
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({
+    form: { source: 'native', request_id: 'native-id', message: 'Confirm native request?' },
+    entries: [{ kind: 'needs_input', completed_ordinal: 1, message: 'none' }],
+    holder: 'child',
+  }) });
   hydrate([row], []);
   const dispatch = vi.fn().mockResolvedValue(undefined);
   useSessionStore.setState({ dispatchAction: dispatch });
   useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
   render(<NotificationsView />);
-  expect(screen.queryByRole('button', { name: 'Suspend' })).not.toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+  expect(screen.getByText('Confirm native request?')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'hello' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'q', text: 'hello' })));
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'dismiss-notification', session_id: 'q', target: row.notification_card!.dismissal })));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'child', text: 'hello' })));
 });
 
 it('dismisses work complete without dismissing the notification card', async () => {
@@ -2780,20 +2784,10 @@ it('orders skipped cards by skip time across sessions and within a group', () =>
   const rows = [liveRow('a'), liveRow('b')];
   const map = new Map(rows.map(row => [row.id, row]));
   const cards = [decision('a1', 'a', NOW + 3), decision('a2', 'a', NOW + 2), decision('b1', 'b', NOW + 1)];
-  const order = (skipped: string[]) => flattenDecisionGroups(decisionSessionGroups(cards, map, [], {}, {}, skipped)).map(entry => entry.key);
+  const order = (skipped: string[]) => flattenDecisionGroups(decisionSessionGroups(cards, map, [], {}, skipped)).map(entry => entry.key);
   expect(order(['decision:a1', 'decision:b1'])).toEqual(['decision:a2', 'decision:a1', 'decision:b1']);
   expect(order(['decision:b1', 'decision:a1', 'decision:a2'])).toEqual(['decision:b1', 'decision:a1', 'decision:a2']);
   expect(order(['decision:a1', 'decision:a2', 'decision:b1'])).toEqual(['decision:a1', 'decision:a2', 'decision:b1']);
-});
-
-it('shows the question time and workspace and avoids a duplicate preview', async () => {
-  const { FollowUpCard } = await import('../FollowUpCard');
-  const row = liveRow('q', { question_message: 'duplicate preview', notification_card: notification({ since_ms: NOW - 120_000, entries: [{ kind: 'needs_input', completed_ordinal: 1, message: 'none' }] }) });
-  mockFetch({});
-  render(<FollowUpCard row={row} entryKey="q" kind="question" now={NOW} workspaceName="Workspace" />);
-  expect(screen.getByText('2m ago')).toBeInTheDocument();
-  expect(screen.getByText('Workspace')).toBeInTheDocument();
-  expect(screen.queryByText('duplicate preview')).not.toBeInTheDocument();
 });
 
 it('does not offer Skip on Activity work-complete cards', () => {
@@ -2872,84 +2866,13 @@ it('cycles to the next card even after every card has been skipped', () => {
 });
 
 
-it('hides dismissal when an older worker publishes no dismissal target', async () => {
-  const { FollowUpCard } = await import('../FollowUpCard');
-  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: null }), notification_dismissal: null });
-  render(<FollowUpCard row={row} entryKey="q" kind="question" now={NOW} />);
-  expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
-});
-
-it('shows every message in a mixed question stack and labels dismissal as all', async () => {
-  const { FollowUpCard } = await import('../FollowUpCard');
-  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: { stack: { revision: 1 } }, entries: [
+it('keeps a mixed completion stack in Activity without creating a decision', () => {
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: null, entries: [
     { kind: 'needs_input', completed_ordinal: 1, message: { found: 'question' } },
-    { kind: 'important', completed_ordinal: 2, message: { found: 'important' } },
+    { kind: 'important', completed_ordinal: 2, message: { found: 'update' } },
   ] }) });
-  mockFetch({ '/api/v1/sessions/q/notification-message': url => jsonResponse({ text: url.includes('message_id=question') ? 'Question body' : 'Important body' }) });
-  render(<FollowUpCard row={row} entryKey="mixed" kind="question" now={NOW} />);
-  expect(await screen.findByText('Question body')).toBeInTheDocument();
-  expect(await screen.findByText('Important body')).toBeInTheDocument();
-  expect(screen.getAllByText('Waiting for your input')).toHaveLength(2);
-  expect(screen.getByText('Important update')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeInTheDocument();
-});
-
-it('gives successive older-worker questions without dismissal targets distinct keys, skip state, and drafts', () => {
-  const first = liveRow('q', {
-    attention: 'needs_input',
-    question_message: 'First question?',
-    notification_card: notification({
-      dismissal: null,
-      since_ms: NOW - 10_000,
-      entries: [{ kind: 'needs_input', completed_ordinal: 3, completed_at_ms: NOW - 10_000, message: 'none' }],
-    }),
-    notification_dismissal: null,
-  });
-  const second = liveRow('q', {
-    attention: 'needs_input',
-    question_message: 'Second question?',
-    notification_card: notification({
-      dismissal: null,
-      since_ms: NOW - 2_000,
-      entries: [{ kind: 'needs_input', completed_ordinal: 4, completed_at_ms: NOW - 2_000, message: 'none' }],
-    }),
-    notification_dismissal: null,
-  });
-  const firstKey = flattenDecisionGroups(decisionSessionGroups([], new Map([[first.id, first]])))[0].key;
-  const secondKey = flattenDecisionGroups(decisionSessionGroups([], new Map([[second.id, second]])))[0].key;
-  expect(firstKey).not.toBe(secondKey);
-
-  // Even synthetic cards with no entries or timestamps stay distinct by message.
-  const msgA = liveRow('q', {
-    attention: 'needs_input',
-    question_message: 'Alpha?',
-    notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null },
-  });
-  const msgB = liveRow('q', {
-    attention: 'needs_input',
-    question_message: 'Beta?',
-    notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null },
-  });
-  expect(flattenDecisionGroups(decisionSessionGroups([], new Map([[msgA.id, msgA]])))[0].key).not.toBe(
-    flattenDecisionGroups(decisionSessionGroups([], new Map([[msgB.id, msgB]])))[0].key,
-  );
-
-  // Replacing the card in one update clears Skip inheritance and Quick Reply draft.
-  hydrate([first, liveRow('other')], [decision('other-card', 'other', NOW - 5_000)]);
-  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
-  mockFetch({});
-  const { container } = render(<NotificationsView />);
-  const questionArticle = container.querySelector<HTMLElement>('section[data-decision-session-group="q"] article')!;
-  fireEvent.change(within(questionArticle).getByLabelText('Quick Reply'), { target: { value: 'draft for first' } });
-  fireEvent.click(within(questionArticle).getByRole('button', { name: 'Skip' }));
-  expect(useUiStore.getState().skippedDecisionKeys).toContain(firstKey);
-
-  act(() => {
-    useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, q: second } }));
-  });
-  const updatedArticle = container.querySelector<HTMLElement>('section[data-decision-session-group="q"] article')!;
-  expect((within(updatedArticle).getByLabelText('Quick Reply') as HTMLInputElement).value).toBe('');
-  expect(useUiStore.getState().skippedDecisionKeys).not.toContain(secondKey);
+  expect(projectActivity([row], [], []).map(entry => entry.kind === 'notification' && entry.completion?.kind)).toEqual(['needs_input', 'important']);
+  expect(decisionSessionGroups([], new Map([[row.id, row]]))).toEqual([]);
 });
 
 it('keeps an open elicitation mounted and preserves focus and secret input when another decision arrives or is skipped', () => {

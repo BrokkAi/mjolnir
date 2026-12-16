@@ -5,14 +5,14 @@
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
 │                                                   ││                                                                                                         │
-│  Priority  1 decision · 1 update                  ││                                                                                                         │
-│  <age>     Question line 1                        ││                                                                                                         │
+│  Priority  1 update                               ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │hel ───────────────────────────────────────────────││                                                                                                         │
 │› ? ACP pretty name                              ⋯ ││                                                                                                         │
 │  Question  podman  codex-1                        ││                                                                                                         │
 │  │ No messages yet                                ││                                                                                                         │
 │  │                                                ││                                                                                                         │
+│                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
@@ -108,14 +108,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 96 }; transcript=Rect { x
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                            ✦  M J O L N I R                                             │
 │                                                   ││                                                                                                         │
-│  Priority  1 decision · 1 update                  ││                               Select a session to open its conversation.                                │
-│  <age>     Question line 1                        ││                                                                                                         │
+│  Priority  1 update                               ││                               Select a session to open its conversation.                                │
 │                                                   ││                                                                                                         │
 │hel ───────────────────────────────────────────────││                                                                                                         │
 │› ? ACP pretty name                              ⋯ ││                                                                                                         │
 │  Question  podman  codex-1                        ││                                                                                                         │
-│  │ No messages yet                                │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│  │                                                │╭ No conversation open ───────────────────────────────────────────────────────────────────────────────────╮
+│  │ No messages yet                                ││                                                                                                         │
+│  │                                                │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                                                   │╭ No conversation open ───────────────────────────────────────────────────────────────────────────────────╮
 │                                                   ││No conversation open.                                                                                    │
 │                                                   ││Press Tab for Sessions, then Enter on the one to open.                                                   │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -137,19 +137,19 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 
 === short frame keeps the Priority question and reply controls (160x31) ===
 ╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ───────────────────────────────────────────────────────────────────────────────────────────────╮
-│ default ?1                                      ≡ ││ Activity (0)   Decisions (1)                                                                            │
+│ default ?1                                      ≡ ││ Activity (0)   Decisions (0)                                                                            │
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮││ ? ACP pretty name · hel · <age>                                                                        │
 │ Create   Open   Filter: ________________________  │││ Question line 1                                                                                        │
 │                                                   │││ Question line 2                                                                                        │
-│› Priority  1 decision                             │││ Question line 3                                                                                        │
-│  <age>     Question line 1                        │││ Question line 4                                                                                        │
-│                                                   │││ Question line 5…                                                                                       │
-│hel ───────────────────────────────────────────────││                                                                                                         │
+│› Priority  0 updates                              │││ Question line 3                                                                                        │
+│                                                   │││ Question line 4                                                                                        │
+│hel ───────────────────────────────────────────────│││ Question line 5…                                                                                       │
 │  ? ACP pretty name                              ⋯ ││                                                                                                         │
 │  Question  podman  codex-1                        ││                                                                                                         │
 │  │ No messages yet                                ││                                                                                                         │
 │  │                                                ││                                                                                                         │
+│                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
