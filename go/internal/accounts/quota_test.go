@@ -398,6 +398,75 @@ func TestMuseQuotaRefreshRecoversAndPopulatesDashboardWindows(t *testing.T) {
 	manager.Shutdown(t.Context())
 }
 
+func TestMuseAdaptersShareOneQuotaIdentity(t *testing.T) {
+	writeHome := func(token string) string {
+		t.Helper()
+		home := t.TempDir()
+		body := `{"providers":{"meta":{"access_token":"` + token + `"}}}`
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(body), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
+	server := func(body string) *httptest.Server {
+		t.Helper()
+		s := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			if request.URL.Path != "/muse-code/key" {
+				http.NotFound(response, request)
+				return
+			}
+			response.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(response, body)
+		}))
+		t.Cleanup(s.Close)
+		return s
+	}
+	withEmail := server(`{"user_email":"User@Example.com","subs_usage":{"weekly":{"used_percent":10}}}`)
+	withoutEmail := server(`{"subs_usage":{"weekly":{"used_percent":10}}}`)
+	probe := func(profileID string, kind core.HarnessKind, home, mintURL string) wiretypes.ProfileQuota {
+		t.Helper()
+		request := QuotaRefreshRequest{
+			ProfileID:   profileID,
+			Harness:     kind,
+			AuthScheme:  core.AuthSchemeNativeLogin{},
+			SourceHome:  home,
+			Environment: map[string]string{"TBH_MINT_BASE_URL": mintURL},
+			Cwd:         home,
+			CodexSource: core.CodexQuotaSourceChatGptLogin{},
+		}
+		outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
+		if outcome.Report.Error != nil {
+			t.Fatalf("%s: %s", profileID, *outcome.Report.Error)
+		}
+		return outcome.Report
+	}
+	want := wiretypes.HashAccountIdentity(core.HarnessKindMuse, "User@Example.com")
+	check := func(report wiretypes.ProfileQuota, wantHash string) {
+		t.Helper()
+		if report.AccountIdentityHash == nil || *report.AccountIdentityHash != wantHash {
+			t.Fatalf("%s identity = %v, want %s", report.ProfileID, report.AccountIdentityHash, wantHash)
+		}
+	}
+	home := writeHome("token")
+	check(probe("muse", core.HarnessKindMuse, home, withEmail.URL), want)
+	check(probe("muse-native", core.HarnessKindMuseNative, home, withEmail.URL), want)
+	otherHome := writeHome("other-token")
+	check(probe("muse-other", core.HarnessKindMuse, otherHome, withEmail.URL), want)
+
+	// The key response may omit the account email; one home still identifies
+	// one shared Muse login.
+	fallbackHome := writeHome("fallback-token")
+	fallback := probe("muse-fallback", core.HarnessKindMuse, fallbackHome, withoutEmail.URL)
+	nativeFallback := probe("muse-native-fallback", core.HarnessKindMuseNative, fallbackHome, withoutEmail.URL)
+	if fallback.AccountIdentityHash == nil || nativeFallback.AccountIdentityHash == nil ||
+		*fallback.AccountIdentityHash != *nativeFallback.AccountIdentityHash {
+		t.Fatalf("fallback identities = %v, %v", fallback.AccountIdentityHash, nativeFallback.AccountIdentityHash)
+	}
+	if *fallback.AccountIdentityHash == want {
+		t.Fatal("an unnamed account reused the other account's identity")
+	}
+}
+
 // TestAnIdleMuseProfileKeepsItsWeeklyFigureOnlyAcrossContinuousProbes: while
 // no five-hour window is open, Meta's key endpoint answers without any
 // usage, weekly included. The weekly figure is carried across that from the

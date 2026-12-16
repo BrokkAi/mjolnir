@@ -807,6 +807,8 @@ export interface ViewerQuota {
   rate_limited_until_epoch_seconds?: number;
   next_check_at_epoch_seconds?: number;
   has_error: boolean;
+  /** Opaque key shared by profiles that read the same account quota. */
+  account_identity_hash?: string;
 }
 
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
