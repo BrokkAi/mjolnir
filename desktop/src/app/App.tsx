@@ -29,7 +29,7 @@ import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
 import { useSystemAttention } from './systemAttention';
-import { TerminalDrawer } from './TerminalDrawer';
+import { notifyTerminalsResume, TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
 // Presence requests share the same immutable document context as notifications.
@@ -431,6 +431,7 @@ function usePowerEvents(): void {
     if (!bridge) return;
     const offResume = bridge.onResume(() => {
       useSessionStore.getState().reconnectAfterResume();
+      notifyTerminalsResume();
     });
     const lock = screenLockHandler({
       eligible: () => {

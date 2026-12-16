@@ -34,7 +34,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] Milestone 1 passed review and shipped to master at `f1ec75046`. Electron under Xvfb recovered the Settings route after a renderer crash, reconnected the dashboard stream on wake and highlighted a Go diff in both themes.
 - [x] Resolved the three #2156 review findings before merging the tray branch: the Windows Minimize-to-tray checkbox reads the saved preference offline and returns to it after a failed save; tray actions are validated against the current report and page identity so count changes keep valid clicks while removed targets and stale connections are refused; decision alert controls and their change detection share one rule, so resuming a suspended decision updates its alert once and review check-ins never offer Dismiss.
 
-- [ ] The owner chose one rule owner for Priority, the tray and OS alerts: preferences are read from the saved settings, tray clicks check the current report and document identity, and alert controls plus change detection derive from the same decision rules the card enforces.
+- [x] The owner chose one rule owner for Priority, the tray and OS alerts: preferences are read from the saved settings, tray clicks check the current report and document identity, and alert controls plus change detection derive from the same decision rules the card enforces.
+- [x] Finished #2155 terminal wake recovery. Wake retires the active attachment (including a stalled first open), reattaches immediately by terminal id and output offset, and ignores a stale response or partial error body from the retired attempt. The shared client marks an explicit upgrade refusal; wake requeues those bytes ahead of already queued input so a large paste arrives once and in order with no warning. A lost acknowledgement or bare failure discards typeahead with one warning and preserves fresh typing; a stalled resize preserves queued typing. Terminal input is non-replayable in the desktop proxy, and the worker serialized-ensure lookup has its own concurrency test.
 
 - [x] Integrated the second milestone with the published window changes. The isolated candidate passed desktop typechecking, localization and 65 desktop tests. Native activation is tied to the original document and connection, and desktop presence uses the same identity on every attempt.
 
@@ -82,6 +83,7 @@ A notification can outlive a renderer or daemon selection. Native callbacks keep
 
 ## Decision Log
 
+- Decision: Mark an explicit upgrade refusal in the shared `rawFetch` attempt state (`ApiAttemptState.refused`) while waiting for the readiness probe, and clear it before every actual attempt. Terminal wake requeues a refused byte write ahead of its queued tail; any possibly delivered write (lost acknowledgement, bare failure, or a refused retry cut short) discards the typeahead with one warning while fresh typing after the warning continues in a new queue. The desktop proxy classifies terminal input as non-replayable beside presence and notification actions.
 - Decision: Split persistence into two main-owned JSON files under `app.getPath('userData')`: `window-state.json` (ephemeral geometry/zoom/resolved-theme owned by `desktop/electron/windowState.ts`) and `desktop-prefs.json` (user-facing desktop toggles owned by `desktop/electron/prefs.ts`), keeping `connections.json` and `mj-language` untouched.
   Rationale: Geometry updates frequently on resize/move with a debounced write and asynchronous close flush, whereas user preferences change rarely and are mirrored to both the renderer Settings card and tray menu. Keeping them out of daemon `config.toml` avoids syncing desktop-only settings to phones or breaking older installed daemons.
   Date/Author: 2026-12-14 / Antigravity
@@ -100,6 +102,9 @@ A notification can outlive a renderer or daemon selection. Native callbacks keep
 - Decision: On Windows, intercept window close for minimize-to-tray only when `!quitting && prefs.showTray && prefs.minimizeToTray && tray.isActive()`.
   Rationale: On Linux environments without a StatusNotifierHost, hiding the window with no reachable tray icon would strand the user.
   Date/Author: 2026-12-14 / Antigravity
+- Decision: Closing the window now hides Mjolnir Desktop to the tray by default on Windows and Linux too: `minimizeToTray` defaults to true and is offered on both platforms. On Linux, Electron creates a Tray without a display host, so close queries the session bus StatusNotifier watcher (`IsStatusNotifierHostRegistered`, via `dbus-send` with `gdbus` fallback) and closes normally when no host is visible. On macOS close keeps hiding the window as before. Quit from the tray or app menu is the explicit exit.
+  Rationale: Tray applications stay available when the window closes, and the person exits deliberately. Probing the actual tray host avoids hiding a window into a tray icon that stock GNOME and other hostless desktops cannot show.
+  Date/Author: 2026-12-16
 
 ## Outcomes & Retrospective
 

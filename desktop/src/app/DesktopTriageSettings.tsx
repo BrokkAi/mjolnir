@@ -29,7 +29,7 @@ export function DesktopTriageSettings({ prefs, shortcuts, platform, onChange }: 
         <input type="checkbox" className="mt-1" checked={prefs?.showTray ?? false} disabled={!prefs} onChange={event => onChange({ showTray: event.target.checked })} />
         <span className="font-medium">{t('Show tray icon')}</span>
       </label>
-      {platform === 'win32' && (
+      {platform !== 'darwin' && (
         <label className="flex items-start gap-3">
           <input type="checkbox" className="mt-1" checked={prefs?.minimizeToTray ?? false} disabled={!prefs || !prefs.showTray} onChange={event => onChange({ minimizeToTray: event.target.checked })} />
           <span className="font-medium">{t('Minimize to tray')}</span>
