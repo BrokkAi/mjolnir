@@ -1337,6 +1337,34 @@ func summarizeInvocation(executable string, arguments []string) (string, bool) {
 	return summarizeInvocationWithLiterals(executable, literals, 0)
 }
 
+// invocationVerbIndex returns len(arguments) when no literal verb can be identified.
+func invocationVerbIndex(basename string, arguments []invocationArgument) int {
+	index := 0
+	if (basename == "cargo" || basename == "mbx") && len(arguments) > 0 &&
+		arguments[0].literal && strings.HasPrefix(arguments[0].value, "+") && len(arguments[0].value) > 1 {
+		index++
+	}
+	for index < len(arguments) && arguments[index].literal {
+		value := arguments[index].value
+		if !strings.HasPrefix(value, "-") {
+			if (basename == "make" || basename == "gmake") && strings.Contains(value, "=") {
+				index++
+				continue
+			}
+			return index
+		}
+		if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, value) {
+			return index
+		}
+		consumed, ok := knownOptionArguments(basename, nil, arguments, index)
+		if !ok {
+			break
+		}
+		index += consumed
+	}
+	return len(arguments)
+}
+
 func summarizeInvocationWithLiterals(executable string, arguments []invocationArgument, nesting int) (string, bool) {
 	executable, ok := normalizeCommandName(executable)
 	if !ok {
@@ -1358,40 +1386,11 @@ invocations:
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
-		index := 0
-
-		if (basename == "cargo" || basename == "mbx") && len(arguments) > 0 &&
-			arguments[0].literal && strings.HasPrefix(arguments[0].value, "+") && len(arguments[0].value) > 1 {
-			index++
+		index := invocationVerbIndex(basename, arguments)
+		if index == len(arguments) {
+			break invocations
 		}
-
-		var firstVerb string
-		for {
-			if index >= len(arguments) {
-				break invocations
-			}
-			argument := arguments[index]
-			if !argument.literal {
-				break invocations
-			}
-			if (basename == "make" || basename == "gmake") && !strings.HasPrefix(argument.value, "-") && strings.Contains(argument.value, "=") {
-				index++
-				continue
-			}
-			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
-				if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, argument.value) {
-					firstVerb = argument.value
-					break
-				}
-				if consumed, ok := knownOptionArguments(basename, nil, arguments, index); ok {
-					index += consumed
-					continue
-				}
-				break invocations
-			}
-			firstVerb = argument.value
-			break
-		}
+		firstVerb := arguments[index].value
 
 		if basename == "ssh" {
 			words = append(words, firstVerb)
@@ -1630,7 +1629,7 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	}
 	if option == "--" {
 		switch basename {
-		case "nice", "timeout", "ssh":
+		case "nice", "timeout", "ssh", "sudo", "env", "nohup", "time", "command":
 			return 1, true
 		}
 		return 0, false

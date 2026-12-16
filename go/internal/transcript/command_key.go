@@ -13,10 +13,10 @@ var subcommand = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]*$")
 func CommandPatternKey(source string) (string, bool) {
 	if script, ok := wrappedShellScript(source); ok {
 		source = script
-	} else if prefix, cut := strings.CutSuffix(source, "…"); cut {
+	} else if strings.HasSuffix(source, "…") {
 		// OneLine can remove the closing quote of a Codex shell wrapper.
 		for _, quote := range []string{"'", `"`} {
-			if script, ok := wrappedShellScript(prefix + quote); ok {
+			if script, ok := wrappedShellScript(source + quote); ok {
 				source = script
 				break
 			}
@@ -26,56 +26,34 @@ func CommandPatternKey(source string) (string, bool) {
 	for len(words) > 0 {
 		word := words[0]
 		words = words[1:]
-		if key, _, ok := strings.Cut(word.value, "="); ok && key != "" {
+		// Redaction may replace a wrapper option and its operand.
+		if key, _, ok := strings.Cut(word.value, "="); ok && key != "" || word.value == "[redacted:credential]" {
 			continue
 		}
 		name, ok := normalizeCommandName(word.value)
-		if !ok || !word.literal {
+		if !ok || !word.literal || strings.HasSuffix(name, "…") {
 			return "", false
 		}
 		name = strings.ToLower(executableBasename(name))
 		switch name {
 		case "env", "time", "command", "nohup", "nice", "sudo":
-			words = skipOptions(words, name)
+			words = words[invocationVerbIndex(name, words):]
 			if len(words) == 0 {
 				return name, true
 			}
 			continue
 		case "git", "gh", "go", "go-dev", "cargo", "docker", "podman", "kubectl", "npm", "pnpm", "yarn", "uv", "pip", "mj", "aws", "gcloud", "az", "systemctl", "mise", "nix", "brew", "apt", "apt-get", "helm", "terraform", "jj", "hg":
-			rest := skipOptions(words, name)
-			if len(rest) > 0 && rest[0].literal && subcommand.MatchString(rest[0].value) {
-				return name + " " + rest[0].value, true
+			grammar := name
+			if grammar == "go-dev" {
+				grammar = "go"
+			}
+			if i := invocationVerbIndex(grammar, words); i < len(words) && subcommand.MatchString(words[i].value) {
+				return name + " " + words[i].value, true
 			}
 		}
 		return name, true
 	}
 	return "", false
-}
-
-func skipOptions(words []invocationArgument, name string) []invocationArgument {
-	if name == "go-dev" {
-		name = "go"
-	}
-	for len(words) > 0 && words[0].literal {
-		flag := words[0].value
-		if flag == "--" {
-			return words[1:]
-		}
-		// Redaction may replace the option together with its argument.
-		if flag == "[redacted:credential]" {
-			words = words[1:]
-			continue
-		}
-		if !strings.HasPrefix(flag, "-") {
-			break
-		}
-		n, ok := knownOptionArguments(name, nil, words, 0)
-		if !ok {
-			return nil
-		}
-		words = words[n:]
-	}
-	return words
 }
 
 func previewWords(source string) []invocationArgument {
