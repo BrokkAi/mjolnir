@@ -14,7 +14,6 @@ package setup
 
 import (
 	"maps"
-	"os"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -52,40 +51,17 @@ type ProfilePresenceFailure struct {
 	BrowserReason string
 }
 
-// Why `profile` cannot be used here, or `Ok` when it can. A profile is
-// there when a harness can start from it (`HarnessProfile::ensure_ready`,
-// which every launch asks) and, for an agent that keeps its login in its
-// home, that installation still exists: the home, or the agent's own
-// command. Mjolnir runs its own pinned bridges, so a profile whose command
-// was uninstalled but whose home remains is still there. The result is nil
-// where Rust returns `Ok`.
-func ProfilePresence(id string, profile *core.HarnessProfile, executor core.CommandExecutor) *ProfilePresenceFailure {
+// Why `profile` cannot be used here, or nil when it can. A profile is
+// there when a harness can start from it (`HarnessProfile.EnsureReady`,
+// which every launch asks). Harness installation is not judged here: every
+// target receives its harness from Mjolnir's pinned managed runtime or from
+// its container image, so a command on the controller's PATH is neither
+// required nor evidence that the selected target can run the profile.
+func ProfilePresence(id string, profile *core.HarnessProfile, _ core.CommandExecutor) *ProfilePresenceFailure {
 	if err := profile.EnsureReady(id); err != nil {
 		return &ProfilePresenceFailure{
 			Detail:        alternate(err),
 			BrowserReason: l10n.F("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
-		}
-	}
-	logsInAtHome := false
-	switch profile.AuthScheme().(type) {
-	case core.AuthSchemeNativeLogin, core.AuthSchemeNativeLoginStore:
-		logsInAtHome = true
-	default:
-	}
-	// A probe that could not run says nothing, so only a command known to
-	// be absent makes the profile missing.
-	if logsInAtHome {
-		if info, err := os.Stat(profile.Home); err != nil || !info.IsDir() {
-			if installed, known := HarnessCLIInstalled(profile.Kind, executor); known && !installed {
-				name := profile.Kind.DisplayName()
-				return &ProfilePresenceFailure{
-					Detail: l10n.F(
-						"%s is not installed here: %s does not exist and `%s` is not on PATH. Install %s, or turn the profile off in Settings › Profiles.",
-						name, profile.Home, profile.Kind.CLIBinaryName(), name,
-					),
-					BrowserReason: l10n.F("%s is not installed here. Install %s, or turn the profile off in Settings › Profiles.", name, name),
-				}
-			}
 		}
 	}
 	return nil
