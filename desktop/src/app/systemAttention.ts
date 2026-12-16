@@ -9,6 +9,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
 import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, sessionDismissalIsCurrent, type AttentionBaseline } from './attentionModel';
+import { isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -110,7 +111,7 @@ export function useSystemAttention(): void {
       ...context,
       connected,
       count: activeCount,
-      working: connected ? Object.values(rows).filter(row => row.verdict.working).length : 0,
+      working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
       urgent: connected ? [
         ...decisions.map(card => ({ sessionId: card.session_id, decisionId: card.decision_id, label: card.headline })),
         ...waiting.map(row => ({ sessionId: row.id, label: row.title || row.id })),
