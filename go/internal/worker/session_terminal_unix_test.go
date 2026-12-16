@@ -190,6 +190,64 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 	}
 }
 
+// A stalled first open must not start a second shell when the viewer retries:
+// ensure serializes the live-shell lookup and creation, so a concurrent retry
+// receives the shell the first caller started.
+func TestConcurrentSessionTerminalEnsuresShareTheSerializedLiveShell(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	var ensures atomic.Int32
+	var admitted atomic.Int32
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	terminals := NewSessionTerminals(home, func(op core.RelaySessionTerminalOperation) (func(), error) {
+		if op == core.RelaySessionTerminalEnsure {
+			admitted.Add(1)
+			if ensures.Add(1) == 1 {
+				close(holding)
+				<-release
+			}
+		}
+		return func() {}, nil
+	})
+	defer terminals.Close()
+	type answer struct {
+		id  string
+		err error
+	}
+	results := make(chan answer, 2)
+	ensure := func() {
+		got, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+			Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24,
+		})
+		results <- answer{got.TerminalID, err}
+	}
+	go ensure()
+	<-holding
+	// This caller waits on the first ensure, as a retried first open does
+	// when its first request stalled before returning the terminal id.
+	go ensure()
+	select {
+	case result := <-results:
+		t.Fatalf("an ensure finished while the first held the startup lock: %+v", result)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	first := <-results
+	second := <-results
+	if first.err != nil || second.err != nil {
+		t.Fatalf("ensure errors: %v, %v", first.err, second.err)
+	}
+	if first.id == "" || first.id != second.id {
+		t.Fatalf("concurrent ensures returned %q and %q, want the same shell", first.id, second.id)
+	}
+	if admitted.Load() != 1 || ensures.Load() < 1 || terminals.Live() != 1 {
+		t.Fatalf("admitted %d, ensures %d, live %d; want one shell", admitted.Load(), ensures.Load(), terminals.Live())
+	}
+}
+
 // Ending the terminal ends a shell that is in the middle of something, and
 // what it left running, and waits for both: nothing of a session's terminal
 // outlives its worker.

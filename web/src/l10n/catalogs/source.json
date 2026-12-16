@@ -6534,6 +6534,11 @@
         "desktop/src/app/TerminalDrawer.tsx"
       ]
     },
+    "Terminal input may have reached the shell. Unsent input was discarded.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "Test notification requested.": {
       "in": [
         "web/src/features/push/useWebPush.ts"

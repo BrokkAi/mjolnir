@@ -16,6 +16,12 @@ interface FrameMessage {
   event?: unknown;
 }
 
+export const TERMINAL_RESUME_EVENT = 'mj-terminal-resume';
+
+export function notifyTerminalsResume(): void {
+  window.dispatchEvent(new Event(TERMINAL_RESUME_EVENT));
+}
+
 /**
  * The drawer under the conversation: a shell in the focused session's working
  * directory, on the session's own target.
@@ -79,6 +85,16 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [set, endTerminal]);
+
+  useEffect(() => {
+    const onResume = () => {
+      for (const iframe of frames.current.values()) {
+        iframe.contentWindow?.postMessage({ type: 'mj-system-resume' }, window.location.origin);
+      }
+    };
+    window.addEventListener(TERMINAL_RESUME_EVENT, onResume);
+    return () => window.removeEventListener(TERMINAL_RESUME_EVENT, onResume);
+  }, []);
 
   // A frame that is removed while it has the keyboard never says it lost it,
   // and the window's shortcuts would stay suspended for it.
