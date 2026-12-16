@@ -1045,16 +1045,20 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	}
 	if core.CrossTargetMoveCapturesSource(state) && !retained &&
 		operation.DestinationTarget == nil {
-		// Cross-target Move stops child sessions before source capture.
-		if err := executor.BeginResumableWork(); err != nil {
-			return err
-		}
-		stoppedChildren := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
-		if err := executor.EndResumableWork("start Move source capture"); err != nil {
-			return err
-		}
-		if stoppedChildren != nil {
-			return stoppedChildren
+		// An interrupting Move can recover the source with a checkpoint-only
+		// worker immediately. For an idle Move the parent must accept its
+		// stop first, so the shared checkpoint path stops the borrowers.
+		if idleMovePurpose(operation) == "" {
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			stoppedChildren := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+			if err := executor.EndResumableWork("start Move source capture"); err != nil {
+				return err
+			}
+			if stoppedChildren != nil {
+				return stoppedChildren
+			}
 		}
 		if executor.CancellationRequested() {
 			return core.OperationCancelled("Move cancelled before source interruption")

@@ -110,16 +110,16 @@ exit 2
 	sourceRelay, err := moveSourceRelayLease(ctx, &admission, &channels.Control, core.LatchRelaySession)
 	requireNoError(t, err)
 	defer sourceRelay.Drop()
-	heldRelay := sourceRelay.take()
-	if heldRelay == nil {
+	if !sourceRelay.isHeld() {
 		t.Fatal("Move holds the live relay")
 	}
-	if got := controllerRelayLeaseConnectionMut(&heldRelay).ProtocolVersion(); fmt.Sprint(got) != os.Getenv(core.LatchRelayMaxProtocol) {
+	connection := controllerRelayLeaseConnectionMut(&sourceRelay.v0)
+	if got := connection.ProtocolVersion(); fmt.Sprint(got) != os.Getenv(core.LatchRelayMaxProtocol) {
 		t.Fatalf("unexpected protocol version %d", got)
 	}
-	original := controllerRelayLeaseConnectionMut(&heldRelay).Client
+	original := connection.Client
 	pending := "hidden context before origin-delta stop"
-	requireNoError(t, controllerRelayLeaseConnectionMut(&heldRelay).InstallPromptContext(ctx, pending))
+	requireNoError(t, connection.InstallPromptContext(ctx, pending))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(core.LatchRelaySession))
 	operation.AcknowledgeInterruption = mode == "interrupt"
 
@@ -127,23 +127,11 @@ exit 2
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, 1)
+	executor := NewRecordingProcessExecutor(WorkerCheckpoint{})
+	leased := sourceRelay
+	sourceRelay = MoveSourceRelay{}
 	go func() {
-		_, err := controller.suspendSessionControlledWithManager(
-			callCtx,
-			&admission,
-			core.LatchRelaySession,
-			core.ProcessExecutor{},
-			&channels.Control,
-			&moveSourceCapture{operation: &operation},
-			SourceTargetDispositionRetainForInPlaceSwap,
-			checkpointExportPolicyOriginDelta,
-			&core.SuspendConsent{},
-			nil,
-			heldRelay,
-			nil,
-			SuspendSettlementSuspend,
-		)
-		results <- err
+		results <- controller.ExecuteMove(callCtx, &admission, &operation, nil, executor, &channels.Control, leased)
 	}()
 	var suspendErr error
 	select {
@@ -157,8 +145,13 @@ exit 2
 		if _, err := os.Stat(os.Getenv("MJ_TEST_CUT_QUIESCE_HOOK") + ".requested"); err != nil || !CheckpointWasDeferred(suspendErr) {
 			t.Fatalf("idle Move must defer on worker refusal: %v, %v", err, suspendErr)
 		}
+		if calls := executor.MoveStopCalls(); calls != 0 {
+			t.Fatalf("refused idle Move stopped borrowers %d times", calls)
+		}
 	} else if !strings.Contains(lifecycleCLossyChain(suspendErr), "injected quiescence refusal") {
 		t.Fatal(lifecycleCLossyChain(suspendErr))
+	} else if calls := executor.MoveStopCalls(); calls != 1 {
+		t.Fatalf("confirmed interruption stopped borrowers %d times, want once", calls)
 	}
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)

@@ -249,8 +249,17 @@ for line in sys.stdin:
 // streamed export in this process.
 type recordingExecutor struct {
 	checkpointTestsExecutor
-	mutex    sync.Mutex
-	purposes []string
+	mutex         sync.Mutex
+	purposes      []string
+	borrowerStops int
+}
+
+func (e *recordingExecutor) StopBorrowedWorkersBeforeQuiesce(context.Context) error {
+	e.borrowerStops++
+	if e.borrowerStops == 1 {
+		return fmt.Errorf("borrower stop refused")
+	}
+	return nil
 }
 
 func newRecordingExecutor() *recordingExecutor {
@@ -389,6 +398,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		}
 		fingerprint, err := controller.moveConfigurationFingerprint(&selection)
 		requireNoError(t, err)
+		// Preparing a Move from the unavailable harness requires consent.
 		operation := core.MoveOperation{
 			AcceptedOrigins:              nil,
 			QuotaStopReason:              nil,
@@ -396,7 +406,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 			QuotaContinuation:            nil,
 			PreparedDestination:          nil,
 			AcceptedPreparation:          nil,
-			AcknowledgeInterruption:      false,
+			AcknowledgeInterruption:      true,
 			TransferRoute:                nil,
 			Consent:                      core.SuspendConsent{},
 			SkipKeepPaths:                nil,
@@ -492,8 +502,20 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 			t.Fatalf("accepted stop remained after rollback: %v (%v)", err, refusal)
 		}
 
+		// Retry with the restored, idle harness. The checkpoint worker
+		// must not start until the daemon can stop the borrowers.
+		operation.AcknowledgeInterruption = false
+		operation.SourceCheckpointOnly = false
+		_, refusal = capture()
+		requireErrorContains(t, refusal, "borrower stop refused")
+		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateRunning {
+			t.Fatalf("borrower failure left the parent in %v", state)
+		}
 		deferred, err := capture()
 		requireNoError(t, err)
+		if stops := executor.borrowerStops; stops != 2 {
+			t.Fatalf("borrower stops = %d, want one per accepted parent stop", stops)
+		}
 		accepted, present, err := core.WorkerSuspendRead[core.SuspendCapture](relayRoot, core.WorkerSuspendAccepted)
 		requireNoError(t, err)
 		if !present || accepted.Operation == stale.Operation || accepted.SkipCheckoutHolders {

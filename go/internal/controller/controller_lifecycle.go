@@ -355,7 +355,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		// A refused idle cut must leave borrowers running. The live parent
 		// drains only its own processes when it has borrowers. Once it has
 		// stopped, the scoped checkpoint worker can check the whole tree.
-		idleOnly := owningSuspend && !interrupt
+		idleSuspend := owningSuspend && !interrupt
+		checkedStop := idleSuspend || idleMove != ""
+		manageBorrowers := hasBeforeClose || idleMove != ""
 		stopBorrowers := func() error {
 			if err := executor.BeginResumableWork(); err != nil {
 				return err
@@ -367,7 +369,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			if children == nil {
 				return nil
 			}
-			if idleOnly || attempt.alreadyQuiescent() {
+			if checkedStop || attempt.alreadyQuiescent() {
 				dropHeldRelay(heldRelay)
 				return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, children)
 			}
@@ -376,7 +378,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			return c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
 		}
 		if !attempt.requestRecorded() && restart == nil {
-			if hasBeforeClose && !idleOnly {
+			if manageBorrowers && !checkedStop {
 				if err := stopBorrowers(); err != nil {
 					return false, false, err
 				}
@@ -401,14 +403,13 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				if !present || mode != core.WorkerRunModeHarness {
 					return nil
 				}
-				checkedStop := idleOnly || idleMove != ""
 				// Handoff restores consent, but a reservation cannot survive
 				// loss of the old daemon connection or worker replacement.
 				stopped := func() error {
-					if (idleOnly || attempt.skipCheckoutHolders) && manager == nil {
+					if (idleSuspend || attempt.skipCheckoutHolders) && manager == nil {
 						return errors.New("suspend requires a session manager to verify worker protocol")
 					}
-					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(idleMove != "", mirrorSuspend, idleOnly, attempt.skipCheckoutHolders)
+					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(idleMove != "", mirrorSuspend, idleSuspend, attempt.skipCheckoutHolders)
 					capable, err := attempt.workerCapable(executor)
 					if err != nil {
 						return err
@@ -483,7 +484,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
-					if idleOnly && reservation == nil {
+					if idleSuspend && reservation == nil {
 						// Return a plain protocol probe lease before asking the
 						// actor for atomic admission on the current worker.
 						if probe := takeHeldRelay(heldRelay); probe != nil {
@@ -531,8 +532,8 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						if *heldRelay == nil {
 							return errors.New("cut-checked quiescence requires a relay")
 						}
-						request := core.RelayRequestRequestQuiesce{IdleSuspend: idleOnly, IdleFor: idleMove}
-						if idleOnly {
+						request := core.RelayRequestRequestQuiesce{IdleSuspend: idleSuspend, IdleFor: idleMove}
+						if idleSuspend {
 							// The actor waited for this exact barrier before
 							// handing over the lease. The worker checks it again
 							// while closing admission to new work.
@@ -698,7 +699,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 			observeOriginal = present && mode == core.WorkerRunModeHarness
 		}
-		if idleOnly && hasBeforeClose && !observeOriginal {
+		if manageBorrowers && checkedStop && !observeOriginal {
 			if err := stopBorrowers(); err != nil {
 				return false, false, err
 			}
@@ -2274,10 +2275,13 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		}
 		var relaySealed bool
 		var acceptedOrigins map[string]core.AcceptedOrigin
+		var idleMove core.MovePurpose
 		if moveIntent != nil {
-			// Reconcile any old Suspend before Move can start a recovery
-			// worker. The new worker must quiesce under this Move's scope.
-			if source := moveIntent.relay; source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
+			idleMove = idleMovePurpose(moveIntent.operation)
+			// Only an interrupting Move can start a recovery worker before
+			// the parent stop. An idle Move uses Suspend's live/dead decision
+			// and starts the checkpoint worker after the borrowers stop.
+			if source := moveIntent.relay; idleMove == "" && source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
 				capture := originDelta.captureScope()
 				if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, moveIntent.operation, source, &capture); err != nil {
 					// The old harness has already stopped if its replacement
@@ -2298,10 +2302,8 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		}
 		closed, closeErr := func() (bool, error) {
 			operationName := "suspend"
-			var idleMove core.MovePurpose
 			if moveIntent != nil {
 				operationName = "move"
-				idleMove = idleMovePurpose(moveIntent.operation)
 			}
 			var repositories *[]core.SyncRepository
 			if plainDirectory || checkpointExportPolicy == checkpointExportPolicyHistoryOnly {
