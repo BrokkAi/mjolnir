@@ -1389,7 +1389,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 					Env(marker, "1").
 					Env(core.LatchRecordSubagentAdmission, "1").
 					Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
-					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayIdleReloadProtocol), 10)))
 			})
 		}
 		return
