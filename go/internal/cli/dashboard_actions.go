@@ -1127,7 +1127,7 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 				Preparation:             prepared,
 				ExpectedProvider:        action.ExpectedProvider,
 				Queue:                   queue,
-				AcknowledgeInterruption: true,
+				AcknowledgeInterruption: prepared.Active,
 			})
 			if err != nil {
 				return nil, err
@@ -1204,9 +1204,10 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 				operation:       cancelled,
 			}))
 			outcome, err := submitAndFollowMove(ctx, cancelled, admission, daemonClient, sessionID, core.MoveSessionRequest{
-				Preparation:             preparation,
-				Queue:                   &queue,
-				AcknowledgeInterruption: true,
+				Preparation: preparation,
+				Queue:       &queue,
+				// Retry did not present a new interruption warning.
+				AcknowledgeInterruption: false,
 			})
 			if err != nil {
 				return nil, err

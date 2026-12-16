@@ -700,7 +700,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			onAccepted()
 			return outcome(prepared.OperationID, &prepared.Selection, "unchanged", nil, nil), nil
 		}
-		if checked.Active && !request.AcknowledgeInterruption {
+		// A locked retry only finishes queue admission on the destination.
+		// Activity there cannot be interrupted by a source stop.
+		if !lockedQueue && checked.Active && !request.AcknowledgeInterruption {
 			return none, errors.New("active work will be interrupted; confirm Move again with interruption acknowledgement")
 		}
 		if len(checked.QueuedCommands) != 0 && request.Queue == nil && !lockedQueue {
