@@ -74,7 +74,9 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 			return err
 		}
 		var ready bool
-		if err = db.QueryRow("SELECT count(*)=2 FROM history_meta WHERE key IN ('live_complete','legacy_complete')").Scan(&ready); err != nil {
+		if err = db.QueryRow(`SELECT count(*)=2 AND NOT EXISTS(
+ SELECT 1 FROM history_sessions WHERE source='native' AND archived_at_ms IS NULL AND change_token='')
+ FROM history_meta WHERE key IN ('live_complete','legacy_complete')`).Scan(&ready); err != nil {
 			return err
 		}
 		if relay {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,8 @@ type HistorySource struct {
 	Messages                                                                      []HistoryMessage
 }
 
-func historyWrite(ctx context.Context, fn func(Queryer) error) error {
-	_, err := submitDatabaseWrite("import history", func(c *Connection) (unitResult, error) {
+func historyWrite(ctx context.Context, label string, fn func(Queryer) error) error {
+	_, err := submitDatabaseWrite(label, func(c *Connection) (unitResult, error) {
 		if err := ctx.Err(); err != nil {
 			return unitResult{}, err
 		}
@@ -83,32 +84,111 @@ func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
 	return owned, err
 }
 
-func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
-	return historyWrite(ctx, func(q Queryer) error {
-		owned, err := nativeOwned(q, s)
+// The single native poller owns these rows until adoption. Diff on a read
+// snapshot so an append never makes the writer walk the whole transcript.
+// A later result can change an earlier action even in an append-only file.
+func nativeChanges(ctx context.Context, s *HistorySource) (edits, additions []HistoryMessage, err error) {
+	var last uint64
+	unchanged := make([]bool, len(s.Messages))
+	err = WithHistoryReadTx(ctx, func(q Queryer) error {
+		rows, err := q.Query(`SELECT m.item_key,m.sort_pos,m.role,m.created_at_ms,m.text,
+ a.message_id IS NOT NULL,coalesce(a.stable_id,''),coalesce(a.tool_name,''),coalesce(a.status,''),a.exit_code,
+ nullif(a.signal,''),a.duration_ms,coalesce(a.command_preview,''),coalesce(a.error_snippet,''),a.params_json
+ FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id WHERE m.session_id=?`, s.ID)
 		if err != nil {
 			return err
 		}
-		if owned {
-			_, err := q.Exec("DELETE FROM history_sessions WHERE session_id=? AND source='native'", s.ID)
-			return err
-		}
-		if err := importParent(q, s, "native"); err != nil {
-			return err
-		}
-		// Native message keys are positions. A replacement can put a different
-		// call at the same position, so action IDs belong to one snapshot.
-		if _, err := q.Exec("DELETE FROM history_actions WHERE session_id=?", s.ID); err != nil {
-			return err
-		}
-		for _, m := range s.Messages {
-			if err := writeHistoryMessage(q, s.ID, m); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var old HistoryMessage
+			var a HistoryAction
+			var action bool
+			var params []byte
+			if err := rows.Scan(&old.Key, &old.Position, &old.Role, &old.Created, &old.Text, &action, &a.StableID, &a.Name, &a.Status, &a.Exit, &a.Signal, &a.Duration, &a.Preview, &a.Snippet, &params); err != nil {
 				return err
 			}
+			last = max(last, old.Position)
+			if old.Position == 0 || old.Position > uint64(len(s.Messages)) {
+				continue
+			}
+			if action {
+				a.Params = params
+				old.Action = &a
+			}
+			i := old.Position - 1
+			unchanged[i] = reflect.DeepEqual(old, storedMessage(s.Messages[i]))
 		}
-		_, err = q.Exec("DELETE FROM history_messages WHERE session_id=? AND sort_pos>?", s.ID, len(s.Messages))
-		return err
+		return rows.Err()
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	// Both native and legacy imports number messages from position one.
+	end := min(last, uint64(len(s.Messages)))
+	for i, m := range s.Messages[:end] {
+		if !unchanged[i] {
+			edits = append(edits, m)
+		}
+	}
+	return edits, s.Messages[end:], nil
+}
+
+func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
+	edits, additions, err := nativeChanges(ctx, s)
+	if err != nil {
+		return err
+	}
+	// Commit edits to the previous snapshot together, then grow the new
+	// transcript in prefixes. Only the final prefix can satisfy a cache hit.
+	for first := true; ; first = false {
+		n := min(len(additions), historyBatchSize)
+		done := n == len(additions)
+		var owned bool
+		err := historyWrite(ctx, "index native history", func(q Queryer) error {
+			var err error
+			owned, err = nativeOwned(q, s)
+			if err != nil {
+				return err
+			}
+			if owned {
+				_, err = q.Exec("DELETE FROM history_sessions WHERE session_id=? AND source='native'", s.ID)
+				return err
+			}
+			if first || done {
+				parent := *s
+				if !done {
+					parent.Token = ""
+				}
+				if err := importParent(q, &parent, "native"); err != nil {
+					return err
+				}
+			}
+			if first {
+				if _, err := q.Exec("DELETE FROM history_messages WHERE session_id=? AND sort_pos>?", s.ID, len(s.Messages)); err != nil {
+					return err
+				}
+				for _, m := range edits {
+					// A different call at the same position needs a fresh action ID.
+					if err := removeHistoryItem(q, s.ID, m.Key); err != nil {
+						return err
+					}
+					if err := writeHistoryMessage(q, s.ID, m); err != nil {
+						return err
+					}
+				}
+			}
+			for _, m := range additions[:n] {
+				if err := writeHistoryMessage(q, s.ID, m); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil || owned || done {
+			return err
+		}
+		additions = additions[n:]
+	}
 }
 
 // ReconcileNativeSources acts on identities after all readers have
@@ -117,7 +197,7 @@ func ReconcileNativeSources(ctx context.Context, missing, ignored []string) erro
 	if len(missing)+len(ignored) == 0 {
 		return nil
 	}
-	return historyWrite(ctx, func(q Queryer) error {
+	return historyWrite(ctx, "reconcile native history", func(q Queryer) error {
 		if len(ignored) > 0 {
 			ids, err := json.Marshal(ignored)
 			if err != nil {
@@ -170,7 +250,7 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 		return err
 	}
 	finish := func() error {
-		return historyWrite(ctx, func(q Queryer) error {
+		return historyWrite(ctx, "finish legacy history", func(q Queryer) error {
 			_, err := q.Exec("INSERT OR IGNORE INTO history_meta VALUES('legacy_complete','1')")
 			return err
 		})
@@ -303,7 +383,7 @@ func importLegacyRecord(ctx context.Context, s *HistorySource, original string) 
 	const batch = 500
 	for first := 0; first < len(s.Messages); first += batch {
 		end := min(first+batch, len(s.Messages))
-		if err := historyWrite(ctx, func(q Queryer) error {
+		if err := historyWrite(ctx, "import legacy history", func(q Queryer) error {
 			if s.Native != "" {
 				owned, err := nativeOwned(q, s)
 				if err != nil || owned {

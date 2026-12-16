@@ -806,3 +806,50 @@ func TestHistoryDoesNotWriteReplacementUnderDiscoveredIdentity(t *testing.T) {
 		t.Fatalf("stored %d messages: %v", count, err)
 	}
 }
+
+func TestNativeHistoryResumesAfterInterruptedAppend(t *testing.T) {
+	db := isolatedHistory(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := db.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO history_meta VALUES ('live_complete','1'), ('legacy_complete','1');
+ CREATE TRIGGER interrupt BEFORE INSERT ON history_messages WHEN new.sort_pos=65
+ BEGIN SELECT RAISE(ABORT,'interrupted append'); END`)
+	s := store.HistorySource{ID: store.NativeHistoryID("codex", "append"), Native: "append", Tool: "codex", Harness: "codex", Token: "first"}
+	for i := 0; i < 65; i++ {
+		s.Messages = append(s.Messages, store.HistoryMessage{Key: fmt.Sprint(i), Position: uint64(i + 1), Role: "tool", Text: "tool", Action: &store.HistoryAction{Name: "spawn_agent", Status: "completed", Params: json.RawMessage(`{"instructions":"do the work"}`)}})
+	}
+	refresh := func() error { return store.UpsertPolledNativeSession(t.Context(), &s) }
+	if err := refresh(); err == nil || !strings.Contains(err.Error(), "interrupted append") {
+		t.Fatalf("interrupt: %v", err)
+	}
+	var prefix int
+	var token string
+	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions").Scan(&token, &prefix); err != nil || token != "" || prefix == 0 || prefix >= 65 {
+		t.Fatalf("token %q, prefix %d: %v", token, prefix, err)
+	}
+	if state := queryHistory(t, "query_actions", `{"summary_only":true}`)["index_state"]; state != "backfilling" {
+		t.Fatalf("interrupted index: %v", state)
+	}
+	exec(`DROP TRIGGER interrupt;
+ CREATE TRIGGER keep_messages BEFORE UPDATE ON history_messages BEGIN SELECT RAISE(ABORT,'rewrote message'); END;
+ CREATE TRIGGER keep_actions BEFORE DELETE ON history_actions BEGIN SELECT RAISE(ABORT,'deleted action'); END`)
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	s.Messages = append(s.Messages, store.HistoryMessage{Key: "65", Position: 66, Role: "user", Text: "continue"})
+	s.Token = "second"
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions").Scan(&token, &count); err != nil || token != "second" || count != 66 {
+		t.Fatalf("token %q, messages %d: %v", token, count, err)
+	}
+	if state := queryHistory(t, "query_actions", `{"summary_only":true}`)["index_state"]; state != "ready" {
+		t.Fatalf("completed index: %v", state)
+	}
+}
