@@ -831,7 +831,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	session := runningSession()
 	d := dashboardWithSession(session)
 	d.nowFunc = func() time.Time { return decisionFixtureNow }
-	d.focus = FocusTranscript
+	d.focus = FocusPrompt
 	card := decisionFixtureCard("cache", session.ID)
 	other := decisionFixtureCard("other", "another-session")
 	other.Headline = "Another session's card"
@@ -860,11 +860,14 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	lines = draw()
 	d.decisionReplyMut(card.DecisionID, session.ID).editor.SetSingleLinePromptText("unsent inbox draft")
 	componentEventsClick(d, point(lines, "Use Redis"))
+	if d.Focus() != FocusSessionDecisions {
+		t.Fatalf("option click left Enter bound to %v", d.Focus())
+	}
 	lines = draw()
 	appendCombinedGolden(&output, "choice selected in the scrolled pane", 120, 40, lines)
-	action := componentEventsClick(d, point(lines, "Confirm option 2"))
+	action := d.HandleKey(key(tea.KeyEnter))
 	response, ok := action.(DashboardActionRespondDecision)
-	if !ok || response.DecisionID != card.DecisionID || response.OptionID != "redis" || response.Note != "" || !d.TranscriptHasFocus() {
+	if !ok || response.DecisionID != card.DecisionID || response.OptionID != "redis" || response.Note != "" {
 		t.Fatalf("inline response %#v, focus %v", action, d.Focus())
 	}
 	d.SetDecisionCards([]core.DecisionCard{other})
@@ -910,7 +913,9 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 		t.Fatal("confirmation crossed a replacement before the next frame")
 	}
 	draw()
-	answer, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	d.HandleKey(key(tea.KeyEnd))
+	lines = draw()
+	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)
 	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" {
 		t.Fatalf("keyboard confirmation %#v", answer)
 	}

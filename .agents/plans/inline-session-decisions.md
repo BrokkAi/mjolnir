@@ -35,7 +35,7 @@ Priority is the inbox. Its terminal renderer is streamContext.addDecisionCard in
 
 In desktop/src/app/Conversation.tsx render DecisionCardItem in conversation mode alongside the transcript. Let the pane grow to half the available space above the composer and scroll independently. Verify shared response state and the absence of queue actions with the web tests.
 
-Next use the space above the composer or elicitation (a blocking agent question) in go/internal/chat/chat_active_render.go. Supply the dashboard decision pane from go/internal/tui/combined.go through chat.ChatRegions. Use the existing question layout rule to size the pane. Paint only visible rows with the existing Priority renderer, and dispatch its controls in go/internal/tui/decision_cards.go without changing focus. Verify scrolling and a rendered fixture.
+Next use the space above the composer or elicitation (a blocking agent question) in go/internal/chat/chat_active_render.go. Supply the dashboard decision pane from go/internal/tui/combined.go through chat.ChatRegions. Use the existing question layout rule to size the pane. Paint only visible rows with the existing Priority renderer, and dispatch its controls in go/internal/tui/decision_cards.go with the clicked pane focused. Verify scrolling and a rendered fixture.
 
 ## Concrete Steps
 
@@ -72,3 +72,5 @@ Updated after keyboard review on 2026-12-16. Tab now visits the visible decision
 The single-card revision also uses the same pane in go/internal/tui/stopped_subagents.go. Desktop Resume goes through openSessionResume in desktop/src/app/sessionNavigation.ts to keep unsent files safe in both panes. The golden checks card navigation and changing feed order.
 
 Updated after history-loading review on 2026-12-16. Render decisions from the independent session feed even while a transcript is opening or unavailable. Both kinds of stopped session now exercise the common terminal layout. A temporary React render check exercised missing, blocked, failed and loaded history plus the split-pane attachment guard.
+
+On 2026-12-16 the user chose to give the terminal decision pane keyboard focus on click. The golden now starts with prompt focus and confirms a clicked option with Enter. In Electron, the existing conversation scroll observer also tracks viewport size. With 60 messages in Chromium, opening the pane previously hid the last 273 pixels. The transcript now stays at the end when following, and stays at position 100 when reading earlier messages. A common flexible transcript container keeps the pane above the input even during session detail errors.

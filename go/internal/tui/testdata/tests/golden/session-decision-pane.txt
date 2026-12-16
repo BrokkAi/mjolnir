@@ -28,7 +28,7 @@
 │                                      ││> What would you like to build?                                               │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╰─────────────────────────────────────────────────── Enter  send   /  commands ╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -38,7 +38,7 @@
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b then g sessions · t rendering · : / ? palette
+Tab pane · Ctrl-V paste · Enter send · Ctrl-R history · Shift-Enter newline │ ctrl+b then t rendering · : / ? palette
 
 === choice selected in the scrolled pane (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
@@ -63,7 +63,7 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 │                                      ││ Context                                                                      │
 │                                      ││ ▾ ?1 What does Redis cost per month?                                         │
 │                                      ││ ▾ ?2 Can we roll back?                                                       ▐
-│                                      ││                                                                              ▐
+│                                      ││ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                   ▐
 │                                      ││  Confirm option 2   Dismiss                                                  ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
@@ -80,7 +80,7 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b then g sessions · t rendering · : / ? palette
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === decision above an agent question (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮

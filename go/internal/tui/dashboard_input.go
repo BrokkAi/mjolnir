@@ -331,6 +331,12 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		return DashboardActionNone{}
 	case chat.ScrollbarPointerIgnored:
 	}
+	// Transfer the keyboard on press, before the scrollbar or a card button
+	// consumes the gesture. Enter must never send a draft after a choice.
+	if inputMouseLeftDown(mouse) && rectContains(d.inlineDecisions.area, column, row) {
+		d.focus = FocusSessionDecisions
+		d.recordEventHandled()
+	}
 	switch pointer := d.notifications.scrollbar.HandleMouse(mouse).(type) {
 	case chat.ScrollbarPointerScrollTo:
 		if !d.inlineDecisions.area.Empty() {
