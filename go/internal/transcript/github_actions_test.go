@@ -121,6 +121,8 @@ func TestCreatesCommentsAndReviewsFromShellCommands(t *testing.T) {
 	}
 	for _, command := range []string{
 		"gh pr comment 12 -R o/r -b hello",
+		`./tools/\[local\]/gh pr comment 12 -R o/r`,
+		`C:/tools\gh pr comment 12 -R o/r`,
 		"gh issue comment 12 -R o/r",
 		"gh pr review 12 -R o/r",
 		"gh api -f body=hi repos/o/r/issues/12/comments",
@@ -132,6 +134,9 @@ func TestCreatesCommentsAndReviewsFromShellCommands(t *testing.T) {
 			kind = core.GithubEventKindReview
 		}
 		githubExpectActions(t, command, got, githubTypedAction("o", "r", 12, 99, kind))
+	}
+	for _, command := range []string{`$runner gh pr comment 12 -R o/r`, `'build\gh' pr comment 12 -R o/r`} {
+		githubExpectActions(t, command, githubActionsRun(command, map[string]any{"id": 99}))
 	}
 	githubExpectActions(t, "gh pr review 7", githubActionsRun("gh pr review 7", map[string]any{}),
 		githubAction(GithubActionKindComment, "default", "repo", 7, nil))

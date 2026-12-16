@@ -56,26 +56,13 @@ func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
 }
 
 func executableWord(word *syntax.Word, source string) (string, bool) {
-	raw := wordText(word, source)
-	if raw == "" || isDynamicWord(word) {
-		return "", false
-	}
-	for _, part := range word.Parts {
-		if lit, ok := part.(*syntax.Lit); ok && strings.ContainsAny(lit.Value, "*?[{~") {
-			return "", false
-		}
-	}
-	name, ok := shellLiteralText(word, source)
-	if core.IsWindowsAbsolute(raw) {
-		name = raw
-	}
+	name, ok := shellExecutable(word, source)
 	if !ok || strings.HasSuffix(name, "…") || strings.Contains(name, "[redacted:") {
 		return "", false
 	}
 	base := executableBasename(name)
 	// Bare names and POSIX paths carry no evidence of a Windows target.
 	if core.IsWindowsAbsolute(name) {
-		base, _ = core.ProjectFileName(name)
 		base = launcherName(strings.ToLower(base))
 	}
 	// OneLine collapses whitespace even inside quotes.

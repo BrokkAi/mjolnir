@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user chose shared shell and executable path rules after the third executable-grouping review. `shellExecutable` checks expansions with the pinned shell library before unescaping a literal name. `executableBasename` uses POSIX slash rules except for explicit Windows drive paths. Live summaries, history grouping, shell wrapper recognition and GitHub command scanning use the same helpers. This changes live summary rules and advances ToolSummaryVersion to 16. The normal cache reader recomputes stale summaries when source data is retained. Compacted rows keep their saved summary.
+
 - Public review confirmed that upgraded workers may receive an old read with an explicit `aggregate` boolean. Accept it through worker compatibility dispatch with the same value validation as other resumed calls. Keep HTTP strict and omit it from the advertised schema. Freeze unqualified archive memory names at the set the legacy writer could produce.
 
 - The user chose to retain the shared catalog rule for host paths. A path on multiple hosts remains ambiguous even alongside explicit IDs. Use the project ID or omit the path for exact calls (issue #2171). Keep the HTTP endpoint on its existing protocol until HTTP and MCP activate together.

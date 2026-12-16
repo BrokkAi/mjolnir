@@ -7,7 +7,10 @@ package transcript
 import (
 	"strings"
 
+	"mvdan.cc/sh/v3/pattern"
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // parseShell parses source as bash. On a syntax error the file holds the
@@ -34,6 +37,31 @@ func sourceSpan(source string, start, end syntax.Pos) (string, bool) {
 func wordText(word *syntax.Word, source string) string {
 	text, _ := sourceSpan(source, word.Pos(), word.End())
 	return text
+}
+
+// shellExecutable reads a literal command word without expanding it. Check
+// unquoted parts before unescaping so quoted and escaped wildcards stay literal.
+func shellExecutable(word *syntax.Word, source string) (string, bool) {
+	raw := wordText(word, source)
+	if raw == "" || strings.HasPrefix(raw, "~") || isDynamicWord(word) {
+		return "", false
+	}
+	// SplitBraces replaces the word's parts when it finds an expansion.
+	probe := *word
+	if syntax.SplitBraces(&probe) {
+		return "", false
+	}
+	for _, part := range word.Parts {
+		if lit, ok := part.(*syntax.Lit); ok && pattern.HasMeta(lit.Value, 0) {
+			return "", false
+		}
+	}
+	if core.IsWindowsAbsolute(raw) {
+		// Preserve unquoted drive paths before shell unescaping removes separators.
+		return raw, true
+	}
+	name, ok := shellLiteralText(word, source)
+	return name, ok && name != ""
 }
 
 // isNonCommandBuiltin reports shell builtins that tree-sitter-bash parses as

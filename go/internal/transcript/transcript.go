@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,7 +46,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 15
+const ToolSummaryVersion uint8 = 16
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -809,37 +810,14 @@ func stringValue(value *string) string {
 	return *value
 }
 
-// executableBasename is the name an executable path ends in. A path with a
-// `/` is POSIX, where a backslash is an ordinary character; otherwise a
-// backslash that is not followed by whitespace (which would be an escaped
-// space) makes it a Windows path.
+// A drive path uses both Windows separators. Otherwise a literal backslash
+// is part of the executable name, regardless of the controller's OS.
 func executableBasename(executable string) string {
-	lastSegment := func(separator byte) string {
-		trimmed := strings.TrimRight(executable, string(separator))
-		name := trimmed[strings.LastIndexByte(trimmed, separator)+1:]
-		if name == "" {
-			return executable
-		}
+	if core.IsWindowsAbsolute(executable) {
+		name, _ := core.ProjectFileName(executable)
 		return name
 	}
-	if strings.Contains(executable, "/") {
-		return lastSegment('/')
-	}
-	for index := 0; index+1 < len(executable); index++ {
-		if executable[index] == '\\' && !transcriptASCIIWhitespace(executable[index+1]) {
-			return lastSegment('\\')
-		}
-	}
-	return executable
-}
-
-// transcriptASCIIWhitespace is Rust's u8::is_ascii_whitespace.
-func transcriptASCIIWhitespace(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\f', '\r':
-		return true
-	}
-	return false
+	return path.Base(executable)
 }
 
 func launcherName(basename string) string {
@@ -901,10 +879,10 @@ func wrappedShellScript(command string) (string, bool) {
 	// Only the name and its arguments: an environment assignment before the
 	// shell is part of what the command does.
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 || isDynamicWord(call.Args[0]) {
+	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 {
 		return "", false
 	}
-	name, ok := normalizeCommandName(wordText(call.Args[0], command))
+	name, ok := shellExecutable(call.Args[0], command)
 	if !ok || !isShellInterpreter(name) {
 		return "", false
 	}
@@ -1332,11 +1310,7 @@ type invocationArgument struct {
 }
 
 func summarizeCall(call *syntax.CallExpr, source string, nesting int) (string, bool) {
-	name := call.Args[0]
-	if isDynamicWord(name) {
-		return "", false
-	}
-	executable, ok := normalizeCommandName(wordText(name, source))
+	executable, ok := shellExecutable(call.Args[0], source)
 	if !ok {
 		return "", false
 	}
@@ -1371,7 +1345,8 @@ invocations:
 			words = append(words, summarizeShellInvocation(basename, arguments, nesting))
 			break invocations
 		}
-		words = append(words, basename)
+		// Display an executable containing spaces as one shell word.
+		words = append(words, strings.ReplaceAll(basename, " ", `\ `))
 		// Windows launchers use the same command grammar as their Unix names.
 		basename = launcherName(basename)
 		if !isSummaryExecutable(basename) {

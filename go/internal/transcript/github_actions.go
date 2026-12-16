@@ -237,7 +237,11 @@ func githubShellCommands(source string, out *[][]string) {
 				words = append(words, raw)
 			}
 		}
-		for _, arg := range call.Args {
+		// Keep the executable slot even for a dynamic name. The first
+		// argument must never take its place.
+		name, _ := shellExecutable(call.Args[0], source)
+		words = append(words, name)
+		for _, arg := range call.Args[1:] {
 			if text, ok := shellLiteralText(arg, source); ok {
 				words = append(words, text)
 			}
@@ -762,8 +766,7 @@ func (s *githubScan) command(words []string, inherited *githubRepo) {
 	if index >= len(words) {
 		return
 	}
-	executable := words[index]
-	name := executable[strings.LastIndex(executable, "/")+1:]
+	name := executableBasename(words[index])
 	args := words[index+1:]
 	switch name {
 	case "sh", "bash", "dash", "zsh":

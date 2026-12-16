@@ -497,6 +497,35 @@ func TestShellSummarySkipsArithmeticCommandsAndTestExpressions(t *testing.T) {
 	})
 }
 
+func TestShellExecutableAcrossSummaries(t *testing.T) {
+	var parser CommandParser
+	for _, tc := range []struct{ source, summary, group string }{
+		{`./tools/\[local\]/git status`, "git status", "git"},
+		{`'build\debug' status`, `build\debug`, `build\debug`},
+		{`./build\* now`, "build*", "build*"},
+		{`./build\? now`, "build?", "build?"},
+		{`./build\{a,b\} now`, "build{a,b}", "build{a,b}"},
+		{`./build{a,b} now`, "Bash", ""},
+		{`./build[ab] now`, "Bash", ""},
+		{`./tools/\[local\]/'g'it status`, "git status", "git"},
+		{`C:/tools\git.exe status`, "git.exe status", "git"},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			call := newTranscriptTestCall("shared", "Bash").kind(acp.ToolKindExecute).rawInput(transcriptCommand(tc.source)).build()
+			if got := ToolCallPresentation(call).Summary; got != tc.summary {
+				t.Errorf("summary %q, want %q", got, tc.summary)
+			}
+			preview := ToolCommandPreview(call)
+			if preview == nil {
+				t.Fatal("missing command preview")
+			}
+			if got, ok := parser.CommandPatternKey(*preview); got != tc.group || ok != (tc.group != "") {
+				t.Errorf("group %q, %t, want %q", got, ok, tc.group)
+			}
+		})
+	}
+}
+
 func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 	for _, entry := range []struct {
 		command  any
@@ -507,6 +536,7 @@ func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 		{"./.venv/bin/python script.py", "python"},
 		{"/usr/local/bin/git -C repo status", "git status"},
 		{"/bin/bash -lc '/home/jonathan/Projects/i2m-simple/.venv/bin/python a.py'", "python"},
+		{[]string{`build\debug`, "status"}, `build\debug`},
 		{`'C:\Users\dev\.venv\Scripts\python.exe' script.py`, "python.exe"},
 		{`'/tmp/tools/report\python' script.py`, `report\python`},
 		{`'/tmp/tools/my\bash' -c 'echo hi'`, `my\bash`},
