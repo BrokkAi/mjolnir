@@ -480,9 +480,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			continue
 		}
 		quota := accounts.SurfaceQuotaReport(&reported)
+		var profileConfig *core.HarnessProfile
 		// The viewer reads stored reports, which keep every pool; show the
 		// pools the profile uses, as the published quota does.
 		if config, err := controllerArg.Config.NamedProfile(profile.ID); err == nil {
+			profileConfig = &config
 			quota.RetainAntigravityPools(config.AntigravityPools())
 		}
 		// Only plans that keep Argon apart report its pool. A reading lists
@@ -509,6 +511,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			RefreshedAtEpochSeconds:      quota.RefreshedAtEpochSeconds,
 			RateLimitedUntilEpochSeconds: quota.RateLimitedUntilEpochSeconds,
 			HasError:                     quota.Error != nil,
+			AccountIdentityHash:          accounts.QuotaAccountIdentity(profileConfig, &quota),
 		}
 		if next, ok := quota.NextCheckAt(); ok {
 			viewerQuota.NextCheckAtEpochSeconds = &next

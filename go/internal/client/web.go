@@ -85,6 +85,13 @@ type BrowserTranscriptEntry struct {
 	// ToolStatus is a tool call's state, for a tool entry. Nil for every
 	// other role.
 	ToolStatus *string `json:"tool_status,omitempty"`
+	// ToolTitle is the full call title an inline tool row shows, for a tool
+	// entry under the inline layout. Empty under the grouped layout.
+	ToolTitle string `json:"tool_title,omitempty"`
+	// ToolPreview is the clipped head and tail an inline tool row shows
+	// before it is opened. Nil outside the inline layout or when the call has
+	// no output to show.
+	ToolPreview *BrowserToolPreview `json:"tool_preview,omitempty"`
 	// Diffstats are the changed files a tool reported, as data rather than as
 	// extra lines appended to Lines. The terminal formats these for a
 	// terminal; a browser re-parsing that formatting is how the phone came to

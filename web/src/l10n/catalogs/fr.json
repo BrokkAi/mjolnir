@@ -765,6 +765,7 @@
     "Enter both CPUs and memory, or leave both empty for the target default.": "Saisissez à la fois les CPU et la mémoire, ou laissez les deux vides pour utiliser la valeur par défaut de la cible.",
     "Enter sends your reply and resumes review.": "Entrée envoie la réponse et relance la relecture.",
     "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": "Saisissez le code à six chiffres affiché par %s ou dans la fenêtre Visionneuse web du tableau de bord.",
+    "Error: %s": "Erreur : %s",
     "Est $": "Est. $",
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": "Transfert estimé : %d octets d'état de session, %d octets du répertoire de conservation, %d octets de delta Git.",
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory.": "Transfert estimé : %d octets d'état de session, %d octets du répertoire de conservation.",
@@ -1745,6 +1746,10 @@
     "… %d later message omitted": {
       "one": "… %d message suivant omis",
       "other": "… %d messages suivants omis"
+    },
+    "… +%d line": {
+      "one": "… +%d ligne",
+      "other": "… +%d lignes"
     },
     "‹ Previous": "‹ Précédente",
     "● working": "● au travail"
