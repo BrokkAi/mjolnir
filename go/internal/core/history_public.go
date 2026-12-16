@@ -136,7 +136,7 @@ func validateHistoryPage(ids *[]string, project, since, until *string, limit uin
 		return err
 	}
 	if ids != nil && len(*ids) == 0 {
-		return errors.New("session_ids must not be empty")
+		return RefusalUnusablef("session_ids must not be empty")
 	}
 	return (HistoryQueryQueryActions{SessionIDs: ids, Since: since, Until: until, Limit: limit}).Validate()
 }
@@ -227,7 +227,7 @@ func DecodePublicHistoryQuery(tool string, raw json.RawMessage) (HistoryQuery, e
 		return nil, RefusalUnusable(err.Error())
 	}
 	if err := ValidateHistoryRequest(query, RelayHistoryV4Protocol); err != nil {
-		return nil, RefusalUnusable(err.Error())
+		return nil, err
 	}
 	return query, nil
 }

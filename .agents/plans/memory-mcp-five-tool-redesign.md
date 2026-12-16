@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- Public review confirmed that upgraded workers may receive an old read with an explicit `aggregate` boolean. Accept it through worker compatibility dispatch with the same value validation as other resumed calls. Keep HTTP strict and omit it from the advertised schema. Freeze unqualified archive memory names at the set the legacy writer could produce.
+
 - The user chose to retain the shared catalog rule for host paths. A path on multiple hosts remains ambiguous even alongside explicit IDs. Use the project ID or omit the path for exact calls (issue #2171). Keep the HTTP endpoint on its existing protocol until HTTP and MCP activate together.
 
 - The user selected one value validator for direct engine, HTTP and MCP requests. `core.ValidateHistoryRequest` checks values for the negotiated protocol before opening a read transaction. `core.DecodePublicHistoryQuery` checks field names and delegates to that validator. Protocols 124 and 125 keep their historical behavior for empty search scopes, empty queries and legacy paging.
@@ -262,7 +264,7 @@ Work:
 1. Worker MCP (`go/internal/workermcp/memory_mcp_history.go`):
    - Advertise ONLY the 5 tools in `historyToolDefinitions()`: `list_sessions`, `search_history` (`required: ["query"]`, `minLength: 1`, `session_ids` `minItems: 1`), `read_session` (`required: ["session_id"]`, no `aggregate` property), `list_actions`, and `summarize_actions`. Preserve `readOnlyHint: true`, `destructiveHint: false`, and empty `tools/list` when the history socket is nil.
    - Note snapshot semantics of `i` and native refresh expiry of `action_id` concisely in tool descriptions.
-   - In `historyClient.call`: route the 5 advertised tools through `core.DecodePublicHistoryQuery` (except allow blind singular `session_id` / legacy `start`/`before`/`limit` ONLY if explicitly keeping resumed-transcript compatibility — document and test the exact boundary!). Keep hidden compatibility dispatch for retired tool names (`get_session_brief`, `search_sessions`, `search_session`, `query_actions`) so resumed transcripts stay intact.
+   - In `historyClient.call`: route the 5 advertised tools through `core.DecodePublicHistoryQuery` (except allow blind singular `session_id` / legacy `start`/`before`/`limit`/`aggregate` ONLY if explicitly keeping resumed-transcript compatibility — document and test the exact boundary!). Keep hidden compatibility dispatch for retired tool names (`get_session_brief`, `search_sessions`, `search_session`, `query_actions`) so resumed transcripts stay intact.
    - Update `go/internal/workermcp/memory_mcp_test.go` and `memory_mcp_history_transport_test.go`.
 
 2. MCP allowlist, privacy, and agent guidance:

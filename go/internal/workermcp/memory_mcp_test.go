@@ -287,6 +287,13 @@ func TestSearchHistoryAcceptsBothSessionSpellingsAndLegacyToolsStillDispatch(t *
 }
 
 func TestHistoryToolsForwardArguments(t *testing.T) {
+	for _, aggregate := range []bool{true, false} {
+		q := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "aggregate", Value: aggregate}, {Key: "slice_begin", Value: 2}}, "read_session").(core.HistoryQueryReadSession)
+		if q.Aggregate != aggregate || q.SliceBegin == nil || *q.SliceBegin != 2 {
+			t.Fatalf("resumed read: %+v", q)
+		}
+	}
+
 	sessions := forwardedQuery(t, jsonvalue.Object{{Key: "project", Value: "/project"}, {Key: "include_usage", Value: true}}, "list_sessions").(core.HistoryQueryListSessions)
 	if !sessions.IncludeUsage || sessions.Project == nil {
 		t.Fatal(sessions)

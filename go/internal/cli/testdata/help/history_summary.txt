@@ -12,9 +12,9 @@ Options:
       --session <SESSION>
           Restrict to this session; repeat for several sessions
       --since <SINCE>
-          Include sessions overlapping this lower time bound
+          Earliest action start (use session overlap if unknown)
       --until <UNTIL>
-          Include sessions overlapping this upper time bound
+          Latest action start (use session overlap if unknown)
       --tool <TOOL>
           Filter by tool name
       --text <TEXT>

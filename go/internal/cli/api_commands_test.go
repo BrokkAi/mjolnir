@@ -2908,3 +2908,14 @@ func TestHarnessFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestHistorySearchDiagnostics(t *testing.T) {
+	output := captureStdout(t, func() error {
+		return renderHistory(json.RawMessage(`{"sessions":[],"term_counts":{"brok":0},"prefix_hits":{"brok":3}}`))
+	})
+	for _, field := range []string{`term_counts={"brok":0}`, `prefix_hits={"brok":3}`} {
+		if !strings.Contains(output, field) {
+			t.Fatalf("missing %q in %q", field, output)
+		}
+	}
+}

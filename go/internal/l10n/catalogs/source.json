@@ -7963,6 +7963,11 @@
         "internal/mjimport/import_adapter_transcript.go"
       ]
     },
+    "Earliest action start (use session overlap if unknown)": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
     "Edit CPU, memory, and mounts for the next time the container is created.": {
       "in": [
         "internal/tui/actions.go"
@@ -9920,6 +9925,11 @@
     "Last-Event-ID must be an unsigned integer": {
       "in": [
         "internal/server/server_api_events.go"
+      ]
+    },
+    "Latest action start (use session overlap if unknown)": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Launch %s": {
@@ -21945,7 +21955,7 @@
     },
     "limit must be 1–50 and context_messages 0–5": {
       "in": [
-        "internal/core/history_public.go"
+        "internal/core/history.go"
       ]
     },
     "list containers matching %s: %w": {
@@ -22189,12 +22199,12 @@
     },
     "max_chars must be 1–64000": {
       "in": [
-        "internal/core/history_public.go"
+        "internal/core/history.go"
       ]
     },
     "max_chars must be 1–64000 and max_message_chars 0–64000": {
       "in": [
-        "internal/core/history_public.go"
+        "internal/core/history.go"
       ]
     },
     "mbx %s, bare sessions only": {
@@ -24518,11 +24528,12 @@
     },
     "session_id must not be blank": {
       "in": [
-        "internal/core/history_public.go"
+        "internal/core/history.go"
       ]
     },
     "session_ids must not be empty": {
       "in": [
+        "internal/core/history.go",
         "internal/core/history_public.go"
       ]
     },

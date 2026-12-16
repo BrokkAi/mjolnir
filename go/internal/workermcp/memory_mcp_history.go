@@ -232,20 +232,17 @@ func (r *historyShutdownReader) Close() error {
 	return nil
 }
 
-// Resumed transcripts can still issue retired tool calls and legacy paging.
+// Resumed transcripts can still issue retired tool calls, aggregate reads and legacy paging.
 // The singular session spelling is accepted only at the worker boundary.
 func decodeMemoryCall(name string, arguments any) (core.HistoryQuery, error) {
 	obj, _ := arguments.(jsonvalue.Object)
 	legacy := false
 	switch name {
 	case "read_session":
-		for _, k := range []string{"start", "before", "limit"} {
+		for _, k := range []string{"start", "before", "limit", "aggregate"} {
 			if _, ok := obj.Get(k); ok {
 				legacy = true
 			}
-		}
-		if _, ok := obj.Get("aggregate"); ok {
-			legacy = false
 		}
 	case "search_history":
 		_, legacy = obj.Get("session_id")

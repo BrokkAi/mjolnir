@@ -160,11 +160,11 @@ func mjolnirMCPTools(server string) []string {
 // Codex archive writer, including the retired memory tools.
 func IsLegacyPrivateTool(name string) bool {
 	switch name {
-	case "query_actions", "get_session_brief", "search_sessions", "search_session":
+	case "read_session", "search_history", "query_actions", "get_session_brief", "search_sessions", "search_session":
 		return true
 	}
 	for _, server := range ReservedMcpServerNames {
-		if slices.Contains(mjolnirMCPTools(server), name) {
+		if server != MemoryMcpServer && slices.Contains(mjolnirMCPTools(server), name) {
 			return true
 		}
 	}

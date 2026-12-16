@@ -33,9 +33,12 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 		clapOf(cmd).flag(&args.json, "json", jsonHelp)
 		leaf(cmd, func() error { args.fetch = fetch; return run() })
 	}
-	scope := func(c *clapCommand, sessions *[]string, project, since, until **string) {
+	scope := func(c *clapCommand, sessions *[]string, project **string) {
 		c.option("project", "Filter by project path or name", storeOptional(project))
 		c.option("session", "Restrict to this session; repeat for several sessions", appendString(sessions), multiple())
+	}
+	sessionScope := func(c *clapCommand, sessions *[]string, project, since, until **string) {
+		scope(c, sessions, project)
 		c.option("since", "Include sessions overlapping this lower time bound", storeOptional(since))
 		c.option("until", "Include sessions overlapping this upper time bound", storeOptional(until))
 	}
@@ -50,7 +53,7 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 	sessions := subcommand("sessions", "List retained sessions and activity counts")
 	meta.subcommand(sessions)
 	sc := clapOf(sessions)
-	scope(sc, &listIDs, &list.Project, &list.Since, &list.Until)
+	sessionScope(sc, &listIDs, &list.Project, &list.Since, &list.Until)
 	page(sc, &list.Order, &list.Cursor)
 	sc.option("harness", "Filter by harness", storeOptional(&list.Harness))
 	sc.flag(&archived, "archived", "Show archived sessions only", conflictsWith("unarchived"))
@@ -74,7 +77,7 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.subcommand(searchCmd)
 	searchClap := clapOf(searchCmd)
 	searchClap.positional("query", "Full-text query", storeString(&search.Query), required())
-	scope(searchClap, &searchIDs, &search.Project, &search.Since, &search.Until)
+	sessionScope(searchClap, &searchIDs, &search.Project, &search.Since, &search.Until)
 	page(searchClap, &search.Order, &search.Cursor)
 	searchClap.option("role", "Restrict full-text hits to this role", storeOptional(&search.Role), possibleValues("user", "assistant", "tool", "event", "dialogue"))
 	searchClap.option("limit", "Most sessions to return (1–50)", storeU64(&searchLimit, 1))
@@ -125,7 +128,9 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 		}
 		meta.subcommand(command)
 		c := clapOf(command)
-		scope(c, &ids, &q.Project, &q.Since, &q.Until)
+		scope(c, &ids, &q.Project)
+		c.option("since", "Earliest action start (use session overlap if unknown)", storeOptional(&q.Since))
+		c.option("until", "Latest action start (use session overlap if unknown)", storeOptional(&q.Until))
 		c.option("tool", "Filter by tool name", storeOptional(&q.Tool))
 		c.option("text", "Find text in tool names, commands, errors or retained parameters", storeOptional(&q.Text))
 		c.flag(&q.FailedOnly, "failed", "Show only actions reported as errors")
@@ -275,6 +280,9 @@ func renderHistory(result json.RawMessage) error {
 	}
 	if len(lines) == 0 {
 		lines = append(lines, l10n.T("No matches"))
+	}
+	if counts := fields(data, "term_counts", "prefix_hits"); counts != "" {
+		lines = append(lines, counts)
 	}
 	if cursor, ok := data["next_cursor"].(string); ok {
 		lines = append(lines, "--cursor "+cursor)

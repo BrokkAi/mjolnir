@@ -430,3 +430,16 @@ func TestHistoryV3Wire(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryLegacyArchiveNames(t *testing.T) {
+	for _, name := range []string{"read_session", "search_history", "query_actions", "get_session_brief", "search_sessions", "search_session"} {
+		if !IsLegacyPrivateTool(name) {
+			t.Errorf("legacy memory call %s would leak", name)
+		}
+	}
+	for _, name := range []string{"list_sessions", "list_actions", "summarize_actions"} {
+		if IsLegacyPrivateTool(name) || !IsProtectedMjolnirMCPToolName("mcp__mj-memory__"+name) {
+			t.Errorf("unexpected protection for %s", name)
+		}
+	}
+}
