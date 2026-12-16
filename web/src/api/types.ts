@@ -967,7 +967,12 @@ export interface DecisionCard {
   user_questions?: { question: string; asked_at_ms: number }[];
 }
 
-/** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
+export interface ActivityResponseContent {
+  choice?: string;
+  note?: string;
+  dismissed?: boolean;
+}
+
 export interface ActivityFeed {
   incarnation: string;
   revision: number;
@@ -977,7 +982,8 @@ export interface ActivityFeed {
     seq: number;
     session_id: string;
     created_at_ms: number;
-    kind: 'completion' | 'decision' | 'failure' | 'form' | 'work_complete' | 'launch';
+    response?: ActivityResponseContent;
+    kind: 'response' | 'completion' | 'decision' | 'failure' | 'form' | 'work_complete' | 'launch';
     launch_id?: string;
     completion?: NotificationStackEntry;
     decision_id?: string;
@@ -993,6 +999,7 @@ export interface ActivityFeed {
   }[];
 }
 
+/** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
 export interface SnapshotMetadata {
   activity_feed?: ActivityFeed;
   decision_cards?: DecisionCard[];

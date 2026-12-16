@@ -60,6 +60,9 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 			continue
 		}
 		switch ref.Kind {
+		case core.ActivityResponse:
+			history()
+			continue
 		case core.ActivityLaunch:
 			continue // only browsers receive the launch alert
 		case core.ActivityDecision:

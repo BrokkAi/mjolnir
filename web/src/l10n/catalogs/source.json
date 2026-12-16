@@ -2759,6 +2759,11 @@
         "web/src/features/push/PushBanner.tsx"
       ]
     },
+    "Dismissed": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Dismissing…": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
@@ -7618,6 +7623,11 @@
     "You asked": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Your decision": {
+      "in": [
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Zoom": {

@@ -687,7 +687,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     </li>
                   );
                   if (entry.kind === 'history') {
-                    const { row } = entry;
+                    const { row, response } = entry;
                     const workspace = row.workspace_id && workspaceNames[row.workspace_id];
                     return (
                       <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}
@@ -697,6 +697,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                           {entry.label} · {relativeTime(entry.timestampMs, now)}
                         </div>
                         {entry.headline && <h2 className="font-semibold">{entry.headline}</h2>}
+                        {response?.dismissed && <p>{t('Dismissed')}</p>}
+                        {response?.choice && <p>{response.choice}</p>}
+                        {response?.note && <p className="whitespace-pre-wrap">{response.note}</p>}
                         <button type="button" className="text-xs text-muted hover:underline" onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
                       </li>
                     );

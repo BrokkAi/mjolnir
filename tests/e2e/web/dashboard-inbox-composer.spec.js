@@ -459,3 +459,38 @@ test('attachments upload, queued prompts remove, and the session diff sheet list
     await context.close();
   }
 });
+
+test('Activity shows user choices and dismissals as read-only events on a phone', async ({ browser }) => {
+  const entries = [
+    { kind: 'response', session_id: 'inbox', decision_id: 'one', created_at_ms: NOW - 100, seq: 1,
+      headline: 'Pick a color', response: { choice: 'Green', note: 'Use the lighter shade' } },
+    { kind: 'response', session_id: 'inbox', decision_id: 'two', created_at_ms: NOW, seq: 2,
+      headline: 'Try again?', response: { dismissed: true } },
+  ];
+  server.setSnapshot(snapshot({
+    sessions: [liveSession('inbox', { notification_card: null })],
+    meta: { decision_cards: [], activity_feed: {
+      incarnation: 'decisions', revision: 1, read_through_seq: 0, high_water_seq: 2, entries,
+    } },
+  }));
+  server.handle('POST', '/api/v1/activity/read', () => ({ json: { read_through_seq: 2, high_water_seq: 2 } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    await page.evaluate(() => { location.hash = 'priority'; });
+    const cards = page.locator('li[data-priority-entry]');
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(0)).toContainText('Your decision');
+    await expect(cards.nth(0)).toContainText('Pick a color');
+    await expect(cards.nth(0)).toContainText('Green');
+    await expect(cards.nth(0)).toContainText('Use the lighter shade');
+    await expect(cards.nth(1)).toContainText('Try again?');
+    await expect(cards.nth(1)).toContainText('Dismissed');
+    await expect(cards.getByRole('textbox')).toHaveCount(0);
+    await expect.poll(() => server.requests('POST', '/api/v1/activity/read').map(r => r.body))
+      .toEqual([{ through_seq: 2, incarnation: 'decisions' }]);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});

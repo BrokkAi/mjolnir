@@ -31,9 +31,12 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
     const row = session.sessionsById[sessionId];
     if (!row) continue;
     const history = (id: string, label: string, headline = ref.headline ?? ''): ActivityEntry =>
-      ({ kind: 'history', id, sessionId, timestampMs, row, headline, label });
+      ({ kind: 'history', id, sessionId, timestampMs, row, headline, label, response: ref.response });
     let entry: ActivityEntry | undefined;
     switch (ref.kind) {
+      case 'response':
+        if (ref.response && !row.notifications_ignored) entry = history(`response:${ref.decision_id}`, t('Your decision'));
+        break;
       case 'completion':
         if (completion && !row.notifications_ignored) entry = {
           kind: 'notification', id: `completion:${sessionId}:${completion.completed_ordinal}`, sessionId, timestampMs,

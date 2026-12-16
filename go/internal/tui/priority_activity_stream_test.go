@@ -1334,3 +1334,23 @@ func TestActivityHistoryDoesNotActOnReusedForm(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityDecisionResponseIsReadOnly(t *testing.T) {
+	d := notificationsPaneDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("other", "q1", 10)})
+	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 2, Entries: []core.ActivityFeedEntry{
+		{Seq: 1, SessionID: "q1", Kind: core.ActivityResponse, Historical: true, DecisionID: "one", Headline: "Old choice", Response: &core.ActivityResponseContent{Dismissed: true}},
+		{Seq: 2, SessionID: "q1", Kind: core.ActivityResponse, Historical: true, DecisionID: "two", Headline: "New choice", Response: &core.ActivityResponseContent{Choice: "Continue", Note: "Use green"}},
+	}})
+	lines := newRatatuiTestTerminal(120, 40).drawPriority(d, nil)
+	deck := d.priorityDeck()
+	if len(deck) != 2 || deck[0].key() == deck[1].key() || !anyLineContains(lines, "Your decision") || !anyLineContains(lines, "Continue") || !anyLineContains(lines, "Use green") || !strings.Contains(d.selectedNotificationText(&deck[0]), "Dismissed") {
+		t.Fatalf("responses:\n%s", strings.Join(lines, "\n"))
+	}
+	for i := range deck {
+		entry := &deck[i]
+		if entry.allowsQuickReply() || d.entryIsDecision(entry) || d.cardFormRequested(entry) || d.notificationReadRequest(entry) != nil {
+			t.Fatal("response treated as an active request")
+		}
+	}
+}

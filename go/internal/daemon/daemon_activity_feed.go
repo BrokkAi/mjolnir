@@ -49,7 +49,7 @@ func activityKey(e core.ActivityFeedEntry) string {
 	}
 	prefix := fmt.Sprintf("%s:%q:", e.Kind, e.SessionID)
 	switch e.Kind {
-	case core.ActivityDecision:
+	case core.ActivityDecision, core.ActivityResponse:
 		return prefix + e.DecisionID
 	case core.ActivityForm:
 		request := e.RequestID
@@ -70,7 +70,7 @@ func activityKey(e core.ActivityFeedEntry) string {
 	panic("unknown Activity kind")
 }
 
-func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.ActivityRow, []string) {
+func activityCandidates(p *wiretypes.RuntimeProjection, decisions []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
 	var keys []string
 	result := map[string]store.ActivityRow{}
 	add := func(e core.ActivityFeedEntry, muted bool) {
@@ -93,6 +93,16 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 	for _, form := range p.ActivityForms {
 		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
 			add(form, record.NotificationsIgnored)
+		}
+	}
+	// The live projection can add actions but cannot reorder or erase a
+	// committed arrival. It also seeds cards already open at upgrade.
+	for _, event := range decisions {
+		if record := p.Records.GetShared(event.SessionID); record != nil && !record.Archived {
+			if event.Kind == core.ActivityResponse && record.NotificationsIgnored {
+				continue
+			}
+			add(event, record.NotificationsIgnored)
 		}
 	}
 	for _, c := range p.DecisionCards.All() {
@@ -170,6 +180,8 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 		return r.State != store.ActivityRetained && !p.ActivityOpenCards.ContainsKey(r.DecisionID)
 	case core.ActivityWorkComplete:
 		return p.ActivityWork[id].EpisodeID != r.EpisodeID
+	case core.ActivityResponse:
+		return record.NotificationsIgnored
 	case core.ActivityCompletion:
 		return false
 	case core.ActivityFailure:
@@ -199,7 +211,7 @@ func replacedActivity(old, current store.ActivityRow) bool {
 		return old.CreatedAtMs > 0 && current.CreatedAtMs > 0 && old.CreatedAtMs != current.CreatedAtMs
 	case core.ActivityFailure:
 		return old.FailureGen != current.FailureGen || old.FailureAttention != current.FailureAttention
-	case core.ActivityDecision, core.ActivityCompletion, core.ActivityWorkComplete, core.ActivityLaunch:
+	case core.ActivityResponse, core.ActivityDecision, core.ActivityCompletion, core.ActivityWorkComplete, core.ActivityLaunch:
 		return false
 	}
 	panic("unknown Activity kind")
@@ -222,8 +234,8 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
-func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
-	fresh, keys := activityCandidates(p)
+func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, decisions ...core.ActivityFeedEntry) {
+	fresh, keys := activityCandidates(p, decisions)
 	for key, r := range s.Rows {
 		if r.Historical {
 			if record := p.Records.GetShared(r.SessionID); record == nil || record.Archived || record.NotificationsIgnored {
@@ -291,12 +303,20 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 	keys = slices.DeleteFunc(keys, func(k string) bool { _, newEvent := fresh[k]; return !newEvent })
 	slices.SortStableFunc(keys, func(a, b string) int {
 		x, y := fresh[a], fresh[b]
+		// A question and its response share one commit order, even
+		// if both arrived between captures in the same millisecond.
+		if x.Kind == core.ActivityResponse {
+			x.Kind = core.ActivityDecision
+		}
+		if y.Kind == core.ActivityResponse {
+			y.Kind = core.ActivityDecision
+		}
 		if c := cmp.Compare(x.Kind, y.Kind); c != 0 {
 			return c
 		}
 		// Preserve the ordered launch list and request lists across routes.
 		// Session IDs supply no ordering information for either source.
-		if x.Kind == core.ActivityForm || x.Kind == core.ActivityLaunch {
+		if x.Kind == core.ActivityForm || x.Kind == core.ActivityLaunch || x.Kind == core.ActivityDecision {
 			return 0
 		}
 		if c := cmp.Compare(x.SessionID, y.SessionID); c != 0 {
@@ -307,11 +327,16 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 		}
 		return strings.Compare(a, b)
 	})
+	var decisionTime int64
 	times := map[string]int64{}
 	latest := map[string]int64{}
 	for _, key := range keys {
 		r := fresh[key]
 		t := r.CreatedAtMs
+		if r.DecisionID != "" {
+			decisionTime = max(decisionTime, t)
+			t = decisionTime
+		}
 		if r.Completion != nil {
 			t = max(t, latest[r.SessionID])
 			latest[r.SessionID] = t
@@ -325,6 +350,10 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 		r := fresh[key]
 		s.HighWaterSeq++
 		r.Seq = s.HighWaterSeq
+		if r.Kind == core.ActivityResponse {
+			r.Historical = true
+			key = activityKey(r.ActivityFeedEntry)
+		}
 		s.Rows[key] = r
 	}
 	var retained []string
@@ -392,7 +421,16 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through ui
 	after.Rows = maps.Clone(before.Rows)
 	after.Cutoffs = maps.Clone(before.Cutoffs)
 	if p != nil {
-		reconcileActivity(&after, p)
+		var decisions []core.ActivityFeedEntry
+		if p.ActivityDecisionSeq > before.DecisionSeq {
+			var err error
+			decisions, err = store.LoadDecisionActivity(before.DecisionSeq, p.ActivityDecisionSeq)
+			if err != nil {
+				return nil, err
+			}
+			after.DecisionSeq = p.ActivityDecisionSeq
+		}
+		reconcileActivity(&after, p, decisions...)
 	}
 	advanceActivity(&after, through)
 	if reflect.DeepEqual(before, &after) {

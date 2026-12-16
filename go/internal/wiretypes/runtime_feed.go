@@ -284,6 +284,7 @@ type RuntimeProjection struct {
 	ActivityLaunches     []core.ActivityFeedEntry                        `json:"-"`
 	ActivityFailureTimes core.SnapshotMap[string, int64]                 `json:"-"`
 	ActivityForms        []core.ActivityFeedEntry                        `json:"-"`
+	ActivityDecisionSeq  int64                                           `json:"-"`
 	ActivityOpenCards    core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
 	LegacyImportant      map[string]uint64                               `json:"-"`
 	ActivityMutedCards   core.SnapshotMap[string, NotificationCard]      `json:"-"`

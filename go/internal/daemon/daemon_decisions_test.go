@@ -1149,3 +1149,72 @@ func TestReviewCheckinProtocolGatingAcrossUpgradeHandoff(t *testing.T) {
 		t.Fatalf("new worker withdraw: %#v, %v", withdrawn, err)
 	}
 }
+
+func TestActivityDecisionResponsesAcrossRestart(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("decisions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("decision-lead", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	for _, kind := range []core.DecisionResponseKind{core.DecisionResponseKindOption, core.DecisionResponseKindNote, core.DecisionResponseKindDismiss} {
+		proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+		card, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: lead.ID, RequestID: string(kind), Proposal: proposal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := store.RespondDecisionInput{SessionID: lead.ID, DecisionID: card.Card.DecisionID, Kind: kind}
+		if kind == core.DecisionResponseKindOption {
+			input.OptionID = "a"
+		}
+		if kind != core.DecisionResponseKindDismiss {
+			input.Note = "My note"
+		}
+		for _, duplicate := range []bool{false, true} {
+			if out, err := state.RespondDecision(t.Context(), input); err != nil || out.Duplicate != duplicate {
+				t.Fatalf("reply %s duplicate=%v: %+v %v", kind, duplicate, out, err)
+			}
+		}
+	}
+	// The tracker can miss the entire interval when these cards were open.
+	for i := 0; i < 2; i++ {
+		state = testRuntimeStateLoadingTheStore(t)
+		persisted, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.activity.publish(persisted)
+		p, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		feed, err := state.updateActivity(&p, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answers []core.ActivityFeedEntry
+		for _, e := range feed.Entries {
+			if e.Kind == core.ActivityResponse {
+				answers = append(answers, e)
+			}
+		}
+		if len(answers) != 3 || p.DecisionCards.Len() != 0 {
+			t.Fatalf("unexpected Activity after restart: %+v", feed)
+		}
+		for j, want := range []core.ActivityResponseContent{{Choice: "A", Note: "My note"}, {Note: "My note"}, {Dismissed: true}} {
+			e := answers[j]
+			if first := feed.Entries[2*j]; first.Kind != core.ActivityDecision || first.DecisionID != e.DecisionID || first.Headline != e.Headline {
+				t.Fatalf("question missing before answer %d: %+v", j, feed.Entries)
+			}
+			if e.Headline != "Choose" || e.Seq != uint64(2*j+2) || e.Response == nil || *e.Response != want || e.CreatedAtMs <= 0 || e.SessionID != lead.ID {
+				t.Fatalf("response %d: %+v", j, e)
+			}
+		}
+	}
+}

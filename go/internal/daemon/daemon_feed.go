@@ -804,6 +804,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	full.DecisionCards = openCards.visible
 	full.ActivityOpenCards = openCards.raw
+	full.ActivityDecisionSeq = openCards.changeSeq
 	if !history.workCompleteLoaded || history.workCompleteStoreRev != storeRev || history.workCompleteDBPath != dbPath {
 		history.openWorkComplete, err = store.LoadOpenWorkCompleteNotices()
 		if err != nil {

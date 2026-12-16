@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS activity_read_frontier (
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
  read_through_seq INTEGER NOT NULL, high_water_seq INTEGER NOT NULL, evicted_through_seq INTEGER NOT NULL
 ) STRICT;
-INSERT OR IGNORE INTO activity_read_frontier VALUES (1,1,0,0,0);
+INSERT OR IGNORE INTO activity_read_frontier(id,revision,read_through_seq,high_water_seq,evicted_through_seq) VALUES (1,1,0,0,0);
 CREATE TABLE IF NOT EXISTS session_activity_cutoffs (
  session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
  important_read_through_ordinal INTEGER NOT NULL
@@ -61,6 +61,95 @@ func migrateLegacyActivityReceipts(c *Connection) error {
 	return tx.Commit()
 }
 
+// Start with responses made after upgrade. A response is immutable, so
+// recording the card sequence with the feed avoids replay after eviction.
+func migrateActivityResponses(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "decision_cards", "created_seq")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err = tx.Exec(`ALTER TABLE decision_cards ADD COLUMN created_seq INTEGER NOT NULL DEFAULT 0;
+ CREATE INDEX idx_decision_created_seq ON decision_cards(created_seq);`); err != nil {
+			return err
+		}
+	}
+	present, err = tableHasColumn(tx, "activity_read_frontier", "decision_seq")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err = tx.Exec(`ALTER TABLE activity_read_frontier ADD COLUMN decision_seq INTEGER NOT NULL DEFAULT 0;
+ UPDATE activity_read_frontier SET decision_seq=(SELECT seq FROM decision_card_sequence WHERE singleton=1);`); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
+ PRAGMA user_version=%[1]d;`, activityResponsesRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func LoadDecisionActivity(after, through int64) ([]core.ActivityFeedEntry, error) {
+	c, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return decisionActivity(c, after, through)
+}
+
+func decisionActivity(q Queryer, after, through int64) ([]core.ActivityFeedEntry, error) {
+	// The creation sequence never changes. Read both ends of the card
+	// in commit order, including cards already closed at the first capture.
+	rows, err := q.Query(`SELECT session_id,decision_id,at_ms,headline,kind,choice,note,options FROM (
+ SELECT session_id,decision_id,created_at_ms AS at_ms,headline,'' AS kind,'' AS choice,'' AS note,'[]' AS options,created_seq AS seq
+ FROM decision_cards WHERE created_seq>?1 AND created_seq<=?2
+ UNION ALL
+ SELECT session_id,decision_id,resolved_at_ms,headline,response_kind,chosen_option_id,response_note,options_json,change_seq
+ FROM decision_cards WHERE change_seq>?1 AND change_seq<=?2 AND status='answered'
+ ) ORDER BY seq`, after, through)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []core.ActivityFeedEntry
+	for rows.Next() {
+		var response core.ActivityResponseContent
+		entry := core.ActivityFeedEntry{Kind: core.ActivityResponse, Response: &response}
+		var kind core.DecisionResponseKind
+		var options string
+		if err := rows.Scan(&entry.SessionID, &entry.DecisionID, &entry.CreatedAtMs, &entry.Headline, &kind, &response.Choice, &response.Note, &options); err != nil {
+			return nil, err
+		}
+		if kind == "" {
+			entry.Kind = core.ActivityDecision
+			entry.Response = nil
+		}
+		response.Dismissed = kind == core.DecisionResponseKindDismiss
+		if response.Choice != "" {
+			var choices []core.DecisionOption
+			if err := json.Unmarshal([]byte(options), &choices); err != nil {
+				return nil, err
+			}
+			for _, o := range choices {
+				if o.ID == response.Choice {
+					response.Choice = o.Label
+					break
+				}
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}
+
 type ActivityRowState string
 
 const (
@@ -77,6 +166,7 @@ type ActivityRow struct {
 // ActivityState includes tombstones for live events outside the visible window.
 // The daemon publishes only retained rows. Never mutate a committed snapshot.
 type ActivityState struct {
+	DecisionSeq                                               int64
 	LegacyImportant                                           map[string]uint64
 	Revision, ReadThroughSeq, HighWaterSeq, EvictedThroughSeq uint64
 	Rows                                                      map[string]ActivityRow
@@ -95,7 +185,7 @@ func LoadActivityState() (*ActivityState, error) {
 
 func loadActivityState(q Queryer) (*ActivityState, error) {
 	s := &ActivityState{LegacyImportant: map[string]uint64{}, Rows: make(map[string]ActivityRow), Cutoffs: make(map[string]uint64)}
-	if err := q.QueryRow("SELECT revision,read_through_seq,high_water_seq,evicted_through_seq FROM activity_read_frontier WHERE id=1").Scan(&s.Revision, &s.ReadThroughSeq, &s.HighWaterSeq, &s.EvictedThroughSeq); err != nil {
+	if err := q.QueryRow("SELECT revision,read_through_seq,high_water_seq,evicted_through_seq,decision_seq FROM activity_read_frontier WHERE id=1").Scan(&s.Revision, &s.ReadThroughSeq, &s.HighWaterSeq, &s.EvictedThroughSeq, &s.DecisionSeq); err != nil {
 		return nil, err
 	}
 	cutoffs, err := q.Query("SELECT session_id,important_read_through_ordinal,legacy_important_ordinal FROM session_activity_cutoffs")
@@ -140,6 +230,10 @@ func loadActivityState(q Queryer) (*ActivityState, error) {
 		}
 		switch r.Kind {
 		case core.ActivityDecision, core.ActivityForm, core.ActivityFailure, core.ActivityWorkComplete:
+		case core.ActivityResponse:
+			if r.Response == nil {
+				return nil, errors.New("missing Activity decision response")
+			}
 		case core.ActivityCompletion:
 			if r.Completion == nil {
 				return nil, errors.New("missing Activity completion")
@@ -167,7 +261,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`UPDATE activity_read_frontier SET revision=revision+1,read_through_seq=?,high_water_seq=?,evicted_through_seq=? WHERE id=1 AND revision=?`, after.ReadThroughSeq, after.HighWaterSeq, after.EvictedThroughSeq, before.Revision)
+	result, err := tx.Exec(`UPDATE activity_read_frontier SET revision=revision+1,read_through_seq=?,high_water_seq=?,evicted_through_seq=?,decision_seq=? WHERE id=1 AND revision=?`, after.ReadThroughSeq, after.HighWaterSeq, after.EvictedThroughSeq, after.DecisionSeq, before.Revision)
 	if err != nil {
 		return err
 	}

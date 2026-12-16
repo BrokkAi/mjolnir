@@ -7714,6 +7714,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Dismissed": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
     "Dismissing notification": {
       "in": [
         "internal/tui/actions.go"
@@ -19336,6 +19341,11 @@
     "Your daemon runs over SSH on %s, which must also be updated to %s to connect.": {
       "in": [
         "internal/cli/update_command.go"
+      ]
+    },
+    "Your decision": {
+      "in": [
+        "internal/tui/notifications_pane.go"
       ]
     },
     "ZONE": {

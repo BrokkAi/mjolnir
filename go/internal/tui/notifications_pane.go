@@ -396,7 +396,7 @@ type NotificationEntry struct {
 }
 
 func (e *NotificationEntry) decisionID() string {
-	if e.history != nil {
+	if e.history != nil && e.history.Kind == core.ActivityDecision {
 		return e.history.DecisionID
 	}
 	if e.decision == nil {
@@ -1014,6 +1014,8 @@ func (e *NotificationEntry) allowsQuickReply() bool {
 
 func activityHistoryLabel(h *core.ActivityFeedEntry) string {
 	switch {
+	case h.Kind == core.ActivityResponse:
+		return l10n.T("Your decision")
 	case h.Kind == core.ActivityForm:
 		return l10n.T("Input request")
 	case h.Kind == core.ActivityWorkComplete:
@@ -1878,6 +1880,19 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 
 func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
 	if h := entry.history; h != nil {
+		if r := h.Response; r != nil {
+			text := h.Headline
+			if r.Dismissed {
+				return text + "\n" + l10n.T("Dismissed")
+			}
+			if r.Choice != "" {
+				text += "\n" + r.Choice
+			}
+			if r.Note != "" {
+				text += "\n" + r.Note
+			}
+			return text
+		}
 		switch {
 		case h.Kind == core.ActivityWorkComplete:
 			return l10n.T("Agent has finished its work")

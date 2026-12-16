@@ -49,3 +49,40 @@ func TestActivityFeedMigrationAndRestart(t *testing.T) {
 		t.Fatalf("reopen: %+v, want %+v", got, after)
 	}
 }
+
+func TestActivityResponseMigrationStartsAtCurrentDecision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	c := schemaTestWriter(t, path)
+	defer c.Close()
+	s := session("lead", "project")
+	s.State = core.SessionStateRunning
+	schemaTestMust(t, SaveSessionTo(path, &s))
+	create := func(id string) string {
+		t.Helper()
+		out, err := proposeDecisionWith(c, ProposeDecisionInput{SessionID: s.ID, RequestID: id, Proposal: core.DecisionProposalInput{Headline: "Proceed?", Options: []core.DecisionOption{{ID: "yes", Label: "Proceed"}}}})
+		schemaTestMust(t, err)
+		return out.Card.DecisionID
+	}
+	answer := func(id string) {
+		t.Helper()
+		_, err := respondDecisionWith(c, RespondDecisionInput{SessionID: s.ID, DecisionID: id, Kind: core.DecisionResponseKindOption, OptionID: "yes"})
+		schemaTestMust(t, err)
+	}
+	open := create("pending")
+	answer(create("prior"))
+	schemaTestExec(t, c, fmt.Sprintf(`ALTER TABLE activity_read_frontier DROP COLUMN decision_seq;
+ DROP INDEX idx_decision_created_seq;
+ ALTER TABLE decision_cards DROP COLUMN created_seq;
+ DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;`, activityResponsesRevision-1))
+	schemaTestMust(t, migrateSchema(c, nil))
+	state, err := loadActivityState(c)
+	schemaTestMust(t, err)
+	answer(open)
+	seq, err := decisionChangeSeq(c)
+	schemaTestMust(t, err)
+	entries, err := decisionActivity(c, state.DecisionSeq, seq)
+	schemaTestMust(t, err)
+	if len(entries) != 1 || entries[0].DecisionID != open {
+		t.Fatalf("post-upgrade responses: %+v", entries)
+	}
+}
