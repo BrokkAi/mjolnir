@@ -34,7 +34,6 @@ func actionPresentation(t *testing.T, item *core.TranscriptItem) *core.ToolCallP
 }
 
 func TestToolActionMetadataSurvivesRetentionWithoutInventingDuration(t *testing.T) {
-	secret := "sk-abcdef012345678901234567890123"
 	longSignal := strings.Repeat("s", 80)
 	for _, duration := range []*int64{nil, actionI64(0), actionI64(1234)} {
 		presentation := core.DefaultToolCallPresentation()
@@ -42,7 +41,7 @@ func TestToolActionMetadataSurvivesRetentionWithoutInventingDuration(t *testing.
 		body := core.TranscriptBody(core.TranscriptBodyTool{
 			Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{
 				"toolCallId": "shell", "title": "bash", "kind": "execute", "status": "failed",
-				"rawInput":  map[string]any{"cmd": "  printf " + secret + "\n" + strings.Repeat("é", 300)},
+				"rawInput":  map[string]any{"cmd": "  printf \n" + strings.Repeat("é", 300)},
 				"rawOutput": map[string]any{"exit_code": 7, "signal": longSignal},
 				"content":   []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": strings.Repeat("output\n", 4096)}}},
 			})),
@@ -58,7 +57,7 @@ func TestToolActionMetadataSurvivesRetentionWithoutInventingDuration(t *testing.
 		if got.CommandPreview == nil || utf8.RuneCountInString(*got.CommandPreview) != 256 || !strings.HasSuffix(*got.CommandPreview, "…") {
 			t.Fatalf("preview = %#v", got.CommandPreview)
 		}
-		if strings.Contains(*got.CommandPreview, secret) || !strings.Contains(*got.CommandPreview, "[redacted:openai]") || strings.ContainsAny(*got.CommandPreview, "\n\t") {
+		if strings.ContainsAny(*got.CommandPreview, "\n\t") {
 			t.Fatalf("unsafe preview %q", *got.CommandPreview)
 		}
 		switch {
@@ -186,18 +185,44 @@ func TestKimiAdoptionFreezesRealToolDurationNotPlaceholderDuration(t *testing.T)
 }
 
 func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
-	for _, command := range []any{
-		"AWS_SECRET_ACCESS_KEY=supersecret", "Authorization: Bearer opaque123456", "Basic dXNlcjpwYXNz",
-		"https://user:pass@host/path", "--token supersecret", "curl -u user:pass",
-		[]string{"tool", "Basic", "dXNlcjpwYXNz"},
-		[]string{"tool", "--token=first'second"},
-		[]string{"tool", "--password", "first second"},
+	const marker = "[redacted:credential]"
+	const tool = "tool " + marker
+	secret := "sk-abcdef012345678901234567890123"
+	for _, tc := range []struct {
+		command any
+		want    string
+	}{
+		{"AWS_SECRET_ACCESS_KEY=supersecret", marker},
+		{"Authorization: Bearer opaque123456", marker},
+		{"Basic dXNlcjpwYXNz", marker},
+		{"https://user:pass@host/path", marker},
+		{"--token supersecret", marker},
+		{"curl -u user:pass extra", "curl " + marker},
+		{"  printf " + secret + "\n" + strings.Repeat("é", 300), "printf " + marker},
+		{[]string{"tool", "Basic", "dXNlcjpwYXNz"}, tool},
+		{[]string{"tool", "--token=first'second"}, tool},
+		{[]string{"tool", "--password", "first second"}, tool},
+		{[]string{"tool", "--password", " leading space"}, tool},
+		{[]string{"tool", "--other", "Authorization: Bearer", "DUMMYVALUE", "after"}, tool},
+		{[]string{"/my tools/tool", "Proxy-Authorization:", "DUMMYVALUE"}, tool},
+		{[]string{"tool", "Authorization: Bearer DUMMYVALUE", "after"}, tool},
+		{[]string{"tool", strings.Repeat("x", 300), secret}, tool},
+		{[]string{secret, "status"}, marker},
+		{[]string{"Authorization: Bearer", "DUMMYVALUE"}, marker},
+		{[]string{"/my tools/git", "-C", "my repo", "status"}, "'/my tools/git' -C 'my repo' status"},
 	} {
-		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{"toolCallId": "shell", "title": "bash", "kind": "execute", "status": "completed", "rawInput": map[string]any{"cmd": command}}))})
-		CompactToolCallForRetention(&body)
+		raw := actionJSON(t, map[string]any{"cmd": tc.command})
+		call := unstable.ToolCall{ToolCallID: "shell", Title: "bash", Status: new(unstable.ToolCallStatusCompleted), Kind: new(unstable.ToolKindExecute), RawInput: raw}
+		if got := ToolCommandPreview(&call); got == nil || *got != tc.want {
+			t.Errorf("live %q: got %v, want %q", tc.command, stringValue(got), tc.want)
+		}
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+		if !CompactToolCallForRetention(&body) {
+			t.Fatal("compaction changed nothing")
+		}
 		p := body.(core.TranscriptBodyTool).Presentation
-		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") || strings.Contains(*p.CommandPreview, "second") || strings.Contains(*p.CommandPreview, "dXNlcjpwYXNz") {
-			t.Errorf("%q: %#v", command, p)
+		if p == nil || p.CommandPreview == nil || *p.CommandPreview != tc.want {
+			t.Errorf("compacted %q: want %q, got %#v", tc.command, tc.want, p)
 		}
 	}
 }

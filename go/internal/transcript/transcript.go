@@ -742,26 +742,42 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	return nil
 }
 
-// commandPreview quotes each literal after masking. Shell quoting can
-// otherwise hide a credential from the free-text redactor.
+const commandPreviewLimit = 256
+const credentialMarker = "[redacted:credential]"
+
+// sensitiveCommandPreview never retains arguments or a partial marker.
+func sensitiveCommandPreview(name string) string {
+	if name == "" || core.RedactHistorySecrets(name) != name || core.SanitizeTerminalText(name) != name {
+		return credentialMarker
+	}
+	base := executableBasename(name)
+	quoted, err := syntax.Quote(base, syntax.LangBash)
+	if err != nil || base == "" || strings.Contains(base, "[redacted:") {
+		return credentialMarker
+	}
+	preview := quoted + " " + credentialMarker
+	if utf8.RuneCountInString(preview) > commandPreviewLimit {
+		return credentialMarker
+	}
+	return preview
+}
+
+// Check the original joined text before changing any argument. A header
+// and its value may be separate entries, and quoting can hide the match.
 func (source toolSummarySourceArgv) commandPreview() string {
 	argv := append([]string{source.executable}, source.arguments...)
-	for i, arg := range argv {
-		if i > 0 {
-			switch argv[i-1] {
-			case "--password", "--api-key", "--token", "-u":
-				arg = "[redacted:credential]"
-			}
-		}
-		argv[i] = core.RedactHistorySecrets(arg)
-	}
-	// If redaction spans arguments, retain the masked text as one unit.
 	flat := strings.Join(argv, " ")
 	if masked := core.RedactHistorySecrets(flat); masked != flat {
-		if rest, ok := strings.CutPrefix(masked, argv[0]+" "); ok {
-			argv = []string{argv[0], rest}
-		} else {
-			argv = []string{masked}
+		if !strings.HasPrefix(masked, source.executable+" ") {
+			return credentialMarker
+		}
+		return sensitiveCommandPreview(source.executable)
+	}
+	// A structured flag also covers values beginning with whitespace.
+	for _, arg := range argv[:len(argv)-1] {
+		switch arg {
+		case "--password", "--api-key", "--token", "-u":
+			return sensitiveCommandPreview(source.executable)
 		}
 	}
 	for i, arg := range argv {
@@ -789,11 +805,12 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 		return nil
 	}
 	var preview string
+	var shell bool
 	for _, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
 		if source := commandSource(raw); source != nil {
 			switch source := source.(type) {
 			case toolSummarySourceShell:
-				preview = source.script
+				preview, shell = source.script, true
 			case toolSummarySourceArgv:
 				preview = source.commandPreview()
 				if preview == "" {
@@ -808,7 +825,7 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 			for _, key := range []string{"CommandLine", "path", "file_path", "filePath", "filepath", "pattern", "Path", "TargetFile", "notebook_path", "target_path", "targetPath", "filename"} {
 				if value, found := object.Get(key); found {
 					if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
-						preview = text
+						preview, shell = text, key == "CommandLine"
 						break
 					}
 				}
@@ -818,7 +835,16 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 	if preview == "" && prior != nil && prior.CommandPreview != nil {
 		preview = *prior.CommandPreview
 	}
-	preview = OneLine(core.SanitizeTerminalText(core.RedactHistorySecrets(preview)), 256)
+	if masked := core.RedactHistorySecrets(preview); masked != preview {
+		var name string
+		// Only inspect redacted source, before display clipping can split a call.
+		if shell && len(masked) <= toolSummarySourceBytes {
+			var parser CommandParser
+			name, _ = parser.CommandPatternKey(masked)
+		}
+		preview = sensitiveCommandPreview(name)
+	}
+	preview = OneLine(core.SanitizeTerminalText(preview), commandPreviewLimit)
 	if preview == "" {
 		return nil
 	}

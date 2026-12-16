@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user selected minimal previews on a credential match. Check the original joined argv before quoting or changing any entry so the existing redactor can see a header and value together. Drop every argument on a match and keep only a safe executable basename with a single marker. If the name cannot be established safely, keep the marker alone. The same preview builder serves live and compacted history. Test split authorization headers, sensitive executable names, long inputs and ordinary quoted argv through both paths.
+
 - The user selected complete first statements after the fifth executable review. Parse the saved preview once. If its first statement is incomplete, ambiguous or a definition, count the tool instead. A later clipped statement does not obscure an earlier complete call. Quote each argv entry at capture after redaction. Check shell patterns across the entire command word and never remove literal quotes from an already decoded executable.
 
 - The user chose shared shell and executable path rules after the third executable-grouping review. `shellExecutable` checks expansions with the pinned shell library before unescaping a literal name. `executableBasename` uses POSIX slash rules except for explicit Windows drive paths. Live summaries, history grouping, shell wrapper recognition and GitHub command scanning use the same helpers. This changes live summary rules and advances ToolSummaryVersion to 16. The normal cache reader recomputes stale summaries when source data is retained. Compacted rows keep their saved summary.
