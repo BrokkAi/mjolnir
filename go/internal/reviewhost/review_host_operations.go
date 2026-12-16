@@ -248,8 +248,9 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 			owner.Part.DeclineFindings(request.Overrides, sortedRoots(selected.Trees))
 			owner.Part.RecordChainHeads(request.HeadCommits, nil)
 		}
-		return s.saved("push review override state", sessionID)
+		return s.saved("push review override state", sessionID, nil)
 	case OperationRequestFinishOverride:
+		var update *core.ReviewRunOverrideUpdate
 		if owner, held := s.ReviewState[sessionID]; held {
 			for index := range owner.Reservations {
 				reservation := &owner.Reservations[index]
@@ -265,12 +266,13 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 						retired := owner.Part.PushFindings[position]
 						owner.Part.PushFindings = slices.Delete(owner.Part.PushFindings, position, position+1)
 						reservation.Retired = &retired
+						update = &core.ReviewRunOverrideUpdate{ReviewID: retired.ReviewID, Roots: sortedRoots(retired.Trees), OverrideCount: request.OverrideCount}
 					}
 				}
 				break
 			}
 		}
-		return s.saved("push review override state", sessionID)
+		return s.saved("push review override state", sessionID, update)
 	case OperationRequestFinishBase:
 		if !request.Changed {
 			return OperationAnswerDone{}, nil
@@ -280,13 +282,13 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		if owner, held := s.ReviewState[sessionID]; held {
 			owner.Part.ResetReviewRounds(request.Root)
 		}
-		return s.saved("push review baseline state", sessionID)
+		return s.saved("push review baseline state", sessionID, nil)
 	}
 	panic(fmt.Sprintf("unknown operation request %T", request))
 }
 
-func (s *HostState) saved(operation string, sessionID string) (OperationAnswer, error) {
-	saved, err := s.PersistAcknowledged(operation, sessionID)
+func (s *HostState) saved(operation string, sessionID string, update *core.ReviewRunOverrideUpdate) (OperationAnswer, error) {
+	saved, err := s.PersistAcknowledged(operation, sessionID, update)
 	if err != nil {
 		return nil, StartRefusal(fmt.Sprintf("review persistence stopped before the change was recorded: %s", err))
 	}

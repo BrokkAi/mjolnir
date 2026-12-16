@@ -780,7 +780,15 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			activity = &built
 		}
 		session.RetryAssessmentPending = activity != nil && activity.CheckingResponse
+		suppressIdleActivity := false
 		if connected != nil && activity != nil {
+			if adjusted, ok := activity.WithDaemonIdle(session.Verdict.Idle); ok {
+				activity = &adjusted
+			} else {
+				suppressIdleActivity = true
+			}
+		}
+		if connected != nil && activity != nil && !suppressIdleActivity {
 			// Share activity classification with the terminal. The browser
 			// retains its detailed turn/step/background clock presentation.
 			var turnStartedAtMs *int64
@@ -826,6 +834,9 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			))
 		} else {
 			session.ActivityDetails = nil
+			if suppressIdleActivity {
+				session.Activity = ""
+			}
 		}
 		session.PlanModeActive = nil
 		if facts != nil && facts.SupportsPlanMode() {

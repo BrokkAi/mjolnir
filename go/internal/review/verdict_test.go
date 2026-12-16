@@ -21,12 +21,27 @@ func TestExactTrimmedSentinelIsCleanCaseInsensitively(t *testing.T) {
 func TestProseAndJSONShapedTextAreFindings(t *testing.T) {
 	for _, raw := range []string{
 		"There is a race in retry handling.",
+		"- [P2] The message says Review blocked: during retries.",
 		"No findings. One nit: this branch has a bug.",
 		"{}",
 	} {
 		findings, ok := ReviewOutputVerdict(raw).(core.ReviewVerdictFindings)
 		if !ok || findings.Synthesis != raw {
 			t.Fatalf("%q: %#v", raw, ReviewOutputVerdict(raw))
+		}
+	}
+}
+
+func TestBlockedReportTakesPrecedenceOverPartialFindings(t *testing.T) {
+	for raw, want := range map[string]string{
+		"Review incomplete: every read-only shell command hung without output, including `pwd` in `/tmp`, so I could not inspect the diff or verify findings.": "every read-only shell command hung without output, including `pwd` in `/tmp`, so I could not inspect the diff or verify findings.",
+		"Review blocked: the command environment hangs without output even for `pwd` in `/tmp`, so I could not inspect the diff or assess findings.":           "the command environment hangs without output even for `pwd` in `/tmp`, so I could not inspect the diff or assess findings.",
+		"Review blocked:": "the reviewer reported the review was blocked",
+		"\n> **Review BLOCKED:** git hung\n- [P2] partial": "git hung\n- [P2] partial",
+		"`Review incomplete`: `git` hung":                  "`git` hung",
+	} {
+		if got := ReviewOutputVerdict(raw); got != (core.ReviewVerdictFailed{Reason: want}) {
+			t.Errorf("%q: %#v", raw, got)
 		}
 	}
 }

@@ -33,6 +33,14 @@ export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefin
   return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;
 }
 
+/** Work-complete is shown only while no higher-priority request owns the session. */
+export function visibleWorkComplete(row: SessionRow, hasDecision: boolean, accepted: Readonly<Record<string, string>> = {}): boolean {
+  const episode = row.verdict?.work_complete?.episode_id;
+  return Boolean(episode && accepted[row.id] !== episode && !row.notifications_ignored && !hasDecision &&
+    row.attention !== 'needs_input' && row.attention !== 'failed' && row.attention !== 'unreachable' &&
+    row.notification_card?.badge !== 'needs_input' && !row.notification_card?.has_decision_form);
+}
+
 /** Launch failures from the daemon that have not been dismissed in this client. */
 export function visibleLaunchFailures(
   failures: readonly ViewerLaunchFailure[] | undefined,
@@ -46,6 +54,7 @@ export function attentionCount(
   rows: Iterable<SessionRow>,
   launchFailures: readonly ViewerLaunchFailure[] | undefined,
   cards?: readonly DecisionCard[],
+  acceptedWork: Readonly<Record<string, string>> = {},
 ): number {
   const all = Array.from(rows);
   const ids = new Set(attentionSessions(all).map(row => row.id));
@@ -54,6 +63,7 @@ export function attentionCount(
     const row = byId.get(card.session_id);
     if (countsDecisionCard(card, row)) ids.add(row.id);
   }
+  for (const row of all) if (visibleWorkComplete(row, (cards ?? []).some(card => card.session_id === row.id && countsDecisionCard(card, row)), acceptedWork)) ids.add(row.id);
   return ids.size + (launchFailures?.length ?? 0);
 }
 

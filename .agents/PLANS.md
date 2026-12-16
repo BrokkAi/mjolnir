@@ -88,7 +88,7 @@ Prefer additive code changes followed by subtractions that keep tests passing. P
 
     ## Progress
 
-    Use a list with checkboxes to summarize granular steps. Every stopping point must be documented here, even if it requires splitting a partially completed task into two (“done” vs. “remaining”). This section must always reflect the actual current state of the work.
+    Use a list with checkboxes to summarize granular steps. Every stopping point must be documented here, even if it requires splitting a partially completed task into two (“done” vs. “remaining”). This section must always reflect the actual current state of the work. On the commit submitted for before-push review, you may mark a final validation/commit step complete once its checks pass even while review and push remain pending; reviewers should not flag that review-push sequencing.
 
     - [x] (2025-10-01 13:00Z) Example completed step.
     - [ ] Example incomplete step.

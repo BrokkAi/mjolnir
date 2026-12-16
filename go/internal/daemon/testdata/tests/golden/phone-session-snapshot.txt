@@ -132,6 +132,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": true,
+    "subtree_idle": false,
     "working": true,
     "active_work": false,
     "unfinished": false,
@@ -265,6 +266,7 @@
       "move_queue_held": false,
       "move_retry": false,
       "idle": true,
+      "subtree_idle": false,
       "working": true,
       "active_work": false,
       "unfinished": false,
@@ -389,6 +391,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": true,
+    "subtree_idle": true,
     "working": false,
     "active_work": false,
     "unfinished": false,
@@ -506,7 +509,8 @@
         "needs_person": false,
         "move_queue_held": false,
         "move_retry": false,
-        "idle": true,
+        "idle": false,
+        "subtree_idle": false,
         "working": false,
         "active_work": false,
         "unfinished": false,
@@ -530,7 +534,7 @@
         "idle_since_ms": 1000
       },
       "chat_phase": "idle",
-      "is_idle": true,
+      "is_idle": false,
       "activity_state": {
         "state": "idle",
         "since_ms": 1000
@@ -636,6 +640,7 @@
         "move_queue_held": false,
         "move_retry": false,
         "idle": true,
+        "subtree_idle": true,
         "working": false,
         "active_work": false,
         "unfinished": false,
@@ -764,6 +769,7 @@
       "move_queue_held": false,
       "move_retry": false,
       "idle": true,
+      "subtree_idle": false,
       "working": true,
       "active_work": false,
       "unfinished": false,
@@ -877,6 +883,7 @@
       "move_queue_held": false,
       "move_retry": false,
       "idle": false,
+      "subtree_idle": false,
       "working": true,
       "active_work": true,
       "unfinished": true,
@@ -997,6 +1004,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": true,
+    "subtree_idle": true,
     "working": false,
     "active_work": false,
     "unfinished": false,
@@ -1131,6 +1139,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": false,
+    "subtree_idle": false,
     "working": false,
     "active_work": false,
     "unfinished": false,
@@ -1149,15 +1158,11 @@
     "unfinished_children": 0
   },
   "latest_event_ordinal": 0,
-  "activity_details": {
-    "kind": "idle"
-  },
   "chat_phase": "idle",
   "is_idle": false,
   "activity_state": {
     "state": "idle"
   },
-  "activity": "<relative activity clock>",
   "available_commands": [
     {
       "name": "help",
@@ -1190,7 +1195,8 @@
     "container_settings": false,
     "restart": false,
     "interrupt_all": false
-  }
+  },
+  "activity": "<relative activity clock>"
 }
 === wire summary row for a settled suspended session (1 session row and intern table) ===
 {
@@ -1227,6 +1233,7 @@
       "move_queue_held": false,
       "move_retry": false,
       "idle": false,
+      "subtree_idle": false,
       "working": false,
       "active_work": false,
       "unfinished": false,
@@ -1244,12 +1251,8 @@
       "working_descendants": 0,
       "unfinished_children": 0
     },
-    "activity_details": {
-      "kind": "idle"
-    },
     "chat_phase": "idle",
     "is_idle": false,
-    "activity": "<relative activity clock>",
     "pending_elicitation_ids": [],
     "detail": false,
     "queued_prompt_count": 0,
@@ -1328,6 +1331,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": false,
+    "subtree_idle": false,
     "working": false,
     "active_work": false,
     "unfinished": false,
@@ -1437,6 +1441,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": false,
+    "subtree_idle": false,
     "working": false,
     "active_work": false,
     "unfinished": false,
@@ -1541,6 +1546,7 @@
     "move_queue_held": false,
     "move_retry": false,
     "idle": false,
+    "subtree_idle": false,
     "working": false,
     "active_work": false,
     "unfinished": false,
@@ -1646,6 +1652,7 @@
       "move_queue_held": false,
       "move_retry": false,
       "idle": false,
+      "subtree_idle": false,
       "working": true,
       "active_work": false,
       "unfinished": true,

@@ -63,7 +63,7 @@ type ReviewEnvironment interface {
 	// the host routes it through its ordered persistence lane rather than
 	// calling it on the task that owns review state. Newly settled findings
 	// and their partial mailbox messages commit together while peers remain.
-	SaveState(sessionID string, state *core.TurnReviewState) error
+	SaveState(sessionID string, state *core.TurnReviewState, update *core.ReviewRunOverrideUpdate) error
 
 	// SaveReviewerOutcome records review state together with the text the
 	// host settled roles from.
@@ -91,7 +91,7 @@ type ReviewEnvironment interface {
 	ActiveGroups() ([]SessionReviewRow, error)
 
 	// DeliverVerdict atomically saves the review state and verdict.
-	DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error)
+	DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, runs []core.ReviewRunRecord) (map[string]core.ReviewChainState, error)
 
 	// ReviewerChildren is the reviewer children the durable sub-agent index
 	// owns. Default: none.
@@ -150,7 +150,7 @@ func (ReviewEnvironmentDefaults) RespondReviewCheckinDecision(in store.RespondDe
 func (ReviewEnvironmentDefaults) CommitSupervisorCheckin(_ string, state *core.TurnReviewState) ([]string, error) {
 	return state.RecordSupervisorCheckinRoots(), nil
 }
-func (ReviewEnvironmentDefaults) DeliverVerdict(string, string, *core.TurnReviewState, core.FinishedReviewResolution, []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
+func (ReviewEnvironmentDefaults) DeliverVerdict(string, string, *core.TurnReviewState, core.FinishedReviewResolution, []core.MailboxEvent, []core.ReviewRunRecord) (map[string]core.ReviewChainState, error) {
 	return nil, errors.New("review verdict delivery unavailable")
 }
 
@@ -175,13 +175,13 @@ func (ReviewEnvironmentDefaults) HoldBackgroundWork(context.Context, string, tim
 // DefaultSaveReviewerOutcome is the trait's default SaveReviewerOutcome: it
 // saves the state and ignores the reports.
 func DefaultSaveReviewerOutcome(environment ReviewEnvironment, sessionID string, state *core.TurnReviewState) error {
-	return environment.SaveState(sessionID, state)
+	return environment.SaveState(sessionID, state, nil)
 }
 
 // DefaultCloseReview is the trait's default CloseReview: it saves the state
 // and ignores the review and its resolution.
 func DefaultCloseReview(environment ReviewEnvironment, sessionID string, state *core.TurnReviewState) error {
-	return environment.SaveState(sessionID, state)
+	return environment.SaveState(sessionID, state, nil)
 }
 
 // ReviewerChildRelation is a reviewer child the durable sub-agent index owns

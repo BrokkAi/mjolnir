@@ -30,14 +30,20 @@ type nativeOwners = core.SnapshotMap[string, core.SnapshotMap[string, core.Nativ
 //
 // Rust derives: Default
 type runtimeHistory struct {
-	capacity         containerCapacityProjection
-	hostCapacity     *hostCapacityProjection
-	installedEngines installedEngines
-	incarnation      string
-	sequence         uint64
-	snapshots        []runtimeCapture
-	viewer           viewerPublication
-	latestView       *struct {
+	workCompleteLoaded    bool
+	workCompleteStoreRev  uint64
+	workCompleteDBPath    string
+	openWorkComplete      map[string]core.WorkCompleteNotice
+	dashboardIdleTimer    *time.Timer
+	dashboardIdleDeadline int64
+	capacity              containerCapacityProjection
+	hostCapacity          *hostCapacityProjection
+	installedEngines      installedEngines
+	incarnation           string
+	sequence              uint64
+	snapshots             []runtimeCapture
+	viewer                viewerPublication
+	latestView            *struct {
 		V0 uint64
 		V1 *server.ViewerSnapshot
 	}
@@ -770,8 +776,17 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		held := *launch
 		full.Metadata.RecentLaunch = &held
 	}
+	// Sample the clock after capturing all worker snapshots so no same-host
+	// TaskSettledAtMs in this capture can appear newer than nowMs.
+	nowMs := core.EpochMillis()
+	expiredIdle := map[string]struct{}{}
+	for id, state := range history.attentionSource.DashboardIdle.All() {
+		if state.TurnImminentUntilMs != nil && *state.TurnImminentUntilMs <= nowMs {
+			expiredIdle[id] = struct{}{}
+		}
+	}
 	inputs := runtimeCaptureInputs{capture: ownerCapture{full: full, browser: browser, nativeOwners: native, committed: committed}, storeRev: storeRev, dbPath: dbPath, availability: availabilityReport}
-	if history.incarnation != "" && history.lastInputs != nil && history.lastInputs.same(&inputs) && history.installedEngines.isFresh(availabilityReport, currentEnvPath()) {
+	if len(expiredIdle) == 0 && history.incarnation != "" && history.lastInputs != nil && history.lastInputs.same(&inputs) && history.installedEngines.isFresh(availabilityReport, currentEnvPath()) {
 		return history.cursor(), nil
 	}
 	full.Metadata.WorkspaceNames = make(map[string]string, len(full.Metadata.Workspaces))
@@ -783,6 +798,14 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		return wiretypes.RuntimeCursor{}, err
 	}
 	full.DecisionCards = openCards.visible
+	if !history.workCompleteLoaded || history.workCompleteStoreRev != storeRev || history.workCompleteDBPath != dbPath {
+		history.openWorkComplete, err = store.LoadOpenWorkCompleteNotices()
+		if err != nil {
+			return wiretypes.RuntimeCursor{}, err
+		}
+		history.workCompleteLoaded = true
+		history.workCompleteStoreRev, history.workCompleteDBPath = storeRev, dbPath
+	}
 
 	history.installedEngines.observeCheck(availabilityReport)
 	projected := project(availabilityReport, full.Metadata.Config.Get(), &history.installedEngines)
@@ -850,9 +873,26 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	} else {
 		full.Metadata.LaunchRecency = history.full.Metadata.LaunchRecency
 	}
-	projectActivityWithChildren(&full, &history.attentionSource, committed, history.committed, history.activeChildren.update(&full))
+	projectActivityWithChildren(&full, &history.attentionSource, committed, history.committed, history.activeChildren.update(&full), nowMs, expiredIdle)
+	var nextDeadline int64
+	for _, state := range full.DashboardIdle.All() {
+		if deadline := state.TurnImminentUntilMs; deadline != nil && *deadline > nowMs && (nextDeadline == 0 || *deadline < nextDeadline) {
+			nextDeadline = *deadline
+		}
+	}
+	if history.dashboardIdleDeadline != nextDeadline {
+		if history.dashboardIdleTimer != nil {
+			history.dashboardIdleTimer.Stop()
+			history.dashboardIdleTimer = nil
+		}
+		history.dashboardIdleDeadline = nextDeadline
+		if nextDeadline != 0 {
+			history.dashboardIdleTimer = time.AfterFunc(time.Until(time.UnixMilli(nextDeadline)), func() { r.revisions.publish() })
+		}
+	}
 	source := full
 	update(&history.attentionSource, &full, committed)
+	stampWorkComplete(&full, history.openWorkComplete)
 	// Preserve decorated rows as well as the attention tree across polls.
 	sessions := history.full.Sessions
 	for id, view := range history.attentionSource.Sessions.Changes(source.Sessions, wiretypes.RuntimeSessionViewEqual) {

@@ -191,6 +191,9 @@ func notificationDismissalEqual(a, b *core.NotificationDismissal) bool {
 	case core.NotificationDismissalStack:
 		right, ok := (*b).(core.NotificationDismissalStack)
 		return ok && left == right
+	case core.NotificationDismissalWorkComplete:
+		right, ok := (*b).(core.NotificationDismissalWorkComplete)
+		return ok && left == right
 	}
 	return feedJSONEqual(a, b)
 }

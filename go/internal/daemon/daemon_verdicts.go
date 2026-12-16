@@ -342,7 +342,7 @@ func turnInterruptCommand(live *core.RelayOperationalState) (core.RelayCommand, 
 	return core.RelayCommandCancelTurn{}, nil
 }
 
-func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, live *core.RelayOperationalState) bool {
+func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, live *core.RelayOperationalState, nowMs int64) bool {
 	subagent := runtimeArg.Subagents.GetShared(id)
 	if subagent == nil || !subagent.HandbackTool || committed == nil || live == nil {
 		return false
@@ -362,7 +362,7 @@ func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, commi
 		inFlight = append(inFlight, active.CommandID)
 	}
 	liveness := core.Liveness{Known: true, Liveness: live.WorkLiveness}
-	state := core.ReportStateOf(subagent.HandbackTool, report, last, &liveness, inFlight, core.EpochMillis())
+	state := core.ReportStateOf(subagent.HandbackTool, report, last, &liveness, inFlight, nowMs)
 	_, held := state.(core.ReportStateHeld)
 	return held
 }
@@ -392,7 +392,23 @@ func reviewWorking(runtimeArg *wiretypes.RuntimeProjection, id string) bool {
 	})
 }
 
-func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind) wiretypes.SessionVerdict {
+func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, nowMs int64) core.DashboardIdleResult {
+	if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
+		return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
+	}
+	if record.State == core.SessionStateParked {
+		return core.DashboardIdleResult{State: core.DashboardIdleIdle}
+	}
+	if record.State == core.SessionStateRunning {
+		view := runtimeArg.Sessions.GetShared(id)
+		if view != nil && view.Connected && view.Operational != nil {
+			return view.Operational.Get().DashboardIdle(record.HarnessKind, nowMs)
+		}
+	}
+	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
+}
+
+func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
 	var transition *core.SessionTransitionKind
 	if kind, ok := transitionKind(record, lifecycle, moveOp); ok {
@@ -436,7 +452,6 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.Commit
 		}
 	}
 	connectedWorker := state == core.SessionStateRunning && view != nil && view.Connected
-	held := connectedWorker && subagentWaitingForBackground(runtimeArg, committed, id, live)
 	launching := state == core.SessionStateCheckpointing
 	if transition != nil {
 		switch *transition {
@@ -493,16 +508,13 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.Commit
 				(moveOp.Phase == core.MovePhaseFailed || moveOp.Phase == core.MovePhaseCancelled) &&
 				!moveOp.IsResolved())
 	}
-	idle := false
-	if transition == nil {
-		if state == core.SessionStateParked {
-			idle = true
-		} else if state == core.SessionStateRunning {
-			activity := projectedActivity(view)
-			idle = activity.IsIdle()
-		}
+	idle := dashboard.State == core.DashboardIdleIdle
+	neededBackgroundHiddenByInference := false
+	if live != nil {
+		facts := live.Facts()
+		neededBackgroundHiddenByInference = !form && facts.InferredIdleSinceMs != nil && (((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) && (facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) || core.BackgroundCommandMonitorCount(live.BackgroundCommands) > 0)
 	}
-	working := (connectedWorker && live != nil && live.IsComputing(form)) || held || launching || reviewIsWorking
+	working := (connectedWorker && live != nil && (live.IsComputing(form) || neededBackgroundHiddenByInference)) || held || launching || reviewIsWorking
 	stop := wiretypes.SessionOfferHidden
 	if state.IsActive() {
 		stop = operation
@@ -588,16 +600,19 @@ func sessionVerdictsEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(
 
 // Revisit only changed inputs and their ancestors in both snapshots.
 func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
-	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil)
+	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis(), nil)
 }
 
-func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children) {
+func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64, forcedIDs map[string]struct{}) {
 	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		view := &runtimeArg.Metadata.Lifecycles[i]
 		lifecycles[view.SessionID] = view.Kind
 	}
-	changed := map[string]struct{}{}
+	changed := maps.Clone(forcedIDs)
+	if changed == nil {
+		changed = map[string]struct{}{}
+	}
 	addChanged := func(ids iter.Seq[string]) {
 		for id := range ids {
 			changed[id] = struct{}{}
@@ -653,15 +668,19 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 	}
 
 	verdicts := previous.Verdicts
+	dashboards := previous.DashboardIdle
 	if len(changed) == 0 {
 		runtimeArg.Verdicts = verdicts
+		runtimeArg.DashboardIdle = dashboards
 		return
 	}
 	// Keep the worker's own state separate from the published family verdict.
 	// Unchanged descendants may still have busy descendants of their own.
 	type ownEntry struct {
-		verdict wiretypes.SessionVerdict
-		present bool
+		verdict   wiretypes.SessionVerdict
+		dashboard core.DashboardIdleResult
+		held      bool
+		present   bool
 	}
 	own := map[string]ownEntry{}
 	ownOf := func(id string) (wiretypes.SessionVerdict, bool) {
@@ -674,10 +693,23 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
 			}
-			entry = ownEntry{verdict: ownVerdict(runtimeArg, committed, id, record, lifecycle), present: true}
+			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle, nowMs)
+			view := runtimeArg.Sessions.GetShared(id)
+			var live *core.RelayOperationalState
+			if view != nil && view.Operational != nil {
+				live = view.Operational.Get()
+			}
+			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live, nowMs)
+			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held), dashboard: dashboard, held: held, present: true}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning
-			entry = ownEntry{verdict: wiretypes.SessionVerdict{
+			state := core.DashboardIdleIdle
+			if running {
+				state = core.DashboardIdleBusy
+			} else if native.Agent.State == core.NativeAgentStateDisconnected {
+				state = core.DashboardIdleUnknown
+			}
+			entry = ownEntry{dashboard: core.DashboardIdleResult{State: state, AgentBusy: running}, verdict: wiretypes.SessionVerdict{
 				Working:         running,
 				Unfinished:      running,
 				InterruptMember: running && native.Agent.Capabilities.Cancel,
@@ -726,8 +758,10 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		verdict, present := ownOf(id)
 		if !present {
 			verdicts.Remove(id)
+			dashboards.Remove(id)
 			continue
 		}
+		descendantBusy, descendantUnknown, descendantAgentBusy := false, false, false
 		seen := map[string]struct{}{id: {}}
 		type nativeKey struct{ owner, stable string }
 		nativeWorking := map[nativeKey]struct{}{}
@@ -753,6 +787,13 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 				}
 				seen[descendant] = struct{}{}
 				if descendantOwn, ok := ownOf(descendant); ok {
+					record := runtimeArg.Records.GetShared(descendant)
+					if record == nil || record.State.IsActive() {
+						descendantDashboard := own[descendant].dashboard
+						descendantBusy = descendantBusy || descendantDashboard.State == core.DashboardIdleBusy || descendantOwn.ReviewWorking || own[descendant].held
+						descendantUnknown = descendantUnknown || descendantDashboard.State == core.DashboardIdleUnknown
+						descendantAgentBusy = descendantAgentBusy || descendantDashboard.AgentBusy || descendantOwn.ReviewWorking || own[descendant].held
+					}
 					branchWorking = branchWorking || descendantOwn.Working
 					branchUnfinished = branchUnfinished || descendantOwn.Unfinished
 					if descendantOwn.Working {
@@ -784,6 +825,17 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		verdict.WorkingDescendants += len(nativeWorking)
 		verdict.WorkingChildren += len(directNativeWorking)
 		verdict.UnfinishedChildren += len(directNativeWorking)
+		ownDashboard := own[id].dashboard
+		subtree := core.DashboardIdleIdle
+		switch {
+		case ownDashboard.State == core.DashboardIdleBusy || descendantBusy || verdict.ReviewWorking || own[id].held:
+			subtree = core.DashboardIdleBusy
+		case ownDashboard.State == core.DashboardIdleUnknown || descendantUnknown:
+			subtree = core.DashboardIdleUnknown
+		}
+		verdict.DescendantsIdleBlocked = descendantBusy || descendantUnknown || own[id].held
+		verdict.SubtreeIdle = subtree == core.DashboardIdleIdle
+		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
 		verdict.Working = verdict.Working || verdict.WorkingDescendants > 0
 		verdict.InterruptCount = len(interruptTargets(id, runtimeArg, kids, ownOf))
 		verdict.InterruptAll = verdict.InterruptCount != 0
@@ -794,6 +846,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		}
 	}
 	runtimeArg.Verdicts = verdicts
+	runtimeArg.DashboardIdle = dashboards
 }
 
 // changedKeys is the ids of a snapshot diff, as `.map(|(id, _)| id)`.

@@ -5,10 +5,10 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { relativeTime } from './notificationsLogic';
+import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 
-export function DecisionCardItem({ card, row, workspaceName, now, active, showSession = true, showHeadline = true }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; showSession?: boolean; showHeadline?: boolean;
+export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, showSession = true, showHeadline = true }: {
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -51,7 +51,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, showSe
       </ActionCardBadge>}
       {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
-      <span>{card.suspended ? t('Suspended — resume to answer') : row.attention === 'working' ? t('● working') : t('Idle')}</span>
+      <span>{decisionSessionStatusLabel(row, card.suspended, t('Suspended — resume to answer'))}</span>
       {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>{t('Resume')}</button>}
     </div>
     {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>}
@@ -73,6 +73,6 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, showSe
     </form>
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>{t('Dismiss')}</button>}
-      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button></div>
+      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button>{onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}</div>
   </ActionCardShell>;
 }

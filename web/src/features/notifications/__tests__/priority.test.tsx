@@ -6,13 +6,14 @@ import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
-import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, activityEntries } from '../notificationsLogic';
+import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, projectActivity, activityEntries } from '../notificationsLogic';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { installActivitySinceViewed } from '../../../stores/activitySinceViewed';
 import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
 import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
+import { useLifecycleModal } from '../../lifecycle/useLifecycleModal';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 
@@ -264,7 +265,7 @@ describe('Priority feed', () => {
     } finally { stop(); }
   });
 
-  it('keeps a session’s prose question beside its open Decision Card and hides it under Decisions', () => {
+  it('keeps a session’s prose question beside its open Decision Card in Decisions', () => {
     hydrate(
       [
         liveRow('s1', { title: 'Proposed', attention: 'needs_input', notification_card: notification({ since_ms: NOW - 5_000 }) }),
@@ -281,7 +282,7 @@ describe('Priority feed', () => {
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (4)' }));
     expect(screen.queryAllByTestId(/^notification-/)).toHaveLength(0);
     expect(screen.getByText('Decide plain')).toBeInTheDocument();
     expect(screen.getByText('Decide ck')).toBeInTheDocument();
@@ -2717,4 +2718,358 @@ describe('Decisions tab', () => {
     expect(stillInput).toBe(input);
     expect(stillInput.value).toBe('keep this draft');
   });
+});
+
+
+it('projects questions and work complete, suppresses phantom activity, and defers skipped entries', () => {
+  const cardRow = liveRow('card', { attention: 'needs_input', notification_card: null });
+  const question = liveRow('question', { attention: 'needs_input', notification_card: notification() });
+  const workBase = liveRow('work');
+  const work = { ...workBase, verdict: { ...workBase.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  const elicitation = elicitationRow('elicitation');
+  const rows = [cardRow, question, work, elicitation];
+  const map = new Map(rows.map(row => [row.id, row]));
+  const cards = [decision('d', 'card', NOW)];
+  expect(projectActivity([cardRow], cards, []).map(entry => entry.id)).toEqual(['decision:d']);
+  expect(projectActivity([cardRow], [], []).map(entry => entry.id)).toEqual(['notification:card']);
+  const entries = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation]));
+  expect(new Set(entries.map(entry => entry.kind))).toEqual(new Set(['decision', 'question', 'work_complete', 'elicitation']));
+  const skipped = entries[0].key;
+  const deferred = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, {}, [skipped]));
+  expect(deferred.at(-1)?.key).toBe(skipped);
+  expect(flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation], {}, { work: 'ep' })).some(entry => entry.kind === 'work_complete')).toBe(false);
+});
+
+it('offers question reply and dismissal without suspend', async () => {
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification() });
+  hydrate([row], []);
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  expect(screen.queryByRole('button', { name: 'Suspend' })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'hello' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'q', text: 'hello' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'dismiss-notification', session_id: 'q', target: row.notification_card!.dismissal })));
+});
+
+it('dismisses work complete without dismissing the notification card', async () => {
+  const base = liveRow('done', { notification_card: notification({ badge: 'important' }) });
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  hydrate([row], []);
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'follow up' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'done', text: 'follow up' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
+  expect(useLifecycleModal.getState().modal).toEqual(expect.objectContaining({ kind: 'suspend', sessionId: 'done' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+  expect(useUiStore.getState().skippedDecisionKeys).toContain('work_complete:done:ep');
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'ep' } } }));
+  expect(useSessionStore.getState().acceptedDismissals.done).toBeUndefined();
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBe('ep');
+});
+
+it('orders skipped cards by skip time across sessions and within a group', () => {
+  const rows = [liveRow('a'), liveRow('b')];
+  const map = new Map(rows.map(row => [row.id, row]));
+  const cards = [decision('a1', 'a', NOW + 3), decision('a2', 'a', NOW + 2), decision('b1', 'b', NOW + 1)];
+  const order = (skipped: string[]) => flattenDecisionGroups(decisionSessionGroups(cards, map, [], {}, {}, skipped)).map(entry => entry.key);
+  expect(order(['decision:a1', 'decision:b1'])).toEqual(['decision:a2', 'decision:a1', 'decision:b1']);
+  expect(order(['decision:b1', 'decision:a1', 'decision:a2'])).toEqual(['decision:b1', 'decision:a1', 'decision:a2']);
+  expect(order(['decision:a1', 'decision:a2', 'decision:b1'])).toEqual(['decision:a1', 'decision:a2', 'decision:b1']);
+});
+
+it('shows the question time and workspace and avoids a duplicate preview', async () => {
+  const { FollowUpCard } = await import('../FollowUpCard');
+  const row = liveRow('q', { question_message: 'duplicate preview', notification_card: notification({ since_ms: NOW - 120_000, entries: [{ kind: 'needs_input', completed_ordinal: 1, message: 'none' }] }) });
+  mockFetch({});
+  render(<FollowUpCard row={row} entryKey="q" kind="question" now={NOW} workspaceName="Workspace" />);
+  expect(screen.getByText('2m ago')).toBeInTheDocument();
+  expect(screen.getByText('Workspace')).toBeInTheDocument();
+  expect(screen.queryByText('duplicate preview')).not.toBeInTheDocument();
+});
+
+it('does not offer Skip on Activity work-complete cards', () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  hydrate([row], []);
+  useUiStore.setState({ priorityTab: 'activity', skippedDecisionKeys: [] });
+  render(<NotificationsView />);
+  expect(screen.getByText('Agent has finished its work')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument();
+});
+
+it('prunes accepted work-complete episodes on snapshot and delta and ignores old in-flight dismissals', async () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  const snapshot = (incarnation: string, sequence: number, session: typeof row) => ({ ...metadata(), sessions: [session], interned: {}, cursor: { incarnation, sequence } });
+  useSessionStore.getState().handleSignedOut();
+  useSessionStore.getState().applySnapshot(snapshot('a', 1, row));
+  let resolve!: () => void;
+  useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<void>(r => { resolve = r; })) as unknown as typeof originalDispatch });
+  const pending = useSessionStore.getState().dismissWorkComplete(row);
+  useSessionStore.getState().applySnapshot(snapshot('b', 1, row));
+  resolve();
+  await pending;
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals).toEqual({});
+  useSessionStore.setState({ acceptedWorkCompleteDismissals: { done: 'ep' } });
+  const changed = { ...row, verdict: { ...row.verdict, work_complete: { ...row.verdict.work_complete, episode_id: 'new' } } };
+  useSessionStore.getState().applySnapshot(snapshot('b', 2, changed));
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals).toEqual({});
+  useSessionStore.setState({ acceptedWorkCompleteDismissals: { done: 'new' } });
+  const cleared = { ...changed, verdict: { ...changed.verdict, work_complete: null } };
+  useSessionStore.getState().applyFrame({ kind: 'delta', from: { incarnation: 'b', sequence: 2 }, cursor: { incarnation: 'b', sequence: 3 }, metadata: { revision: 3, server_time_ms: NOW, generated_at: '2026-04-17T12:00:02Z' }, sessions: [['done', cleared]], detail_changed: [], interned: {} });
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals).toEqual({});
+  expect(useSessionStore.getState().attentionCount).toBe(0);
+});
+
+it('counts only visible, unaccepted work-complete notices', () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  expect(attentionCount([row], [], [], {})).toBe(1);
+  expect(attentionCount([row], [], [], { done: 'ep' })).toBe(0);
+  expect(attentionCount([{ ...row, attention: 'needs_input' }], [], [], {})).toBe(0);
+  expect(attentionCount([{ ...row, notifications_ignored: true }], [], [], {})).toBe(0);
+  expect(attentionCount([row], [], [decision('d', 'done', NOW)], {})).toBe(1);
+});
+
+it('guards an in-flight work-complete dismissal against repeated clicks', async () => {
+  const base = liveRow('done');
+  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
+  hydrate([row], []);
+  let resolve!: () => void;
+  const dispatch = vi.fn(() => new Promise<void>(r => { resolve = r; }));
+  useSessionStore.setState({ dispatchAction: dispatch as unknown as typeof originalDispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+  const button = screen.getByRole('button', { name: 'Dismiss' });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(button).toBeDisabled();
+  await act(async () => resolve());
+});
+
+it('cycles to the next card even after every card has been skipped', () => {
+  hydrate([liveRow('one'), liveRow('two')], [decision('one', 'one', NOW + 1), decision('two', 'two', NOW)]);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], activeDecisionId: null });
+  render(<NotificationsView />);
+  const skipCard = (headline: string) => fireEvent.click(within(screen.getByText(headline).closest('article')!).getByRole('button', { name: 'Skip' }));
+  skipCard('Decide one');
+  expect(useUiStore.getState().activeDecisionId).toBe('two');
+  skipCard('Decide two');
+  expect(useUiStore.getState().activeDecisionId).toBe('one');
+  skipCard('Decide one');
+  expect(useUiStore.getState().activeDecisionId).toBe('two');
+  expect(useUiStore.getState().skippedDecisionKeys).toEqual(['decision:two', 'decision:one']);
+});
+
+
+it('hides dismissal when an older worker publishes no dismissal target', async () => {
+  const { FollowUpCard } = await import('../FollowUpCard');
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: null }), notification_dismissal: null });
+  render(<FollowUpCard row={row} entryKey="q" kind="question" now={NOW} />);
+  expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+});
+
+it('shows every message in a mixed question stack and labels dismissal as all', async () => {
+  const { FollowUpCard } = await import('../FollowUpCard');
+  const row = liveRow('q', { attention: 'needs_input', notification_card: notification({ dismissal: { stack: { revision: 1 } }, entries: [
+    { kind: 'needs_input', completed_ordinal: 1, message: { found: 'question' } },
+    { kind: 'important', completed_ordinal: 2, message: { found: 'important' } },
+  ] }) });
+  mockFetch({ '/api/v1/sessions/q/notification-message': url => jsonResponse({ text: url.includes('message_id=question') ? 'Question body' : 'Important body' }) });
+  render(<FollowUpCard row={row} entryKey="mixed" kind="question" now={NOW} />);
+  expect(await screen.findByText('Question body')).toBeInTheDocument();
+  expect(await screen.findByText('Important body')).toBeInTheDocument();
+  expect(screen.getAllByText('Waiting for your input')).toHaveLength(2);
+  expect(screen.getByText('Important update')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeInTheDocument();
+});
+
+it('gives successive older-worker questions without dismissal targets distinct keys, skip state, and drafts', () => {
+  const first = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'First question?',
+    notification_card: notification({
+      dismissal: null,
+      since_ms: NOW - 10_000,
+      entries: [{ kind: 'needs_input', completed_ordinal: 3, completed_at_ms: NOW - 10_000, message: 'none' }],
+    }),
+    notification_dismissal: null,
+  });
+  const second = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'Second question?',
+    notification_card: notification({
+      dismissal: null,
+      since_ms: NOW - 2_000,
+      entries: [{ kind: 'needs_input', completed_ordinal: 4, completed_at_ms: NOW - 2_000, message: 'none' }],
+    }),
+    notification_dismissal: null,
+  });
+  const firstKey = flattenDecisionGroups(decisionSessionGroups([], new Map([[first.id, first]])))[0].key;
+  const secondKey = flattenDecisionGroups(decisionSessionGroups([], new Map([[second.id, second]])))[0].key;
+  expect(firstKey).not.toBe(secondKey);
+
+  // Even synthetic cards with no entries or timestamps stay distinct by message.
+  const msgA = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'Alpha?',
+    notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null },
+  });
+  const msgB = liveRow('q', {
+    attention: 'needs_input',
+    question_message: 'Beta?',
+    notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null },
+  });
+  expect(flattenDecisionGroups(decisionSessionGroups([], new Map([[msgA.id, msgA]])))[0].key).not.toBe(
+    flattenDecisionGroups(decisionSessionGroups([], new Map([[msgB.id, msgB]])))[0].key,
+  );
+
+  // Replacing the card in one update clears Skip inheritance and Quick Reply draft.
+  hydrate([first, liveRow('other')], [decision('other-card', 'other', NOW - 5_000)]);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  mockFetch({});
+  const { container } = render(<NotificationsView />);
+  const questionArticle = container.querySelector<HTMLElement>('section[data-decision-session-group="q"] article')!;
+  fireEvent.change(within(questionArticle).getByLabelText('Quick Reply'), { target: { value: 'draft for first' } });
+  fireEvent.click(within(questionArticle).getByRole('button', { name: 'Skip' }));
+  expect(useUiStore.getState().skippedDecisionKeys).toContain(firstKey);
+
+  act(() => {
+    useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, q: second } }));
+  });
+  const updatedArticle = container.querySelector<HTMLElement>('section[data-decision-session-group="q"] article')!;
+  expect((within(updatedArticle).getByLabelText('Quick Reply') as HTMLInputElement).value).toBe('');
+  expect(useUiStore.getState().skippedDecisionKeys).not.toContain(secondKey);
+});
+
+it('keeps an open elicitation mounted and preserves focus and secret input when another decision arrives or is skipped', () => {
+  const secretFields = [{ id: 'token', title: 'API Token', kind: 'text' as const, required: true, secret: true }];
+  const row = liveRow('s1', {
+    title: 'Session One',
+    attention: 'needs_input',
+    notification_card: {
+      since_ms: NOW - 5_000,
+      badge: 'needs_input',
+      entries: [],
+      dismissal: null,
+      holder: null,
+      has_decision_form: true,
+      form: { source: 'elicitation', request_id: 'req-secret', message: 'Provide token', raised_at_ms: NOW - 5_000 },
+    },
+    pending_elicitations: [{ id: 'req-secret', message: 'Provide token', fields: secretFields }],
+    last_message_at_ms: NOW - 5_000,
+  });
+  hydrate([row], []);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  const { container } = render(<NotificationsView />);
+
+  const sectionBefore = container.querySelector('section[data-decision-session-group="s1"]');
+  const inputBefore = screen.getByLabelText(/API Token/) as HTMLInputElement;
+  inputBefore.focus();
+  fireEvent.change(inputBefore, { target: { value: 'top-secret-42' } });
+  expect(document.activeElement).toBe(inputBefore);
+  expect(inputBefore.value).toBe('top-secret-42');
+
+  // A newer Decision Card arrives ahead of the elicitation in the same session group.
+  const newerCard = decision('d-new', 's1', NOW);
+  act(() => {
+    useSessionStore.setState({ decisionCards: [newerCard] });
+  });
+  const sectionAfterArrival = container.querySelector('section[data-decision-session-group="s1"]');
+  const inputAfterArrival = screen.getByLabelText(/API Token/) as HTMLInputElement;
+  expect(sectionAfterArrival).toBe(sectionBefore);
+  expect(inputAfterArrival).toBe(inputBefore);
+  expect(inputAfterArrival.value).toBe('top-secret-42');
+  expect(document.activeElement).toBe(inputBefore);
+
+  // Skipping the newer card moves it to a deferred section without remounting the ready group.
+  const cardArticle = screen.getByText('Decide d-new').closest('article')!;
+  fireEvent.click(within(cardArticle).getByRole('button', { name: 'Skip' }));
+  const inputAfterSkip = screen.getByLabelText(/API Token/) as HTMLInputElement;
+  expect(inputAfterSkip).toBe(inputBefore);
+  expect(inputAfterSkip.value).toBe('top-secret-42');
+});
+
+it('shows Live instead of Idle in Decisions headers when idle is unconfirmed', () => {
+  const base = liveRow('unconfirmed', { attention: 'needs_input', is_idle: false });
+  const row = { ...base, verdict: { ...base.verdict, working: false, idle: false, subtree_idle: false } };
+  hydrate([row], [decision('d-unconfirmed', 'unconfirmed', NOW)]);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [] });
+  const { container } = render(<NotificationsView />);
+  const section = container.querySelector<HTMLElement>('section[data-decision-session-group="unconfirmed"]')!;
+  expect(within(section).queryByText('Idle')).not.toBeInTheDocument();
+  expect(within(section).getAllByText('Live')).toHaveLength(2);
+});
+
+it('orders open decisions ahead of newer work-complete follow-ups in Decisions', () => {
+  const decisionRow = liveRow('dec-row', { attention: 'needs_input', notification_card: null });
+  const workBase = liveRow('work-row');
+  const workRow = {
+    ...workBase,
+    verdict: { ...workBase.verdict, work_complete: { episode_id: 'ep-new', completed_ordinal: 2, completed_at_ms: NOW, idle_since_ms: NOW } },
+  };
+  const map = new Map([decisionRow, workRow].map(row => [row.id, row]));
+  const cards = [decision('d-older', 'dec-row', NOW - 60_000)];
+  const ordered = flattenDecisionGroups(decisionSessionGroups(cards, map, []));
+  expect(ordered.map(entry => entry.kind)).toEqual(['decision', 'work_complete']);
+});
+
+it('preserves work-complete quick-reply drafts across episode turnover and edits while sending', async () => {
+  const base = liveRow('done');
+  const ep1 = {
+    ...base,
+    verdict: { ...base.verdict, work_complete: { episode_id: 'ep-1', completed_ordinal: 1, completed_at_ms: NOW - 2_000, idle_since_ms: NOW - 2_000 } },
+  };
+  const working = {
+    ...base,
+    verdict: { ...base.verdict, working: true, idle: false, subtree_idle: false, work_complete: null },
+  };
+  const ep2 = {
+    ...base,
+    verdict: { ...base.verdict, work_complete: { episode_id: 'ep-2', completed_ordinal: 2, completed_at_ms: NOW, idle_since_ms: NOW } },
+  };
+  hydrate([ep1], []);
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  render(<NotificationsView />);
+
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'still typing this' } });
+  // Agent briefly resumes work (card vanishes) and finishes again with a new episode ID.
+  act(() => {
+    hydrate([working], []);
+  });
+  expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument();
+  act(() => {
+    hydrate([ep2], []);
+  });
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('still typing this');
+
+  // Editing while a send is in flight also survives episode turnover.
+  let resolveSend!: () => void;
+  const dispatch = vi.fn(() => new Promise<void>(resolve => { resolveSend = resolve; })) as unknown as ReturnType<typeof useSessionStore.getState>['dispatchAction'];
+  act(() => {
+    useSessionStore.setState({ dispatchAction: dispatch });
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'second follow-up' } });
+  const ep3 = {
+    ...base,
+    verdict: { ...base.verdict, work_complete: { episode_id: 'ep-3', completed_ordinal: 3, completed_at_ms: NOW + 1_000, idle_since_ms: NOW + 1_000 } },
+  };
+  act(() => {
+    hydrate([ep3], []);
+  });
+  resolveSend();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('second follow-up');
 });

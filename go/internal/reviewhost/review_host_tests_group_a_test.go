@@ -220,9 +220,9 @@ func (e *gaStackRecordingEnvironment) stacks() []string {
 }
 
 // SaveState implements ReviewEnvironment.
-func (e *gaStackRecordingEnvironment) SaveState(session string, state *core.TurnReviewState) error {
+func (e *gaStackRecordingEnvironment) SaveState(session string, state *core.TurnReviewState, update *core.ReviewRunOverrideUpdate) error {
 	e.recordStack()
-	return e.fakeEnvironment.SaveState(session, state)
+	return e.fakeEnvironment.SaveState(session, state, update)
 }
 
 // SaveReviewerOutcome implements ReviewEnvironment.
@@ -1085,8 +1085,8 @@ func TestParallelFindingsKeepLaunchOrderWhenChildrenFinishOutOfOrder(t *testing.
 	core.AssertGolden(t, "testdata", "asynchronous-review-results", transcript)
 }
 
-// reviewChainTranscript runs six reviews of one recurring finding, with the
-// override and review refusals at the third and sixth round and a restart in
+// reviewChainTranscript runs five reviews of one recurring finding, with the
+// override and review refusals at the third and fifth round and a restart in
 // between, and returns what each round showed.
 func reviewChainTranscript(t *testing.T) string {
 	t.Helper()
@@ -1095,7 +1095,7 @@ func reviewChainTranscript(t *testing.T) string {
 	environment := newFakeEnvironment()
 	host := SpawnIn(manager.control, armed(), environment)
 	var output strings.Builder
-	for round := 1; round <= 6; round++ {
+	for round := 1; round <= 5; round++ {
 		child := openAReviewToItsFirstPoll(t, manager, host, environment)
 		finishChild(t, host, environment, session, child, strPtr("A recurring finding"))
 		waitUntil(t, "the review closes with its verdict queued", func() bool {
@@ -1108,7 +1108,7 @@ func reviewChainTranscript(t *testing.T) string {
 		if got := gaChain(t, environment.storedState()).Round; got != uint32(round) {
 			t.Fatalf("round %d of the review chain, want %d", got, round)
 		}
-		if round == 3 || round == 6 {
+		if round == 3 || round == 5 {
 			refusal := gaRefusal(t, "override refusal", func() error {
 				_, err := host.OverridePush(testContext(t), session, nil, oneOverride("no"))
 				return err

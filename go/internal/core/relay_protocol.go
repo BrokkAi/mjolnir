@@ -909,6 +909,7 @@ func RelayTransferChunkCapacity(envelope any) (int, error) {
 type CaptureScope string
 
 const CaptureScopePushableCommits CaptureScope = "pushable_commits"
+const CaptureScopeOverrideTrees CaptureScope = "override_trees"
 
 // RepoDelta is what one repository contributed to a cumulative review delta.
 // Unknown fields are refused.
@@ -1280,6 +1281,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestReviewer:
 		switch reviewer := request.Request.(type) {
 		case ReviewerRequestCaptureDelta:
+			if reviewer.Scope == CaptureScopeOverrideTrees {
+				return RelayOverrideTreesProtocol
+			}
 			if len(reviewer.ChainHeads) > 0 {
 				return RelayReviewLandingProtocol
 			}

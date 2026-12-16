@@ -727,6 +727,17 @@ type BackgroundCommand struct {
 
 const backgroundCommandAntigravityPrefix = "antigravity:"
 
+// BackgroundCommandMonitorCount counts worker-owned monitors in the relay inventory.
+func BackgroundCommandMonitorCount(commands []BackgroundCommand) int {
+	n := 0
+	for _, command := range commands {
+		if strings.HasPrefix(command.ID, "monitor:") {
+			n++
+		}
+	}
+	return n
+}
+
 // BackgroundCommandAntigravity is an Antigravity native task, which the
 // worker cannot stop.
 func BackgroundCommandAntigravity(id string, startedAtMs int64, command string) BackgroundCommand {
@@ -1384,6 +1395,7 @@ func (s *RelayOperationalState) SafeToReplaceFor(harness HarnessKind, replacemen
 func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleVerdict {
 	adjusted := *context
 	adjusted.PreparationFailed = s.HarnessPreparationFailed()
+	adjusted.ActiveMonitors = max(adjusted.ActiveMonitors, BackgroundCommandMonitorCount(s.BackgroundCommands))
 	facts := s.Facts()
 	adjusted.nativeAgents = s.NativeAgentCount
 	if adjusted.Suspend {
@@ -1405,6 +1417,65 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleV
 		}
 	}
 	return IdleFor(&facts, &adjusted, nowMs)
+}
+
+// DashboardIdle combines worker quiescence with the activity interpretation.
+func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) DashboardIdleResult {
+	if s == nil || s.HarnessPreparationFailed() || s.CheckpointOnly || s.Execution == RelayExecutionStateClosed || s.Execution == RelayExecutionStateClosing || (s.ACPReady != nil && !*s.ACPReady) {
+		return DashboardIdleResult{State: DashboardIdleUnknown}
+	}
+	ctx := NewDashboardIdleContext(harness)
+	verdict := s.IdleFor(&ctx, nowMs)
+	facts := s.Facts()
+	activity := s.ActivityState()
+	pending := s.Assessment != nil && s.Assessment.Status == StatusPending
+	result := DashboardIdleResult{Blockers: verdict.Reasons()}
+	if TurnImminent(&facts, nowMs) {
+		deadline := SaturatingAddInt64(SaturatingAddInt64(*facts.TaskSettledAtMs, ImminentTurnWindowMs), 1)
+		result.TurnImminentUntilMs = &deadline
+	}
+	if verdict.IsIdle() && activity.IsIdle() && !pending {
+		result.State = DashboardIdleIdle
+		return result
+	}
+	allUnknown := func(blockers []SuspendBusyReason) bool {
+		for _, blocker := range blockers {
+			if _, ok := blocker.(SuspendBusyReasonUnknownBackgroundWork); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	unknownOnly := len(verdict.blockers) > 0 && allUnknown(verdict.blockers)
+	if unknownOnly && activity.IsIdle() && !pending {
+		result.State = DashboardIdleUnknown
+		return result
+	}
+	result.State = DashboardIdleBusy
+	result.AgentBusy = true
+	if pending {
+		result.Blockers = append(result.Blockers, "assessment pending")
+	}
+	if !activity.IsIdle() && verdict.IsIdle() {
+		reason := string(activity.Kind)
+		if activity.Kind == ActivityStateExpecting {
+			reason = "expecting continuation"
+		} else if activity.Kind == ActivityStateGoal {
+			reason = "goal active"
+		}
+		result.Blockers = append(result.Blockers, reason)
+	}
+	if (allUnknown(verdict.blockers) && activity.IsIdle() && pending) || facts.ActiveUserShells > 0 {
+		noShell := facts
+		noShell.ActiveUserShells = 0
+		withoutShell := *s
+		withoutShell.ActiveUserShells = nil
+		shellFreeActivity := Classify(&noShell)
+		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && allUnknown(withoutShell.IdleFor(&ctx, nowMs).blockers) && shellFreeActivity.IsIdle() {
+			result.AgentBusy = false
+		}
+	}
+	return result
 }
 
 // SafeToMove is Move's purpose-specific interruption decision.

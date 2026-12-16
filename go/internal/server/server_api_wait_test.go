@@ -318,6 +318,136 @@ func TestWaitReportsBackgroundKnowledgeWithoutClaimingCheckpointReadiness(t *tes
 	}
 }
 
+func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
+	relay, err := worker.DurableRelayOpen(t.TempDir(), "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Shutdown()
+	materialized := core.MaterializedSessionEmpty("session-1")
+	op := relay.OperationalState()
+	op.ACPReady = ptr(true)
+	idleSince := int64(5_000)
+	op.InferredIdleSinceMs = &idleSince
+	bgNeeded := false
+	op.BackgroundNeeded = &bgNeeded
+	op.BackgroundCommands = []core.BackgroundCommand{{ID: "monitor:1", StartedAtMs: 1_000, Command: "watch"}}
+	live := client.ManagedSessionView{
+		Connected:            true,
+		ConnectionGeneration: 1,
+		Snapshot: &core.ManagedSessionSnapshot{
+			Window:       core.ProjectionWindowOf(&materialized),
+			Materialized: materialized,
+			Operational:  core.NewSharedSnapshot(op),
+		},
+	}
+	snapshot := sampleSnapshot()
+	session := *firstSession(&snapshot)
+	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+	session.HarnessKind = string(core.HarnessKindClaude)
+	session.Verdict.Idle = false
+	session.Verdict.SubtreeIdle = false
+	session.Verdict.Working = true
+	session.Verdict.WorkingDescendants = 0
+	session.Verdict.ReviewWorking = false
+
+	// Raw GLiDE ActivityState reports Idle, yet IdleFor sees the live monitor:
+	// an untargeted wait must stay pending, and wait responses must keep both
+	// is_idle and subtree_idle false rather than treating the disagreement as a
+	// stale viewer projection.
+	session.Capabilities.Prompt = true
+	observation := buildObservation(&snapshot, &session, &live, nil, nil)
+	if !observation.Activity.IsIdle() {
+		t.Fatalf("precondition: raw activity = %+v, want Idle", observation.Activity)
+	}
+	if decision := sessionruntime.ResolveWait(&observation, &sessionruntime.WaitRequest{}); decision != nil {
+		t.Fatalf("untargeted wait settled while live monitor blocked IdleFor: %+v", decision)
+	}
+	response, err := finishWait(
+		context.Background(),
+		&FakeBackend{},
+		session.ID,
+		&session,
+		observation,
+		sessionruntime.SimpleWaitDecision(sessionruntime.WaitOutcomeFinished, nil),
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Session.IsIdle || response.Session.SubtreeIdle {
+		t.Fatalf("monitor blocked wait reported is_idle=%v subtree_idle=%v, want false/false", response.Session.IsIdle, response.Session.SubtreeIdle)
+	}
+
+	// Same check for an active agent terminal hidden by GLiDE inferred idle
+	// when GLiDE has not explicitly declared background work unneeded.
+	live.Snapshot.Operational.Mut().BackgroundNeeded = nil
+	live.Snapshot.Operational.Mut().BackgroundCommands = nil
+	live.Snapshot.Operational.Mut().ActiveAgentTerminals = []core.ActiveAgentTerminal{{TerminalID: "term-1", StartedAtMs: 1_000}}
+	termObs := buildObservation(&snapshot, &session, &live, nil, nil)
+	if decision := sessionruntime.ResolveWait(&termObs, &sessionruntime.WaitRequest{}); decision != nil {
+		t.Fatalf("untargeted wait settled while agent terminal blocked IdleFor: %+v", decision)
+	}
+	termResp, err := finishWait(
+		context.Background(),
+		&FakeBackend{},
+		session.ID,
+		&session,
+		termObs,
+		sessionruntime.SimpleWaitDecision(sessionruntime.WaitOutcomeFinished, nil),
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if termResp.Session.IsIdle || termResp.Session.SubtreeIdle {
+		t.Fatalf("agent terminal blocked wait reported is_idle=%v subtree_idle=%v, want false/false", termResp.Session.IsIdle, termResp.Session.SubtreeIdle)
+	}
+
+	// Once the blocker clears and DashboardIdle truly becomes Idle while the
+	// viewer snapshot still lags (Verdict.Idle == false), staleOwnWork kicks in.
+	live.Snapshot.Operational.Mut().ActiveAgentTerminals = nil
+	idleObs := buildObservation(&snapshot, &session, &live, nil, nil)
+	if decision := sessionruntime.ResolveWait(&idleObs, &sessionruntime.WaitRequest{}); decision == nil {
+		t.Fatal("untargeted wait did not settle after IdleFor blocker cleared")
+	}
+	idleResp, err := finishWait(
+		context.Background(),
+		&FakeBackend{},
+		session.ID,
+		&session,
+		idleObs,
+		sessionruntime.SimpleWaitDecision(sessionruntime.WaitOutcomeFinished, nil),
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !idleResp.Session.IsIdle || !idleResp.Session.SubtreeIdle {
+		t.Fatalf("genuinely idle live worker with lagging verdict reported is_idle=%v subtree_idle=%v, want true/true", idleResp.Session.IsIdle, idleResp.Session.SubtreeIdle)
+	}
+
+	// Refreshing a lagging own verdict must preserve daemon-owned descendant
+	// idle blockers (such as a disconnected child or a child with a user shell)
+	// even when WorkingDescendants is 0.
+	session.Verdict.DescendantsIdleBlocked = true
+	blockedResp, err := finishWait(
+		context.Background(),
+		&FakeBackend{},
+		session.ID,
+		&session,
+		idleObs,
+		sessionruntime.SimpleWaitDecision(sessionruntime.WaitOutcomeFinished, nil),
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blockedResp.Session.IsIdle || blockedResp.Session.SubtreeIdle {
+		t.Fatalf("lagging own verdict with blocked descendant reported is_idle=%v subtree_idle=%v, want true/false", blockedResp.Session.IsIdle, blockedResp.Session.SubtreeIdle)
+	}
+}
+
 func TestClosingSupersedesAFailedInitialConfiguration(t *testing.T) {
 	observation := sessionruntime.DefaultWaitObservation()
 	observation.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategorySuspending)
@@ -1463,5 +1593,58 @@ func TestALaunchFailureForAnotherSessionIsNotThisSessionS(t *testing.T) {
 	observation = buildObservation(&snapshot, firstSession(&snapshot), nil, nil, nil)
 	if !observation.LaunchFailed {
 		t.Fatal("this session's own failed launch is not reported")
+	}
+}
+
+func TestTurnImminentEndWakesImmediatelyWhenWindowExpired(t *testing.T) {
+	settled := int64(10_000)
+	expiry := settled + core.ImminentTurnWindowMs + 1
+	snapshot := sampleSnapshot()
+	session := *firstSession(&snapshot)
+	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+	session.HarnessKind = string(core.HarnessKindClaude)
+	materialized := core.MaterializedSessionEmpty(session.ID)
+	relay := core.NewRelaySnapshot(session.ID)
+	relay.Execution = core.RelayExecutionStateIdle
+	op := relay.OperationalState()
+	op.BackgroundWorkKnown = ptr(true)
+	op.TaskSettledAtMs = &settled
+	live := client.ManagedSessionView{
+		Connected:            true,
+		ConnectionGeneration: 1,
+		Snapshot: &core.ManagedSessionSnapshot{
+			Window:       core.ProjectionWindowOf(&materialized),
+			Materialized: materialized,
+			Operational:  core.NewSharedSnapshot(op),
+		},
+	}
+
+	before := buildObservationAt(&snapshot, &session, &live, nil, nil, expiry-1)
+	if before.DashboardIdle == nil || *before.DashboardIdle != core.DashboardIdleBusy {
+		t.Fatalf("before expiry DashboardIdle = %v, want Busy", before.DashboardIdle)
+	}
+	if before.TurnImminentUntilMs == nil || *before.TurnImminentUntilMs != expiry {
+		t.Fatalf("before expiry TurnImminentUntilMs = %v, want %d", before.TurnImminentUntilMs, expiry)
+	}
+	// Even if a later clock reading reaches or passes TurnImminentUntilMs,
+	// turnImminentEnd returns an immediate wake time instead of nil so the wait
+	// re-observes rather than stranding.
+	wake := turnImminentEnd(&before, expiry)
+	if wake == nil {
+		t.Fatal("turnImminentEnd returned nil when TurnImminent expired between observation and timer scheduling")
+	}
+	if time.Until(*wake) > 50*time.Millisecond {
+		t.Fatalf("expired TurnImminent wake scheduled too far in future: %v", time.Until(*wake))
+	}
+
+	after := buildObservationAt(&snapshot, &session, &live, nil, nil, expiry)
+	if after.DashboardIdle == nil || *after.DashboardIdle != core.DashboardIdleIdle {
+		t.Fatalf("at expiry DashboardIdle = %v, want Idle", after.DashboardIdle)
+	}
+	if after.TurnImminentUntilMs != nil {
+		t.Fatalf("at expiry TurnImminentUntilMs = %v, want nil", after.TurnImminentUntilMs)
+	}
+	if wakeAfter := turnImminentEnd(&after, expiry); wakeAfter != nil {
+		t.Fatalf("at expiry turnImminentEnd = %v, want nil", wakeAfter)
 	}
 }

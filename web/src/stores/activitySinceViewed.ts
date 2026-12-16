@@ -8,6 +8,8 @@ import {
   notificationsIgnored,
   projectActivity,
   retainActivity,
+  visibleDecisionCards,
+  workCompleteEntryId,
   type ActivityEntry,
   type ActivityQueue,
   type ActivityFallbackEpisode,
@@ -36,7 +38,7 @@ export function getPriorityActivityEntries(): readonly ActivityEntry[] {
   const state = useSessionStore.getState();
   const failures = visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds);
   const published = projectActivity(Object.values(state.sessionsById), state.decisionCards, failures);
-  return retainActivity(filterAcceptedActivity(published, state.acceptedDismissals)).entries;
+  return retainActivity(filterAcceptedActivity(published, state.acceptedDismissals, state.acceptedWorkCompleteDismissals)).entries;
 }
 
 /** Called by the displayed Activity view, including when it unmounts. */
@@ -68,12 +70,26 @@ export function installActivitySinceViewed(): () => void {
       return;
     }
     const rows = Object.values(session.sessionsById);
+    const rowById = new Map(rows.map(row => [row.id, row]));
+    const decisionSessions = new Set(visibleDecisionCards(session.decisionCards, rowById).map(card => card.session_id));
     const next = new Map<string, ActivityFallbackEpisode>();
+    const hiddenFallbackIds = new Set<string>();
     for (const row of rows) {
-      if (!hasFallbackActivity(row)) continue;
+      const hasDecision = decisionSessions.has(row.id);
       const dismissal = row.notification_dismissal;
       const generation = dismissal && 'failure' in dismissal ? dismissal.failure.generation : undefined;
       const previous = episodes.get(row.id);
+      if (!hasFallbackActivity(row, hasDecision)) {
+        // Keep an already-tracked cardless needs_input identity while an open
+        // decision temporarily hides it so clearing the decision does not mint
+        // a brand-new unread occurrence for the same question.
+        if (hasDecision && hasFallbackActivity(row, false) &&
+            previous && previous.attention === row.attention && previous.generation === generation) {
+          next.set(row.id, previous);
+          hiddenFallbackIds.add(previous.id);
+        }
+        continue;
+      }
       if (previous && previous.attention === row.attention && previous.generation === generation) {
         next.set(row.id, previous);
       } else {
@@ -104,15 +120,31 @@ export function installActivitySinceViewed(): () => void {
         }
       }
     }
+    for (const row of rows) {
+      const hidden = episodes.get(row.id);
+      if (hidden && hiddenFallbackIds.has(hidden.id)) {
+        hiddenIds.add(hidden.id);
+        if (unmuted.has(row.id)) suppress.add(hidden.id);
+      }
+      const work = row.verdict?.work_complete;
+      if (!work) continue;
+      const id = workCompleteEntryId(row.id, work.episode_id);
+      hiddenIds.add(id);
+      if (unmuted.has(row.id)) suppress.add(id);
+    }
     const eligible: ActivityEntry[] = [];
     for (const entry of published) {
-      if (isAcceptedActivity(entry, session.acceptedDismissals)) hiddenIds.add(entry.id);
+      if (isAcceptedActivity(entry, session.acceptedDismissals, session.acceptedWorkCompleteDismissals)) hiddenIds.add(entry.id);
       else eligible.push(entry);
     }
     queue = retainActivity(eligible, queue, hiddenIds, suppress);
     const entries = queue.entries;
     const ids = new Set(entries.map(entry => entry.id));
-    if (viewing && document.visibilityState === 'visible') seen = ids;
+    if (viewing && document.visibilityState === 'visible') {
+      const nextSeen = new Set(ids);
+      for (const id of seen) if (hiddenIds.has(id)) nextSeen.add(id);
+      seen = nextSeen;
+    }
     let count = 0;
     for (const id of ids) if (!seen.has(id)) count++;
     useActivityState.setState({ count, entries });
@@ -122,7 +154,8 @@ export function installActivitySinceViewed(): () => void {
     if (state.meta !== previous.meta || state.auth !== previous.auth ||
         state.sessionsById !== previous.sessionsById || state.decisionCards !== previous.decisionCards ||
         state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds ||
-        state.acceptedDismissals !== previous.acceptedDismissals) update();
+        state.acceptedDismissals !== previous.acceptedDismissals ||
+        state.acceptedWorkCompleteDismissals !== previous.acceptedWorkCompleteDismissals) update();
   });
   document.addEventListener('visibilitychange', update);
   update();

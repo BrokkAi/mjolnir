@@ -180,6 +180,16 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
 		return saved, err
 	}
+	// Seed a dismissed ordinal-0 baseline in the top-level registration
+	// transaction so a fast coalesced first turn advances past 0, while
+	// pre-upgrade, imported, adopted, and child sessions stay unseeded.
+	if _, err := tx.Exec(`INSERT INTO session_work_complete(
+             session_id, state, episode_id, completed_ordinal, completed_at_ms, idle_since_ms, armed_at_ms, updated_at_ms
+         ) VALUES (?1, 'dismissed', '', 0, 0, 0, 0, ?2)
+         ON CONFLICT(session_id) DO NOTHING`,
+		session.ID, core.EpochMillis()); err != nil {
+		return saved, err
+	}
 	if containerSize != nil && preferences.RememberContainerSize {
 		if err := writeHostContainerSize(tx, containerSize.Host, containerSize.Size); err != nil {
 			return saved, err

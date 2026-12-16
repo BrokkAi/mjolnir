@@ -321,6 +321,7 @@ func TestDecisionCardContextOpensInlineWithoutSubmitting(t *testing.T) {
 
 func TestOpenDecisionCardsShowTheQuestionBadgeWithoutMaskingFailure(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
+	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionFixtureCard("dec_1", "d1"),
 		decisionFixtureCard("dec_2", "d2"),
@@ -341,6 +342,7 @@ func TestOpenDecisionCardsShowTheQuestionBadgeWithoutMaskingFailure(t *testing.T
 		}
 	}
 	dashboard.SetDecisionCards(nil)
+	serveAttention(dashboard, []string{"d2"}, core.SessionAttentionIdle)
 	if got := dashboard.AttentionLevel("d2"); got != AttentionLevelIdle {
 		t.Errorf("answered card left the badge: %v", got)
 	}
@@ -478,6 +480,7 @@ func TestGoldenDecisionCards(t *testing.T) {
 	failed := decisionFixtureCard("dec_3", "f1")
 	failed.CreatedAtMs = now.Add(-5*time.Minute - 30*time.Second).UnixMilli()
 	failed.Headline = "Retry the flaky build?"
+	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	dashboard.SetDecisionCards([]core.DecisionCard{primary, suspended, failed})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications

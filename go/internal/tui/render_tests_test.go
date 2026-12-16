@@ -69,6 +69,7 @@ func renderCellSymbol(buffer *uv.Buffer, x, y int) string {
 
 func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, operation *SessionOperationDisplay, renderNowEpochSeconds uint64, config *core.Config) string {
 	state := core.NewStateState()
+	idle := detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt)
 	return sessionActivityLine(
 		"",
 		session,
@@ -86,6 +87,8 @@ func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, ope
 		nil,
 		120,
 		false,
+		wiretypes.SessionVerdict{Idle: idle, SubtreeIdle: detail != nil && idle},
+		detail != nil,
 	).String()
 }
 
@@ -492,7 +495,7 @@ func TestPaneSizeControlsAreStyledRegisteredAndClickableWithoutMovingFocus(t *te
 // band is the band a row draws, derived exactly as the renderer derives
 // it: the shared attention ladder first, then the live-session colours.
 func band(detail *SessionDetail, level AttentionLevel, state core.SessionState) chat.Color {
-	return sessionBandColor(level, detail, state)
+	return sessionBandColor(level, state, detail != nil && detail.activity.IsIdle(detail.currentTurnStartedAt))
 }
 
 func TestSummaryBandColorsPrioritizeAttentionActivityAndLifecycle(t *testing.T) {
@@ -1317,13 +1320,16 @@ func TestTheMinimizedListColoursASessionRowByState(t *testing.T) {
 		lines := bufferLines(terminal.buffer)
 		row := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "ACP pretty") })
 		if row < 0 {
-			t.Fatal("a session row")
+			t.Fatalf("a session row: %q", lines)
 		}
 		return renderCellStyle(terminal.buffer, cellColumn(lines[row], "ACP pretty"), row).Fg
 	}
 
 	healthy := minimizedSessionsDashboard(1, 1)
 	serveAttention(healthy, []string{"session-00"}, core.SessionAttentionIdle)
+	verdict := healthy.verdict("session-00")
+	verdict.Idle, verdict.SubtreeIdle = true, true
+	healthy.sessionVerdicts.Mut().Insert("session-00", verdict)
 	if colour := colourOf(healthy); colour != chat.ThemePalette().SessionIdle {
 		t.Fatalf("healthy %#v", colour)
 	}
@@ -1668,6 +1674,7 @@ func TestReadIdleSessionDistinguishesStatusFromIdentityInExpandedAndCollapsedRow
 	session.ViewedThroughEventOrdinal = 1
 	for _, collapsed := range []bool{false, true} {
 		dashboard := dashboardWithSession(session)
+		dashboard.setSessionVerdict(session.ID, wiretypes.SessionVerdict{Idle: true, SubtreeIdle: true})
 		dashboard.focus = FocusQuota
 		materialized := materializedSessionFor("session-1", []*core.TranscriptItem{agentMessage(1, "seen response")})
 		materialized.Execution = core.MaterializedExecutionStateIdle{}
@@ -4449,5 +4456,93 @@ func TestRoleBadgeNeverCostsSiblingsTheirNames(t *testing.T) {
 	// Twelve cells left for a longer name would be eleven and an ellipsis.
 	if got := titleText("oracle", "build-one-alpha-x", nil, 21); got != truncateToCells("build-one-alpha-x", 21, TruncatePlain) {
 		t.Fatalf("ellipsis-edge title = %q", got)
+	}
+}
+
+func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	started := uint64(1)
+	detail := &SessionDetail{currentTurnStartedAt: &started}
+	(*d.sessionDetails.Mut())[session.ID] = detail
+	v := d.verdict(session.ID)
+	v.Idle, v.SubtreeIdle = true, true
+	d.setSessionVerdict(session.ID, v)
+	if clock, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); ok {
+		t.Fatalf("daemon idle showed clock %q", clock)
+	}
+	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionIdle {
+		t.Fatalf("idle band = %v", got)
+	}
+	v.Idle, v.SubtreeIdle = false, false
+	d.setSessionVerdict(session.ID, v)
+	if _, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); !ok {
+		t.Fatal("busy verdict suppressed the activity clock")
+	}
+	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionActivity {
+		t.Fatalf("busy band = %v", got)
+	}
+}
+
+func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	idleState := core.ActivityState{Kind: core.ActivityStateIdle}
+
+	// Raw GLiDE activity says Idle, but IdleFor keeps the session non-idle for a live monitor.
+	monitorDetail := &SessionDetail{
+		activity: client.SessionActivity{
+			ReportedState:      &idleState,
+			BackgroundCommands: []core.BackgroundCommand{{ID: "monitor:1", StartedAtMs: 90_000}},
+		},
+	}
+	(*d.sessionDetails.Mut())[session.ID] = monitorDetail
+	v := d.verdict(session.ID)
+	v.Idle, v.SubtreeIdle, v.Working = false, false, true
+	d.setSessionVerdict(session.ID, v)
+
+	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(compact, "Idle") || !strings.Contains(compact, "1 task 10s") {
+		t.Fatalf("monitor compact status = %q, want background task clock", compact)
+	}
+	detailed := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, true, v, true).String()
+	if strings.Contains(detailed, "Idle") || !strings.Contains(detailed, "BG 10s") {
+		t.Fatalf("monitor detailed status = %q, want BG clock", detailed)
+	}
+	if clock, ok := sessionDisplayClock(d, &session, monitorDetail, nil, false, nil, 100); !ok || clock != "1 task 10s" {
+		t.Fatalf("monitor display clock = (%q, %v), want (1 task 10s, true)", clock, ok)
+	}
+
+	// Active agent terminals hidden by GLiDE inference render as a task clock too.
+	terminalDetail := &SessionDetail{
+		activity: client.SessionActivity{
+			ReportedState:        &idleState,
+			ActiveAgentTerminals: []core.ActiveAgentTerminal{{TerminalID: "term-1", StartedAtMs: 80_000}},
+		},
+	}
+	termLine := sessionActivityLine("  ", &session, terminalDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(termLine, "Idle") || !strings.Contains(termLine, "1 task 20s") {
+		t.Fatalf("agent terminal status = %q, want 1 task 20s", termLine)
+	}
+
+	// Non-idle working verdict without background commands falls back to Working, never Idle.
+	bareDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState}}
+	workingLine := sessionActivityLine("  ", &session, bareDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(workingLine, "Idle") || !strings.Contains(workingLine, "Working") {
+		t.Fatalf("working fallback status = %q, want Working", workingLine)
+	}
+
+	// Non-idle non-working verdict with real reported idle falls back to Running, never Idle.
+	v.Working = false
+	runningLine := sessionActivityLine("  ", &session, bareDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if strings.Contains(runningLine, "Idle") || !strings.Contains(runningLine, "Running") {
+		t.Fatalf("non-idle non-working status = %q, want Running", runningLine)
+	}
+
+	// CheckingResponse preserves its specific label even when daemon Idle is false.
+	checkingDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState, CheckingResponse: true}}
+	checkingLine := sessionActivityLine("  ", &session, checkingDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	if !strings.Contains(checkingLine, "Checking response") {
+		t.Fatalf("checking response status = %q, want Checking response", checkingLine)
 	}
 }

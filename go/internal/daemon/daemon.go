@@ -285,6 +285,9 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	decisionLogMu sync.Mutex
+	decisionLog   *core.DecisionLog
+
 	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
 	startupRetryBackoff        time.Duration

@@ -1080,7 +1080,7 @@ func TestReviewCheckinProtocolGatingAcrossUpgradeHandoff(t *testing.T) {
 				Verdict:    core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &checkin}},
 			},
 		}
-		chains, err := env.DeliverVerdict(tc.sessionID, "three", &review, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event})
+		chains, err := env.DeliverVerdict(tc.sessionID, "three", &review, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.sessionID, err)
 		}

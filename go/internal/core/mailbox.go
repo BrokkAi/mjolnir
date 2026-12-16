@@ -1006,14 +1006,20 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 				}
 				var footer string
 				if evidence.Checkin == nil {
-					footer = "For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again."
+					footer = "Call override_review once now with all findings you will not fix and a reason for each, before committing any changed tree. Fix the rest, commit, and call request_review again."
+					if evidence.ChainRound != nil && *evidence.ChainRound == 2 {
+						footer += "\nRound 2 non-clean: before making further changes, check whether rounds 1 and 2 hit the same mechanism, unswept sibling sites, or a fix-induced regression. If so and `ask_oracle` is available, consult it blind (neutral facts, user goal, diff size, file:line pointers, and R1–R2 findings—without pitching a preferred fix) before coding the round 3 fix."
+					}
 				} else {
 					var n uint32
 					if evidence.ChainRound != nil {
 						n = *evidence.ChainRound
 					}
 					prefix := fmt.Sprintf("STOP — Round %d of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for %s are paused until", n, b.Repository)
-					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. Say why your recommendation beats the strongest alternative after checking it against the code, and name what it gives up. If `ask_oracle` is available, consult it on your recommendation and the strongest alternative, and add its verdict to the check-in in one line (`Oracle: agree | conditional | flip — <reason>`)."
+					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. If `ask_oracle` is available, consult it blind first—before proposing options or naming your preferred fix—giving only the user's literal goal and explicit constraints, repo/base/HEAD and diff size, exact file:line pointers, and factual findings and attempts across rounds, and ask for its independent recommendation. Include the oracle's independent position in the check-in (when multiple oracles answer and split, report each distinct position and reason separately, including dissents, rather than collapsing them into one label). After checking the code, explain why your recommendation beats the strongest feasible alternative and name what it gives up."
+					if n >= 5 {
+						options += " At round 5 or later on this review chain: do not recommend \"fix these findings and run another round\" as the default unless the remaining diff is small and bounded—lead with splitting a clean subset, deleting or simplifying the recurring mechanism, or (for genuinely unrelated or shared limitations) overriding with a tracking issue."
+					}
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
 						if len(evidence.CheckinDecisionIDs) != 0 {

@@ -15,10 +15,12 @@ import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type Pri
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
 import { NotificationItem } from './NotificationItem';
+import { FollowUpCard } from './FollowUpCard';
 import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPresence';
 import { t, tf, tn } from '../../l10n';
 import {
   decisionSessionGroups,
+  decisionSessionStatusLabel,
   notificationsIgnored,
   relativeTime,
   flattenDecisionGroups,
@@ -266,6 +268,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const acceptedDismissals = useSessionStore(state => state.acceptedDismissals);
+  const acceptedWork = useSessionStore(state => state.acceptedWorkCompleteDismissals);
+  const skipped = useUiStore(state => state.skippedDecisionKeys);
   const dismissNotification = useSessionStore(state => state.dismissNotification);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -298,12 +302,19 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   }, [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
-    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
-    [elicitationRows, rowMap, visibleCards],
+    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedDismissals, acceptedWork, skipped),
+    [elicitationRows, rowMap, visibleCards, acceptedDismissals, acceptedWork, skipped],
   );
   const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
   const orderedDecisionKey = orderedDecisions.map(entry => entry.id).join("\n");
   const decisionCount = orderedDecisions.length;
+  const decisionKeys = orderedDecisions.map(entry => entry.key).join("\n");
+  useEffect(() => { useUiStore.getState().pruneSkippedDecisions(orderedDecisions.map(entry => entry.key)); }, [decisionKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+  const skip = (key: string) => {
+    useUiStore.getState().skipDecision(key);
+    const next = orderedDecisions.find(entry => entry.key !== key && !skipped.includes(entry.key)) ?? orderedDecisions.find(entry => entry.key !== key);
+    if (next) { setActiveDecisionId(next.id); requestAnimationFrame(() => { const el = Array.from(rootRef.current?.querySelectorAll<HTMLElement>('[data-decision-id]') ?? []).find(el => el.dataset.decisionId === next.id); el?.scrollIntoView?.({ block: 'nearest' }); el?.querySelector<HTMLElement>('article')?.focus(); }); }
+  };
   // Tracked by id, so a resolved entry moves the highlight instead of shifting it.
   const activeId = orderedDecisions.some(entry => entry.id === activeDecisionId)
     ? activeDecisionId
@@ -570,71 +581,75 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               </button>
             </section>
           ) : (
-            groups.map(group => {
-              const { row } = group;
-              const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
-              const suspended =
-                group.cards.some(card => card.suspended) ||
-                (group.elicitation !== null && openRouteFor(row) === 'resume');
-              return (
-                <section key={group.sessionId} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
-                  <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-                    <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
-                    {workspaceName && <span className="text-muted">{workspaceName}</span>}
-                    <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
-                      {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
-                    </span>
-                    <span className="text-xs text-muted">
-                      {suspended ? t('Suspended') : row.attention === 'working' ? t('● working') : t('Idle')}
-                    </span>
-                    {suspended && row.workspace_id ? (
-                      <button
-                        type="button"
-                        onClick={() => navigate({ name: 'resume', workspaceId: row.workspace_id!, sessionId: row.id, from: 'priority' })}
-                        className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
-                      >
-                        {t('Resume')}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
-                        className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
-                      >
-                        {t('Open Session ↗')}
-                      </button>
-                    )}
-                  </header>
-                  <ul role="list" className="flex min-w-0 flex-col gap-3">
-                    {group.entries.map(entry =>
-                      entry.kind === 'card' ? (
-                        <li
-                          key={entry.id}
-                          role="listitem"
-                          data-priority-entry={`decision:${entry.id}`}
-                          data-decision-id={entry.id}
-                          onClickCapture={() => claimActive(entry.id)}
-                          onFocusCapture={() => claimActive(entry.id)}
+            <>
+              {groups.map(group => {
+                const { row } = group;
+                const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
+                const suspended =
+                  group.cards.some(card => card.suspended) ||
+                  (group.elicitation !== null && openRouteFor(row) === 'resume');
+                return (
+                  <section key={group.groupKey} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
+                    <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                      <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
+                      {workspaceName && <span className="text-muted">{workspaceName}</span>}
+                      <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
+                        {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
+                      </span>
+                      <span className="text-xs text-muted">
+                        {decisionSessionStatusLabel(row, suspended, t('Suspended'))}
+                      </span>
+                      {suspended && row.workspace_id ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ name: 'resume', workspaceId: row.workspace_id!, sessionId: row.id, from: 'priority' })}
+                          className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
                         >
-                          <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
-                        </li>
+                          {t('Resume')}
+                        </button>
                       ) : (
-                        <li
-                          key={entry.id}
-                          role="listitem"
-                          data-priority-entry={`decision:${entry.id}`}
-                          data-decision-id={entry.id}
-                          onClickCapture={() => claimActive(entry.id)}
-                          onFocusCapture={() => claimActive(entry.id)}
+                        <button
+                          type="button"
+                          onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
+                          className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
                         >
-                          <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
-                        </li>
-                      ),
-                    )}
-                  </ul>
-                </section>
-              );
-            })
+                          {t('Open Session ↗')}
+                        </button>
+                      )}
+                    </header>
+                    <ul role="list" className="flex min-w-0 flex-col gap-3">
+                      {group.entries.map(entry =>
+                        entry.kind === 'decision' ? (
+                          <li
+                            key={entry.id}
+                            role="listitem"
+                            data-priority-entry={`decision:${entry.id}`}
+                            data-decision-id={entry.id}
+                            onClickCapture={() => claimActive(entry.id)}
+                            onFocusCapture={() => claimActive(entry.id)}
+                          >
+                            <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} />
+                          </li>
+                        ) : entry.kind === 'elicitation' ? (
+                          <li
+                            key={entry.id}
+                            role="listitem"
+                            data-priority-entry={`decision:${entry.id}`}
+                            data-decision-id={entry.id}
+                            onClickCapture={() => claimActive(entry.id)}
+                            onFocusCapture={() => claimActive(entry.id)}
+                          >
+                            <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} />
+                          </li>
+                        ) : (
+                          <li key={entry.id} role="listitem" data-priority-entry={entry.key} data-decision-id={entry.id} onClickCapture={() => claimActive(entry.id)} onFocusCapture={() => claimActive(entry.id)}><FollowUpCard row={entry.row} entryKey={entry.key} kind={entry.kind} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} /></li>
+                        ),
+                      )}
+                    </ul>
+                  </section>
+                );
+              })}
+            </>
           )}
         </div>
       ) : (
@@ -661,6 +676,11 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   if (entry.kind === 'launch') return (
                     <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
                       <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
+                    </li>
+                  );
+                  if (entry.kind === 'work_complete') return (
+                    <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
+                      <FollowUpCard row={entry.row} entryKey={entry.key} kind="work_complete" workspaceName={entry.row.workspace_id ? workspaceNames[entry.row.workspace_id] : undefined} now={now} />
                     </li>
                   );
                   if (entry.kind === 'decision') {

@@ -891,6 +891,22 @@ func TestStackedReviewFieldsGateProtocolAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestOverrideTreesProtocolAndRoundTrip(t *testing.T) {
+	capture := ReviewerRequestCaptureDelta{Scope: CaptureScopeOverrideTrees, Repositories: &[]string{"/repo"}, Baselines: map[string]string{}, DefaultBase: true, ChainHeads: map[string]string{"/repo": "head"}}
+	request := RelayRequestReviewer{Request: capture}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(encoded)
+	if err != nil || !reflect.DeepEqual(decoded, request) || RelayRequestSupportedAt(decoded, 121) || !RelayRequestSupportedAt(decoded, 122) {
+		t.Fatalf("override scope: %#v, %v", decoded, err)
+	}
+	if err := json.Unmarshal([]byte(`{}`), &capture); err != nil || capture.Scope != CaptureScopePushableCommits {
+		t.Fatalf("legacy scope: %#v, %v", capture, err)
+	}
+}
+
 func TestReviewLandingFieldsGateProtocolAndRoundTrip(t *testing.T) {
 	capture := func(heads map[string]string) RelayRequest {
 		return RelayRequestReviewer{Request: ReviewerRequestCaptureDelta{
@@ -1286,8 +1302,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayHistoryV3Protocol || RelayHistoryV3Protocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 122, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelayHistoryV3Protocol || RelayHistoryV3Protocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 123, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

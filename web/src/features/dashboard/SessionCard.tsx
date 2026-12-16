@@ -93,14 +93,17 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
   if (row.chat_phase === 'running') return t('Working');
   if (row.chat_phase === 'closing') return t('Closing');
   if (row.chat_phase === 'closed') return tc('session state', 'Closed');
-  if (row.activity) return row.activity;
+  const rawIdle = row.activity_details?.kind === 'idle' ||
+    (row.activity_details && 'state' in row.activity_details && row.activity_details.state === 'idle') ||
+    row.activity === 'Idle' || row.activity === t('Idle');
+  if (row.activity && !(rawIdle && (row.verdict?.working || row.is_idle === false))) return row.activity;
+  if (row.verdict?.working) return t('Working');
+  if (row.lifecycle === 'suspended') return t('Suspended');
   if (row.attention === 'needs_input') return t('Waiting for your input');
   if (row.attention === 'important') return t('Important update');
   if (row.attention === 'failed' || row.attention === 'unreachable') return t('Needs recovery');
-  if (row.verdict?.working) return t('Working');
   if (row.state === 'parked') return t('Parked');
   if (row.is_idle) return t('Idle');
-  if (row.lifecycle === 'suspended') return t('Suspended');
   return row.lifecycle === 'live' ? tc('session state', 'Live') : row.lifecycle;
 }
 

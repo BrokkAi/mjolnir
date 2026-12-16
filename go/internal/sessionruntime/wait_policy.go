@@ -160,9 +160,14 @@ type WaitObservation struct {
 	// ended last, whether a prompt or a turn the harness started itself. It
 	// owns Jev's verdict on that turn.
 	TurnAssessment *core.TurnAssessment
-	// Activity is the worker's activity state. It alone answers whether the
-	// session is idle, as it does for the dashboard.
-	Activity            core.ActivityState
+	// Activity is the worker's activity state.
+	Activity core.ActivityState
+	// DashboardIdle is the shared IdleFor dashboard idle verdict evaluated on
+	// the live worker snapshot when available, so API wait responses and
+	// untargeted settling agree with daemon verdicts rather than falling back
+	// to raw GLiDE ActivityState.
+	DashboardIdle       *core.DashboardIdleState
+	TurnImminentUntilMs *int64
 	BackgroundWork      *ApiBackgroundWork
 	PendingElicitations []core.ElicitationRequest
 	Lifecycle           *ViewerLifecycleCategory
@@ -384,7 +389,11 @@ func (o *WaitObservation) settled() bool {
 		firstPromptOpen = o.LastTurnOutcome == nil || !o.LastTurnOutcome.Answers(status.TurnID)
 	default:
 	}
-	return o.Activity.IsIdle() && !o.CannotTakePrompt && !firstPromptOpen && len(o.Queued) == 0
+	idle := o.Activity.IsIdle()
+	if o.DashboardIdle != nil {
+		idle = idle && *o.DashboardIdle != core.DashboardIdleBusy
+	}
+	return idle && !o.CannotTakePrompt && !firstPromptOpen && len(o.Queued) == 0
 }
 
 // Next is what the session does next, for the answer: the worker's activity

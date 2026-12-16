@@ -151,7 +151,9 @@ child sessions in the same target and filesystem:
 - `ask_oracle` — available to workspace owners with Mjolnir delegation and a
   configured oracle. Both `native` and `none` disable it. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,
-  options and evidence. The oracle keeps its context between questions, and its
+  facts, explicit constraints, and file:line evidence (for open design choices
+  and review check-ins, consult blind first without pitching a preferred fix
+  or candidate menu). The oracle keeps its context between questions, and its
   answer arrives later as a message from Mjolnir. It is also consulted for a
   second opinion when before-push review pauses at a check-in.
 

@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -30,17 +31,18 @@ func TestReviewChainDeduplicatesRetriesAndRearmsAfterCheckin(t *testing.T) {
 	if state.RecordSupervisorCheckin() {
 		t.Fatal("a chain checked in twice")
 	}
-	for _, id := range []string{"4", "5", "6"} {
-		state.RecordFindingsRound([]string{a}, id)
+	for round := uint32(4); round <= 7; round++ {
+		state.RecordFindingsRound([]string{a}, fmt.Sprint(round))
+		if state.RecordRootCheckin(a, 3) || state.RecordRootCheckin(a, round) != (round%2 == 1) {
+			t.Fatalf("unexpected gate at round %d", round)
+		}
 	}
-	if got, want := state.ArmedRoots([]string{a, b}), []ArmedReviewRoot{{Root: a, Round: 6}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("armed %v, want %v", got, want)
-	}
-	if state.RecordRootCheckin(a, 3) || len(state.ArmedRoots([]string{a})) != 1 {
-		t.Fatal("stale round 3 check-in disarmed round 6")
-	}
-	if !state.RecordRootCheckin(a, 6) || len(state.ArmedRoots([]string{a})) != 0 {
-		t.Fatal("round 6 check-in did not disarm its root")
+	state.ResetReviewRounds(a)
+	for round := 1; round <= 3; round++ {
+		state.RecordFindingsRound([]string{a}, fmt.Sprint(round))
+		if (len(state.ArmedRoots([]string{a})) > 0) != (round == 3) {
+			t.Fatalf("unexpected gate after reset at %d", round)
+		}
 	}
 	state.AdvanceReviewBases([]string{a})
 	if got := state.ArmedRoots([]string{a, b}); len(got) != 0 {
@@ -48,6 +50,23 @@ func TestReviewChainDeduplicatesRetriesAndRearmsAfterCheckin(t *testing.T) {
 	}
 	if round := state.ReviewChains[b].Round; round != 1 {
 		t.Fatalf("the other repository's round = %d", round)
+	}
+}
+
+func TestReviewChainUpgradeKeepsDeliveredGate(t *testing.T) {
+	var chains map[string]ReviewChainState
+	if err := json.Unmarshal([]byte(`{"a":{"round":5,"checked_in_round":3,"last_counted_review_id":"r5"},"b":{"round":6,"checked_in_round":3,"checkin_decision_id":"current"}}`), &chains); err != nil {
+		t.Fatal(err)
+	}
+	state := TurnReviewState{ReviewChains: chains}
+	if state.RecordRootCheckinForDecision("b", 6, "stale") || !state.RecordRootCheckinForDecision("b", 6, "current") {
+		t.Fatal("lost legacy pause")
+	}
+	for _, id := range []string{"r5", "r6", "r7", "r8"} {
+		state.RecordFindingsRound([]string{"a"}, id)
+		if state.RecordSupervisorCheckin() != (id == "r6" || id == "r8") {
+			t.Fatalf("unexpected pause after %s", id)
+		}
 	}
 }
 

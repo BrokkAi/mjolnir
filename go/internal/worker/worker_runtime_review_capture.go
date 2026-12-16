@@ -71,7 +71,7 @@ func (c *reviewCapture) run(ctx context.Context, request core.ReviewerRequest) (
 	git := checkpoint.SystemGit{}
 	switch request := request.(type) {
 	case core.ReviewerRequestCaptureDelta:
-		return c.captureDelta(ctx, request.Repositories, request.DefaultBase, request.ChainHeads)
+		return c.captureDelta(ctx, request)
 	case core.ReviewerRequestRecordReviewed:
 		for _, root := range slices.Sorted(maps.Keys(request.Trees)) {
 			tree, commit := request.Trees[root][0], request.Trees[root][1]
@@ -115,7 +115,8 @@ func (c *reviewCapture) roots() []string {
 // Git work is blocking and can take a moment on a large tree, so it runs
 // on the blocking pool rather than on the runtime that also serves the
 // primary session's relay.
-func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, defaultBase bool, chainHeads map[string]string) (core.RelayResponseBody, error) {
+func (c *reviewCapture) captureDelta(ctx context.Context, request core.ReviewerRequestCaptureDelta) (core.RelayResponseBody, error) {
+	requested := request.Repositories
 	git := checkpoint.SystemGit{}
 	discovered := workerreview.DiscoverRepositories(git, c.roots())
 	repositories, origins := discovered, map[string]string{}
@@ -129,6 +130,14 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, d
 	deltas := []core.RepoDelta{}
 	var landedRoots []string
 	for _, root := range repositories {
+		if request.Scope == core.CaptureScopeOverrideTrees {
+			head, tree, err := workerreview.CaptureOverrideTree(git, root)
+			if err != nil {
+				return nil, err
+			}
+			deltas = append(deltas, core.RepoDelta{Root: root, HeadCommit: &head, CurrentTree: tree})
+			continue
+		}
 		var start *string
 		var err error
 		if origin, ok := origins[root]; ok {
@@ -143,7 +152,7 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, d
 			return nil, errors.New("the repository has no HEAD commit")
 		}
 		mode := workerreview.ReviewBaseModeAuto
-		if defaultBase {
+		if request.DefaultBase {
 			mode = workerreview.ReviewBaseModeDefault
 		}
 		capture, err := workerreview.CapturePushableCommitsWithMode(git, root, *start, mode)
@@ -156,7 +165,7 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, d
 		head := capture.HeadCommit
 		delta.HeadCommit = &head
 		deltas = append(deltas, delta)
-		if tracked := chainHeads[root]; tracked != "" {
+		if tracked := request.ChainHeads[root]; tracked != "" {
 			landed, err := workerreview.CommitLandedOnRemoteDefault(git, root, tracked, capture)
 			if err != nil {
 				return nil, err

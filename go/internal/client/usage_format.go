@@ -99,6 +99,8 @@ type SessionActivity struct {
 	// BackgroundCommands are commands the agent left running with nothing
 	// waiting on them.
 	BackgroundCommands []core.BackgroundCommand
+	// ActiveAgentTerminals are agent-owned terminals still running in the relay.
+	ActiveAgentTerminals []core.ActiveAgentTerminal
 	// ActiveUserShells are user shells still owned by the relay. These are
 	// separate from agent background commands, but still make a session
 	// non-idle.
@@ -116,10 +118,11 @@ func SessionActivityOf(operational *core.RelayOperationalState) SessionActivity 
 		// Only pending assessments belong in the activity display.
 		CheckingResponse: operational.RetryAssessmentPending &&
 			(operational.Assessment == nil || operational.Assessment.Status == core.StatusPending),
-		PromptInFlight:     operational.ActivePrompt != nil,
-		IdleSinceMs:        cloneInt64(operational.IdleSinceMs),
-		BackgroundCommands: slices.Clone(operational.BackgroundCommands),
-		ActiveUserShells:   slices.Clone(operational.ActiveUserShells),
+		PromptInFlight:       operational.ActivePrompt != nil,
+		IdleSinceMs:          cloneInt64(operational.IdleSinceMs),
+		BackgroundCommands:   slices.Clone(operational.BackgroundCommands),
+		ActiveAgentTerminals: slices.Clone(operational.ActiveAgentTerminals),
+		ActiveUserShells:     slices.Clone(operational.ActiveUserShells),
 	}
 	if operational.CapacityRetry != nil {
 		retry := *operational.CapacityRetry
@@ -312,15 +315,52 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 	label := l10n.T("Working")
 	if kind == SessionActivityKindBackground {
 		var counts []string
-		if tasks := len(a.BackgroundCommands); tasks > 0 {
+		if tasks := len(a.BackgroundCommands) + len(a.ActiveAgentTerminals); tasks > 0 {
 			counts = append(counts, l10n.Count(tasks, "%d task", "%d tasks", tasks))
 		}
 		if shells := len(a.ActiveUserShells); shells > 0 {
 			counts = append(counts, l10n.Count(shells, "%d shell", "%d shells", shells))
 		}
-		label = strings.Join(counts, ", ")
+		if len(counts) > 0 {
+			label = strings.Join(counts, ", ")
+		}
 	}
 	return elapsedLabel(label, nowEpochSeconds, started)
+}
+
+// WithDaemonIdle reconciles raw worker activity with the daemon's IdleFor
+// verdict. When the daemon knows the worker is not idle while raw activity
+// still reports Idle (for example a live monitor or agent terminal hidden by
+// GLiDE inference), visible background work renders as Background instead of
+// Idle; otherwise ok is false so callers fall back to a non-idle label.
+func (a SessionActivity) WithDaemonIdle(ownIdle bool) (SessionActivity, bool) {
+	state := a.State()
+	if ownIdle || a.QuotaRecovery != nil || a.CapacityRetry != nil || a.CheckingResponse || !state.IsIdle() {
+		return a, true
+	}
+	if len(a.BackgroundCommands) > 0 || len(a.ActiveAgentTerminals) > 0 || len(a.ActiveUserShells) > 0 {
+		var oldest *int64
+		consider := func(started int64) {
+			if started >= 0 && (oldest == nil || started < *oldest) {
+				value := started
+				oldest = &value
+			}
+		}
+		for _, command := range a.BackgroundCommands {
+			consider(command.StartedAtMs)
+		}
+		for _, terminal := range a.ActiveAgentTerminals {
+			consider(terminal.StartedAtMs)
+		}
+		for _, shell := range a.ActiveUserShells {
+			if shell.StartedAtMs != nil {
+				consider(*shell.StartedAtMs)
+			}
+		}
+		a.ReportedState = &core.ActivityState{Kind: core.ActivityStateBackground, StartedAtMs: oldest}
+		return a, true
+	}
+	return a, false
 }
 
 // nonNegative is Rust's `.filter(|timestamp| *timestamp >= 0)` on an
@@ -370,6 +410,9 @@ func (a *SessionActivity) Details(currentTurnStartedAtMs, currentStepStartedAtMs
 		}
 		for _, command := range a.BackgroundCommands {
 			consider(command.StartedAtMs)
+		}
+		for _, terminal := range a.ActiveAgentTerminals {
+			consider(terminal.StartedAtMs)
 		}
 		for _, shell := range a.ActiveUserShells {
 			if shell.StartedAtMs != nil {
@@ -571,6 +614,9 @@ func (a *SessionActivity) backgroundSince() (uint64, bool) {
 	}
 	for _, command := range a.BackgroundCommands {
 		consider(epochSeconds(command.StartedAtMs))
+	}
+	for _, terminal := range a.ActiveAgentTerminals {
+		consider(epochSeconds(terminal.StartedAtMs))
 	}
 	for _, shell := range a.ActiveUserShells {
 		if shell.StartedAtMs != nil {

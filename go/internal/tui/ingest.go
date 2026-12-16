@@ -78,6 +78,7 @@ type SessionDetail struct {
 	// target.
 	legacyAwaitingInput              bool
 	notificationDismissal            NotificationDismissalState
+	workCompleteDismissal            NotificationDismissalState
 	lastActivityAtMs                 *uint64
 	lastAgentMessage                 *string
 	lastUserMessage                  *string
@@ -847,6 +848,7 @@ func ingestJSONEqual[T any](a, b *T) bool {
 func (d *DashboardState) SetSessionAttentionFor(sessionID string, attention core.SessionAttention) {
 	if current, ok := d.servedAttention.Get().Get(sessionID); !ok || current != attention {
 		d.servedAttention.Mut().Insert(sessionID, attention)
+		d.pruneSkippedCards()
 		d.RebuildResumeRows()
 	}
 }
@@ -883,12 +885,14 @@ func (d *DashboardState) SetNotificationDismissals(targets core.SnapshotMap[stri
 		}
 	}
 	d.notificationDismissals = NewTracked(targets)
+	d.pruneSkippedCards()
 }
 
 func (d *DashboardState) SetSessionAttention(attention core.SnapshotMap[string, core.SessionAttention]) {
 	same := d.servedAttention.Get().Equal(attention, func(a, b *core.SessionAttention) bool { return *a == *b })
 	if !same {
 		*d.servedAttention.Mut() = attention
+		d.pruneSkippedCards()
 		d.RebuildResumeRows()
 	}
 }
@@ -1629,7 +1633,11 @@ func (d *DashboardState) submitNotificationDismissal(sessionID string) (core.Not
 
 func (d *DashboardState) submitNotificationTarget(sessionID string, target core.NotificationDismissal) {
 	detail := d.sessionDetailEntry(sessionID)
-	detail.notificationDismissal = NotificationDismissalStateSubmitting{Value: target}
+	if _, work := target.(core.NotificationDismissalWorkComplete); work {
+		detail.workCompleteDismissal = NotificationDismissalStateSubmitting{Value: target}
+	} else {
+		detail.notificationDismissal = NotificationDismissalStateSubmitting{Value: target}
+	}
 	delete(d.notifications.errors, sessionID)
 }
 
@@ -1687,6 +1695,20 @@ func (d *DashboardState) applyNotificationDismissal(sessionID string, target cor
 	detail, ok := (*d.sessionDetails.Mut())[sessionID]
 	if !ok {
 		return nil, false
+	}
+	if work, isWork := target.(core.NotificationDismissalWorkComplete); isWork {
+		current, ok := notificationDismissalTarget(detail.workCompleteDismissal)
+		if !ok || !notificationDismissalEqual(current, target) {
+			return nil, false
+		}
+		detail.workCompleteDismissal = nil
+		if err != nil {
+			return err, true
+		}
+		if notice := d.verdict(sessionID).WorkComplete; notice != nil && notice.EpisodeID == work.EpisodeID {
+			detail.workCompleteDismissal = NotificationDismissalStateAccepted{Target: target, Ordinal: ordinal}
+		}
+		return nil, true
 	}
 	current, ok := notificationDismissalTarget(detail.notificationDismissal)
 	if !ok || !notificationDismissalEqual(current, target) {

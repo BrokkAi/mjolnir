@@ -127,6 +127,7 @@ const (
 	CommandIdPriorityPreviousCard
 	CommandIdPriorityNextCard
 	CommandIdNotificationResume
+	CommandIdNotificationSuspend
 )
 
 var commandIdNames = [...]string{
@@ -224,6 +225,7 @@ var commandIdNames = [...]string{
 	"PriorityPreviousCard",
 	"PriorityNextCard",
 	"NotificationResume",
+	"NotificationSuspend",
 }
 
 // String is the variant name, as Rust's derived Debug prints it.
@@ -856,6 +858,21 @@ func commandTable() []CommandSpec {
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available:   notificationClearAvailable,
+		},
+		{
+			id:          CommandIdNotificationSuspend,
+			label:       "Suspend",
+			description: "Suspend the session on this work-complete card.",
+			scope:       ScopeNotifications,
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			available: func(d *DashboardState) Availability {
+				entry := d.activeNotification()
+				if entry != nil && entry.workComplete != nil {
+					return AvailabilityReady{}
+				}
+				return AvailabilityHidden{}
+			},
 		},
 		{
 			id:          CommandIdNotificationSkip,
@@ -2031,7 +2048,13 @@ func notificationRestoreAvailable(dashboard *DashboardState) Availability {
 // Activity cards are a feed and clear nothing.
 func notificationClearAvailable(dashboard *DashboardState) Availability {
 	entry := dashboard.activeNotification()
-	if entry == nil || entry.decision == nil {
+	if entry == nil {
+		return AvailabilityHidden{}
+	}
+	if entry.decision == nil {
+		if (entry.workComplete != nil || dashboard.entryIsGlideQuestion(entry)) && entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target) {
+			return AvailabilityReady{}
+		}
 		return AvailabilityHidden{}
 	}
 	// A review check-in has no dismissal.
@@ -2252,20 +2275,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		if session == nil {
 			return DashboardActionNone{}
 		}
-		sessionID := session.ID
-		requestID := d.nextSuspendPreflightRequestID + 1
-		dialog := newConfirmDialog(ConfirmationSuspendSession{
-			SessionID:           sessionID,
-			RequestID:           requestID,
-			ChildWarningTitles:  []string{},
-			Preflight:           nil,
-			ViewingAllUntracked: false,
-			ResolvingBlockers:   false,
-			CanPrompt:           session.State != core.SessionStateStopped && session.State != core.SessionStateLost,
-		}).namingSession(sessionName(session))
-		d.mode = ModeConfirm{&dialog}
-		d.nextSuspendPreflightRequestID = requestID
-		return DashboardActionSuspendPreflight{SessionID: sessionID, RequestID: requestID}
+		return d.beginSuspendSession(session.ID)
 	case CommandIdNewSessionWizard:
 		return d.beginNew()
 	case CommandIdChangeGoSetup:
@@ -2339,7 +2349,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		}
 		return DashboardActionNone{}
-	case CommandIdNotificationOpen, CommandIdNotificationResume, CommandIdNotificationSend, CommandIdNotificationRestore,
+	case CommandIdNotificationOpen, CommandIdNotificationResume, CommandIdNotificationSuspend, CommandIdNotificationSend, CommandIdNotificationRestore,
 		CommandIdNotificationDefault:
 		return d.notificationAction(id)
 	case CommandIdNotificationClear:
@@ -2603,4 +2613,16 @@ func upgradeContainerAvailable(dashboard *DashboardState) Availability {
 		}
 	}
 	return AvailabilityHidden{}
+}
+
+func (d *DashboardState) beginSuspendSession(sessionID string) DashboardAction {
+	session := d.state.Get().Sessions.GetShared(sessionID)
+	if session == nil {
+		return DashboardActionNone{}
+	}
+	requestID := d.nextSuspendPreflightRequestID + 1
+	dialog := newConfirmDialog(ConfirmationSuspendSession{SessionID: sessionID, RequestID: requestID, ChildWarningTitles: []string{}, CanPrompt: session.State != core.SessionStateStopped && session.State != core.SessionStateLost}).namingSession(sessionName(session))
+	d.mode = ModeConfirm{&dialog}
+	d.nextSuspendPreflightRequestID = requestID
+	return DashboardActionSuspendPreflight{SessionID: sessionID, RequestID: requestID}
 }

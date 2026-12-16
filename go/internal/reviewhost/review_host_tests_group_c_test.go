@@ -785,6 +785,51 @@ func TestPushReviewDeliversEachVerdictWithoutHoldingOrPromptingThePrimary(t *tes
 	}
 }
 
+func TestBlockedReviewerCannotAdvanceOrOverrideRoundTwo(t *testing.T) {
+	for _, other := range []string{"No findings.", "real defect"} {
+		for _, blocked := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s/blocked-%d", other, blocked), func(t *testing.T) {
+				session := testSessionID("blocked")
+				manager := newFakeManager(t, session)
+				environment := newFakeEnvironment()
+				state := environment.storedState()
+				const root = "/workspace/app"
+				state.RecordFindingsRound([]string{root}, "first")
+				state.RecordFindingsRound([]string{root}, "second")
+				environment.setState(state)
+				host := fastReviewHost(manager.control, pushConfigCount(2), environment)
+				defer groupCShutdown(t, host)
+				openPush(t, manager, host, environment)
+				children := waitForGroupChildren(t, environment, host, session, 2)
+				replies := []string{other, other}
+				replies[blocked] = "Review blocked: git hung"
+				for i, reply := range replies {
+					finishChild(t, host, environment, session, children[i], &reply)
+				}
+				waitUntilReviewResolves(t, host, session)
+				state = environment.storedState()
+				chain := state.ReviewChains[root]
+				if chain.Round != 2 || chain.IsArmed() || len(state.PushFindings) != 0 {
+					t.Fatalf("unexpected review state: %+v", state)
+				}
+				events := environment.mailboxEvents()
+				verdict := events[len(events)-1].Body.(core.MailboxEventBodyReviewVerdict).Verdict
+				if other == "No findings." {
+					failed, ok := verdict.(core.ReviewVerdictFailed)
+					if !ok || !strings.HasSuffix(failed.Reason, ": git hung") || strings.Contains(failed.Reason, "Review blocked:") {
+						t.Fatalf("expected failure: %#v", verdict)
+					}
+				} else {
+					partial, ok := verdict.(core.ReviewVerdictFindings)
+					if !ok || partial.IsComplete() || len(partial.Evidence.ReviewerFailures) != 1 || partial.Evidence.ReviewerFailures[0].Reason != "git hung" {
+						t.Fatalf("expected incomplete: %#v", verdict)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestIncompletePushFindingsClearStaleOverrideWithoutAdvancingCoverage(t *testing.T) {
 	session := testSessionID("push-partial")
 	manager := newFakeManager(t, session)
@@ -862,6 +907,24 @@ func TestPushDeliveryRetriesSameMailboxKeyAfterFinalStateSaveFails(t *testing.T)
 		t.Fatalf("the chain of /workspace/app is at round 1, got %+v (tracked %v)", chain, tracked)
 	}
 	groupCShutdown(t, host)
+}
+
+func TestReviewChainUpgradeDoesNotPauseAnAlreadyDeliveredVerdict(t *testing.T) {
+	session := testSessionID("checkin-upgrade")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	state := environment.storedState()
+	state.ReviewChains = map[string]core.ReviewChainState{"/workspace/app": {Round: 5, CheckedInRound: 3, LastCountedReviewID: strPtr("legacy")}}
+	environment.setState(state)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
+	defer groupCShutdown(t, host)
+	child := openPush(t, manager, host, environment)
+	finishChild(t, host, environment, session, child, strPtr("a finding"))
+	waitUntilReviewResolves(t, host, session)
+	chain := environment.storedState().ReviewChains["/workspace/app"]
+	if chain.Round != 6 || !chain.IsArmed() || chain.CheckinTarget == nil || *chain.CheckinTarget != core.ReviewCheckinTargetCard {
+		t.Fatalf("missing new pause: %+v", chain)
+	}
 }
 
 func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T) {
@@ -1294,6 +1357,12 @@ func TestPushOverrideRetriesAfterReviewedRefWasRecordedButStateSaveFailed(t *tes
 		}
 		finishOverrideWorkerActionsWithFailure(t, manager, "false positive", false, failure)
 		result := awaitPush(t, request)
+		environment.mu.Lock()
+		updates := slices.Clone(environment.overrides)
+		environment.mu.Unlock()
+		if len(updates) != attempt || (attempt == 1 && (updates[0].ReviewID != "review-1" || updates[0].OverrideCount != 1 || !slices.Equal(updates[0].Roots, []string{"/workspace/app"}))) {
+			t.Fatalf("override history on attempt %d: %+v", attempt, updates)
+		}
 		if attempt == 0 {
 			if refusal := groupCRefused(t, result); !strings.Contains(refusal, "database busy") {
 				t.Fatalf("the first attempt fails with the save error, got %q", refusal)
@@ -1632,7 +1701,7 @@ func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
 	for _, tc := range []struct {
 		version  uint32
 		expected bool
-	}{{107, false}, {108, true}} {
+	}{{107, false}, {108, true}, {121, true}, {122, false}} {
 		session := testSessionID(fmt.Sprintf("legacy-override-base-%d", tc.version))
 		manager := newFakeManager(t, session)
 		environment := newFakeEnvironment()
@@ -1641,6 +1710,9 @@ func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
 		host := fastReviewHost(manager.control, pushConfig(), environment)
 		request := groupCOverride(t, host, session, oneOverride("false positive"))
 		capture, reply := groupCNextCapture(manager)
+		if capture.OverrideTreesOnly != (tc.version >= core.RelayOverrideTreesProtocol) {
+			t.Fatalf("version %d: %#v", tc.version, capture)
+		}
 		if capture.DefaultBase != tc.expected {
 			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
 		}

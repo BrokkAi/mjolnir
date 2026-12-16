@@ -182,7 +182,8 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 		return
 	}
 	verdict, recorded := approval.Verdict, approval.Recorded
-	deltas := slices.Clone(slot.Driver.Deltas())
+	snap := slot.Driver.Snapshot()
+	deltas := snap.Deltas
 	epoch := slot.Epoch
 	// The worker's protocol as the latest view reports it: a restored review
 	// has none of its own, and a worker can be replaced while a review runs.
@@ -211,6 +212,7 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 	} else {
 		state.PushFindings = nil
 	}
+	stacked := stackedByRoot(deltas)
 	if findings, isFindings := verdict.(core.ReviewVerdictFindings); isFindings && verdict.IsComplete() {
 		state.RecordFindingsRound(roots, key.ReviewID)
 		headCommits := map[string]string{}
@@ -238,16 +240,21 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 			ReviewID:    key.ReviewID,
 			BaseCommits: baseCommits,
 			Trees:       trees,
-			Stacked:     stackedByRoot(deltas),
+			Stacked:     stacked,
 			Synthesis:   findings.Synthesis,
 		})
 	}
-	loggedRounds := make(map[string]int, len(roots))
-	for _, root := range roots {
-		loggedRounds[root] = int(state.ReviewChains[root].Round)
+	runs := make([]core.ReviewRunRecord, 0, len(deltas))
+	for _, delta := range deltas {
+		root := delta.Root
+		round := int(state.ReviewChains[root].Round)
 		if recorded {
-			loggedRounds[root]++
+			round++
 		}
+		runs = append(runs, core.ReviewRunRecord{Root: root, ChainRound: round,
+			BaseCommit: delta.BaseCommit, HeadCommit: delta.HeadCommit, PreviousHead: snap.Seed.PreviousHeads[root],
+			CurrentTree: delta.CurrentTree, Stacked: stacked[root], ChangedFiles: len(delta.Files), ChangedLines: delta.ChangedLines,
+			Verdict: reviewVerdictLabel(verdict), Complete: verdict.IsComplete()})
 	}
 	if recorded {
 		state.AdvanceReviewBases(roots)
@@ -262,16 +269,16 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 			err = errors.New("review persistence stopped")
 		default:
 			commit := &DeliveryCommit{
-				SessionID:    key.SessionID,
-				Epoch:        epoch,
-				ReviewID:     key.ReviewID,
-				Events:       verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state),
-				State:        state,
-				LoggedRounds: loggedRounds,
-				Verdict:      verdict,
-				Resolution:   resolution,
-				Delivery:     delivery,
-				Admission:    admission,
+				SessionID:  key.SessionID,
+				Epoch:      epoch,
+				ReviewID:   key.ReviewID,
+				Events:     verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state),
+				State:      state,
+				Runs:       runs,
+				Verdict:    verdict,
+				Resolution: resolution,
+				Delivery:   delivery,
+				Admission:  admission,
 			}
 			if sendErr := s.Persistence.Send(PersistenceRequestDeliver{Commit: commit}); sendErr != nil {
 				err = errors.New("review persistence stopped")
@@ -454,7 +461,7 @@ func CommitDelivery(ctx context.Context, environment ReviewEnvironment, commit D
 		if commit.Admission != nil {
 			defer commit.Admission.Release()
 		}
-		chains, err := environment.DeliverVerdict(commit.SessionID, commit.ReviewID, &commit.State, commit.Resolution, commit.Events)
+		chains, err := environment.DeliverVerdict(commit.SessionID, commit.ReviewID, &commit.State, commit.Resolution, commit.Events, commit.Runs)
 		return deliveredReview{verdict: commit.Verdict, chains: chains, state: commit.State}, err
 	})
 	if err != nil {

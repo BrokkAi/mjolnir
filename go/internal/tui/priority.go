@@ -72,6 +72,7 @@ type priorityEventKey struct {
 type priorityCardKey struct {
 	sessionID  string
 	decisionID string
+	episodeID  string
 	event      priorityEventKey
 }
 
@@ -197,6 +198,7 @@ type SurfaceControlPriority struct {
 	// Index is priorityCardHeader or priorityCardReply.
 	SessionID  string
 	DecisionID string
+	EpisodeID  string
 	Event      priorityEventKey
 	// Index is the filter for priorityControlFilter.
 	Index int
@@ -220,6 +222,7 @@ const (
 	// priorityControlWaiting shows Priority from a conversation.
 	priorityControlWaiting
 	priorityControlSidebarTab
+	priorityControlSidebarPreview
 )
 
 func (SurfaceControlPriority) isSurfaceControl() {}
@@ -328,20 +331,31 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 	var newest *priorityCandidate
 	var newestRec uint64
 	newestKey := ""
+	previewTier := func(c *priorityCandidate) int {
+		if c.workComplete != nil {
+			return 1
+		}
+		return 0
+	}
 	candidates := d.priorityCandidates()
 	for index := range candidates {
 		candidate := &candidates[index]
 		if !d.candidateIsDecision(candidate) {
 			continue
 		}
-		// The same time and sort ID the decks order entries by.
+		// Prefer open decisions/questions ahead of Work Complete follow-ups,
+		// then order by the same time, kind, and sort ID the decks use.
 		rec, key := uint64(0), candidate.id
 		if candidate.decision != nil {
 			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
-		} else {
+		} else if candidate.workComplete != nil {
+			rec = uint64(max(candidate.workComplete.IdleSinceMs, 0))
+		} else if d.candidateIsElicitation(candidate) {
 			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
+		} else {
+			rec = d.notificationRecency(candidate.id, d.notificationSession(candidate.id), candidate.published)
 		}
-		if newest == nil || priorityRecencyOrder(rec, newestRec, candidate.decision != nil, newest.decision != nil, key, newestKey) < 0 {
+		if newest == nil || cmp.Or(cmp.Compare(previewTier(candidate), previewTier(newest)), cmp.Compare(newestRec, rec), cmp.Compare(d.candidateDecisionKind(candidate), d.candidateDecisionKind(newest)), strings.Compare(key, newestKey)) < 0 {
 			newest, newestRec, newestKey = candidate, rec, key
 		}
 	}
@@ -351,7 +365,17 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 	if newest.decision != nil {
 		return newest.decision.Headline, int64(newestRec), true
 	}
+	if newest.workComplete != nil {
+		return l10n.T("Agent has finished its work"), int64(newestRec), true
+	}
 	entry := NotificationEntry{sessionID: newest.id, level: newest.level, published: newest.published}
+	if !d.candidateIsElicitation(newest) {
+		title = strings.SplitN(d.selectedNotificationText(&entry), "\n", 2)[0]
+		if title == "" {
+			title = d.notificationSession(newest.id).ListedTitle()
+		}
+		return title, int64(newestRec), true
+	}
 	requestID, _ := d.elicitationRequestID(newest.id, newest.level, newest.published)
 	if question := d.entryElicitationRequest(d.notificationFormDestination(&entry), requestID); question != nil {
 		if question.Title != nil {
@@ -430,12 +454,12 @@ type activityQueue struct {
 }
 
 type activityInputs struct {
-	state, details, attention, dismissals, decisions uint64
-	cards, published                                 *core.SnapshotMap[string, wiretypes.NotificationCard]
+	state, details, attention, dismissals, decisions, verdicts uint64
+	cards, published                                           *core.SnapshotMap[string, wiretypes.NotificationCard]
 }
 
 func (d *DashboardState) activityInputs() activityInputs {
-	return activityInputs{d.state.Revision(), d.sessionDetails.Revision(), d.servedAttention.Revision(), d.notificationDismissals.Revision(), d.decisionCards.Revision(), d.notificationCards, d.publishedCards}
+	return activityInputs{d.state.Revision(), d.sessionDetails.Revision(), d.servedAttention.Revision(), d.notificationDismissals.Revision(), d.decisionCards.Revision(), d.sessionVerdicts.Revision(), d.notificationCards, d.publishedCards}
 }
 
 // BeginPriorityPublication groups setters from one coherent daemon publication.
@@ -517,6 +541,11 @@ func (d *DashboardState) activityDiscarded(fresh map[priorityCardKey]Notificatio
 			if level == AttentionLevelWaiting || level == AttentionLevelImportant {
 				remember(priorityCardKey{sessionID: id}, false)
 			}
+		}
+	}
+	for id := range d.state.Get().Sessions.Keys() {
+		if notice := d.verdict(id).WorkComplete; notice != nil {
+			remember(priorityCardKey{sessionID: id, episodeID: notice.EpisodeID}, false)
 		}
 	}
 	for _, card := range *d.decisionCards.Get() {
@@ -653,13 +682,13 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 			return !d.entryIsDecision(&entry)
 		})
 		for index := range entries {
-			if entries[index].decision == nil {
+			if d.entryIsElicitation(&entries[index]) {
 				entries[index].recency = d.elicitationRecency(entries[index].sessionID, nil, entries[index].published)
 			}
 		}
 	}
 	byRecency := func(a, b NotificationEntry) int {
-		return priorityRecencyOrder(a.recency, b.recency, a.decision != nil, b.decision != nil, a.sortID(), b.sortID())
+		return cmp.Or(cmp.Compare(b.recency, a.recency), cmp.Compare(d.entryDecisionKind(&a), d.entryDecisionKind(&b)), strings.Compare(a.sortID(), b.sortID()))
 	}
 
 	// Each Decisions entry's skip rank is computed once, before sorting: the
@@ -678,15 +707,25 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 		}
 		return -1
 	}
-	// Within a group a skipped card follows the unskipped ones.
+	// Within a group a skipped card follows the unskipped ones, and actionable
+	// decisions/questions precede Work Complete follow-ups.
+	entryTier := func(entry *NotificationEntry) int {
+		if entry.workComplete != nil {
+			return 1
+		}
+		return 0
+	}
 	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {
-		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), byRecency(a, b))
+		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), cmp.Compare(entryTier(&a), entryTier(&b)), byRecency(a, b))
 	})
 	// entries are now in the order inside a group. A group is as recent as
 	// its newest unskipped card, or else its newest card.
 	type group struct {
 		sessionID string
 		unskipped bool
+		// workOnly is true when every unskipped card in this group (or every
+		// card when all are skipped) is a Work Complete follow-up.
+		workOnly bool
 		// skipRank is, for a group with every card skipped, how long ago its
 		// earliest skipped card was deferred: the order of deferral.
 		skipRank int
@@ -698,15 +737,18 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	for _, entry := range entries {
 		g := byID[entry.sessionID]
 		if g == nil {
-			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry)}
+			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry), workOnly: true}
 			byID[entry.sessionID] = g
 			groups = append(groups, g)
 		}
 		g.cards = append(g.cards, entry)
 		if skipped := rank(&entry) >= 0; !skipped && !g.unskipped {
-			g.unskipped, g.recency = true, 0
+			g.unskipped, g.recency, g.workOnly = true, 0, true
 		} else if skipped && g.unskipped {
 			continue
+		}
+		if entry.workComplete == nil {
+			g.workOnly = false
 		}
 		g.recency = max(g.recency, entry.recency)
 	}
@@ -716,6 +758,11 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 			// Every group was deferred: the one deferred longest ago is next,
 			// so skipping always moves on.
 			order = cmp.Compare(a.skipRank, b.skipRank)
+		}
+		if order == 0 && a.unskipped {
+			// Among unskipped groups, open decisions and waiting questions come
+			// ahead of Work Complete follow-ups, matching newestDecisionPreview.
+			order = cmp.Compare(combinedFlag(a.workOnly), combinedFlag(b.workOnly))
 		}
 		return cmp.Or(order, cmp.Compare(b.recency, a.recency), strings.Compare(a.sessionID, b.sessionID))
 	})
@@ -727,15 +774,8 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	return ordered
 }
 
-// priorityRecencyOrder orders cards newest first; at the same time a
-// Decision Card comes before anything else, then the smaller sort ID. The
-// decks and the Priority band's preview share it.
 func priorityRecencyOrder(aRecency, bRecency uint64, aDecisionCard, bDecisionCard bool, aID, bID string) int {
-	return cmp.Or(
-		cmp.Compare(bRecency, aRecency),
-		cmp.Compare(combinedFlag(!aDecisionCard), combinedFlag(!bDecisionCard)),
-		strings.Compare(aID, bID),
-	)
+	return cmp.Or(cmp.Compare(bRecency, aRecency), cmp.Compare(combinedFlag(!aDecisionCard), combinedFlag(!bDecisionCard)), strings.Compare(aID, bID))
 }
 
 // sortID is the id a tie in time is broken by.
@@ -747,7 +787,11 @@ func (e *NotificationEntry) sortID() string {
 }
 
 func (e *NotificationEntry) key() priorityCardKey {
-	return priorityCardKey{sessionID: e.sessionID, decisionID: e.decisionID(), event: e.event}
+	key := priorityCardKey{sessionID: e.sessionID, decisionID: e.decisionID(), event: e.event}
+	if e.workComplete != nil {
+		key.episodeID = e.workComplete.EpisodeID
+	}
+	return key
 }
 
 // priorityDeck is the stream of the tab on screen.
@@ -884,7 +928,7 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
 	switch control.Kind {
 	case priorityControlCard:
-		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID, event: control.Event}
+		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID, episodeID: control.EpisodeID, event: control.Event}
 		state := d.notifications.priority.current()
 		deck := d.priorityDeck()
 		if d.PriorityTab() == PriorityTabActivity && control.Index == priorityCardHeader && !state.collapsed && len(deck) > 0 && deck[d.priorityActiveIndex(deck)].key() == key {
@@ -912,9 +956,9 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 	case priorityControlWaiting:
 		d.ShowPriority()
 		d.SetPriorityTab(PriorityTabActivity)
-	case priorityControlSidebarTab:
-		// A count opens its tab. Like every surface control, its click has
-		// already ended any session-row click pairing (handleSurfaceMouse).
+	case priorityControlSidebarTab, priorityControlSidebarPreview:
+		// A count or decision preview opens its tab. Like every surface control,
+		// its click has already ended any session-row click pairing (handleSurfaceMouse).
 		d.showPriorityFromBand()
 		d.SetPriorityTab(PriorityTab(control.Index))
 	}
@@ -925,4 +969,30 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 // scrolls, wherever the pointer is.
 func (d *DashboardState) wheelPriority(direction int) {
 	d.scrollNotification(int16(3 * direction))
+}
+
+func (d *DashboardState) entryDecisionKind(e *NotificationEntry) int {
+	if e.decision != nil {
+		return 0
+	}
+	if d.entryIsElicitation(e) {
+		return 1
+	}
+	if d.entryIsGlideQuestion(e) {
+		return 2
+	}
+	return 3
+}
+
+func (d *DashboardState) candidateDecisionKind(c *priorityCandidate) int {
+	if c.decision != nil {
+		return 0
+	}
+	if d.candidateIsElicitation(c) {
+		return 1
+	}
+	if c.workComplete != nil {
+		return 3
+	}
+	return 2
 }

@@ -906,6 +906,8 @@ func TestWaitForClearWaitsForLiveSnapshotToReachCompletionFrontier(t *testing.T)
 	makeView := func(materialized core.MaterializedSession, execution core.RelayExecutionState) client.ManagedSessionView {
 		operational := relay.OperationalState()
 		operational.Execution = execution
+		operational.ACPReady = ptr(true)
+		operational.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 		return workerView(materialized, operational, true, 1, nil)
 	}
 	liveTx, liveRx := async.NewWatch(makeView(preClear, core.RelayExecutionStateRunning))

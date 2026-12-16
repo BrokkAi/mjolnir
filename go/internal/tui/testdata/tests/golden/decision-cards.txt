@@ -5,7 +5,7 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ? Which approach should we take?                                            │
 │ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       │
 │                                      ││                                                                              │
-│› Priority  0 updates                 │││ Broken build  DECISION  default · 5m ago                                    │
+│› Priority  4 decisions               │││ Broken build  DECISION  default · 5m ago                                    │
 │  5m ago  Which storage backend shoul…│││ Retry the flaky build?                                                      │
 │                                      │││ Both pass the load test; they differ in what they cost to run.              │
 │hel ──────────────────────────────────│││ Recommendation: Postgres, because it is one fewer service to operate.       │
@@ -66,7 +66,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││ Broken build  DECISION  default · 5m ago                                    │
 │                                      │││ Retry the flaky build?                                                      │
-│› Priority  0 updates                 │││ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions               │││ Both pass the load test; they differ in what they cost to run.              │
 │  5m ago  Which storage backend shoul…│││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────│││ Load test…                                                                  │
@@ -127,7 +127,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││ Broken build  DECISION  default · 5m ago                                    │
 │                                      │││ Retry the flaky build?                                                      │
-│› Priority  0 updates                 │││ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions               │││ Both pass the load test; they differ in what they cost to run.              │
 │  5m ago  Which storage backend shoul…│││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────│││ Load test…                                                                  │
@@ -188,7 +188,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________│││ Broken build  DECISION  default…    │
 │                                      │││ Retry the flaky build?              │
-│› Priority  0 updates                 │││ Both pass the load test; they       │
+│› Priority  4 decisions               │││ Both pass the load test; they       │
 │  5m ago  Which storage backend shoul…│││ differ in what they cost to run.    │
 │                                      │││ Recommendation: Postgres, because   │
 │hel ──────────────────────────────────│││ it is one fewer service to operate… │
@@ -249,7 +249,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll │ ctrl+b then : / ? palette
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________│││ Broken build  DECISION  default · 5m ago                                    │
 │                                      │││ Retry the flaky build?                                                      │
-│› Priority  0 updates                 │││ Both pass the load test; they differ in what they cost to run.              │
+│› Priority  4 decisions               │││ Both pass the load test; they differ in what they cost to run.              │
 │  5m ago  Which storage backend shoul…│││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────│││ Load test…                                                                  ▐

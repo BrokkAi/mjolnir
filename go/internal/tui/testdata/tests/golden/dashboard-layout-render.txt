@@ -5,7 +5,7 @@
 ╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · age unkn │
 │ Create   Open   Filter: _____________│││ Important update                    │
 │                                      ││                                      │
-│› Priority  0 updates                 │││ ! Newest question · hel · age unkno │
+│› Priority  1 decision                │││ ! Newest question · hel · age unkno │
 │  <age>       Which approach should w…│││ message not available               │
 │                                      │││                                     │
 │hel ──────────────────────────────────││┃ ? Loading form…                     │
@@ -50,7 +50,7 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
 │                                      ││                                                                              │
-│› Priority  0 updates                 │││ ! Newest question · hel · age unknown                                       │
+│› Priority  1 decision                │││ ! Newest question · hel · age unknown                                       │
 │  <age>       Which approach should w…│││ message not available                                                       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────││┃ ? Loading form…                                                             │

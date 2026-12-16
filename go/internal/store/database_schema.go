@@ -6318,6 +6318,84 @@ PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
 		}
 	}
 
+	// Compatible: older builds ignore work-complete episodes.
+	if version < workCompleteRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_work_complete (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    completed_ordinal INTEGER NOT NULL,
+    completed_at_ms INTEGER NOT NULL,
+    idle_since_ms INTEGER NOT NULL,
+    armed_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, workCompleteRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older writers name their card columns and ignore review history.
+	if version < reviewRunsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "decision_cards", "review_id")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE decision_cards ADD COLUMN review_id TEXT"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS review_runs (
+    parent_session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    review_id TEXT NOT NULL,
+    root TEXT NOT NULL,
+    chain_round INTEGER NOT NULL DEFAULT 0,
+    base_commit TEXT,
+    head_commit TEXT,
+    previous_head TEXT,
+    current_tree TEXT,
+    stacked TEXT,
+    changed_files INTEGER NOT NULL DEFAULT 0,
+    changed_lines INTEGER NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL,
+    complete INTEGER NOT NULL CHECK(complete IN (0, 1)),
+    checkin_armed INTEGER NOT NULL DEFAULT 0 CHECK(checkin_armed IN (0, 1)),
+    override_count INTEGER NOT NULL DEFAULT 0,
+    overridden_at_ms INTEGER,
+    finished_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (parent_session_id, review_id, root)
+) STRICT;
+CREATE INDEX IF NOT EXISTS review_runs_finished_at_ms ON review_runs(finished_at_ms);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, reviewRunsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	// Older daemons would write to the retired index and miss mutations. Existing
 	// transcripts are projected in bounded batches after startup.
 	if version < historyStoreRevision {
@@ -6336,6 +6414,7 @@ PRAGMA user_version=%[1]d;`, historyStoreRevision)); err != nil {
 			return err
 		}
 	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

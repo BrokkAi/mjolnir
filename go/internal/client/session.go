@@ -57,6 +57,7 @@ type ReviewerAction interface {
 }
 
 type ReviewerActionCaptureDelta struct {
+	OverrideTreesOnly bool `json:"override_trees_only,omitempty" serde:"default"`
 	// Repositories is nil for every repository.
 	Repositories *[]string `json:"repositories,omitempty" serde:"default"`
 	DefaultBase  bool      `json:"default_base,omitempty" serde:"default"`

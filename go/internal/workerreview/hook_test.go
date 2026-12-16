@@ -435,6 +435,10 @@ func TestHookAcceptsAnOverriddenTreeAndAReinstallReplacesTheOldScript(t *testing
 	if status := hookTestPush(t, root, true, "HEAD:refs/heads/feature").Status; status != 0 {
 		t.Fatal(status)
 	}
+	pushTestCommit(t, root, "after override")
+	if hookTestPush(t, root, true, "HEAD:refs/heads/feature").Status == 0 {
+		t.Fatal("an override allowed a different tree")
+	}
 }
 
 func TestPreservedHookGetsArgumentsStdinAndControlsExitStatus(t *testing.T) {

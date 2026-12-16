@@ -211,6 +211,10 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 			Synthesis: "Fix the parser race.",
 			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(3)), Checkin: mailboxTestPtr(ReviewCheckinTargetParent)},
 		}),
+		verdict("repeat-checkin", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(5)), Checkin: mailboxTestPtr(ReviewCheckinTargetCard)},
+		}),
 		verdict("incomplete-review", ReviewVerdictFindings{
 			Synthesis: "Reviewer 1 (session reviewer-one)\nFix the parser race.\n\nReviewer 2 (session reviewer-two)\nReview failed: worker disconnected",
 			Evidence: ReviewPassEvidence{ReviewerFailures: []ReviewerFailure{{

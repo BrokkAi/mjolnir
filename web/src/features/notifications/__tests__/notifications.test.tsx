@@ -508,4 +508,48 @@ describe('Notifications inbox', () => {
     expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
+
+  it('includes visible work-complete cards in selectPriorityEntries and honors accepted dismissals', () => {
+    const baseVerdict = liveRow('base').verdict;
+    const workRow = liveRow('s2', {
+      title: 'Finished worker',
+      attention: 'idle',
+      verdict: {
+        ...baseVerdict,
+        working: false,
+        idle: true,
+        subtree_idle: true,
+        needs_person: false,
+        work_complete: { episode_id: 'ep-1', idle_since_ms: NOW - 5_000, completed_ordinal: 4, completed_at_ms: NOW - 6_000 },
+      },
+    });
+    const mutedWorkRow = liveRow('s3', {
+      title: 'Muted worker',
+      attention: 'idle',
+      notifications_ignored: true,
+      verdict: {
+        ...baseVerdict,
+        working: false,
+        idle: true,
+        subtree_idle: true,
+        needs_person: false,
+        work_complete: { episode_id: 'ep-2', idle_since_ms: NOW - 2_000, completed_ordinal: 5, completed_at_ms: NOW - 3_000 },
+      },
+    });
+    hydrate([workRow, mutedWorkRow]);
+
+    const initial = getPriorityActivityEntries();
+    expect(initial).toHaveLength(1);
+    expect(initial[0]).toMatchObject({
+      kind: 'work_complete',
+      id: 'work_complete:s2:ep-1',
+      key: 'work_complete:s2:ep-1',
+      timestampMs: NOW - 5_000,
+    });
+
+    act(() => {
+      useSessionStore.setState({ acceptedWorkCompleteDismissals: { s2: 'ep-1' } });
+    });
+    expect(getPriorityActivityEntries()).toHaveLength(0);
+  });
 });

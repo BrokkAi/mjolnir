@@ -72,8 +72,18 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 				}
 			}
 		}
+		for id, card := range previous.DecisionCards.Changes(next.DecisionCards, deepEqualValues[core.DecisionCard]) {
+			if old := previous.DecisionCards.GetShared(id); old != nil {
+				ids[old.SessionID] = struct{}{}
+			}
+			if card != nil {
+				ids[card.SessionID] = struct{}{}
+			}
+		}
 		type busy struct {
 			working            bool
+			idle               bool
+			subtreeIdle        bool
 			workingDescendants int
 			reviewWorking      bool
 		}
@@ -81,7 +91,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			if verdict == nil {
 				return busy{}, false
 			}
-			return busy{verdict.Working, verdict.WorkingDescendants, verdict.ReviewWorking}, true
+			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.WorkingDescendants, verdict.ReviewWorking}, true
 		}
 		for id, nextVerdict := range previous.Verdicts.Changes(next.Verdicts, sessionVerdictsEqual) {
 			beforeBusy, beforeOK := busyOf(previous.Verdicts.GetShared(id))
@@ -729,8 +739,12 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				state = core.SessionAttentionInactive
 			}
 		case record.State == core.SessionStateParked:
-			if hasQuestion {
+			if failedReview(reviewsOf(runtimeArg, id)) {
+				state = core.SessionAttentionFailed
+			} else if hasQuestion {
 				state = core.SessionAttentionNeedsInput
+			} else if verdict != nil && !verdict.SubtreeIdle {
+				state = core.SessionAttentionWorking
 			} else {
 				state = core.SessionAttentionIdle
 			}
@@ -747,7 +761,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				// Findings deliver themselves to the agent's mailbox. They
 				// do not wait for a person. A real reviewer question is
 				// already `NeedsInput` above, via `questions.contains(id)`.
-				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean {
+				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean && verdict != nil && verdict.SubtreeIdle {
 					state = core.SessionAttentionIdle
 				} else {
 					state = core.SessionAttentionWorking
@@ -762,24 +776,23 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				question, raised = semanticQuestion(runtimeArg, id)
 			}
 			activity := live.ActivityState()
-			if raised {
-				raisedQuestion = &question
-				state = core.SessionAttentionNeedsInput
-			} else if activity.IsIdle() {
-				tail := runtimeArg.Transcripts.GetShared(id)
-				important := false
-				if !live.SupportsNotificationStack() && live.Assessment != nil && tail != nil &&
+			legacyImportant := false
+			if !raised && !live.SupportsNotificationStack() && activity.IsIdle() && live.Assessment != nil {
+				if tail := runtimeArg.Transcripts.GetShared(id); tail != nil &&
 					tail.Header.LastTurnOutcome != nil &&
 					live.Assessment.AppliesTo(tail.Header.LastTurnOutcome) &&
 					live.Assessment.Attention != nil && *live.Assessment.Attention == core.AssessmentAttentionImportant &&
 					record.ViewedThroughEventOrdinal < live.Assessment.CompletedOrdinal {
-					important = true
+					legacyImportant = true
 				}
-				if important {
-					state = core.SessionAttentionImportant
-				} else {
-					state = core.SessionAttentionIdle
-				}
+			}
+			if raised {
+				raisedQuestion = &question
+				state = core.SessionAttentionNeedsInput
+			} else if legacyImportant {
+				state = core.SessionAttentionImportant
+			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
+				state = core.SessionAttentionIdle
 			} else {
 				state = core.SessionAttentionWorking
 			}
@@ -883,6 +896,39 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		if target != nil {
 			targets[id] = target
+		}
+	}
+	// Decision cards lift attention only after notification and dismissal projection.
+	for _, card := range runtimeArg.DecisionCards.All() {
+		if card.HiddenInPriority {
+			continue
+		}
+		id := card.SessionID
+		if _, included := ids[id]; !included {
+			continue
+		}
+		record := runtimeArg.Records.GetShared(id)
+		if record == nil || record.Archived {
+			continue
+		}
+		switch record.State {
+		case core.SessionStateDestroying, core.SessionStateDestroyedWithDataLoss, core.SessionStateLost, core.SessionStateError, core.SessionStateStartupCleanup:
+			continue
+		default:
+		}
+		state := attention[id]
+		if state == core.SessionAttentionFailed || state == core.SessionAttentionUnreachable || state == core.SessionAttentionUnknown {
+			continue
+		}
+		if failedReview(reviewsOf(runtimeArg, id)) {
+			continue
+		}
+		attention[id] = core.SessionAttentionNeedsInput
+		// Clear any legacy non-NeedsInput dismissal target (such as an unread
+		// reply read_through) so session-level "Dismiss notification" never
+		// clears an older notification while leaving the Decision Card open.
+		if notifCard, ok := cards[id]; !ok || notifCard.Badge != core.NotificationKindNeedsInput || notifCard.Dismissal == nil {
+			delete(targets, id)
 		}
 	}
 	// Muting suppresses publication, but acknowledgement still clears the

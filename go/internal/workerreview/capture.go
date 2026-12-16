@@ -1405,6 +1405,20 @@ func buildDelta(root string, baselineTree *string, currentTree string, patch str
 	}
 }
 
+// CaptureOverrideTree pins the commit before reading its tree. The index
+// and worktree may already contain fixes from partial review results.
+func CaptureOverrideTree(runner checkpoint.GitCommandRunner, root string) (head, tree string, err error) {
+	resolved, err := resolveHead(runner, root)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved == nil {
+		return "", "", PushCaptureRefusalNoHead{}
+	}
+	tree, err = treeOf(runner, root, *resolved)
+	return *resolved, tree, err
+}
+
 // resolveHead is the commit HEAD names, or nil on an unborn branch.
 func resolveHead(git checkpoint.GitCommandRunner, repository string) (*string, error) {
 	return resolveCommit(git, repository, "HEAD")

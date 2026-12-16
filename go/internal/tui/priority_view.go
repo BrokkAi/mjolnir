@@ -220,12 +220,15 @@ func (c *streamContext) registerControl(control SurfaceControl, entry *Notificat
 
 func (c *streamContext) notificationControl(entry *NotificationEntry, command CommandId) SurfaceControlNotification {
 	key := entry.key()
-	return SurfaceControlNotification{Command: command, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}
+	return SurfaceControlNotification{Command: command, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event, EpisodeID: key.episodeID}
+}
+
+func priorityCardControl(key priorityCardKey) SurfaceControlPriority {
+	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event, EpisodeID: key.episodeID}
 }
 
 func (c *streamContext) cardControl(entry *NotificationEntry) SurfaceControlPriority {
-	key := entry.key()
-	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}
+	return priorityCardControl(entry.key())
 }
 
 // cardReplyControl is the control over a card's Quick reply input. It is a
@@ -306,7 +309,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		var reply int
 		if entry.decision != nil {
 			reply = c.addDecisionCard(stream, index, entry, index == active, chained)
-		} else if grouped {
+		} else if grouped && dashboard.entryIsElicitation(entry) {
 			reply = c.addElicitationCard(stream, index, entry, index == active)
 		} else {
 			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
@@ -673,8 +676,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, streamArea.Min.Y, context.width, height), top)
 	if dashboard.PriorityTab() == PriorityTabActivity {
 		for _, visible := range pane.visiblePriorityEvents {
-			key := visible.key
-			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event}, chat.ControlKindButton{}, visible.area, true)
+			dashboard.surfaceForm.Register(priorityCardControl(visible.key), chat.ControlKindButton{}, visible.area, true)
 		}
 	}
 	for offset := range min(height, total-top) {

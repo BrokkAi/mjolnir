@@ -20,7 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const handbackInstruction = "\n\nReturn your plain-text findings, or exactly `No findings.` when there are none, as the complete text of a single handback call. Do not edit files or push. After calling handback, stop."
+const handbackInstruction = "\n\nReturn your plain-text findings, exactly `No findings.` when there are none, or `Review blocked: <concise reason>` when environment failures prevent inspecting the workspace, as the complete text of a single handback call. Do not edit files or push. After calling handback, stop."
 
 // closeRetryBase is the first retry delay after a reviewer child close fails.
 const closeRetryBase = time.Second

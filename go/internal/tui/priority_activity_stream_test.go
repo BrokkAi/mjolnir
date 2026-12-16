@@ -1106,3 +1106,139 @@ func TestChainedFormKeepsQuestionMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityWorkCompleteBodyClickSelectsAndExpandsCard(t *testing.T) {
+	d := decisionCardOnlyDashboard()
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-click-1", IdleSinceMs: 100}
+	d.setSessionVerdict("d1", v)
+	d.notifications.priority = priorityState{}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if !d.notifications.priority.current().collapsed {
+		t.Fatal("precondition: Activity did not open collapsed")
+	}
+
+	deck := d.priorityDeck()
+	var workKey *priorityCardKey
+	var otherKey *priorityCardKey
+	for i := range deck {
+		k := deck[i].key()
+		if deck[i].workComplete != nil && deck[i].workComplete.EpisodeID == "ep-click-1" {
+			workKey = &k
+		} else if otherKey == nil {
+			otherKey = &k
+		}
+	}
+	if workKey == nil || otherKey == nil {
+		t.Fatalf("expected both work-complete and another entry in Activity deck: %+v", deck)
+	}
+	area, ok := d.surfaceForm.ControlArea(priorityCardControl(*workKey))
+	if !ok {
+		t.Fatalf("work-complete Activity body missing clickable control for key %+v", *workKey)
+	}
+	paneControlsClick(d, uv.Pos(area.Min.X, area.Min.Y))
+	state := d.notifications.priority.current()
+	if state.active == nil || *state.active != *workKey || state.collapsed {
+		t.Fatalf("clicking work-complete body gave active=%v collapsed=%v, want %+v expanded", state.active, state.collapsed, *workKey)
+	}
+
+	// Switch to another card and verify RoutePriorityPreviewGesture (component_events.go)
+	// also preserves EpisodeID when clicking an inactive Work Complete card body.
+	if !d.focusPriorityCard(*otherKey) {
+		t.Fatalf("could not focus other card %+v", *otherKey)
+	}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	area, ok = d.surfaceForm.ControlArea(priorityCardControl(*workKey))
+	if !ok {
+		t.Fatalf("inactive work-complete body missing clickable control for key %+v", *workKey)
+	}
+	var selection chat.SelectionState
+	point := uv.Pos(area.Min.X, area.Min.Y)
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, point), &selection); !handled {
+		t.Fatal("RoutePriorityPreviewGesture did not claim work-complete press")
+	}
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, point), &selection); !handled {
+		t.Fatal("RoutePriorityPreviewGesture did not handle work-complete release")
+	}
+	state = d.notifications.priority.current()
+	if state.active == nil || *state.active != *workKey || state.collapsed {
+		t.Fatalf("preview-gesture click on work-complete gave active=%v collapsed=%v, want %+v expanded", state.active, state.collapsed, *workKey)
+	}
+}
+
+func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
+	d := decisionCardOnlyDashboard()
+	now := decisionFixtureNow.UnixMilli()
+	// Add an open Decision Card on q1, a GLiDE prose question on d2, and a Work
+	// Complete card on d1 so Decisions has all three card kinds visible.
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_open", "q1", now-1_000)})
+	qCard := wiretypes.NotificationCard{
+		SinceMs: now - 5_000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedOrdinal: 3,
+			CompletedAtMs:    now - 5_000,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageNone{},
+		}},
+		Dismissal: core.NotificationDismissalStack{Revision: 3},
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("d2", qCard)
+	d.publishedCards = &cards
+	attn := core.NewSnapshotMap[string, core.SessionAttention]()
+	for id, level := range d.servedAttention.Get().All() {
+		attn.Insert(id, *level)
+	}
+	attn.Insert("d2", core.SessionAttentionNeedsInput)
+	d.SetSessionAttention(attn)
+
+	v := d.verdict("d1")
+	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-header-1", IdleSinceMs: now - 10_000}
+	d.setSessionVerdict("d1", v)
+
+	d.SetPriorityTab(PriorityTabDecisions)
+	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
+
+	deck := d.priorityDeck()
+	var workKey, questionKey, decisionKey *priorityCardKey
+	for i := range deck {
+		k := deck[i].key()
+		switch {
+		case deck[i].workComplete != nil:
+			workKey = &k
+		case deck[i].decision != nil:
+			decisionKey = &k
+		case deck[i].sessionID == "d2":
+			questionKey = &k
+		}
+	}
+	if workKey == nil || questionKey == nil || decisionKey == nil {
+		t.Fatalf("expected decision, question, and work-complete cards in Decisions deck: %+v", deck)
+	}
+
+	// Start with the Decision Card selected, then click the Work Complete header.
+	if !d.focusPriorityCard(*decisionKey) {
+		t.Fatalf("could not focus decision card %+v", *decisionKey)
+	}
+	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
+	workHeader, ok := d.surfaceForm.ControlArea(priorityCardControl(*workKey))
+	if !ok {
+		t.Fatalf("Work Complete Decisions header missing clickable control for key %+v", *workKey)
+	}
+	paneControlsClick(d, uv.Pos(workHeader.Min.X, workHeader.Min.Y))
+	if active := d.notifications.priority.current().active; active == nil || *active != *workKey {
+		t.Fatalf("clicking Work Complete Decisions header gave active=%v, want %+v", active, *workKey)
+	}
+
+	// Now click the inactive GLiDE prose-question header.
+	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
+	questionHeader, ok := d.surfaceForm.ControlArea(priorityCardControl(*questionKey))
+	if !ok {
+		t.Fatalf("prose-question Decisions header missing clickable control for key %+v", *questionKey)
+	}
+	paneControlsClick(d, uv.Pos(questionHeader.Min.X, questionHeader.Min.Y))
+	if active := d.notifications.priority.current().active; active == nil || *active != *questionKey {
+		t.Fatalf("clicking prose-question Decisions header gave active=%v, want %+v", active, *questionKey)
+	}
+}

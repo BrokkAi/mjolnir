@@ -365,9 +365,16 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 				}
 				age = l10n.Count(elapsed, "%ds ago", "%ds ago", elapsed)
 			}
-			header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", entry.marker(), entry.title, entry.project, age))
+			prefix := entry.marker()
+			if entry.workComplete != nil {
+				prefix = l10n.T("Work complete") + " ·"
+			}
+			header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", prefix, entry.title, entry.project, age))
 			headerWidth := row.Dx()
 			area := uv.Rect(row.Min.X, row.Min.Y, headerWidth, 1)
+			if !activity {
+				dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+			}
 			frame.RenderWidget(
 				chat.NewParagraph(chat.TextFrom(header)).WithStyle(
 					chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
@@ -429,6 +436,12 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		buttons := []streamButton{
 			{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
+		}
+		if entry.workComplete != nil {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSuspend), l10n.T("Suspend"), true})
+		}
+		if entry.workComplete != nil || (dashboard.entryIsGlideQuestion(entry) && entry.target != nil) {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
 		}
 		if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
 			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})

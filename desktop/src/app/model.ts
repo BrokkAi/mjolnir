@@ -42,7 +42,8 @@ export function newestDecisionForSession(
 }
 
 export function effectiveAttention(row: SessionRow, decisionCounts?: ReadonlyMap<string, number>): SessionAttention {
-  return (decisionCounts?.get(row.id) ?? 0) > 0 && rank(row.attention) > 2 ? 'important' : row.attention;
+  void decisionCounts;
+  return row.attention;
 }
 
 /** What each attention state is called, in the language shown when it is drawn. */

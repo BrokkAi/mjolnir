@@ -277,9 +277,12 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 			if err != nil {
 				return WaitResponse{}, err
 			}
-			observation = buildObservation(&snapshot, viewerSession, live, durable, startStatus)
+			now := core.EpochMillis()
+			observation = buildObservationAt(&snapshot, viewerSession, live, durable, startStatus, now)
+			if end := turnImminentEnd(&observation, now); end != nil && (reportDeadline == nil || end.Before(*reportDeadline)) {
+				reportDeadline = end
+			}
 			if childReport != nil {
-				now := core.EpochMillis()
 				observation.WorkLiveness = childLiveness
 				observation.ApplySubagentReport(childReport.HasHandback, &childReport.Report, now)
 				// A child can briefly lose its actor while a park
@@ -431,6 +434,20 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 	return &end
 }
 
+// turnImminentEnd is when a live worker's TurnImminent window expires.
+// Nothing is republished at that wall-clock instant, so an untargeted wait
+// wakes itself once the deadline passes. When the deadline has already passed
+// by the time this check runs, it returns an immediate wake time rather than
+// nil so the wait re-observes instead of stranding.
+func turnImminentEnd(observation *sessionruntime.WaitObservation, nowMs int64) *time.Time {
+	if observation.TurnImminentUntilMs == nil {
+		return nil
+	}
+	remaining := core.SaturatingSubInt64(*observation.TurnImminentUntilMs, nowMs)
+	end := time.Now().Add(time.Duration(remaining) * time.Millisecond)
+	return &end
+}
+
 // holdGiveUpEnd is when a held child's wait on its own processes ends.
 // Nothing is republished at that moment, so the wait wakes itself, one
 // millisecond past it.
@@ -512,6 +529,17 @@ func buildObservation(
 	durable *TurnState,
 	startStatus sessionruntime.StartStatus,
 ) sessionruntime.WaitObservation {
+	return buildObservationAt(snapshot, session, live, durable, startStatus, core.EpochMillis())
+}
+
+func buildObservationAt(
+	snapshot *ViewerSnapshot,
+	session *ViewerSession,
+	live *client.ManagedSessionView,
+	durable *TurnState,
+	startStatus sessionruntime.StartStatus,
+	nowMs int64,
+) sessionruntime.WaitObservation {
 	var launchFailure *ViewerLaunchFailure
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryLive {
 		launchFailure = launchFailureFor(snapshot, session.ID)
@@ -566,15 +594,24 @@ func buildObservation(
 		// Use activity and turn facts from the same actor snapshot. The viewer
 		// can lag a Jev verdict; a disconnected actor cannot confirm idle.
 		if live.Connected {
-			observation.Activity = worker.Operational.Get().ActivityState()
+			operational := worker.Operational.Get()
+			observation.Activity = operational.ActivityState()
+			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), nowMs)
+			state := dash.State
+			observation.DashboardIdle = &state
+			observation.TurnImminentUntilMs = dash.TurnImminentUntilMs
 		} else {
 			observation.Activity = core.WhileDisconnected(worker.Materialized.Execution, worker.Materialized.GetLastActivityAtMs())
+			dash := core.DashboardIdleUnknown
+			observation.DashboardIdle = &dash
 		}
 		// The daemon's quota check is published as the session's
 		// activity on top of the worker's, and that is the state the
 		// dashboard shows. The actor's own view never carries it.
 		if observation.Activity.IsIdle() && session.ActivityState != nil && session.ActivityState.Kind == core.ActivityStateCheckingQuota {
 			observation.Activity = core.ActivityState{Kind: core.ActivityStateCheckingQuota}
+			dash := core.DashboardIdleBusy
+			observation.DashboardIdle = &dash
 		}
 		observation.PendingElicitations = slices.Clone(worker.Materialized.PendingElicitations)
 		observation.ObserveWorkerTurn(worker)
@@ -624,18 +661,22 @@ func finishWait(
 	session.Assessment = cloneOption(observation.Assessment)
 	activity := observation.Activity
 	session.ActivityState = &activity
-	session.IsIdle = observation.Activity.IsIdle() &&
+	ownIdle := observation.Activity.IsIdle()
+	if observation.DashboardIdle != nil {
+		ownIdle = *observation.DashboardIdle == core.DashboardIdleIdle
+	}
+	session.IsIdle = ownIdle &&
 		session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive &&
 		!observation.Resuming &&
 		!observation.Closing
 	staleOwnWork := !viewerSession.Verdict.Idle && session.IsIdle
-	var subtreeBusy bool
+	session.SubtreeIdle = session.IsIdle && viewerSession.Verdict.SubtreeIdle
 	if staleOwnWork {
-		subtreeBusy = viewerSession.Verdict.WorkingDescendants > 0 || viewerSession.Verdict.ReviewWorking
-	} else {
-		subtreeBusy = viewerSession.Verdict.Working
+		session.SubtreeIdle = session.IsIdle &&
+			!viewerSession.Verdict.DescendantsIdleBlocked &&
+			viewerSession.Verdict.WorkingDescendants == 0 &&
+			!viewerSession.Verdict.ReviewWorking
 	}
-	session.SubtreeIdle = session.IsIdle && !subtreeBusy
 	session.BackgroundWork = cloneOption(observation.BackgroundWork)
 	session.LastTurnOutcome = cloneOption(observation.LastTurnOutcome)
 	session.LastTurnDiagnostic = nil

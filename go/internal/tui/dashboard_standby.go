@@ -102,6 +102,7 @@ func dashboardVerdictEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal
 func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, wiretypes.SessionVerdict]) {
 	if !d.sessionVerdicts.Get().Equal(verdicts, dashboardVerdictEqual) {
 		d.sessionVerdicts.Set(verdicts)
+		d.pruneSkippedCards()
 		d.SetState(*d.state.Get())
 		d.RebuildResumeRows()
 	}
@@ -115,6 +116,22 @@ func (d *DashboardState) setSessionVerdict(sessionID string, verdict wiretypes.S
 	}
 }
 
+// sessionVerdictOK is the verdict the live feed holds for a session, else the
+// one its loaded stopped record carries, and whether either was present.
+func sessionVerdictOK(
+	id string,
+	verdicts core.SnapshotMap[string, wiretypes.SessionVerdict],
+	stopped core.SnapshotMap[string, client.SessionRecordWithVerdict],
+) (wiretypes.SessionVerdict, bool) {
+	if verdict, ok := verdicts.Get(id); ok {
+		return verdict, true
+	}
+	if cached := stopped.GetShared(id); cached != nil {
+		return cached.Verdict, true
+	}
+	return wiretypes.SessionVerdict{}, false
+}
+
 // sessionVerdict is the verdict the live feed holds for a session, else the
 // one its loaded stopped record carries.
 func sessionVerdict(
@@ -122,13 +139,8 @@ func sessionVerdict(
 	verdicts core.SnapshotMap[string, wiretypes.SessionVerdict],
 	stopped core.SnapshotMap[string, client.SessionRecordWithVerdict],
 ) wiretypes.SessionVerdict {
-	if verdict, ok := verdicts.Get(id); ok {
-		return verdict
-	}
-	if cached := stopped.GetShared(id); cached != nil {
-		return cached.Verdict
-	}
-	return wiretypes.SessionVerdict{}
+	verdict, _ := sessionVerdictOK(id, verdicts, stopped)
+	return verdict
 }
 
 // sessionTransition is the session's lifecycle transition: the daemon's, or
@@ -145,6 +157,10 @@ func sessionTransition(verdict wiretypes.SessionVerdict, operation *SessionOpera
 
 func (d *DashboardState) verdict(sessionID string) wiretypes.SessionVerdict {
 	return sessionVerdict(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
+}
+
+func (d *DashboardState) verdictOK(sessionID string) (wiretypes.SessionVerdict, bool) {
+	return sessionVerdictOK(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
 }
 
 func (d *DashboardState) pendingLocalSessionOperation(sessionID string) (SessionOperationKind, bool) {

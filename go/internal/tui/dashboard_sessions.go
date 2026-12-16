@@ -156,14 +156,7 @@ type AttentionNavigation struct {
 // applied. Only SessionFacts calls this; everything else reads the level it
 // keeps.
 func presentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
-	level := servedPresentationAttention(dashboard, sessionID)
-	// Go-only (#1889): an open Decision Card reads as a question for the
-	// session row's `?`, whatever else the session is doing. Failed and
-	// unreachable rank above waiting, so their `×` is never overwritten.
-	if _, open := dashboard.decisionSessions[sessionID]; open && level < AttentionLevelWaiting {
-		return AttentionLevelWaiting
-	}
-	return level
+	return servedPresentationAttention(dashboard, sessionID)
 }
 
 // servedPresentationAttention is the daemon's served severity with
@@ -177,7 +170,8 @@ func servedPresentationAttention(dashboard *DashboardState, sessionID string) At
 	// cards all read this projection. Locally accepted dismissals take effect
 	// here before the daemon's next served-attention publication arrives.
 	if (served == core.SessionAttentionNeedsInput || served == core.SessionAttentionImportant) &&
-		dashboard.notificationDismissalPending(sessionID) {
+		dashboard.notificationDismissalPending(sessionID) &&
+		(served != core.SessionAttentionNeedsInput || !dashboard.hasOpenDecisionSession(sessionID)) {
 		return AttentionLevelIdle
 	}
 	if served == core.SessionAttentionImportant {
@@ -2300,4 +2294,9 @@ func (d *DashboardState) clampSelections() {
 	}
 	d.quotaSelection = quotaSelection
 	d.capacityIndex = min(d.capacityIndex, max(len(d.capacityDetails)-1, 0))
+}
+
+func (dashboard *DashboardState) hasOpenDecisionSession(sessionID string) bool {
+	_, open := dashboard.decisionSessions[sessionID]
+	return open
 }

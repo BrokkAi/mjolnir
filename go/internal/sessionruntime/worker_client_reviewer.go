@@ -23,22 +23,24 @@ type ReviewCapture struct {
 	LandedRoots  []string
 }
 
-// CaptureReviewDelta captures committed work against the worker's push-review
-// base. chainHeads names the commit each tracked review chain last reported,
-// and is nil for a worker that cannot check whether it landed.
-func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, repositories *[]string, defaultBase bool, chainHeads map[string]string) (ReviewCapture, error) {
+// CaptureReviewDelta captures committed work, or just the committed trees for an override.
+func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, action client.ReviewerActionCaptureDelta) (ReviewCapture, error) {
 	if c.protocolVersion < core.RelayPushReviewProtocol {
 		return ReviewCapture{}, errors.New("the session's worker predates push review; restart the session")
 	}
-	if repositories != nil && c.protocolVersion < core.RelayWorktreeReviewProtocol {
+	if action.Repositories != nil && c.protocolVersion < core.RelayWorktreeReviewProtocol {
 		return ReviewCapture{}, errors.New("the session's worker predates worktree review; restart the session")
+	}
+	scope := core.CaptureScopePushableCommits
+	if action.OverrideTreesOnly {
+		scope = core.CaptureScopeOverrideTrees
 	}
 	request, err := c.reviewerRequest(role, core.ReviewerRequestCaptureDelta{
 		Baselines:    map[string]string{},
-		Scope:        core.CaptureScopePushableCommits,
-		Repositories: repositories,
-		DefaultBase:  defaultBase,
-		ChainHeads:   chainHeads,
+		Scope:        scope,
+		Repositories: action.Repositories,
+		DefaultBase:  action.DefaultBase,
+		ChainHeads:   action.ChainHeads,
 	})
 	if err != nil {
 		return ReviewCapture{}, err

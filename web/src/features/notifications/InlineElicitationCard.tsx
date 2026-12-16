@@ -13,7 +13,7 @@ import { pruneElicitationSubmissionsForSessions, selectDetailError, selectDetail
 import { elicitationSubmissionKey, parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationCard } from '../elicitation/ElicitationCard';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
-import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
+import { decisionSessionStatusLabel, elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
 
 function findMatchingRequest(
   detail: ViewerSession | undefined,
@@ -35,6 +35,7 @@ export interface InlineElicitationCardProps {
   workspaceName?: string;
   now?: number;
   active?: boolean;
+  onSkip?: () => void;
 }
 
 export function InlineElicitationCard({
@@ -42,6 +43,7 @@ export function InlineElicitationCard({
   workspaceName,
   now,
   active = false,
+  onSkip,
 }: InlineElicitationCardProps) {
   const navigate = useUiStore(state => state.navigate);
   // The published row may be an ancestor; the holder owns the request.
@@ -140,8 +142,8 @@ export function InlineElicitationCard({
   };
 
   const button = CARD_BUTTON_CLASS;
-  const meta = <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span> {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>} <span>{resume ? t('Suspended — resume to answer') : targetRow.attention === 'working' ? t('● working') : t('Idle')}</span></>;
-  const extra = <button type="button" className={button} onClick={open}>{resume ? t('Resume') : t('Open Session ↗')}</button>;
+  const meta = <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span> {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>} <span>{decisionSessionStatusLabel(targetRow, resume, t('Suspended — resume to answer'))}</span></>;
+  const extra = <><button type="button" className={button} onClick={open}>{resume ? t('Resume') : t('Open Session ↗')}</button>{onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}</>;
   if (activeDetail && activeRequest && canAnswer) return <ElicitationCard key={elicitationSubmissionKey(activeDetail.id, activeRequest.id)} data-testid={`elicitation-card-${row.id}`} session={activeDetail} request={activeRequest} pendingIndex={0} pendingTotal={1} variant="inline" active={active} autoFocus={false} headerMeta={meta} footerExtra={extra} onSubmitted={() => {}} />;
 
   const body = needsDetail ? (

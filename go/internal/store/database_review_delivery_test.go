@@ -56,7 +56,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			target := core.ReviewCheckinTargetUser
 			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
 			event := core.MailboxEvent{Key: "test-verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "three", Repository: "/repo", Verdict: verdict}}
-			result, err := deliverReviewVerdictWith(conn, "lead", "three", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, !tc.legacyWkr)
+			result, err := deliverReviewVerdictWith(conn, "lead", "three", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, !tc.legacyWkr, nil)
 			if tc.fail {
 				if err == nil {
 					t.Fatal("expected delivery failure")
@@ -251,7 +251,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true); err != nil {
+			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true, nil); err != nil {
 				t.Fatal(err)
 			}
 			var stored string
@@ -283,7 +283,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 }
 
 func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
-	for _, round := range []uint32{3, 6, 9} {
+	for _, round := range []uint32{3, 5, 6, 7, 9} {
 		t.Run(fmt.Sprint(round), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "review.sqlite")
 			record := session("lead", "project")
@@ -296,10 +296,18 @@ func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
 			}
 			defer conn.Close()
 			target := core.ReviewCheckinTargetUser
-			state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: round, CheckedInRound: round - 3}}}
+			var state core.TurnReviewState
+			if round == 6 {
+				state.ReviewChains = map[string]core.ReviewChainState{"/repo": {Round: 6, CheckedInRound: 3}}
+			} else {
+				for i := uint32(1); i <= round; i++ {
+					state.RecordSupervisorCheckin()
+					state.RecordFindingsRound([]string{"/repo"}, fmt.Sprint(i))
+				}
+			}
 			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
 			event := core.MailboxEvent{Key: "verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "review", Repository: "/repo", Verdict: verdict}}
-			result, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true)
+			result, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -338,7 +346,7 @@ func TestReplayedLegacyVerdictPreservesCurrentCardGate(t *testing.T) {
 	}
 	id := "dec_replacement"
 	state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: 3, CheckinTarget: &cardTarget, CheckinDecisionID: &id}}}
-	if _, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true); err != nil {
+	if _, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := turnReviewStateIn(path, "lead")
@@ -348,5 +356,50 @@ func TestReplayedLegacyVerdictPreservesCurrentCardGate(t *testing.T) {
 	chain := saved.ReviewChains["/repo"]
 	if chain.CheckinTarget == nil || *chain.CheckinTarget != cardTarget || chain.CheckinDecisionID == nil || *chain.CheckinDecisionID != id {
 		t.Fatalf("lost current gate: %#v", chain)
+	}
+}
+
+func TestReviewRunsAtomicDeliveryAndOverrideRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	conn, err := open(path)
+	schemaTestMust(t, err)
+	defer conn.Close()
+	var state core.TurnReviewState
+	for _, id := range []string{"1", "2", "3"} {
+		state.RecordFindingsRound([]string{"a", "b"}, id)
+	}
+	runs := []core.ReviewRunRecord{{Root: "a", ChainRound: 3, ChangedLines: 13, Verdict: "findings", Complete: true}, {Root: "b", ChainRound: 3, Verdict: "findings", Complete: true}}
+	deliver := func() error {
+		_, err := deliverReviewVerdictWith(conn, "lead", "3", &state, core.FinishedReviewResolutionCompleted, nil, true, runs)
+		return err
+	}
+	schemaTestExec(t, conn, `CREATE TRIGGER fail_runs BEFORE INSERT ON review_runs WHEN NEW.root='b' BEGIN SELECT RAISE(ABORT,'injected');END`)
+	if err := deliver(); err == nil || schemaTestInt(t, conn, "SELECT count(*) FROM review_runs") != 0 {
+		t.Fatal("partial delivery")
+	}
+	schemaTestExec(t, conn, "DROP TRIGGER fail_runs")
+	schemaTestMust(t, deliver())
+	runs[0].ChangedLines = 0
+	schemaTestMust(t, deliver())
+	update := &core.ReviewRunOverrideUpdate{ReviewID: "3", Roots: []string{"a", "legacy"}, OverrideCount: 2}
+	save := func() error { return saveTurnReviewStateInWith(path, "lead", &state, nil, nil, update) }
+	schemaTestExec(t, conn, `CREATE TRIGGER fail_save BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT,'injected');END`)
+	if err := save(); err == nil || schemaTestInt(t, conn, "SELECT count(overridden_at_ms) FROM review_runs") != 0 {
+		t.Fatal("partial override")
+	}
+	schemaTestExec(t, conn, "DROP TRIGGER fail_save")
+	schemaTestMust(t, save())
+	update.OverrideCount = 4
+	schemaTestMust(t, save())
+	if schemaTestInt(t, conn, `SELECT count(*) FROM review_runs WHERE chain_round=3 AND checkin_armed AND complete AND
+ ((root='a' AND changed_lines=13 AND override_count=2 AND overridden_at_ms IS NOT NULL) OR
+ (root='b' AND override_count=0 AND overridden_at_ms IS NULL))`) != 2 {
+		t.Fatal("lost original facts or marked superseded root")
+	}
+	schemaTestExec(t, conn, "DELETE FROM sessions WHERE session_id='lead'")
+	if schemaTestInt(t, conn, "SELECT count(*) FROM review_runs") != 0 {
+		t.Fatal("orphan records")
 	}
 }

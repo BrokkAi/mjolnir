@@ -129,6 +129,7 @@ func verdInsertActivePromptSession(capture *wiretypes.RuntimeProjection, id stri
 func verdSetBusy(t *testing.T, capture *wiretypes.RuntimeProjection, id string, busy bool) {
 	t.Helper()
 	editOperational(t, capture, id, func(live *core.RelayOperationalState) {
+		live.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 		live.HarnessTurn = nil
 		if busy {
 			live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
@@ -368,6 +369,9 @@ func TestAParkedIntermediateRollsUpOnlyCurrentDescendantWork(t *testing.T) {
 			verdict := verdictOf(t, &capture, id)
 			if !verdict.Idle {
 				t.Fatalf("%s is not idle (busy=%v)", id, busy)
+			}
+			if verdict.SubtreeIdle == busy {
+				t.Fatalf("%s subtree idle = %v with busy=%v", id, verdict.SubtreeIdle, busy)
 			}
 			if verdict.Working != busy {
 				t.Fatalf("%s working = %v, want %v", id, verdict.Working, busy)
@@ -1237,5 +1241,78 @@ func TestHeldSubagentWaitingForBackgroundProcessesCountsAsWorking(t *testing.T) 
 	}
 	if got := verdictOf(t, &capture, "parent").WorkingChildren; got != 0 {
 		t.Fatalf("parent working children = %d, want 0", got)
+	}
+}
+
+func TestSubtreeIdleIgnoresRetiredChild(t *testing.T) {
+	var capture wiretypes.RuntimeProjection
+	capture.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
+	for _, id := range []string{"parent", "child"} {
+		verdInsertRunningSession(&capture, id)
+		capture.Sessions.GetMut(id).Connected = true
+		verdSetBusy(t, &capture, id, false)
+	}
+	capture.Records.GetMut("child").State = core.SessionStateStopped
+	verdInsertSubagentLink(&capture, "parent", "child")
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if verdict := verdictOf(t, &capture, "parent"); !verdict.Idle || !verdict.SubtreeIdle || verdict.DescendantsIdleBlocked {
+		t.Fatalf("parent verdict = %+v", verdict)
+	}
+}
+
+func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) {
+	var capture wiretypes.RuntimeProjection
+	capture.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
+	for _, id := range []string{"parent", "child"} {
+		verdInsertRunningSession(&capture, id)
+		capture.Sessions.GetMut(id).Connected = true
+		verdSetBusy(t, &capture, id, false)
+	}
+	verdInsertSubagentLink(&capture, "parent", "child")
+
+	// Disconnected active child blocks subtree idle without WorkingDescendants.
+	capture.Sessions.GetMut("child").Connected = false
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	v := verdictOf(t, &capture, "parent")
+	if !v.Idle || v.SubtreeIdle || v.WorkingDescendants != 0 || !v.DescendantsIdleBlocked {
+		t.Fatalf("disconnected child parent verdict = %+v, want Idle=true SubtreeIdle=false WorkingDescendants=0 DescendantsIdleBlocked=true", v)
+	}
+
+	// Connected child with an open user shell blocks subtree idle too.
+	before := capture
+	capture.Sessions.GetMut("child").Connected = true
+	editOperational(t, &capture, "child", func(live *core.RelayOperationalState) {
+		live.ActiveUserShells = []core.ActiveUserShell{{Command: "bash"}}
+	})
+	projectActivity(&capture, &before, nil, nil)
+	v = verdictOf(t, &capture, "parent")
+	if !v.Idle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
+		t.Fatalf("user-shell child parent verdict = %+v, want Idle=true SubtreeIdle=false DescendantsIdleBlocked=true", v)
+	}
+
+	// Clearing the child blocker clears DescendantsIdleBlocked and restores SubtreeIdle.
+	before = capture
+	editOperational(t, &capture, "child", func(live *core.RelayOperationalState) {
+		live.ActiveUserShells = nil
+	})
+	projectActivity(&capture, &before, nil, nil)
+	v = verdictOf(t, &capture, "parent")
+	if !v.Idle || !v.SubtreeIdle || v.DescendantsIdleBlocked {
+		t.Fatalf("settled child parent verdict = %+v, want Idle=true SubtreeIdle=true DescendantsIdleBlocked=false", v)
+	}
+
+	// While the parent is temporarily disconnected (OwnState == Unknown), an
+	// observable busy child still marks SubtreeState == Busy so completion
+	// tracking arms for the child's work instead of skipping it.
+	before = capture
+	capture.Sessions.GetMut("parent").Connected = false
+	verdSetBusy(t, &capture, "child", true)
+	projectActivity(&capture, &before, nil, nil)
+	dash := capture.DashboardIdle.GetShared("parent")
+	if dash == nil || dash.OwnState != core.DashboardIdleUnknown || dash.SubtreeState != core.DashboardIdleBusy || !dash.SubtreeAgentBusy {
+		t.Fatalf("disconnected parent with busy child dashboard idle = %+v, want Own=Unknown Subtree=Busy SubtreeAgentBusy=true", dash)
+	}
+	if v = verdictOf(t, &capture, "parent"); v.Idle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
+		t.Fatalf("disconnected parent with busy child verdict = %+v, want Idle=false SubtreeIdle=false DescendantsIdleBlocked=true", v)
 	}
 }

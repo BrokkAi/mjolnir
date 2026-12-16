@@ -222,3 +222,22 @@ func UnmarshalLaneOutcome(data []byte) (LaneOutcome, error) {
 	}
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `completed`, `cancelled`, `failed`", tag)
 }
+
+// ReviewRunRecord describes one root at verdict delivery, before a clean
+// review clears its chain. The delivery owns the review ID and timestamp.
+type ReviewRunRecord struct {
+	Root                               string
+	ChainRound                         int
+	BaseCommit, HeadCommit             *string
+	PreviousHead, CurrentTree, Stacked string
+	ChangedFiles, ChangedLines         int
+	Verdict                            string
+	Complete                           bool
+}
+
+// ReviewRunOverrideUpdate covers only roots still pending at retirement.
+type ReviewRunOverrideUpdate struct {
+	ReviewID      string
+	Roots         []string
+	OverrideCount int
+}

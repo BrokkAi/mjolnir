@@ -603,7 +603,7 @@ func TestReviewerMcpInstructionsPreserveTheFullRubricBudget(t *testing.T) {
 			if !strings.Contains(instructions, "relation brief") || strings.Contains(instructions, "plain-text findings") || strings.Contains(text, "No findings.") {
 				t.Fatal(instructions)
 			}
-		} else if !strings.Contains(instructions, "plain-text findings") || !strings.Contains(instructions, "No findings.") {
+		} else if !strings.Contains(instructions, "plain-text findings") || !strings.Contains(instructions, "No findings.") || !strings.Contains(instructions, "Review blocked:") {
 			t.Fatal(instructions)
 		}
 	}
@@ -981,7 +981,7 @@ func TestOracleToolIsGatedAndNotReadOnlyHinted(t *testing.T) {
 		!strings.HasSuffix(description, "The oracle remembers your earlier questions and its answers, so a follow-up can build on them.") {
 		t.Fatal(description)
 	}
-	if subagentText(oracle, "inputSchema", "properties", "message", "description") != "The decision, the options and your evidence, with file, symbol and line pointers. The oracle reads the shared workspace but not your conversation." {
+	if subagentText(oracle, "inputSchema", "properties", "message", "description") != "Neutral problem statement and factual evidence (user goal, explicit constraints, exact file:symbol:line pointers, and what was tried or found). For open design choices and review check-ins, omit preferred fixes and candidate menus on the first turn; include a specific plan or options only when asking the oracle to review that artifact or on a follow-up. The oracle reads the shared workspace but not your conversation." {
 		t.Fatal(oracle)
 	}
 	if !subagentEqualJSON(subagentValue(oracle, "inputSchema", "required"), `["message"]`) {

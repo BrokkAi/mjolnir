@@ -11,7 +11,7 @@ import type {
   ViewerLaunchFailure,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
-import { countsDecisionCard } from '../../stores/selectors';
+import { countsDecisionCard, visibleWorkComplete } from '../../stores/selectors';
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 
@@ -181,6 +181,10 @@ export function visibleDecisionCards(
   });
 }
 
+export function workCompleteEntryId(sessionId: string, episodeId: string): string {
+  return `work_complete:${sessionId}:${episodeId}`;
+}
+
 /** A single event in the dashboard's Activity queue. */
 export type ActivityEntry =
   | { kind: 'decision'; id: string; timestampMs: number; sessionId: string; card: DecisionCard }
@@ -188,6 +192,7 @@ export type ActivityEntry =
       kind: 'notification'; id: string; timestampMs: number; sessionId: string;
       item: InboxItem; part: 'entry' | 'form' | 'fallback'; completion?: NotificationStackEntry;
     }
+  | { kind: 'work_complete'; id: string; key: string; timestampMs: number; sessionId: string; row: SessionRow }
   | { kind: 'launch'; id: string; timestampMs: number; sessionId: string | null; failure: ViewerLaunchFailure };
 
 function compareActivity(a: ActivityEntry, b: ActivityEntry): number {
@@ -216,11 +221,11 @@ export function fallbackActivityId(row: SessionRow, occurrence: number): string 
     : `failure:${row.id}:observed:${occurrence}`;
 }
 
-export function hasFallbackActivity(row: SessionRow): boolean {
+export function hasFallbackActivity(row: SessionRow, hasVisibleDecision = false): boolean {
   const card = row.notification_card;
   return isFailedSession(row) || (card
     ? !card.entries.length && !card.form
-    : row.attention === 'needs_input' || row.attention === 'important');
+    : (row.attention === 'needs_input' && !hasVisibleDecision) || row.attention === 'important');
 }
 
 export function activityDecisionId(decisionId: string): string {
@@ -239,6 +244,7 @@ export function projectActivity(
   const visible = visibleDecisionCards(cards, rowById).filter(card =>
     card.kind === 'review_checkin' || !notificationsIgnored(rowById.get(card.session_id)!),
   );
+  const decisionSessions = new Set(visible.map(card => card.session_id));
   const result: ActivityEntry[] = visible.map(card => ({
     kind: 'decision', id: activityDecisionId(card.decision_id),
     timestampMs: card.created_at_ms, sessionId: card.session_id, card,
@@ -263,7 +269,7 @@ export function projectActivity(
         timestampMs: elicitationTimestamp(row), sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'form',
       });
     }
-    if (hasFallbackActivity(row)) {
+    if (hasFallbackActivity(row, decisionSessions.has(row.id))) {
       const id = fallbackEpisodes.get(row.id)?.id ?? fallbackActivityId(row, 0);
       const timestamp = failed ? sessionTimestamp(row) : item.timestamp;
       result.push({
@@ -273,6 +279,13 @@ export function projectActivity(
           : item,
         part: 'fallback',
       });
+    }
+  }
+  for (const row of allRows) {
+    const work = row.verdict?.work_complete;
+    if (work && visibleWorkComplete(row, decisionSessions.has(row.id), {})) {
+      const key = workCompleteEntryId(row.id, work.episode_id);
+      result.push({ kind: 'work_complete', id: key, key, timestampMs: work.idle_since_ms, sessionId: row.id, row });
     }
   }
   for (const failure of failures) {
@@ -293,13 +306,14 @@ export function isSeparateCardFailure(entry: ActivityEntry): boolean {
 }
 
 /** Whether an accepted dismissal covers this event. */
-export function isAcceptedActivity(entry: ActivityEntry, accepted: Record<string, AcceptedDismissal>): boolean {
+export function isAcceptedActivity(entry: ActivityEntry, accepted: Record<string, AcceptedDismissal>, acceptedWork: Record<string, string> = {}): boolean {
+  if (entry.kind === 'work_complete') return acceptedWork[entry.sessionId] === entry.row.verdict?.work_complete?.episode_id;
   if (entry.kind !== 'notification' || isSeparateCardFailure(entry)) return false;
   return acceptedMatches(entry.item.row, accepted);
 }
 
-export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, AcceptedDismissal>): ActivityEntry[] {
-  return entries.filter(entry => !isAcceptedActivity(entry, accepted));
+export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, AcceptedDismissal>, acceptedWork: Record<string, string> = {}): ActivityEntry[] {
+  return entries.filter(entry => !isAcceptedActivity(entry, accepted, acceptedWork));
 }
 
 /** All currently actionable Priority events, newest first for Send & Next. */
@@ -307,8 +321,9 @@ export function actionablePriorityEntries(
   rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
   accepted: Record<string, AcceptedDismissal>,
+  acceptedWork: Record<string, string> = {},
 ): ActivityEntry[] {
-  return filterAcceptedActivity(projectActivity(rows, cards, []), accepted)
+  return filterAcceptedActivity(projectActivity(rows, cards, []), accepted, acceptedWork)
     .sort((a, b) => compareActivity(b, a));
 }
 
@@ -365,11 +380,13 @@ export function activityEntries(
 
 /** One thing the Decisions tab asks the person to answer, newest first. */
 export type DecisionEntry =
-  | { kind: 'card'; id: string; timestampMs: number; card: DecisionCard }
-  | { kind: 'elicitation'; id: string; timestampMs: number; row: SessionRow };
+  | { kind: 'decision'; id: string; key: string; timestampMs: number; card: DecisionCard }
+  | { kind: 'elicitation' | 'question' | 'work_complete'; id: string; key: string; timestampMs: number; row: SessionRow };
 
 export interface DecisionSessionGroup {
   sessionId: string;
+  /** Stable React key: sessionId for the unskipped group, unique per deferred card. */
+  groupKey: string;
   row: SessionRow;
   /** Open Decision Cards for the session, newest first. */
   cards: DecisionCard[];
@@ -393,13 +410,18 @@ export function decisionSessionGroups(
   cards: readonly DecisionCard[],
   rowById: ReadonlyMap<string, SessionRow>,
   elicitationRows: readonly SessionRow[] = [],
+  accepted: Record<string, AcceptedDismissal> = {},
+  acceptedWork: Record<string, string> = {},
+  skipped: readonly string[] = [],
 ): DecisionSessionGroup[] {
+  const skipRank = (key: string) => skipped.indexOf(key);
   const bySession = new Map<string, DecisionSessionGroup>();
   const groupFor = (sessionId: string, row: SessionRow): DecisionSessionGroup => {
     const existing = bySession.get(sessionId);
     if (existing) return existing;
     const group: DecisionSessionGroup = {
       sessionId,
+      groupKey: sessionId,
       row,
       cards: [],
       elicitation: null,
@@ -419,6 +441,12 @@ export function decisionSessionGroups(
     const known = rowById.get(row.id) ?? row;
     groupFor(row.id, known).elicitation = known;
   }
+  for (const row of rowById.values()) {
+    if (notificationsIgnored(row)) continue;
+    const question = row.notification_card?.badge === "needs_input" && !row.notification_card.has_decision_form && !acceptedMatches(row, accepted);
+    const hasDecision = Boolean(bySession.get(row.id)?.cards.length);
+    if (question || visibleWorkComplete(row, hasDecision, acceptedWork)) groupFor(row.id, row);
+  }
   const groups = Array.from(bySession.values());
   for (const group of groups) {
     group.cards.sort(
@@ -427,7 +455,8 @@ export function decisionSessionGroups(
         (left.decision_id < right.decision_id ? -1 : left.decision_id > right.decision_id ? 1 : 0),
     );
     const entries: DecisionEntry[] = group.cards.map(card => ({
-      kind: 'card',
+      kind: 'decision',
+      key: `decision:${card.decision_id}`,
       id: card.decision_id,
       timestampMs: card.created_at_ms,
       card,
@@ -436,24 +465,66 @@ export function decisionSessionGroups(
       entries.push({
         kind: 'elicitation',
         id: elicitationEntryId(group.sessionId),
+        key: `elicitation:${group.sessionId}:${group.elicitation.notification_card?.form?.request_id ?? ""}`,
         timestampMs: elicitationTimestamp(group.elicitation),
         row: group.elicitation,
       });
     }
+    const row = group.row;
+    const notification = row.notification_card;
+    if (!notificationsIgnored(row) && notification?.badge === 'needs_input' && !notification.has_decision_form && !acceptedMatches(row, accepted)) {
+      const latest = notification.entries[notification.entries.length - 1];
+      const latestOrdinal = latest?.completed_ordinal ?? 0;
+      const latestCompletedAt = latest?.completed_at_ms ?? 0;
+      const identity =
+        notification.dismissal != null
+          ? JSON.stringify(notification.dismissal)
+          : latestOrdinal > 0 || latestCompletedAt > 0
+            ? `${notification.since_ms ?? 0}:${latestOrdinal}:${latestCompletedAt}`
+            : `${notification.since_ms ?? 0}:${row.question_message ?? ''}`;
+      const key = `question:${row.id}:${identity}`;
+      entries.push({ kind: 'question', id: key, key, row, timestampMs: notification.since_ms ?? sessionTimestamp(row) });
+    }
+    const work = row.verdict?.work_complete;
+    if (work && visibleWorkComplete(row, group.cards.length > 0, acceptedWork)) {
+      const key = workCompleteEntryId(row.id, work.episode_id);
+      entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
+    }
+    const rank = { decision: 0, elicitation: 1, question: 2, work_complete: 3 };
     entries.sort(
       (left, right) =>
+        skipRank(left.key) - skipRank(right.key) ||
         right.timestampMs - left.timestampMs ||
-        (left.kind === right.kind ? 0 : left.kind === 'card' ? -1 : 1) ||
+        rank[left.kind] - rank[right.kind] ||
         (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
     );
     group.entries = entries;
     group.newestTimestampMs = entries[0]?.timestampMs ?? 0;
   }
-  return groups.sort(
+  const orderedGroups = groups.flatMap(group => {
+    const ready = group.entries.filter(entry => !skipped.includes(entry.key));
+    const deferred = group.entries.filter(entry => skipped.includes(entry.key));
+    return [
+      ...(ready.length ? [{ ...group, groupKey: group.sessionId, entries: ready, newestTimestampMs: ready[0].timestampMs }] : []),
+      ...deferred.map(entry => ({ ...group, groupKey: `${group.sessionId}:deferred:${entry.key}`, entries: [entry], newestTimestampMs: entry.timestampMs })),
+    ];
+  });
+  const isWorkOnly = (group: DecisionSessionGroup) => group.entries.every(entry => entry.kind === 'work_complete');
+  return orderedGroups.sort(
     (left, right) =>
+      skipRank(left.entries[0].key) - skipRank(right.entries[0].key) ||
+      (skipRank(left.entries[0].key) < 0 ? Number(isWorkOnly(left)) - Number(isWorkOnly(right)) : 0) ||
       right.newestTimestampMs - left.newestTimestampMs ||
       (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0),
   );
+}
+
+/** Live status label for Decisions session headers and card metadata. */
+export function decisionSessionStatusLabel(row: SessionRow, suspended: boolean | undefined, suspendedLabel: string): string {
+  if (suspended) return suspendedLabel;
+  if (row.verdict?.working) return t('● working');
+  if (row.verdict?.subtree_idle ?? row.verdict?.idle ?? row.is_idle) return t('Idle');
+  return tc('session state', 'Live');
 }
 
 /**

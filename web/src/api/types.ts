@@ -167,7 +167,16 @@ export interface ViewerSessionCapabilities {
   interrupt_all?: boolean;
 }
 
+export interface WorkCompleteNotice {
+  episode_id: string;
+  completed_ordinal: number;
+  completed_at_ms: number;
+  idle_since_ms: number;
+}
+
 export interface SessionVerdict {
+  subtree_idle?: boolean;
+  work_complete?: WorkCompleteNotice | null;
   transition?: SessionTransitionKind | null;
   transition_failure?: SessionTransitionKind | null;
   live_dashboard: boolean;
@@ -207,6 +216,7 @@ export interface InferredQuestion {
 
 /** Externally tagged, snake_case. */
 export type NotificationDismissal =
+  | { work_complete: { episode_id: string } }
   | { failure: FailureIdentity }
   | { question: InferredQuestion }
   | { read_through: number }
