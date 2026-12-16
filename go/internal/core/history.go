@@ -608,6 +608,10 @@ func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 	case HistoryQueryQueryActions:
 		return RelayHistoryV3Protocol, "query_actions"
 	case HistoryQuerySearchHistory:
+		// Until this worker advertises v4, tool still has its v3 meaning.
+		if query.IncludeSelf || query.Role != nil && (*query.Role == "event" || RelayProtocolVersion >= RelayHistoryV4Protocol && *query.Role == "tool") {
+			return RelayHistoryV4Protocol, "search_history v4"
+		}
 		if strings.TrimSpace(query.Query) == "" || query.Project != nil || query.Since != nil || query.Until != nil {
 			return RelayHistoryV3Protocol, "search_history v3"
 		}
@@ -616,6 +620,11 @@ func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 		}
 		return RelaySearchHistoryProtocol, "search_history"
 	case HistoryQueryReadSession:
+		// A v3 worker still asks for role-relative slices. A v4 worker
+		// needs canonical coordinates even with omitted slice bounds.
+		if query.Role != nil && (*query.Role == "event" || RelayProtocolVersion >= RelayHistoryV4Protocol && !query.legacyReadArguments() && !query.Aggregate) {
+			return RelayHistoryV4Protocol, "role-filtered read_session"
+		}
 		if query.SliceBegin != nil || query.SliceEnd != nil || query.Aggregate {
 			return RelayHistoryV3Protocol, "read_session v3"
 		}
