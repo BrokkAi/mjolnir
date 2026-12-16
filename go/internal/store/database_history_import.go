@@ -84,11 +84,16 @@ func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
 	return owned, err
 }
 
+// Native poll tokens are decimal timestamps, optionally followed by a size.
+// A partial replacement may contain rows from both versions until the next
+// successful poll. Keep it out of results, even after archival.
+const pendingNativeToken = "pending"
+const NativeHistoryPending = "source='native' AND change_token='" + pendingNativeToken + "'"
+
 // The single native poller owns these rows until adoption. Diff on a read
 // snapshot so an append never makes the writer walk the whole transcript.
 // A later result can change an earlier action even in an append-only file.
-func nativeChanges(ctx context.Context, s *HistorySource) (edits, additions []HistoryMessage, err error) {
-	var last uint64
+func nativeChanges(ctx context.Context, s *HistorySource) (changes []HistoryMessage, err error) {
 	unchanged := make([]bool, len(s.Messages))
 	err = WithHistoryReadTx(ctx, func(q Queryer) error {
 		rows, err := q.Query(`SELECT m.item_key,m.sort_pos,m.role,m.created_at_ms,m.text,
@@ -107,8 +112,9 @@ func nativeChanges(ctx context.Context, s *HistorySource) (edits, additions []Hi
 			if err := rows.Scan(&old.Key, &old.Position, &old.Role, &old.Created, &old.Text, &action, &a.StableID, &a.Name, &a.Status, &a.Exit, &a.Signal, &a.Duration, &a.Preview, &a.Snippet, &params); err != nil {
 				return err
 			}
-			last = max(last, old.Position)
 			if old.Position == 0 || old.Position > uint64(len(s.Messages)) {
+				// An empty message removes the obsolete position.
+				changes = append(changes, HistoryMessage{Key: old.Key})
 				continue
 			}
 			if action {
@@ -121,28 +127,26 @@ func nativeChanges(ctx context.Context, s *HistorySource) (edits, additions []Hi
 		return rows.Err()
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	// Both native and legacy imports number messages from position one.
-	end := min(last, uint64(len(s.Messages)))
-	for i, m := range s.Messages[:end] {
+	for i, m := range s.Messages {
 		if !unchanged[i] {
-			edits = append(edits, m)
+			changes = append(changes, m)
 		}
 	}
-	return edits, s.Messages[end:], nil
+	return changes, nil
 }
 
 func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
-	edits, additions, err := nativeChanges(ctx, s)
+	changes, err := nativeChanges(ctx, s)
 	if err != nil {
 		return err
 	}
-	// Commit edits to the previous snapshot together, then grow the new
-	// transcript in prefixes. Only the final prefix can satisfy a cache hit.
+	// Inserts, edits and removals share the same writer budget. Publish the
+	// real token only when every changed position is committed.
 	for first := true; ; first = false {
-		n := min(len(additions), historyBatchSize)
-		done := n == len(additions)
+		n := min(len(changes), historyBatchSize)
+		done := n == len(changes)
 		var owned bool
 		err := historyWrite(ctx, "index native history", func(q Queryer) error {
 			var err error
@@ -157,27 +161,13 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 			if first || done {
 				parent := *s
 				if !done {
-					parent.Token = ""
+					parent.Token = pendingNativeToken
 				}
 				if err := importParent(q, &parent, "native"); err != nil {
 					return err
 				}
 			}
-			if first {
-				if _, err := q.Exec("DELETE FROM history_messages WHERE session_id=? AND sort_pos>?", s.ID, len(s.Messages)); err != nil {
-					return err
-				}
-				for _, m := range edits {
-					// A different call at the same position needs a fresh action ID.
-					if err := removeHistoryItem(q, s.ID, m.Key); err != nil {
-						return err
-					}
-					if err := writeHistoryMessage(q, s.ID, m); err != nil {
-						return err
-					}
-				}
-			}
-			for _, m := range additions[:n] {
+			for _, m := range changes[:n] {
 				if err := writeHistoryMessage(q, s.ID, m); err != nil {
 					return err
 				}
@@ -187,7 +177,7 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 		if err != nil || owned || done {
 			return err
 		}
-		additions = additions[n:]
+		changes = changes[n:]
 	}
 }
 

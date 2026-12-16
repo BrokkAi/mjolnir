@@ -302,7 +302,7 @@ type indexedMessage struct {
 }
 
 func indexedMessagesLoad(q store.Queryer, id string) ([]indexedMessage, error) {
-	rows, err := q.Query("SELECT id,role,text FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key", id)
+	rows, err := q.Query("SELECT id,role,text FROM history_messages JOIN "+publishedHistory+" USING(session_id) WHERE session_id=? ORDER BY sort_pos,item_key", id)
 	if err != nil {
 		return nil, err
 	}

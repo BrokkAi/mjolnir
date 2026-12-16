@@ -828,8 +828,11 @@ func TestNativeHistoryResumesAfterInterruptedAppend(t *testing.T) {
 	}
 	var prefix int
 	var token string
-	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions").Scan(&token, &prefix); err != nil || token != "" || prefix == 0 || prefix >= 65 {
+	if err := db.QueryRow("SELECT change_token,(SELECT count(*) FROM history_messages) FROM history_sessions").Scan(&token, &prefix); err != nil || token == s.Token || prefix == 0 || prefix >= 65 {
 		t.Fatalf("token %q, prefix %d: %v", token, prefix, err)
+	}
+	if err := store.ReconcileNativeSources(t.Context(), []string{s.ID}, nil); err != nil {
+		t.Fatal(err)
 	}
 	if state := queryHistory(t, "query_actions", `{"summary_only":true}`)["index_state"]; state != "backfilling" {
 		t.Fatalf("interrupted index: %v", state)
@@ -852,4 +855,30 @@ func TestNativeHistoryResumesAfterInterruptedAppend(t *testing.T) {
 	if state := queryHistory(t, "query_actions", `{"summary_only":true}`)["index_state"]; state != "ready" {
 		t.Fatalf("completed index: %v", state)
 	}
+	// A replacement can correct metadata at every position without
+	// changing a single word in the full-text index.
+	exec(`DROP TRIGGER keep_messages;
+ CREATE TRIGGER interrupt BEFORE UPDATE ON history_messages WHEN new.sort_pos=65
+ BEGIN SELECT RAISE(ABORT,'interrupted replacement'); END`)
+	for i := range s.Messages[:65] {
+		s.Messages[i].Action.Status = "failed"
+	}
+	s.Token = "replacement"
+	if err := refresh(); err == nil || !strings.Contains(err.Error(), "interrupted replacement") {
+		t.Fatalf("replacement: %v", err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE is_error=1").Scan(&count); err != nil || count == 0 || count >= 65 {
+		t.Fatalf("replacement did not yield: %d %v", count, err)
+	}
+	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["index_state"] != "backfilling" || result["total"] != float64(0) {
+		t.Fatalf("mixed snapshots: %v", result)
+	}
+	exec("DROP TRIGGER interrupt")
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["index_state"] != "ready" || result["failed"] != float64(65) {
+		t.Fatalf("replacement lost: %v", result)
+	}
+
 }
