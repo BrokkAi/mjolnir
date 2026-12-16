@@ -6452,6 +6452,13 @@ PRAGMA user_version=%[1]d;`, workCompleteIgnoredRevision))
 		}
 	}
 
+	// Compatible side tables. Conversation positions seed Activity exactly once.
+	if version < activityFrontierRevision {
+		if err := migrateActivityFeed(connection); err != nil {
+			return err
+		}
+	}
+
 	// Older daemons would write to the retired index and miss mutations. Existing
 	// transcripts are projected in bounded batches after startup.
 	if version < historyStoreRevision {
