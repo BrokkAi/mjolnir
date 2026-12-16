@@ -6,6 +6,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -62,10 +64,20 @@ type TerminalStreams interface {
 	// this viewer. A viewer that was attached before names the shell and the
 	// offset it had reached, and reads on from there.
 	ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach SessionTerminalAttach, shutdown context.Context) (string, TerminalStream, error)
-	// ViewerSessionTerminalInput types into the shell or resizes it.
-	ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error
+	// ViewerSessionTerminalInput types into the shell or resizes it. Identity
+	// is zero for a legacy caller or a resize; a byte write carries the
+	// viewer attachment and sequence that let the worker drop a retried write.
+	ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput, identity SessionTerminalInputIdentity) error
 	// ViewerEndSessionTerminal ends the shell.
 	ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error
+}
+
+// SessionTerminalInputIdentity names the viewer document that sent an input
+// and that document's input sequence. The same pair arrives on a transport
+// retry so a duplicate write can be answered without applying it twice.
+type SessionTerminalInputIdentity struct {
+	Attachment string
+	Sequence   uint64
 }
 
 // SessionTerminalAttach is the body of a session terminal's attach request.
@@ -140,6 +152,10 @@ func sessionTerminalInput(ctx context.Context, state *serverState, r *http.Reque
 		return nil, err
 	}
 	recordRequestSession(ctx, sessionID)
+	identity, err := sessionTerminalInputIdentity(r)
+	if err != nil {
+		return nil, err
+	}
 	input, err := extractJSONWith(r, client.UnmarshalTerminalInputJSON)
 	if err != nil {
 		return nil, err
@@ -148,10 +164,43 @@ func sessionTerminalInput(ctx context.Context, state *serverState, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
-	if err := backend.ViewerSessionTerminalInput(ctx, sessionID, terminalID, input); err != nil {
+	if err := backend.ViewerSessionTerminalInput(ctx, sessionID, terminalID, input, identity); err != nil {
 		return nil, err
 	}
 	return StatusResponse(http.StatusNoContent), nil
+}
+
+// sessionTerminalInputIdentity reads the optional viewer attachment and
+// sequence headers. A caller that sends neither keeps the older behavior.
+func sessionTerminalInputIdentity(r *http.Request) (SessionTerminalInputIdentity, error) {
+	attachment := strings.TrimSpace(r.Header.Get(client.SessionTerminalAttachmentHeader))
+	sequence := strings.TrimSpace(r.Header.Get(client.SessionTerminalInputSequenceHeader))
+	if attachment == "" && sequence == "" {
+		return SessionTerminalInputIdentity{}, nil
+	}
+	if !validSessionTerminalAttachment(attachment) {
+		return SessionTerminalInputIdentity{}, NewApiFailuref(http.StatusBadRequest, "terminal input identity needs an attachment and a positive sequence")
+	}
+	value, err := strconv.ParseUint(sequence, 10, 64)
+	if err != nil || value == 0 {
+		return SessionTerminalInputIdentity{}, NewApiFailuref(http.StatusBadRequest, "terminal input identity needs an attachment and a positive sequence")
+	}
+	return SessionTerminalInputIdentity{Attachment: attachment, Sequence: value}, nil
+}
+
+func validSessionTerminalAttachment(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		char := value[index]
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '-' || char == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // endSessionTerminal is

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -408,6 +409,12 @@ func (d dashboardBackend) SetupWarmProfileCapabilities(ctx context.Context, requ
 // opening the new profile's sign-in terminal sees it.
 func (d dashboardBackend) ReloadConfig(ctx context.Context) error {
 	return d.RuntimeState.ReloadController(ctx)
+}
+
+// PrepareManagedProfile installs the pinned harness for a managed profile
+// before the viewer opens its sign-in terminal.
+func (d dashboardBackend) PrepareManagedProfile(ctx context.Context, profile core.HarnessProfile) error {
+	return accounts.PrepareManagedProfile(ctx, &profile)
 }
 
 // dashboardBackend satisfies `server.DashboardBackend`, checked by the

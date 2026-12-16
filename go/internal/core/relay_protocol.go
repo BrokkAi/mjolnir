@@ -1381,6 +1381,17 @@ func (e RelayRequestEnvelope) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if e.ProtocolVersion < RelaySessionTerminalInputProtocol && relayJSONString(relayMustPath(request, "method")) == "session_terminal" {
+		if request, err = relayRewritePath(request, []string{"params"}, func(params json.RawMessage) (json.RawMessage, error) {
+			withoutAttachment, err := relaySwapRemove(params, "input_attachment")
+			if err != nil {
+				return nil, err
+			}
+			return relaySwapRemove(withoutAttachment, "input_sequence")
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if e.ProtocolVersion == RelayLegacyMailboxProtocol {
 		if request, err = rewriteProtocol33MailboxCommands(request); err != nil {
 			return nil, err
@@ -3182,6 +3193,12 @@ type RelayRequestSessionTerminal struct {
 	After uint64 `json:"after"`
 	// Data is base64 of the bytes a write types.
 	Data string `json:"data"`
+	// InputAttachment names the viewer document that sent a write, and
+	// InputSequence is that document's input number. A retried write keeps
+	// the pair so the worker can drop a duplicate after a lost response.
+	// Both are absent from controllers before RelaySessionTerminalInputProtocol.
+	InputAttachment string `json:"input_attachment,omitempty"`
+	InputSequence   uint64 `json:"input_sequence,omitempty"`
 }
 
 func (RelayRequestSessionTerminal) isRelayRequest() {}

@@ -20,6 +20,11 @@ const ENGLISH = 'en';
 /** Every catalog of web/src/l10n/catalogs but source.json, which is the checker's. */
 const CATALOGS: readonly CatalogFile[] = [es, fr, ptBR];
 
+/** English, then every language with a catalog, in tag order. */
+export function languages(): string[] {
+  return [ENGLISH, ...CATALOGS.map(candidate => candidate.language).sort()];
+}
+
 const parsed = new Map<string, Catalog>();
 
 function catalogFor(language: string): Catalog | null {

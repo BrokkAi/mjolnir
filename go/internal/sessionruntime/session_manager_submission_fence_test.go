@@ -115,6 +115,7 @@ func smStartSubmissionActor(t *testing.T, target *sessiontypes.RelaySessionTarge
 			}
 		}
 	}()
+	t.Cleanup(func() { actor.finish(t) })
 	return actor
 }
 
@@ -160,8 +161,11 @@ func TestInstallPromptContextIsFencedWithoutDroppingConnection(t *testing.T) {
 	updates.SessionGate = gate
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	ctx, stopActor := context.WithCancel(context.Background())
-	defer stopActor()
 	actorDone := make(chan struct{})
+	t.Cleanup(func() {
+		stopActor()
+		<-actorDone
+	})
 	go func() {
 		defer close(actorDone)
 		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
@@ -227,6 +231,7 @@ func smAcceptedBeforeDisconnectedClear(t *testing.T, root string, gate *core.Rec
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { connection.Close() })
 	commandID := store.MailboxCommandID(event.Key)
 	if started, err := store.BeginMailboxAttempt(event.Key, commandID, "test-attempt"); err != nil || !started {
 		t.Fatalf("begin mailbox attempt: %v %v", started, err)
@@ -509,6 +514,7 @@ func TestActorRetryFencedAfterReconnectKeepsConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { connection.Close() })
 	// The peer goes away: the next submission fails and reconnects.
 	relayClient.Close()
 	<-peer
@@ -617,6 +623,7 @@ func smSessionAcceptedPrompt(t *testing.T, target *sessiontypes.RelaySessionTarg
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { first.Close() })
 	ordinal, err := first.SubmitAccepted(ctx, commandID, smPrompt("hello"))
 	if err != nil {
 		t.Fatal(err)
@@ -658,6 +665,11 @@ func TestReconnectSkipsNotificationPruningWhenDurablyClosing(t *testing.T) {
 	}
 	gate := core.NewRecoveryGate()
 	var connection *StandaloneSession
+	t.Cleanup(func() {
+		if connection != nil {
+			connection.Close()
+		}
+	})
 	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err != nil {
 		t.Fatal(err)
 	}
@@ -703,6 +715,11 @@ func TestReconnectSkipsNotificationPruningWhenFenceLookupFails(t *testing.T) {
 	}
 	gate := core.NewRecoveryGate()
 	var connection *StandaloneSession
+	t.Cleanup(func() {
+		if connection != nil {
+			connection.Close()
+		}
+	})
 	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err != nil {
 		t.Fatalf("lookup failure must not prevent attachment: %v", err)
 	}

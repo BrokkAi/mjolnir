@@ -2,11 +2,12 @@
 // operating-system integration. Everything about sessions lives in the
 // renderer and the daemon; this file owns only what a browser tab cannot do.
 
-import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type MenuItemConstructorOptions, type MessageBoxOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
+import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
 import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
@@ -20,7 +21,8 @@ import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
 import { actionScope, documentScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
 import { PendingOpen } from './pendingOpen.ts';
-import { TrayController, type TrayTarget } from './tray.ts';
+import { probeLinuxTrayHost } from './linuxTray.ts';
+import { shouldHideWindowOnClose, TrayController, type TrayTarget } from './tray.ts';
 import { GlobalShortcutManager, type ShortcutStatus } from './shortcuts.ts';
 import { NotificationManager, type NotificationOffer } from './notifications.ts';
 import { parseBadgePayload } from './badge.ts';
@@ -34,6 +36,8 @@ const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'deskto
 const crashRecovery = new CrashRecoveryTracker();
 let quitting = false;
 let flushedBeforeQuit = false;
+let skipUpdatePrompt = false;
+let quitPromptOpen = false;
 function beginQuit(): void {
   quitting = true;
   invalidateScreenLock();
@@ -42,6 +46,11 @@ function beginQuit(): void {
 // windows before app's before-quit event, so allow those closes here too.
 nativeUpdater.on('before-quit-for-update', beginQuit);
 app.on('before-quit', event => {
+  if (!quitting && !skipUpdatePrompt && appUpdate?.readyVersion() != null) {
+    event.preventDefault();
+    void offerUpdateOnQuit();
+    return;
+  }
   beginQuit();
   if (flushedBeforeQuit || !windowState.hasPendingWork()) return;
   event.preventDefault();
@@ -538,11 +547,51 @@ function createWindow(): void {
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
+  let forceClosing = false;
+  let linuxCloseCheck = false;
+  const finishClose = () => {
+    forceClosing = true;
+    if (!created.isDestroyed()) created.close();
+  };
   created.on('close', event => {
+    if (forceClosing || quitting) {
+      invalidateScreenLock();
+      void windowState.flush();
+      return;
+    }
     const prefs = desktopPrefs.get();
-    if (!quitting && (process.platform === 'darwin' || (prefs.showTray && prefs.minimizeToTray && tray?.isActive()))) {
+    if (prefs.showTray && prefs.minimizeToTray && tray && process.platform === 'linux') {
+      event.preventDefault();
+      if (linuxCloseCheck) return;
+      linuxCloseCheck = true;
+      void probeLinuxTrayHost().then(available => {
+        linuxCloseCheck = false;
+        if (created.isDestroyed() || quitting) return;
+        tray?.setLinuxHostAvailable(available);
+        if (shouldHideWindowOnClose(process.platform, quitting, desktopPrefs.get(), tray?.isActive() === true)) {
+          created.hide();
+          return;
+        }
+        if (!skipUpdatePrompt && appUpdate?.readyVersion() != null) {
+          void offerUpdateOnQuit();
+          return;
+        }
+        finishClose();
+      }).catch((error: unknown) => {
+        linuxCloseCheck = false;
+        console.warn('Could not check for a Linux tray host:', error);
+        if (!created.isDestroyed() && !quitting) finishClose();
+      });
+      return;
+    }
+    if (shouldHideWindowOnClose(process.platform, quitting, prefs, tray?.isActive() === true)) {
       event.preventDefault();
       created.hide();
+      return;
+    }
+    if (!skipUpdatePrompt && appUpdate?.readyVersion() != null) {
+      event.preventDefault();
+      void offerUpdateOnQuit();
       return;
     }
     invalidateScreenLock();
@@ -677,7 +726,7 @@ function registerIpc(): void {
     saveLanguage(activeLanguage());
   });
   // A window that loads after the download finished still learns of it.
-  ipcMain.handle('mj:app-update', () => appUpdate);
+  ipcMain.handle('mj:app-update', () => appUpdate?.current ?? IDLE_APP_UPDATE);
   // The renderer claims any deep link or notification target queued while the
   // window was launching or reloading, and opens direct delivery for later ones.
   ipcMain.handle('mj:take-pending-target', event => {
@@ -688,8 +737,8 @@ function registerIpc(): void {
     return target;
   });
   ipcMain.on('mj:restart-to-update', () => {
-    // Without a question, and opening the app again afterwards.
-    if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
+    // Installs the downloaded version and reopens the app when it finishes.
+    appUpdate?.installNow();
   });
   registerAttentionIpc();
 }
@@ -889,8 +938,65 @@ function runInstaller(): Promise<string | null> {
  */
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
-/** The version of this app that is downloaded and installs on the next restart, if any. */
-let appUpdate: string | null = null;
+const appUpdate = new AppUpdateTracker({
+  // On Windows this opens the installer's progress window; build/installer.nsh
+  // skips its other pages for updates and opens the app again when done.
+  install: () => autoUpdater.quitAndInstall(false, true),
+  onChange: state => send('mj:app-update', state),
+  onDownloaded: version => {
+    if (quitting || !Notification.isSupported()) return;
+    new Notification({ title: t('Mjolnir update ready'), body: tf('Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.', version) }).show();
+  },
+  onError: message => reportSystemError(tf('Could not install the Mjolnir update: %s', message)),
+});
+
+/**
+ * Ask what to do with a downloaded update when the person quits. Cancelling
+ * leaves the app running; quitting without installing starts nothing in the
+ * background, so starting the app again never interrupts an installation.
+ */
+async function promptUpdateOnQuit(): Promise<'install' | 'quit' | 'cancel'> {
+  if (quitPromptOpen) return 'cancel';
+  const version = appUpdate.readyVersion();
+  if (version === null) return 'quit';
+  quitPromptOpen = true;
+  try {
+    const options: MessageBoxOptions = {
+      type: 'question',
+      title: app.name,
+      message: tf('Install Mjolnir Desktop %s?', version),
+      detail: t('Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.'),
+      buttons: [t('Install and Restart'), t('Quit Without Installing'), t('Cancel')],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    };
+    const { response } = window && !window.isDestroyed()
+      ? await dialog.showMessageBox(window, options)
+      : await dialog.showMessageBox(options);
+    if (response === 0) return 'install';
+    if (response === 1) return 'quit';
+    return 'cancel';
+  } finally {
+    quitPromptOpen = false;
+  }
+}
+
+async function offerUpdateOnQuit(): Promise<void> {
+  let choice: 'install' | 'quit' | 'cancel';
+  try {
+    choice = await promptUpdateOnQuit();
+  } catch (error) {
+    console.warn('Could not ask about installing the update:', error);
+    return;
+  }
+  if (choice === 'install') {
+    appUpdate.installNow();
+  } else if (choice === 'quit') {
+    skipUpdatePrompt = true;
+    app.quit();
+  }
+}
 
 const mjUpdater = new MjUpdater({
   findLocal: async () => ({ path: await findMj(process.env), prefix: instanceArgument() }),
@@ -907,25 +1013,29 @@ const mjUpdater = new MjUpdater({
  * and then hourly, so a window left open for days is not left behind.
  * `MJOLNIR_NO_UPDATE_CHECK` turns both off, as it does for `mj`.
  *
- * The app: an installed build downloads the new version in the background
- * and installs it when the app next quits, or at once from the title bar's
- * "Restart to update". A build run from a checkout has nothing to update. A
- * failed check (offline, or a macOS build that is not signed) is logged and
- * never interrupts the person.
+ * The app: an installed build downloads the new version in the background;
+ * the title bar shows the download and then offers "Restart to update". A
+ * downloaded update installs only when asked, including from the quit
+ * prompt, and the app reopens when the installer finishes. A build run from
+ * a checkout has nothing to update. A failed check (offline, or a macOS build
+ * that is not signed) is logged and never interrupts the person.
  *
  * `mj`: see updates.ts. Only the `mj` on this computer, and only while the
  * window shows its daemon.
  */
 function keepUpdated(): void {
   if (process.env.MJOLNIR_NO_UPDATE_CHECK !== undefined) return;
+  // A silent installer on ordinary quit gives no sign of when it is done,
+  // and starting the app during it interrupts the installation.
+  autoUpdater.autoInstallOnAppQuit = false;
   if (app.isPackaged) {
-    autoUpdater.on('error', error => console.warn('Update check failed:', error.message));
-    autoUpdater.on('update-downloaded', info => {
-      appUpdate = info.version;
-      send('mj:app-update', appUpdate);
-      if (!Notification.isSupported()) return;
-      new Notification({ title: t('Mjolnir update ready'), body: tf('Version %s installs when you restart or quit Mjolnir.', info.version) }).show();
+    autoUpdater.on('error', error => {
+      console.warn('Mjolnir update failed:', error.message);
+      appUpdate.failed(error.message);
     });
+    autoUpdater.on('update-available', info => appUpdate.available(info.version));
+    autoUpdater.on('download-progress', progress => appUpdate.progress(progress.percent));
+    autoUpdater.on('update-downloaded', info => appUpdate.downloaded(info.version));
   }
   const check = () => {
     if (app.isPackaged) void autoUpdater.checkForUpdates().catch(() => undefined);

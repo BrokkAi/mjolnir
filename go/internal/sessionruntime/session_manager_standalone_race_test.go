@@ -222,7 +222,7 @@ func TestConnectionRejectsGenerationAdvancedDuringStatus(t *testing.T) {
 	if err := store.SaveMaterializedSession(&empty); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	relay, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestRestoredProjectionFencesOldStandaloneConnection(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +346,7 @@ func relayAckRace(t *testing.T, commitWinner bool) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)

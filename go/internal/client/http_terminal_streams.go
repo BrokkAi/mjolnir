@@ -18,6 +18,15 @@ import (
 
 const LoginTerminalIDHeader = "x-mjolnir-terminal-id"
 
+// Session terminal input identity: the viewer document that sent the input
+// and that document's monotonically increasing input sequence. A retry of the
+// same request carries the same pair, so the worker can drop a duplicate
+// write after a lost response without applying the bytes twice.
+const (
+	SessionTerminalAttachmentHeader    = "x-mjolnir-terminal-attachment"
+	SessionTerminalInputSequenceHeader = "x-mjolnir-terminal-input-sequence"
+)
+
 type RuntimeChangesRequest struct {
 	Cursor *wiretypes.RuntimeCursor `json:"cursor"`
 	Wait   bool                     `json:"wait"`

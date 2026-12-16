@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
+	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -804,5 +805,131 @@ func TestASystemLineRecordedWithWordsKeepsThemInTheBrowserEntry(t *testing.T) {
 	plain := MaterializedChatEntry(&core.TranscriptItem{StableID: "system:2", Position: 2, Body: core.TranscriptBodySystem{Text: "Settings"}}, 0)
 	if got := BrowserEntry(&plain); got.Words != nil {
 		t.Errorf("a line recorded without words holds %+v", got.Words)
+	}
+}
+
+func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
+	session := core.MaterializedSessionEmpty("inline-tools")
+	session.Transcript = append(session.Transcript,
+		transcriptItem(1, core.TranscriptBodyThought{
+			Chunks: []json.RawMessage{json.RawMessage(`{"content": {"type": "text", "text": "first thought"}}`)},
+		}),
+		transcriptItem(2, core.TranscriptBodyTool{
+			Call: transcriptCall(t, `{"toolCallId":"tool-2", "title":"Bash", "status":"completed", "kind":"execute",
+				"rawInput":{"command":"printf lines"},
+				"content":[{"type":"content", "content":{"type":"text", "text":"line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9"}}]}`),
+		}),
+		transcriptItem(3, core.TranscriptBodyThought{
+			Chunks: []json.RawMessage{json.RawMessage(`{"content": {"type": "text", "text": "second thought"}}`)},
+		}),
+		transcriptItem(4, core.TranscriptBodyTool{
+			Call: transcriptCall(t, `{"toolCallId":"tool-4", "title":"Read file", "status":"completed", "kind":"read",
+				"content":[{"type":"content", "content":{"type":"text", "text":"private contents"}}]}`),
+		}),
+		transcriptItem(5, core.TranscriptBodyTool{
+			Call: transcriptCall(t, `{"toolCallId":"tool-5", "title":"Bash", "status":"failed", "kind":"execute",
+				"rawInput":{"command":"false"},
+				"rawOutput":{"error":"boom"},
+				"content":[{"type":"content", "content":{"type":"text", "text":"first\nsecond"}}]}`),
+		}),
+	)
+	session.AppliedEventOrdinal = 5
+
+	projector := &BrowserTranscriptProjector{}
+	inline := BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}
+	projected := projector.ProjectWithDisplay(&session, inline, nil)
+
+	var roles []string
+	for _, entry := range projected.Entries {
+		roles = append(roles, entry.Role)
+	}
+	if want := []string{"thought", "tool", "thought", "tool", "tool"}; !slices.Equal(roles, want) {
+		t.Fatalf("inline roles = %v, want %v", roles, want)
+	}
+	tools := map[string]*BrowserTranscriptEntry{}
+	for _, entry := range projected.Entries {
+		if entry.Role == "tool" && entry.StableID != nil {
+			tools[*entry.StableID] = entry
+		}
+	}
+	// The transcript item stable IDs are item-2, item-4, item-5.
+	command := tools["item-2"]
+	if command == nil || command.ToolTitle != "printf lines" || command.ToolPreview == nil {
+		t.Fatalf("command entry = %+v", command)
+	}
+	wantPreview := BrowserToolPreview{
+		Head:    []ToolPreviewLine{{Text: "line1"}, {Text: "line2"}},
+		Omitted: 5,
+		Tail:    []ToolPreviewLine{{Text: "line8"}, {Text: "line9"}},
+	}
+	if !browserToolPreviewEqual(command.ToolPreview, &wantPreview) {
+		t.Fatalf("command preview = %+v, want %+v", command.ToolPreview, wantPreview)
+	}
+	if read := tools["item-4"]; read == nil || read.ToolPreview != nil {
+		t.Fatalf("read preview = %+v, want nil", read)
+	}
+	failed := tools["item-5"]
+	if failed == nil || failed.ToolPreview == nil || failed.ToolPreview.Omitted != 0 {
+		t.Fatalf("failed preview = %+v", failed)
+	}
+	if got := failed.ToolPreview.Head; len(got) != 3 || got[0].Text != "first" || got[1].Text != "second" ||
+		got[2].Error == nil || *got[2].Error != "boom" {
+		t.Fatalf("failed preview lines = %+v", got)
+	}
+
+	// The limit is respected from the cached preview source, and zero hides it.
+	limited := projector.ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 1}, nil)
+	command = nil
+	for _, entry := range limited.Entries {
+		if entry.Role == "tool" && entry.StableID != nil && *entry.StableID == "item-2" {
+			command = entry
+		}
+	}
+	if command == nil || command.ToolPreview == nil || command.ToolPreview.Omitted != 9 ||
+		len(command.ToolPreview.Head) != 0 || len(command.ToolPreview.Tail) != 0 {
+		t.Fatalf("one-line preview = %+v", command)
+	}
+	hidden := projector.ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 0}, nil)
+	for _, entry := range hidden.Entries {
+		if entry.Role == "tool" && entry.ToolPreview != nil {
+			t.Fatalf("zero output lines still previews %+v", entry.ToolPreview)
+		}
+	}
+}
+
+func TestInlineToolProjectionLoadsCompactedOutputForPreview(t *testing.T) {
+	session := core.MaterializedSessionEmpty("inline-compacted")
+	session.Transcript = append(session.Transcript, transcriptItem(1, core.TranscriptBodyTool{
+		Call: transcriptCall(t, `{"toolCallId":"tool-1", "title":"Bash", "status":"completed", "kind":"execute",
+			"content":[{"type":"diff", "path":"out.txt", "oldText":"", "newText":"changed"}]}`),
+		Presentation: &core.ToolCallPresentation{
+			Summary:        "printf",
+			SourceKind:     core.ToolSummarySourceKindTitle,
+			ToolKind:       acp.ToolKindExecute,
+			SummaryVersion: transcript.ToolSummaryVersion,
+			DetailTrimmed:  true,
+		},
+	}))
+	session.AppliedEventOrdinal = 1
+	full := core.MaterializedSessionEmpty("inline-compacted")
+	full.Transcript = []*core.TranscriptItem{transcriptItem(1, core.TranscriptBodyTool{
+		Call: transcriptCall(t, `{"toolCallId":"tool-1", "title":"Bash", "status":"completed", "kind":"execute",
+			"rawInput":{"command":"printf"},
+			"content":[{"type":"content", "content":{"type":"text", "text":"compacted output"}}]}`),
+	})}
+	fullEntries := MaterializedChatEntries(&full)
+	projector := &BrowserTranscriptProjector{}
+	projected := projector.ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, func(entry *core.ChatEntry) *core.ChatEntry {
+		if entry.StableID == nil || *entry.StableID != "item-1" {
+			return nil
+		}
+		return &fullEntries[0]
+	})
+	if len(projected.Entries) != 1 || projected.Entries[0].ToolPreview == nil {
+		t.Fatalf("compacted projection = %+v", projected.Entries)
+	}
+	preview := projected.Entries[0].ToolPreview
+	if len(preview.Head) == 0 || preview.Head[0].Text != "compacted output" {
+		t.Fatalf("compacted preview = %+v", preview)
 	}
 }

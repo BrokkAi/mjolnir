@@ -364,8 +364,11 @@ const (
 	RelaySkipCheckoutHoldersProtocol uint32 = 121
 	// Override capture reads committed trees even with tracked edits.
 	RelayOverrideTreesProtocol uint32 = 122
-	RelayHistoryV3Protocol     uint32 = 123
-	RelayProtocolVersion       uint32 = RelayHistoryV3Protocol
+	// RelaySessionTerminalInputProtocol carries a viewer attachment identity
+	// and sequence on terminal writes so a retried write is applied once.
+	RelaySessionTerminalInputProtocol uint32 = 123
+	RelayHistoryV3Protocol            uint32 = 124
+	RelayProtocolVersion              uint32 = RelayHistoryV3Protocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

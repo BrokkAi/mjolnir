@@ -102,6 +102,8 @@ export function metadata(overrides: Partial<SnapshotMetadata> = {}): SnapshotMet
   return {
     operator_away: false,
     auto_afk_minutes: 0,
+    tool_output: 'grouped',
+    tool_output_lines: 5,
     language: 'auto',
     profile_capabilities: { profiles: {} },
     last_subagent_policies: {},

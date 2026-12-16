@@ -5,10 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_DESKTOP_PREFS, DesktopPrefsStore, normalizeDesktopPrefs, patchDesktopPrefs } from '../electron/prefs.ts';
 
-test('preferences accept only known booleans', () => {
+test('preferences accept only known booleans and languages', () => {
   assert.deepEqual(normalizeDesktopPrefs({ showTray: false, afkOnLock: 'yes', extra: true }), { ...DEFAULT_DESKTOP_PREFS, showTray: false });
+  assert.deepEqual(normalizeDesktopPrefs({ language: 'fr', showTray: false }), { ...DEFAULT_DESKTOP_PREFS, language: 'fr', showTray: false });
+  assert.equal(normalizeDesktopPrefs({ language: 'de' }).language, 'daemon');
+  assert.equal(normalizeDesktopPrefs({ language: 'daemon' }).language, 'daemon');
+  assert.equal(normalizeDesktopPrefs({ language: 'auto' }).language, 'auto');
   assert.deepEqual(normalizeDesktopPrefs(null), DEFAULT_DESKTOP_PREFS);
   assert.deepEqual(patchDesktopPrefs({ ...DEFAULT_DESKTOP_PREFS, afkOnLock: true }, { showTray: 0 }), { ...DEFAULT_DESKTOP_PREFS, afkOnLock: true });
+  assert.equal(patchDesktopPrefs({ ...DEFAULT_DESKTOP_PREFS, language: 'fr' }, { language: 'pt-BR' }).language, 'pt-BR');
+  assert.equal(patchDesktopPrefs({ ...DEFAULT_DESKTOP_PREFS, language: 'fr' }, { language: 'tlh' }).language, 'fr');
 });
 test('store loads defaults for missing and malformed JSON', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'prefs-'));

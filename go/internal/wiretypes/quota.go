@@ -206,10 +206,11 @@ type ProfileQuota struct {
 	// the hold, whichever is later. Readers that predate it fall back to the
 	// hold's end.
 	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty"`
-	// AccountIdentityHash is the SHA-256 hex of `(harness,
-	// provider_account_id)` when the harness exposes a stable account
-	// identifier, used to deduplicate shared logins across multiple
-	// configured profiles without storing PII.
+	// AccountIdentityHash is a PII-free SHA-256 hex identity for the account
+	// or shared login behind a reading, used to deduplicate shared logins
+	// across multiple configured profiles. It hashes the provider's account
+	// identifier when exposed, and Muse's two adapters also share one identity
+	// when they read the same home.
 	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
 }
 

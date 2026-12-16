@@ -17,7 +17,7 @@ import (
 
 // Hard-won: #1580: a queue read waited for the next change wait before it was published
 func TestPublishesAQueueReadBeforeTheNextChangeWait(t *testing.T) {
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	request := smSubagentListRequest("pending")
 	encoded, err := core.SerdeJSON(request)
 	if err != nil {
@@ -31,6 +31,11 @@ func TestPublishesAQueueReadBeforeTheNextChangeWait(t *testing.T) {
 	}
 	target := LeasedRelayTarget(root)
 	observer := SpawnSubagentQueueObserver(context.Background(), &target)
+	t.Cleanup(func() {
+		stopped, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		observer.Stop(stopped)
+	})
 
 	log := filepath.Join(root, core.RelayRequestLog)
 	smEventually(t, core.RelayChangeWaitBound/2, "the relay reached its change wait", func() bool {
@@ -68,5 +73,4 @@ func TestPublishesAQueueReadBeforeTheNextChangeWait(t *testing.T) {
 	if len(after) != 1 || !core.ValueEqual(after[0], request) {
 		t.Fatalf("requests after the failure = %+v, want [%+v]", after, request)
 	}
-	observer.Stop(context.Background())
 }

@@ -166,36 +166,6 @@ func locatePinnedCLI(ctx context.Context, profile *core.HarnessProfile) (pinnedC
 	return pinnedCLI{Command: *located.CLIEntrypoint, Environment: environment, located: located}, nil
 }
 
-func locatedLogin(ctx context.Context, profile *core.HarnessProfile) (harnessinstall.Located, map[string]string, error) {
-	_, statErr := os.Stat(profile.Home)
-	createdHome := statErr != nil
-	if err := os.MkdirAll(profile.Home, 0o777); err != nil {
-		return harnessinstall.Located{}, nil, fmt.Errorf("create the harness profile home %s for sign-in: %w", profile.Home, err)
-	}
-	if createdHome {
-		if err := os.Chmod(profile.Home, 0o700); err != nil {
-			return harnessinstall.Located{}, nil, fmt.Errorf("restrict permissions on the harness profile home %s: %w", profile.Home, err)
-		}
-	}
-	environment := configuredLoginEnvironment(profile)
-	// A login runs in the person's terminal, not in an isolated worker. Its
-	// ambient display, browser, provider-key and tool environment is already
-	// the one the CLI fallback inherits, so layer profile overrides directly
-	// on it. Starting the account's interactive login shell here would
-	// repeat potentially expensive startup before every sign-in without
-	// producing a second fact the login path needs.
-	launchEnvironment := loginAmbientEnvironment()
-	maps.Copy(launchEnvironment, environment)
-	policy := core.ExecutionPolicyConfiguredApprovals
-	command, args := core.FallbackLaunch(profile.Kind, policy)
-	located, err := harnessinstall.Locate(ctx, core.LocalHarnessRuntime(), profile.Kind, policy, command, args, launchEnvironment)
-	if err != nil {
-		return harnessinstall.Located{}, nil, err
-	}
-	maps.Copy(launchEnvironment, located.Environment)
-	return located, launchEnvironment, nil
-}
-
 // signIn is the core of ACP sign-in. Tests drive this directly with a
 // scripted bridge.
 func signIn(ctx context.Context, kind core.HarnessKind, home string, command string, args []string, entrypoint string, environment map[string]string, requestedMethod *string) (acpLoginOutcome, error) {

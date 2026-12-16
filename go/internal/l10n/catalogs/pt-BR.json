@@ -1591,6 +1591,7 @@
     "Could not inspect Nitro sandbox image %s on %s: %s": "Não foi possível inspecionar a imagem do sandbox Nitro %s em %s: %s",
     "Could not inspect remote Apple container image %s on %s: %s": "Não foi possível inspecionar a imagem remota do contêiner da Apple %s em %s: %s",
     "Could not inspect remote Docker image %s on %s: %s": "Não foi possível inspecionar a imagem remota do Docker %s em %s: %s",
+    "Could not install %s: %v": "Não foi possível instalar %s: %v",
     "Could not install mbx: %s": "Não foi possível instalar o mbx: %s",
     "Could not install or upgrade mbx: %s": "Não foi possível instalar o mbx nem fazer upgrade dele: %s",
     "Could not interrupt %d of %d turn; %s: %s": {
