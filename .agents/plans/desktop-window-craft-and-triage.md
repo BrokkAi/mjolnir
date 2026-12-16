@@ -100,6 +100,9 @@ A notification can outlive a renderer or daemon selection. Native callbacks keep
 - Decision: On Windows, intercept window close for minimize-to-tray only when `!quitting && prefs.showTray && prefs.minimizeToTray && tray.isActive()`.
   Rationale: On Linux environments without a StatusNotifierHost, hiding the window with no reachable tray icon would strand the user.
   Date/Author: 2026-12-14 / Antigravity
+- Decision: Closing the window now hides Mjolnir Desktop to the tray by default on Windows and Linux too: `minimizeToTray` defaults to true, is offered on both platforms, and tray creation is the availability guard. On macOS close keeps hiding the window as before. Quit from the tray or app menu is the explicit exit.
+  Rationale: Tray applications stay available when the window closes, and the person exits deliberately. If a Linux tray exists without a visible status notifier host, launching the app again restores the hidden window through the single-instance handler.
+  Date/Author: 2026-12-16
 
 ## Outcomes & Retrospective
 

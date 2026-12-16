@@ -33,6 +33,18 @@ const empty: TrayState = {
   connectionId: null, pageIdentity: null, connected: false, count: 0, working: 0, urgent: [], away: false, minimizeToTray: false,
 };
 
+/** Closing the window keeps the app in the tray unless the person chose to exit it. */
+export function shouldHideWindowOnClose(
+  platform: NodeJS.Platform,
+  quitting: boolean,
+  prefs: { showTray: boolean; minimizeToTray: boolean },
+  trayActive: boolean,
+): boolean {
+  if (quitting) return false;
+  if (platform === 'darwin') return true;
+  return prefs.showTray && prefs.minimizeToTray && trayActive;
+}
+
 export class TrayController {
   private tray: ReturnType<TrayOptions['createTray']> | null = null;
   private state = empty;
@@ -66,9 +78,11 @@ export class TrayController {
     this.setState({ ...empty, minimizeToTray: this.state.minimizeToTray });
   }
 
-  // A Linux Tray object does not prove a status notifier host is visible.
+  // Creation is Electron's only availability signal. On Linux a Tray can exist
+  // without a visible status notifier host; launching the app again restores
+  // the hidden window through the single-instance handler.
   isActive(): boolean {
-    return this.options.platform === 'win32' && this.tray !== null;
+    return this.tray !== null;
   }
 
   dispose(): void {
@@ -104,7 +118,7 @@ export class TrayController {
       { label: state.away ? t("I'm back") : t('Go AFK'), enabled: state.connected,
         click: () => { if (current()) actions.setAway(!this.state.away); } },
     ];
-    if (platform === 'win32') {
+    if (platform !== 'darwin') {
       items.push({
         label: t('Minimize to tray'), type: 'checkbox', checked: state.minimizeToTray,
         click: item => { if (this.tray) actions.setMinimizeToTray(item.checked); },

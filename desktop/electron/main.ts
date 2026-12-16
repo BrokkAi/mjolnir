@@ -21,7 +21,7 @@ import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
 import { actionScope, documentScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
 import { PendingOpen } from './pendingOpen.ts';
-import { TrayController, type TrayTarget } from './tray.ts';
+import { shouldHideWindowOnClose, TrayController, type TrayTarget } from './tray.ts';
 import { GlobalShortcutManager, type ShortcutStatus } from './shortcuts.ts';
 import { NotificationManager, type NotificationOffer } from './notifications.ts';
 import { parseBadgePayload } from './badge.ts';
@@ -547,8 +547,7 @@ function createWindow(): void {
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
   created.on('close', event => {
-    const prefs = desktopPrefs.get();
-    if (!quitting && (process.platform === 'darwin' || (prefs.showTray && prefs.minimizeToTray && tray?.isActive()))) {
+    if (shouldHideWindowOnClose(process.platform, quitting, desktopPrefs.get(), tray?.isActive() === true)) {
       event.preventDefault();
       created.hide();
       return;
