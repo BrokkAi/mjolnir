@@ -581,6 +581,13 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
+		if feed := snapshot.ActivityFeed; feed != nil {
+			for _, ref := range feed.Entries {
+				if ref.Kind == core.ActivityForm && ref.SessionID == sessionID && ref.Holder == *expected.Holder && ref.RequestID == *expected.RequestID && ref.CreatedAtMs == *expected.RaisedAtMs && ref.FormMessage != nil {
+					return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Holder, "text": *ref.FormMessage}), nil
+				}
+			}
+		}
 		card := session.NotificationCard
 		if card == nil {
 			return nil, apiErrorNotFoundf("notification card not found")
@@ -602,10 +609,11 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			return nil, err
 		}
 		matches := func(candidate *core.NotificationStackEntry) bool {
-			if message, ok := candidate.Message.(core.EntryMessageFound); ok {
-				return selector == byMessage && *expected.MessageID == message.Value
+			if selector == byCompletion {
+				return *expected.Through == candidate.CompletedOrdinal
 			}
-			return selector == byCompletion && *expected.Through == candidate.CompletedOrdinal
+			message, ok := candidate.Message.(core.EntryMessageFound)
+			return ok && selector == byMessage && *expected.MessageID == message.Value
 		}
 		if feed := snapshot.ActivityFeed; feed != nil {
 			for _, ref := range feed.Entries {

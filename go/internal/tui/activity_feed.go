@@ -5,12 +5,21 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func (d *DashboardState) SetActivityFeed(feed *core.ActivityFeed) {
+func (d *DashboardState) SetActivityFeed(feed *core.ActivityFeed) bool {
 	q := &d.activity
-	if q.feed != nil && (feed == nil || feed.HighWaterSeq < q.feed.HighWaterSeq) {
+	reset := q.feed != nil && (feed == nil || feed.Incarnation != q.feed.Incarnation || feed.HighWaterSeq < q.feed.HighWaterSeq)
+	if reset {
 		q.optimistic, q.drawn = 0, 0
 	}
 	q.feed = feed
+	return reset
+}
+
+func (d *DashboardState) ActivityIncarnation() string {
+	if d.activity.feed == nil {
+		return ""
+	}
+	return d.activity.feed.Incarnation
 }
 
 func (d *DashboardState) TakeDrawnActivity() uint64 {
@@ -41,7 +50,22 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 		case core.ActivityWorkComplete:
 			key.episodeID = ref.EpisodeID
 		case core.ActivityForm:
-			key.event = priorityEventKey{kind: priorityEventForm, holder: ref.Holder, requestID: ref.RequestID, raisedAtMs: ref.CreatedAtMs}
+			if ref.FormMessage == nil {
+				continue
+			}
+			source := wiretypes.CardFormSourceElicitation
+			if ref.Native {
+				source = wiretypes.CardFormSourceNative
+			}
+			form := wiretypes.CardForm{Source: source, RequestID: ref.RequestID, RaisedAtMs: ref.CreatedAtMs, Message: *ref.FormMessage}
+			card := &wiretypes.NotificationCard{Badge: core.NotificationKindNeedsInput, SinceMs: ref.CreatedAtMs, Holder: &ref.Holder, Form: &form}
+			if entry := d.notificationEntry(id, AttentionLevelWaiting, nil, card); entry != nil {
+				entry.activitySeq = ref.Seq
+				entry.event = priorityEventKey{kind: priorityEventForm, holder: ref.Holder, requestID: ref.RequestID, raisedAtMs: ref.CreatedAtMs}
+				entry.unstamped = ref.CreatedAtMs <= 0
+				result = append(result, *entry)
+			}
+			continue
 		case core.ActivityFailure:
 			episode, ok := d.notifications.failureEpisodes[id]
 			attention, _ := d.servedAttention.Get().Get(id)

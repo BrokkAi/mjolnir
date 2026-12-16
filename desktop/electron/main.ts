@@ -2,8 +2,9 @@
 // operating-system integration. Everything about sessions lives in the
 // renderer and the daemon; this file owns only what a browser tab cannot do.
 
-import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
@@ -13,20 +14,29 @@ import { installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
 import { MjUpdater } from './updates.ts';
+import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
+import { actionScope, documentScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
+import { PendingOpen } from './pendingOpen.ts';
+import { TrayController, type TrayTarget } from './tray.ts';
+import { GlobalShortcutManager, type ShortcutStatus } from './shortcuts.ts';
+import { NotificationManager, type NotificationOffer } from './notifications.ts';
+import { parseBadgePayload } from './badge.ts';
 
 const SCHEME = 'mj';
 const APP_ORIGIN = `${SCHEME}://app`;
 const DEEP_LINK = 'mjolnir';
 const APP_URL = APP_ORIGIN + '/';
 const windowState = new WindowStateStore(join(app.getPath('userData'), 'window-state.json'));
+const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'desktop-prefs.json'));
 const crashRecovery = new CrashRecoveryTracker();
 let quitting = false;
 let flushedBeforeQuit = false;
 function beginQuit(): void {
   quitting = true;
+  invalidateScreenLock();
 }
 // An update can fail before quitting. On success the native updater closes
 // windows before app's before-quit event, so allow those closes here too.
@@ -151,6 +161,7 @@ const connections = new Connections({
   env: process.env,
   load: loadConnections,
   save: saveConnections,
+  onSaveError: error => reportSystemError(tf('Could not save daemon connections: %s', String(error))),
   // The window draws where finding the daemon has got to while it waits.
   onChange: () => send('mj:connection-state', connections.state()),
 });
@@ -210,11 +221,21 @@ async function serveRenderer(pathname: string): Promise<Response> {
 function handleProtocol(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== 'app') return Promise.resolve(new Response('Not found', { status: 404 }));
-  if (isDaemonPath(url.pathname)) return forward(request, connections, daemonFetch);
-  // The shared client asks the daemon's root whether an upgrade handoff has
-  // ended. A page load of `/` wants the app; that probe wants the daemon.
-  if (url.pathname === '/' && request.method === 'HEAD') {
-    return forward(request, connections, daemonFetch);
+  // The viewer probes the daemon's root during upgrade handoff with HEAD.
+  const daemonRequest = isDaemonPath(url.pathname) || (url.pathname === '/' && request.method === 'HEAD');
+  if (daemonRequest) {
+    const lockId = request.headers.get('x-mj-desktop-lock');
+    const lock = screenLock;
+    const epoch = request.headers.get('x-mj-desktop-action');
+    const presence = request.method === 'PUT' && url.pathname === '/api/v1/operator/away';
+    const kind = presence || lockId !== null ? 'presence' : epoch !== null ? 'notification' : 'ordinary';
+    const lockCurrent = lockId === null ? undefined : () =>
+      lock !== null && screenLock === lock && lock.id === lockId && lock.current() && desktopPrefs.get().afkOnLock;
+    const additional = actionScope(attentionContexts, epoch, presence, lockCurrent);
+    return forward(request, connections, daemonFetch, {
+      current: documentScope(attentionContexts, documentActive, additional),
+      kind,
+    });
   }
   return serveRenderer(url.pathname);
 }
@@ -222,7 +243,89 @@ function handleProtocol(request: Request): Promise<Response> {
 let window: BrowserWindow | null = null;
 let ready = false;
 let rendererReady = false;
-let pendingTarget: DeepLinkTarget | null = null;
+let screenLock: { id: string; current: () => boolean } | null = null;
+
+function invalidateScreenLock(): void {
+  if (!screenLock) return;
+  screenLock = null;
+  if (rendererReady && window && !window.isDestroyed()) send('mj:screen-lock', null);
+}
+
+const pendingOpen = new PendingOpen();
+let documentActive = false;
+let selectionGeneration = 0;
+let pendingCommand: string | null = null;
+let notificationDialogOpen = false;
+const attentionContexts = new AttentionContexts();
+let tray: TrayController | null = null;
+let notifications: NotificationManager | null = null;
+let notificationsReady: Promise<NotificationManager | null> | null = null;
+let shortcutStatus: ShortcutStatus = { priority: 'disabled', dictate: 'disabled' };
+let shortcuts: GlobalShortcutManager | null = null;
+
+function invalidateDocument(): void {
+  invalidateScreenLock();
+  rendererReady = false;
+  documentActive = false;
+  attentionContexts.invalidate();
+  currentTrayState = null;
+  tray?.clearState();
+  if (process.platform !== 'win32') app.setBadgeCount(0);
+  if (process.platform === 'win32' && window && !window.isDestroyed()) window.setOverlayIcon(null, '');
+}
+
+function invalidateSelection(): number {
+  selectionGeneration++;
+  pendingOpen.clear();
+  invalidateDocument();
+  return selectionGeneration;
+}
+
+function isPrimary(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
+  return !!window && !window.isDestroyed() && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
+}
+
+function showWindow(): void {
+  if (!window) { if (ready) createWindow(); return; }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+async function changeSelection(id: string, target?: DeepLinkTarget): Promise<void> {
+  if (!connections.destination(id)) return;
+  const generation = invalidateSelection();
+  await connections.select(id);
+  if (generation !== selectionGeneration || connections.selectedId !== id) return;
+  if (target) pendingOpen.set(target, id);
+  if (!window) { if (ready) createWindow(); }
+  else window.webContents.reload();
+}
+
+function notificationNotice(text: string, kind: 'info' | 'error' = 'info'): void {
+  showWindow();
+  if (rendererReady) send('mj:notice', { kind, text });
+  else if (window && !window.isDestroyed()) void dialog.showMessageBox(window, { type: kind, message: text });
+}
+
+async function openNotification(connectionId: string, target: DeepLinkTarget): Promise<void> {
+  if (connections.selectedId === connectionId) { openTarget(target, connectionId); return; }
+  const destination = connections.destination(connectionId);
+  if (!destination) { notificationNotice(t('The daemon for this notification is no longer available.')); return; }
+  if (notificationDialogOpen) return;
+  notificationDialogOpen = true;
+  const generation = selectionGeneration;
+  const sameSelection = connections.selectionScope();
+  showWindow();
+  try {
+    if (!window || window.isDestroyed()) return;
+    const { response } = await dialog.showMessageBox(window, { type: 'question', message: tf('Switch to %s to open this notification?', destination.local ? t('This computer') : destination.name), buttons: [t('Switch'), t('Cancel')], defaultId: 0, cancelId: 1 });
+    if (response !== 0 || generation !== selectionGeneration || !sameSelection()) return;
+    if (!connections.destination(connectionId)) { notificationNotice(t('The daemon for this notification is no longer available.')); return; }
+    await changeSelection(connectionId, target);
+  } finally { notificationDialogOpen = false; }
+}
+
 function send(channel: string, value: unknown): void {
   window?.webContents.send(channel, value);
 }
@@ -236,9 +339,9 @@ function deliverTarget(target: DeepLinkTarget): void {
   else send('mj:open-priority', { tab: target.tab, decisionId: target.decisionId });
 }
 
-function openTarget(target: DeepLinkTarget): void {
+function openTarget(target: DeepLinkTarget, connectionId?: string): void {
   if (!window) {
-    pendingTarget = target;
+    pendingOpen.set(target, connectionId);
     if (ready) createWindow();
     return;
   }
@@ -246,7 +349,7 @@ function openTarget(target: DeepLinkTarget): void {
   window.show();
   window.focus();
   if (!rendererReady) {
-    pendingTarget = target;
+    pendingOpen.set(target, connectionId);
     return;
   }
   deliverTarget(target);
@@ -425,15 +528,28 @@ function createWindow(): void {
     }
   };
   created.once('ready-to-show', () => { if (windowState.get().maximized) created.maximize(); created.show(); });
+  created.on('focus', () => {
+    if (pendingNotificationFailure === null) return;
+    const message = pendingNotificationFailure;
+    pendingNotificationFailure = null;
+    reportSystemError(message);
+  });
   created.on('move', recordBounds);
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
   created.on('close', event => {
-    if (process.platform === 'darwin' && !quitting) { event.preventDefault(); created.hide(); return; }
+    const prefs = desktopPrefs.get();
+    if (!quitting && (process.platform === 'darwin' || (prefs.showTray && prefs.minimizeToTray && tray?.isActive()))) {
+      event.preventDefault();
+      created.hide();
+      return;
+    }
+    invalidateScreenLock();
     void windowState.flush();
   });
   created.on('closed', () => {
+    invalidateSelection();
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     window = null;
     rendererReady = false;
@@ -455,7 +571,7 @@ function createWindow(): void {
   });
   created.webContents.on('render-process-gone', (_event, details) => {
     if (quitting || created.isDestroyed() || window !== created) return;
-    rendererReady = false;
+    invalidateDocument();
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     const decision = crashRecovery.record(details.reason);
     if (decision.action === 'ignore') return;
@@ -487,13 +603,24 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) { rendererReady = false; }
+    if (isMainFrame && !isInPlace) { invalidateDocument(); }
   });
+  window.webContents.on('did-frame-navigate', (_event, _url, _status, _statusText, isMainFrame) => { if (isMainFrame) documentActive = true; });
   void window.loadURL(APP_ORIGIN + '/');
 }
 
 function registerIpc(): void {
   ipcMain.on('mj:theme', (_event, value: unknown) => { if (value === 'dark' || value === 'light') applyWindowTheme(value); });
+  ipcMain.handle('mj:prefs-get', () => desktopPrefs.get());
+  ipcMain.handle('mj:prefs-set', async (_event, patch: unknown) => {
+    const next = await desktopPrefs.update(patch);
+    // Locks can arrive during the write. Retire whichever lock is active
+    // when the saved preference takes effect, including any pending retry.
+    if (!next.afkOnLock) invalidateScreenLock();
+    applyDesktopPrefs();
+    send('mj:prefs-changed', next);
+    return next;
+  });
   ipcMain.on('mj:version', event => {
     event.returnValue = app.getVersion();
   });
@@ -505,9 +632,7 @@ function registerIpc(): void {
   ipcMain.handle('mj:state-now', () => connections.state());
   ipcMain.handle('mj:select', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
-    rendererReady = false;
-    await connections.select(id);
-    window?.webContents.reload();
+    await changeSelection(id);
   });
   ipcMain.handle('mj:add', (_event, input: unknown) => {
     const { name, url } = (input ?? {}) as { name?: unknown; url?: unknown };
@@ -516,31 +641,25 @@ function registerIpc(): void {
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
-    const wasActive = connections.state().activeId === id;
-    if (wasActive) rendererReady = false;
+    const wasActive = connections.selectedId === id;
+    const generation = wasActive ? invalidateSelection() : selectionGeneration;
+    notifications?.clearConnection(id);
     await connections.remove(id);
-    if (wasActive) window?.webContents.reload();
+    if (wasActive && generation === selectionGeneration) window?.webContents.reload();
   });
   ipcMain.handle('mj:install', async () => {
     const failure = await runInstaller();
     if (failure === null) {
-      rendererReady = false;
-      await connections.select('local');
-      window?.webContents.reload();
+      await changeSelection('local');
     }
     return failure;
   });
   ipcMain.handle('mj:retry-local', async () => {
-    rendererReady = false;
-    await connections.select('local');
-    window?.webContents.reload();
+    await changeSelection('local');
   });
   ipcMain.handle('mj:open-external', (_event, url: unknown) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
     return undefined;
-  });
-  ipcMain.on('mj:attention', (_event, count: unknown) => {
-    if (typeof count === 'number' && Number.isFinite(count)) app.setBadgeCount(Math.max(0, Math.floor(count)));
   });
   ipcMain.on('mj:terminal-focus', (_event, focused: unknown) => {
     // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K, Ctrl+L,
@@ -554,34 +673,202 @@ function registerIpc(): void {
   ipcMain.on('mj:language', (_event, language: unknown) => {
     if (typeof language !== 'string' || !setLanguage(language)) return;
     Menu.setApplicationMenu(buildMenu());
+    tray?.refresh();
     saveLanguage(activeLanguage());
   });
   // A window that loads after the download finished still learns of it.
   ipcMain.handle('mj:app-update', () => appUpdate);
   // The renderer claims any deep link or notification target queued while the
   // window was launching or reloading, and opens direct delivery for later ones.
-  ipcMain.handle('mj:take-pending-target', () => {
+  ipcMain.handle('mj:take-pending-target', event => {
+    if (!isPrimary(event) || !documentActive) return null;
     rendererReady = true;
-    const target = pendingTarget;
-    pendingTarget = null;
+    const target = pendingOpen.take(connections.selectedId);
+    if (pendingCommand) { send('mj:command', pendingCommand); pendingCommand = null; }
     return target;
   });
   ipcMain.on('mj:restart-to-update', () => {
     // Without a question, and opening the app again afterwards.
     if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
   });
-  ipcMain.on('mj:notify', (_event, input: unknown) => {
-    const { title, body, sessionId, decisionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown; decisionId?: unknown };
-    const hasDecision = typeof decisionId === 'string' && decisionId.length > 0;
-    const hasSession = typeof sessionId === 'string' && sessionId.length > 0;
-    if (typeof title !== 'string' || typeof body !== 'string' || (!hasDecision && !hasSession)) return;
-    if (!Notification.isSupported()) return;
-    const notification = new Notification({ title: title.slice(0, 120), body: body.slice(0, 400) });
-    notification.on('click', () => {
-      if (hasDecision) openTarget({ kind: 'priority', tab: 'decisions', decisionId });
-      else if (hasSession) openTarget({ kind: 'session', sessionId });
+  registerAttentionIpc();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validContext(value: unknown): value is AttentionContext {
+  return isRecord(value) && typeof value.connectionId === 'string' && typeof value.epoch === 'string'
+    && attentionContexts.matches(value as unknown as AttentionContext, connections.selectedId);
+}
+
+function validTarget(value: unknown): value is DeepLinkTarget {
+  if (!isRecord(value)) return false;
+  const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]+$/.test(v);
+  if (value.kind === 'session') return id(value.sessionId);
+  return value.kind === 'priority' && (value.tab === null || value.tab === 'activity' || value.tab === 'decisions') && (value.decisionId === null || id(value.decisionId));
+}
+
+function validDismissal(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.card !== 'boolean' || !isRecord(value.target)) return false;
+  const target = value.target;
+  if (Object.keys(target).length !== 1) return false;
+  if ('read_through' in target) return Number.isSafeInteger(target.read_through) && (target.read_through as number) >= 0;
+  if ('stack' in target) return isRecord(target.stack) && Number.isSafeInteger(target.stack.revision) && (target.stack.revision as number) >= 0;
+  if ('question' in target) return isRecord(target.question) && typeof target.question.turn_id === 'string' && Number.isSafeInteger(target.question.completed_ordinal);
+  if ('failure' in target) return isRecord(target.failure) && Number.isSafeInteger(target.failure.generation) && typeof target.failure.state === 'string' && (target.failure.last_error === undefined || target.failure.last_error === null || typeof target.failure.last_error === 'string');
+  return false;
+}
+
+function validOffer(value: unknown): value is NotificationOffer & { foregroundRelevant: boolean } {
+  if (!isRecord(value) || !validContext(value.context) || !validTarget(value.target)
+    || typeof value.incarnation !== 'string' || !value.incarnation || typeof value.sessionId !== 'string' || !value.sessionId
+    || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean'
+    || !['decision', 'ready', 'completed'].includes(String(value.category))
+    || (value.canMute !== undefined && typeof value.canMute !== 'boolean')
+    || (value.dismissal !== undefined && !validDismissal(value.dismissal))) return false;
+  if (value.decision !== undefined) {
+    if (!isRecord(value.decision) || typeof value.decision.decisionId !== 'string' || !value.decision.decisionId
+      || typeof value.decision.canReply !== 'boolean'
+      || (value.decision.canDismiss !== undefined && typeof value.decision.canDismiss !== 'boolean')
+      || (value.decision.recommendedOptionId !== undefined && typeof value.decision.recommendedOptionId !== 'string')) return false;
+  }
+  return true;
+}
+
+let currentTrayState: Omit<SystemAttention, 'image'> | null = null;
+
+function reportSystemError(message: string): void {
+  if (rendererReady) send('mj:notice', { kind: 'error', text: message });
+  else void dialog.showMessageBox({ type: 'error', message });
+}
+let registeredShortcuts: boolean | null = null;
+
+function applyDesktopPrefs(): void {
+  const prefs = desktopPrefs.get();
+  if (prefs.showTray && !tray) {
+    tray = new TrayController({
+      platform: process.platform,
+      createTray: () => {
+        const icon = nativeImage.createFromPath(join(__dirname, '..', 'build', process.platform === 'darwin' ? 'trayTemplate.png' : 'icons/32x32.png'));
+        if (process.platform === 'darwin') icon.setTemplateImage(true);
+        return new Tray(icon);
+      },
+      buildMenu: items => Menu.buildFromTemplate(items),
+      onError: error => reportSystemError(tf('Could not show the tray icon: %s', String(error))),
+      getConnectionId: () => connections.selectedId,
+      actions: {
+        openPriority: () => openTarget({ kind: 'priority', tab: null, decisionId: null }),
+        openTarget: target => openTarget(target.decisionId ? { kind: 'priority', tab: 'decisions', decisionId: target.decisionId } : { kind: 'session', sessionId: target.sessionId }),
+        show: showWindow,
+        setAway: away => { if (rendererReady) { showWindow(); send('mj:command', away ? 'go-afk' : 'end-afk'); } else notificationNotice(t('Open Mjolnir before changing your AFK status.')); },
+        setMinimizeToTray: enabled => { void desktopPrefs.update({ minimizeToTray: enabled }).then(next => { applyDesktopPrefs(); send('mj:prefs-changed', next); }).catch((error: unknown) => { applyDesktopPrefs(); reportSystemError(tf('Could not save desktop settings: %s', String(error))); }); },
+        quit: () => app.quit(),
+      },
     });
-    notification.show();
+  } else if (!prefs.showTray && tray) {
+    tray.dispose(); tray = null;
+    if (window && !window.isDestroyed() && !window.isVisible()) showWindow();
+  }
+  if (tray && currentTrayState && currentTrayState.connectionId === connections.selectedId) {
+    tray.setState({
+      connectionId: currentTrayState.connectionId,
+      pageIdentity: currentTrayState.epoch,
+      connected: currentTrayState.connected,
+      count: currentTrayState.count,
+      working: currentTrayState.working,
+      urgent: currentTrayState.urgent,
+      away: currentTrayState.away,
+      minimizeToTray: prefs.minimizeToTray,
+    });
+  } else {
+    tray?.setMinimizeToTray(prefs.minimizeToTray);
+  }
+  if (registeredShortcuts !== prefs.globalShortcuts) {
+    registeredShortcuts = prefs.globalShortcuts;
+    shortcuts?.setEnabled(prefs.globalShortcuts);
+  }
+}
+
+function setupSystemIntegration(): void {
+  shortcuts = new GlobalShortcutManager({
+    shortcut: globalShortcut,
+    onStatus: status => { shortcutStatus = status; send('mj:shortcut-status', status); },
+    onCommand: command => {
+      if (command === 'priority') openTarget({ kind: 'priority', tab: null, decisionId: null });
+      else { showWindow(); if (rendererReady) send('mj:command', 'dictate'); else pendingCommand = 'dictate'; }
+    },
+  });
+  notificationsReady = NotificationManager.create(Notification, process.platform, () => ({
+      urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), completedSessions: t('Completed sessions'),
+      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), muteSession: t('Mute session'), reply: t('Reply'),
+    }), {
+      onOpen: (connectionId, target) => {
+        void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));
+      },
+      onAction: (context, incarnation, intent) => {
+        if (rendererReady && window && !window.isDestroyed() && attentionContexts.matches(context, connections.selectedId)) send('mj:notification-action', { context, incarnation, intent });
+        else notificationNotice(t('This notification action is no longer available.'));
+      },
+      onError: reportNotificationFailure,
+    }).then(manager => {
+      if (quitting) { manager.dispose(); return null; }
+      notifications = manager;
+      if (currentTrayState?.connected) manager.retain(currentTrayState.connectionId, currentTrayState.urgent);
+      return manager;
+    }).catch((error: unknown) => { reportSystemError(tf('Could not initialize desktop notifications: %s', String(error))); return null; });
+  applyDesktopPrefs();
+}
+
+let pendingNotificationFailure: string | null = null;
+
+function reportNotificationFailure(error: unknown): void {
+  const message = tf('Could not show desktop notification: %s', String(error));
+  if (window && !window.isDestroyed() && window.isVisible() && window.isFocused()) reportSystemError(message);
+  else pendingNotificationFailure = message;
+}
+
+function registerAttentionIpc(): void {
+  ipcMain.on('mj:notification-action-error', (event, input: unknown) => {
+    if (!isPrimary(event) || !rendererReady || !isRecord(input) || !validContext(input.context) || typeof input.text !== 'string') return;
+    notificationNotice(input.text, 'error');
+  });
+  ipcMain.handle('mj:attention-context', async event => {
+    if (!isPrimary(event) || !documentActive) return null;
+    const epoch = attentionContexts.capture();
+    await connections.settled();
+    const connectionId = connections.selectedId;
+    if (!isPrimary(event) || !documentActive || !attentionContexts.current(epoch) || !connectionId) return null;
+    return { connectionId, epoch };
+  });
+  ipcMain.handle('mj:shortcut-status', event => isPrimary(event) ? shortcutStatus : null);
+  ipcMain.on('mj:system-attention', (event, input: unknown) => {
+    if (!isPrimary(event) || !isRecord(input) || !validContext(input) || !Array.isArray(input.urgent)
+      || typeof input.connected !== 'boolean' || typeof input.away !== 'boolean' || !Number.isSafeInteger(input.working) || (input.working as number) < 0) return;
+    const badge = parseBadgePayload(input.count, input.image);
+    if (!badge || !input.urgent.every(item => isRecord(item) && typeof item.sessionId === 'string' && typeof item.label === 'string' && (item.decisionId === undefined || typeof item.decisionId === 'string'))) return;
+    currentTrayState = { connectionId: input.connectionId as string, epoch: input.epoch as string, connected: input.connected,
+      count: input.connected ? badge.count : 0, working: input.connected ? input.working as number : 0,
+      urgent: input.connected ? input.urgent as TrayTarget[] : [], away: input.connected && input.away };
+    if (process.platform !== 'win32') app.setBadgeCount(currentTrayState.count);
+    if (currentTrayState.connected) notifications?.retain(currentTrayState.connectionId, currentTrayState.urgent);
+    if (process.platform === 'win32' && window && !window.isDestroyed()) window.setOverlayIcon(input.connected && badge.image && badge.count ? nativeImage.createFromBuffer(badge.image) : null, input.connected && badge.count ? String(badge.count) : '');
+    applyDesktopPrefs();
+  });
+  ipcMain.on('mj:notify', (event, input: unknown) => {
+    if (!isPrimary(event) || !validOffer(input)) return;
+    const prefs = desktopPrefs.get();
+    if (window?.isFocused() && (input.foregroundRelevant || !prefs.notifyUnfocusedSessions)) return;
+    const offer = { ...input, silent: !prefs.notificationSound };
+    void notificationsReady?.then(manager => {
+      const stillUrgent = currentTrayState?.connected && currentTrayState.urgent.some(item =>
+        input.target.kind === 'session'
+          ? item.sessionId === input.target.sessionId && item.decisionId === undefined
+          : item.decisionId === input.target.decisionId && item.sessionId === input.sessionId);
+      if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)
+        && (!window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions))) manager.offer(offer);
+    }).catch(reportNotificationFailure);
   });
 }
 
@@ -657,30 +944,32 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     const target = parseDeepLink(argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
     if (target) openTarget(target);
-    else if (window) {
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-    }
+    else showWindow();
   });
   app.on('open-url', (event, url) => {
     event.preventDefault();
     const target = parseDeepLink(url);
     if (target) openTarget(target);
   });
+  app.on('will-quit', () => { shortcuts?.dispose(); tray?.dispose(); notifications?.dispose(); });
   app.on('window-all-closed', () => {
     // Sessions run in the daemon and its workers; closing the window stops nothing.
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('activate', () => {
-    if (!ready) return;
-    if (!window) createWindow();
-    else { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
+    if (ready) showWindow();
   });
 
   void app.whenReady().then(async () => {
-    await windowState.load();
+    await Promise.all([windowState.load(), desktopPrefs.load()]);
     powerMonitor.on('resume', () => send('mj:resume', undefined));
+    powerMonitor.on('lock-screen', () => {
+      invalidateScreenLock();
+      if (!desktopPrefs.get().afkOnLock || !rendererReady || !window || window.isDestroyed()) return;
+      screenLock = { id: randomUUID(), current: connections.selectionScope() };
+      send('mj:screen-lock', screenLock.id);
+    });
+    powerMonitor.on('unlock-screen', invalidateScreenLock);
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.
@@ -695,12 +984,14 @@ if (!app.requestSingleInstanceLock()) {
       }
       callback(granted);
     });
+    setupSystemIntegration();
     registerIpc();
     // Before anything is drawn or said: the menus, and what finding the daemon reports.
     await loadLanguage();
     Menu.setApplicationMenu(buildMenu());
     // Preserve a macOS `open-url` target received before `whenReady` settled.
-    pendingTarget ??= parseDeepLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    const initialTarget = parseDeepLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    if (initialTarget) pendingOpen.setIfEmpty(initialTarget);
     // The window opens at once and shows "Connecting…"; finding or starting
     // the daemon must not hold up the first paint.
     void connections.start();

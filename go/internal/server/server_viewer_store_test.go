@@ -184,7 +184,7 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		{"through=9", true, nil},
 		{"through=11", true, nil},
 		{"message_id=agent%3A7", false, nil},
-		{"through=2", false, nil},
+		{"through=2", true, text("exact")},
 		{"through=8", false, nil},
 	} {
 		response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?"+test.query, cookieHeader(cookie), "")

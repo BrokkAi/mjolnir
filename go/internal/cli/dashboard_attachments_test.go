@@ -203,7 +203,7 @@ func TestCancellingAPaneAttachmentPreservesTheNotificationLease(t *testing.T) {
 	cards.Insert("session-1", card)
 	dashboard.SetNotificationCards(&cards)
 	dashboard.ShowPriority()
-	// Decisions keeps the form open across draws. Activity starts collapsed.
+	// Activity opens collapsed, so only Decisions keeps a form's chat requested.
 	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
 	if form, ok := dashboard.NotificationFormSession(); !ok || form != "session-1" {
 		t.Fatalf("notification form session = %q (present %v), want Some(%q)", form, ok, "session-1")

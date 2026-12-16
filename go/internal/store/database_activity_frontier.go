@@ -189,7 +189,9 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		if old, ok := before.Rows[k]; ok && (old == r || reflect.DeepEqual(old, r)) {
 			continue
 		}
-		data, err := json.Marshal(r.ActivityFeedEntry)
+		entry := r.ActivityFeedEntry
+		entry.FormMessage = nil
+		data, err := json.Marshal(entry)
 		if err != nil {
 			return err
 		}

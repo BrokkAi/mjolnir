@@ -615,6 +615,10 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	state.activity.incarnation, err = core.NewCommandID("activity")
+	if err != nil {
+		return err
+	}
 	state.activity.publish(activity)
 	go state.Wiki().RunWarm(cancellation)
 	state.launchID = launchID

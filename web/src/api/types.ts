@@ -177,6 +177,8 @@ export interface WorkCompleteNotice {
 
 export interface SessionVerdict {
   subtree_idle?: boolean;
+  /** A sub-agent or native agent under this session is disconnected. */
+  descendants_disconnected?: boolean;
   work_complete?: WorkCompleteNotice | null;
   transition?: SessionTransitionKind | null;
   transition_failure?: SessionTransitionKind | null;
@@ -965,6 +967,7 @@ export interface DecisionCard {
 
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
 export interface ActivityFeed {
+  incarnation: string;
   revision: number;
   read_through_seq: number;
   high_water_seq: number;
@@ -978,6 +981,8 @@ export interface ActivityFeed {
     holder?: string;
     request_id?: string;
     episode_id?: string;
+    form_message?: string;
+    native?: boolean;
     failure_gen?: number;
     failure_attention?: SessionAttention;
   }[];

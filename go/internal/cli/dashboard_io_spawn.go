@@ -2421,7 +2421,8 @@ func (c *dashboardContext) acknowledgeActivity(through uint64) bool {
 	if r.failures > 0 {
 		delay = 250 * time.Millisecond << min(r.failures-1, 6)
 	}
-	spawnCriticalAsync(c.criticalOperations, l10n.F("saving read status for %s", l10n.T("Activity")), c.dashboardIoTx, saveAckTimeout+delay, func(ctx context.Context) (uint64, error) {
+	incarnation := c.dashboard.ActivityIncarnation()
+	c.activityReadTask = spawnCriticalAsync(c.criticalOperations, l10n.F("saving read status for %s", l10n.T("Activity")), c.dashboardIoTx, saveAckTimeout+delay, func(ctx context.Context) (uint64, error) {
 		if delay > 0 {
 			select {
 			case <-ctx.Done():
@@ -2430,20 +2431,21 @@ func (c *dashboardContext) acknowledgeActivity(through uint64) bool {
 			}
 		}
 		return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (uint64, error) {
-			result, err := api.MarkActivityRead(ctx, sent)
-			if err == nil && result.ReadThroughSeq < sent {
-				err = fmt.Errorf("Activity changed before acknowledgement")
-			}
+			result, err := api.MarkActivityRead(ctx, sent, incarnation)
 			return result.ReadThroughSeq, err
 		})
 	}, func(saved uint64, err error) dashboardIoUpdate {
-		return dashboardIoUpdateActivityRead{through: saved, err: err}
+		return dashboardIoUpdateActivityRead{sent: &sent, through: saved, err: err}
 	})
 	return true
 }
 
 func (c *dashboardContext) finishActivityRead(update dashboardIoUpdateActivityRead) {
 	r := &c.activityRead
+	if update.sent != r.inFlight {
+		return
+	}
+	c.activityReadTask = nil
 	r.inFlight = nil
 	if update.err != nil {
 		if r.failures == 0 {

@@ -563,6 +563,7 @@ type dashboardIoUpdateTerminalDraft struct {
 }
 
 type dashboardIoUpdateActivityRead struct {
+	sent    *uint64
 	through uint64
 	err     error
 }

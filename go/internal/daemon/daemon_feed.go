@@ -936,6 +936,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
 	source.Metadata.NotificationCards = full.Metadata.NotificationCards
 	source.ActivityMutedCards = full.ActivityMutedCards
+	source.ActivityForms = full.ActivityForms
 	source.DecisionCards = full.DecisionCards
 	source.Metadata.FormHolders = full.Metadata.FormHolders
 	source.Metadata.SessionAttention = full.Metadata.SessionAttention

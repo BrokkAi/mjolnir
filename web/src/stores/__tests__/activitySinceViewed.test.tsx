@@ -273,7 +273,7 @@ it('suppresses a muted work-complete episode hidden by a decision card across un
 
 it('acknowledges the rendered daemon deck only after cards sync and the covering dialog closes', async () => {
   const { calls } = mockFetch({ '/api/v1/activity/read': () => jsonResponse({ read_through_seq: 12, high_water_seq: 12 }) });
-  const feed = { revision: 5, read_through_seq: 0, high_water_seq: 12, entries: [{
+  const feed = { incarnation: 'daemon-1', revision: 5, read_through_seq: 0, high_water_seq: 12, entries: [{
     kind: 'completion' as const, seq: 12, session_id: 's', created_at_ms: 100,
     completion: { completed_ordinal: 7, kind: 'important' as const, message: { found: 'answer' } },
   }] };
@@ -295,7 +295,7 @@ it('acknowledges the rendered daemon deck only after cards sync and the covering
     expect(calls).toHaveLength(0);
     await act(async () => { dialog.remove(); await flush(); });
     expect(calls).toHaveLength(1);
-    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ through_seq: 12 });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ through_seq: 12, incarnation: 'daemon-1' });
     expect(result.current).toBe(0);
     act(() => setActivityViewing(false));
     act(() => useSessionStore.setState({ meta: metadata({ activity_feed: { ...feed, read_through_seq: 12 } }) }));
@@ -303,5 +303,25 @@ it('acknowledges the rendered daemon deck only after cards sync and the covering
   } finally {
     dialog.remove();
     act(() => { setActivityViewing(false); stop(); });
+  }
+});
+
+it('keeps both requests in FIFO order around a different session’s update', () => {
+  const feed = { incarnation: 'stream', revision: 1, read_through_seq: 0, high_water_seq: 3, entries: [
+    { kind: 'form' as const, seq: 1, session_id: 's', holder: 's', created_at_ms: 10, request_id: 'a', form_message: 'First' },
+    { kind: 'completion' as const, seq: 2, session_id: 'other', created_at_ms: 20,
+      completion: { completed_ordinal: 5, kind: 'important' as const, message: 'none' as const } },
+    { kind: 'form' as const, seq: 3, session_id: 's', holder: 's', created_at_ms: 30, request_id: 'b', form_message: 'Second' },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed }),
+    sessionsById: { s: liveRow('s', { notification_card: null }), other: liveRow('other') } });
+  const stop = installActivitySinceViewed();
+  try {
+    const entries = getPriorityActivityEntries();
+    expect(entries.map(entry => entry.sessionId)).toEqual(['s', 'other', 's']);
+    expect(entries.map(entry => entry.kind === 'notification' && entry.item.row.notification_card?.form?.message))
+      .toEqual(['First', undefined, 'Second']);
+  } finally {
+    stop();
   }
 });

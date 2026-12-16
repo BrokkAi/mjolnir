@@ -21,8 +21,9 @@ const activityWindow = 1000
 // Reconciliation and reads share a single writer. Capture and pruning
 // only load immutable publications and never wait for a database commit.
 type activityOwner struct {
-	mu      sync.Mutex
-	current atomic.Pointer[activityPublication]
+	incarnation string
+	mu          sync.Mutex
+	current     atomic.Pointer[activityPublication]
 }
 type activityPublication struct {
 	state *store.ActivityState
@@ -30,9 +31,9 @@ type activityPublication struct {
 }
 
 func (o *activityOwner) publish(s *store.ActivityState) {
-	f := &core.ActivityFeed{Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
+	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
 	for _, r := range s.Rows {
-		if r.State == store.ActivityRetained {
+		if r.State == store.ActivityRetained && (r.Kind != core.ActivityForm || r.FormMessage != nil) {
 			f.Entries = append(f.Entries, r.ActivityFeedEntry)
 		}
 	}
@@ -47,7 +48,7 @@ func activityKey(e core.ActivityFeedEntry) string {
 	case core.ActivityDecision:
 		return prefix + e.DecisionID
 	case core.ActivityForm:
-		return prefix + fmt.Sprintf("%q:%q", e.Holder, e.RequestID)
+		return prefix + fmt.Sprintf("%q:%t:%q", e.Holder, e.Native, e.RequestID)
 	case core.ActivityFailure:
 		return prefix
 	case core.ActivityWorkComplete:
@@ -66,6 +67,11 @@ func activityCandidates(p *wiretypes.RuntimeProjection) map[string]store.Activit
 			state = store.ActivitySuppressed
 		}
 		result[activityKey(e)] = store.ActivityRow{ActivityFeedEntry: e, State: state}
+	}
+	for _, form := range p.ActivityForms {
+		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
+			add(form, record.NotificationsIgnored)
+		}
 	}
 	for _, c := range p.DecisionCards.All() {
 		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, CreatedAtMs: c.CreatedAtMs}, c.HiddenInPriority)
@@ -98,9 +104,6 @@ func activityCandidates(p *wiretypes.RuntimeProjection) map[string]store.Activit
 		if card == nil {
 			continue
 		}
-		if f := card.Form; f != nil {
-			add(core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: id, RequestID: f.RequestID, Holder: card.ItemDestination(id, len(card.Entries)), CreatedAtMs: f.RaisedAtMs}, muted)
-		}
 		for _, e := range card.Entries {
 			if e.CompletedOrdinal <= p.ActivityCutoffs[id] {
 				continue
@@ -132,30 +135,7 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 			return true
 		}
 	case core.ActivityForm:
-		// The visible card is only the newest request on the holder.
-		if tail := p.Transcripts.GetShared(r.Holder); tail != nil {
-			for _, request := range tail.Header.PendingElicitations {
-				if request.ID == r.RequestID {
-					return false
-				}
-			}
-		}
-		for _, review := range p.Metadata.Reviews {
-			for _, q := range review.Questions {
-				if q.Role == r.Holder && q.SessionRequest().ID == r.RequestID {
-					return false
-				}
-			}
-		}
-		for source, native := range p.NativeAgents.All() {
-			if native.Agent.OwnerSessionID != r.Holder || !native.PendingInput || native.Agent.State != core.NativeAgentStateRunning || native.PendingInputRequestID == nil {
-				continue
-			}
-			form := wiretypes.CardFormNative(source, native.GenerationOrdinal, *native.PendingInputRequestID, 0, "")
-			if form.RequestID == r.RequestID {
-				return false
-			}
-		}
+		// All pending forms are collected before the row summary is selected.
 		if r.Holder != r.SessionID {
 			if holder := p.Sessions.GetShared(r.Holder); holder != nil && !holder.Connected {
 				return false
@@ -182,8 +162,10 @@ func replacedActivity(old, current store.ActivityRow) bool {
 		return old.CreatedAtMs > 0 && current.CreatedAtMs > 0 && old.CreatedAtMs != current.CreatedAtMs
 	case core.ActivityFailure:
 		return old.FailureGen != current.FailureGen || old.FailureAttention != current.FailureAttention
+	case core.ActivityDecision, core.ActivityCompletion, core.ActivityWorkComplete:
+		return false
 	}
-	return false
+	panic("unknown Activity kind")
 }
 
 // Assign stable FIFO positions only on first observation. Keep tombstones
@@ -210,6 +192,31 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 				}
 			}
 			s.Rows[key] = current
+		} else if r.Kind == core.ActivityCompletion {
+			// The live notification card stops including a completion at read time.
+			// Its worker may still finish locating the question in an earlier reply.
+			if view := p.Sessions.GetShared(r.SessionID); view != nil && view.Operational != nil {
+				for _, item := range view.Operational.Get().NotificationStack.Entries {
+					if item.CompletedOrdinal != r.Completion.CompletedOrdinal {
+						continue
+					}
+					if located, ok := item.Message.(core.EntryMessageFound); ok {
+						entry := *r.Completion
+						entry.Message = located
+						r.Completion = &entry
+					}
+					break
+				}
+			}
+			record := p.Records.GetShared(r.SessionID)
+			if record == nil || record.Archived {
+				delete(s.Rows, key)
+				continue
+			}
+			if record.NotificationsIgnored {
+				r.State = store.ActivitySuppressed
+			}
+			s.Rows[key] = r
 		} else if activityResolved(p, r) {
 			delete(s.Rows, key)
 		} else if record := p.Records.GetShared(r.SessionID); record.NotificationsIgnored {

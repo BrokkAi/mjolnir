@@ -683,6 +683,14 @@ describe('session store: snapshot and stream frames', () => {
 });
 
 describe('boot', () => {
+  it('clears the previous sign-in’s upgrade banner when boot starts', async () => {
+    useSessionStore.setState({ upgrading: true });
+    mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([])) });
+    const boot = sessions().boot();
+    expect(sessions().upgrading).toBe(false);
+    await boot;
+  });
+
   it('fetches the snapshot, and an initial conversation route fetches its transcript in parallel, without /auth/session or /options', async () => {
     location.hash = '#/conversation/s1';
     const net = mockFetch({

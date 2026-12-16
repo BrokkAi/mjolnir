@@ -1276,3 +1276,18 @@ func TestActivityFeedReadKeepsMessageAfterPrune(t *testing.T) {
 		t.Fatal("read removed the retained message or lost its selector")
 	}
 }
+
+func TestActivityFeedInterleavesFormsFromOneSession(t *testing.T) {
+	d := notificationsPaneDashboard()
+	first, second := "first", "second"
+	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 3, Entries: []core.ActivityFeedEntry{
+		{Kind: core.ActivityForm, Seq: 1, SessionID: "q1", Holder: "q1", RequestID: "a", FormMessage: &first},
+		{Kind: core.ActivityCompletion, Seq: 2, SessionID: "i1", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}},
+		{Kind: core.ActivityForm, Seq: 3, SessionID: "q1", Holder: "q1", RequestID: "b", FormMessage: &second},
+	}}
+	d.SetActivityFeed(&feed)
+	deck := d.priorityDeck()
+	if len(deck) != 3 || deck[0].published.Form.Message != first || deck[1].sessionID != "i1" || deck[2].published.Form.Message != second || d.PriorityWaiting() != 3 {
+		t.Fatalf("deck: %+v", deck)
+	}
+}

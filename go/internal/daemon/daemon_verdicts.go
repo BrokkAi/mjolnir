@@ -392,6 +392,19 @@ func reviewWorking(runtimeArg *wiretypes.RuntimeProjection, id string) bool {
 	})
 }
 
+// sessionUnreachable is whether a session that should have a worker has none
+// the daemon can reach. A session that is archived, stopped, parked or in
+// transition is not unreachable: it has no worker to reach right now. The
+// session's own row and its parent's status both read this one answer.
+func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessionView, transitioning bool) bool {
+	if record.Archived || transitioning || !record.State.IsActive() ||
+		record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked {
+		return false
+	}
+	return record.State == core.SessionStateDisconnected || view == nil || !view.Connected ||
+		(view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable)
+}
+
 func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, nowMs int64) core.DashboardIdleResult {
 	if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
 		return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
@@ -681,6 +694,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		dashboard core.DashboardIdleResult
 		held      bool
 		present   bool
+		// unreachable is whether this session or native agent is
+		// disconnected: the fact its own row reports as unreachable.
+		unreachable bool
 	}
 	own := map[string]ownEntry{}
 	ownOf := func(id string) (wiretypes.SessionVerdict, bool) {
@@ -700,7 +716,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 				live = view.Operational.Get()
 			}
 			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live, nowMs)
-			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held), dashboard: dashboard, held: held, present: true}
+			_, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id))
+			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held), dashboard: dashboard, held: held, present: true,
+				unreachable: sessionUnreachable(record, view, transitioning)}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning
 			state := core.DashboardIdleIdle
@@ -713,7 +731,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 				Working:         running,
 				Unfinished:      running,
 				InterruptMember: running && native.Agent.Capabilities.Cancel,
-			}, present: true}
+			}, present: true, unreachable: native.Agent.State == core.NativeAgentStateDisconnected}
 		}
 		own[id] = entry
 		return entry.verdict, entry.present
@@ -761,7 +779,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			dashboards.Remove(id)
 			continue
 		}
-		descendantBusy, descendantUnknown, descendantAgentBusy := false, false, false
+		descendantBusy, descendantUnknown, descendantAgentBusy, descendantDisconnected := false, false, false, false
 		seen := map[string]struct{}{id: {}}
 		type nativeKey struct{ owner, stable string }
 		nativeWorking := map[nativeKey]struct{}{}
@@ -793,6 +811,12 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 						descendantBusy = descendantBusy || descendantDashboard.State == core.DashboardIdleBusy || descendantOwn.ReviewWorking || own[descendant].held
 						descendantUnknown = descendantUnknown || descendantDashboard.State == core.DashboardIdleUnknown
 						descendantAgentBusy = descendantAgentBusy || descendantDashboard.AgentBusy || descendantOwn.ReviewWorking || own[descendant].held
+						descendantDisconnected = descendantDisconnected || own[descendant].unreachable
+					} else if descendantOwn.ReviewWorking {
+						// A stopped child's running review still holds the subtree,
+						// as it holds Working for the same family.
+						descendantBusy = true
+						descendantAgentBusy = true
 					}
 					branchWorking = branchWorking || descendantOwn.Working
 					branchUnfinished = branchUnfinished || descendantOwn.Unfinished
@@ -834,6 +858,8 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			subtree = core.DashboardIdleUnknown
 		}
 		verdict.DescendantsIdleBlocked = descendantBusy || descendantUnknown || own[id].held
+		verdict.DescendantsBusy = descendantBusy
+		verdict.DescendantsDisconnected = descendantDisconnected
 		verdict.SubtreeIdle = subtree == core.DashboardIdleIdle
 		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
 		verdict.Working = verdict.Working || verdict.WorkingDescendants > 0

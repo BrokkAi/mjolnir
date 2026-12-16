@@ -95,6 +95,7 @@ func TestActivityFeedReadAndRestart(t *testing.T) {
 		}
 		return s
 	}
+	state.activity.incarnation = "current"
 	state.activity.publish(load())
 	p.ActivityFeed = state.activity.current.Load().feed
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
@@ -111,7 +112,10 @@ func TestActivityFeedReadAndRestart(t *testing.T) {
 	if again, err := state.updateActivity(&p, 0); err != nil || again != feed {
 		t.Fatalf("conversation changed Activity: %+v %v", again, err)
 	}
-	result, err := state.MarkActivityRead(t.Context(), feed.HighWaterSeq)
+	if _, err := state.MarkActivityRead(t.Context(), 100, "obsolete"); err == nil || state.activity.current.Load().feed.ReadThroughSeq != 0 {
+		t.Fatal("accepted an old client's read on this daemon")
+	}
+	result, err := state.MarkActivityRead(t.Context(), feed.HighWaterSeq, feed.Incarnation)
 	if err != nil || result.ReadThroughSeq != 2 {
 		t.Fatalf("read: %+v %v", result, err)
 	}
@@ -151,29 +155,41 @@ func TestActivityFeedLegacyReceiptCoversOnlyImportant(t *testing.T) {
 	}
 }
 
-func TestActivityFeedHiddenRequestsKeepIdentity(t *testing.T) {
+func TestActivityFeedPendingFormsAreIndependent(t *testing.T) {
 	p := attnRuntime()
-	m := core.MaterializedSessionEmpty("parent")
-	m.PendingElicitations = []core.ElicitationRequest{attnRequest("a", "first"), attnRequest("b", "second")}
-	p.Transcripts.Insert("parent", attnTail(&m, 0))
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
 	p.ActivityOpenCards.Insert("hidden", core.DecisionCard{SessionID: "parent", DecisionID: "hidden"})
-	for _, entry := range []core.ActivityFeedEntry{
-		{Kind: core.ActivityDecision, SessionID: "parent", DecisionID: "hidden"},
-		{Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: "a"},
-	} {
-		if activityResolved(&p, store.ActivityRow{ActivityFeedEntry: entry}) {
-			t.Fatalf("hidden request resolved: %+v", entry)
-		}
+	if activityResolved(&p, store.ActivityRow{ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: "parent", DecisionID: "hidden"}}) {
+		t.Fatal("pending decision resolved")
+	}
+	publish := func(requests ...core.ElicitationRequest) []core.ActivityFeedEntry {
+		m := core.MaterializedSessionEmpty("parent")
+		m.PendingElicitations = requests
+		p.Transcripts.Insert("parent", attnTail(&m, 0))
+		p.ActivityForms = attnProjectStates(&p, attnIDs("parent")).forms
+		reconcileActivity(&s, &p)
+		var owner activityOwner
+		owner.publish(&s)
+		return owner.current.Load().feed.Entries
+	}
+	a, b := attnRequest("a", "first"), attnRequest("b", "second")
+	entries := publish(a, b)
+	if len(entries) != 2 || *entries[0].FormMessage != "first" || *entries[1].FormMessage != "second" {
+		t.Fatalf("forms: %+v", entries)
+	}
+	advanceActivity(&s, 2)
+	entries = publish(a)
+	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].RequestID != "a" {
+		t.Fatalf("after answering b: %+v", entries)
 	}
 }
 
 func TestActivityFeedReusedSlots(t *testing.T) {
 	p := attnRuntime()
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	p.Metadata.NotificationCards = &cards
 	publish := func(raised int64, condition core.SessionAttention) {
-		cards.Insert("parent", wiretypes.NotificationCard{Form: &wiretypes.CardForm{RequestID: "reused", RaisedAtMs: raised}})
+		message := "prompt"
+		p.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: "reused", CreatedAtMs: raised, FormMessage: &message}}
 		p.Metadata.SessionAttention.Insert("child", condition)
 		reconcileActivity(&s, &p)
 	}
@@ -201,13 +217,43 @@ func TestActivityFeedNativeRequestLifetime(t *testing.T) {
 	for _, source := range []string{"a", "b"} {
 		p.NativeAgents.Insert(source, core.NativeAgentSummary{Agent: core.NativeAgent{OwnerSessionID: "parent", State: core.NativeAgentStateRunning}, GenerationOrdinal: 1, PendingInput: true, PendingInputRequestID: &request})
 	}
-	form := wiretypes.CardFormNative("a", 1, request, 10, "")
-	row := store.ActivityRow{ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: "parent", Holder: "parent", RequestID: form.RequestID}}
-	if activityResolved(&p, row) {
-		t.Fatal("still pending on a")
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func() { p.ActivityForms = attnProjectStates(&p, attnIDs("parent")).forms; reconcileActivity(&s, &p) }
+	publish()
+	if len(s.Rows) != 2 {
+		t.Fatalf("native forms: %+v", s.Rows)
 	}
 	p.NativeAgents.GetMut("a").GenerationOrdinal++
-	if !activityResolved(&p, row) {
-		t.Fatal("new generation or sibling retained resolved form")
+	publish()
+	if len(s.Rows) != 2 || s.HighWaterSeq != 3 {
+		t.Fatalf("new generation or sibling retained resolved form: %+v", s.Rows)
+	}
+}
+
+func TestActivityFeedSettlesLocatorAfterRead(t *testing.T) {
+	p := attnRuntime()
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func(message core.EntryMessage) {
+		live.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 5, Kind: core.NotificationKindNeedsInput, Message: message}}
+		attnSetOperational(&p, "parent", &live)
+		p.ActivityCutoffs = s.Cutoffs
+		cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+		for id, card := range attnProjectStates(&p, attnIDs("parent")).cards {
+			cards.Insert(id, card)
+		}
+		p.Metadata.NotificationCards = &cards
+		reconcileActivity(&s, &p)
+	}
+	publish(core.EntryMessageLocating{})
+	advanceActivity(&s, 1)
+	publish(core.EntryMessageFound{Value: "earlier"})
+	var o activityOwner
+	o.publish(&s)
+	entries := o.current.Load().feed.Entries
+	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].Completion.Message != (core.EntryMessageFound{Value: "earlier"}) {
+		t.Fatalf("selector after read: %+v", entries)
 	}
 }

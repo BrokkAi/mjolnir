@@ -281,7 +281,7 @@ func (b *emptyAnswers) MachineCheckProjectDirectories(ctx context.Context, reque
 	return nil, nil
 }
 
-func (b *dashboardRecorder) MarkActivityRead(ctx context.Context, through uint64) (client.ActivityRead, error) {
+func (b *dashboardRecorder) MarkActivityRead(ctx context.Context, through uint64, incarnation string) (client.ActivityRead, error) {
 	b.note("mark_activity_read(%d)", through)
 	return client.ActivityRead{ReadThroughSeq: through, HighWaterSeq: 15}, nil
 }

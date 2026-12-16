@@ -1321,7 +1321,14 @@ func TestPendingSessionOpenCanBeCancelledRetriedAndQuitFromARealTerminal(t *test
 	// The quit hint can be split by cursor movements during a differential redraw.
 	waitForReady(t, fixture.child.child, master, output, "quits.")
 	// The dashboard opens on Priority, where Escape does not cancel the
-	// hidden attach; the card's Go to Session (Alt+g) shows its opening pane.
+	// hidden attach. Activity opens with no event selected, so Alt+] selects
+	// the pending session's event; its Go to Session (Alt+g) then shows the
+	// opening pane.
+	output.clear()
+	if _, err := master.WriteString("\x1b]"); err != nil {
+		t.Fatalf("select the pending session's event: %v", err)
+	}
+	waitForScreen(t, master, output, "Go to Session", time.Now().Add(ptyTimeout))
 	output.clear()
 	if _, err := master.WriteString("\x1bg"); err != nil {
 		t.Fatalf("go to the pending session: %v", err)

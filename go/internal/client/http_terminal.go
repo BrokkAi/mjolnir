@@ -213,8 +213,8 @@ type ActivityRead struct {
 	HighWaterSeq   uint64 `json:"high_water_seq"`
 }
 
-func (c *HttpDaemonClient) MarkActivityRead(ctx context.Context, through uint64) (ActivityRead, error) {
-	return HttpPostJSON[ActivityRead](ctx, c, "/api/v1/activity/read", map[string]uint64{"through_seq": through})
+func (c *HttpDaemonClient) MarkActivityRead(ctx context.Context, through uint64, incarnation string) (ActivityRead, error) {
+	return HttpPostJSON[ActivityRead](ctx, c, "/api/v1/activity/read", map[string]any{"through_seq": through, "incarnation": incarnation})
 }
 
 func (c *HttpDaemonClient) RecordOperatorActivity(ctx context.Context) error {

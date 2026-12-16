@@ -1291,6 +1291,35 @@ func TestIdleParentShowsWorkingSubagentWithASpinnerAndNoIdleClock(t *testing.T) 
 	}
 }
 
+func TestIdleParentSaysASubagentIsDisconnectedOnlyWhenNothingUnderItIsWorking(t *testing.T) {
+	session := runningSession()
+	id := session.ID
+	dashboard := dashboardWithSession(session)
+	serveAttention(dashboard, []string{id}, core.SessionAttentionIdle)
+	verdict := dashboard.verdict(id)
+	verdict.Idle = true
+	verdict.DescendantsDisconnected = true
+	dashboard.setSessionVerdict(id, verdict)
+	rendered := func() string {
+		var text []string
+		for _, line := range drawnSessionRows(dashboard, 80)[0].lines {
+			text = append(text, line.String())
+		}
+		return strings.Join(text, "\n")
+	}
+	if text := rendered(); !strings.Contains(text, "Sub-agent disconnected") {
+		t.Fatalf("an idle parent with a disconnected sub-agent does not say so: %q", text)
+	}
+	// A sibling that is really working is what the row reports.
+	verdict.Working = true
+	verdict.WorkingDescendants = 1
+	dashboard.setSessionVerdict(id, verdict)
+	text := rendered()
+	if !strings.Contains(text, "1 subagent") || strings.Contains(text, "disconnected") {
+		t.Fatalf("a parent with a working sub-agent must say it is working: %q", text)
+	}
+}
+
 func TestFinishingALaunchRemovesAPreviewAbsentFromAuthoritativeState(t *testing.T) {
 	session := runningSession()
 	id := session.ID

@@ -84,6 +84,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			working            bool
 			idle               bool
 			subtreeIdle        bool
+			descendantsBusy    bool
 			workingDescendants int
 			reviewWorking      bool
 		}
@@ -91,7 +92,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			if verdict == nil {
 				return busy{}, false
 			}
-			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.WorkingDescendants, verdict.ReviewWorking}, true
+			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.DescendantsBusy, verdict.WorkingDescendants, verdict.ReviewWorking}, true
 		}
 		for id, nextVerdict := range previous.Verdicts.Changes(next.Verdicts, sessionVerdictsEqual) {
 			beforeBusy, beforeOK := busyOf(previous.Verdicts.GetShared(id))
@@ -109,6 +110,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 		}
 	}
 	next.ActivityMutedCards = previous.ActivityMutedCards
+	next.ActivityForms = previous.ActivityForms
 	if len(ids) == 0 {
 		next.Metadata.UnreadFrontiers = previous.Metadata.UnreadFrontiers
 		next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals
@@ -143,6 +145,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 		}
 	}
 	projected := projectStates(next, ids, committed)
+	next.ActivityForms = projected.forms
 	next.Metadata.FormHolders = previous.Metadata.FormHolders
 	next.Metadata.SessionAttention = previous.Metadata.SessionAttention
 	next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals
@@ -522,6 +525,18 @@ func failureIdentitiesEqual(a, b *core.FailureIdentity) bool {
 	return a.Generation == b.Generation && a.State == b.State && reflect.DeepEqual(a.LastError, b.LastError)
 }
 
+// subtreeSettled is whether the session's own worker is idle and nothing under
+// it is busy. A descendant that is only unreachable or in transition leaves
+// SubtreeIdle false, so work-complete tracking and waits stay cautious, but
+// it is not work: that descendant's own row says what is wrong with it, and
+// this session's status says a sub-agent is disconnected.
+func subtreeSettled(verdict *wiretypes.SessionVerdict) bool {
+	if verdict == nil || !verdict.Idle {
+		return false
+	}
+	return verdict.SubtreeIdle || (!verdict.DescendantsBusy && !verdict.ReviewWorking && !verdict.Working)
+}
+
 func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention) core.NotificationDismissal {
 	if attention == core.SessionAttentionFailed {
 		// Configuration, view and review failures are current conditions, not
@@ -542,6 +557,7 @@ func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention cor
 }
 
 type attentionProjection struct {
+	forms   []core.ActivityFeedEntry
 	muted   map[string]wiretypes.NotificationCard
 	states  map[string]core.SessionAttention
 	targets map[string]core.NotificationDismissal
@@ -571,9 +587,15 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		lifecycles[operation.SessionID] = operation.Kind
 	}
 	questions := map[string]struct{}{}
-	type nativeForm = struct {
-		V0 string
-		V1 *core.NativeAgentSummary
+	// Each pending request is an independent Activity event. Only the
+	// session summary chooses a single representative request.
+	var forms []core.ActivityFeedEntry
+	addForm := func(id, holder string, form wiretypes.CardForm) {
+		forms = append(forms, core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: id, Holder: holder, RequestID: form.RequestID, CreatedAtMs: form.RaisedAtMs, Native: form.IsNative(), FormMessage: &form.Message})
+	}
+	type nativeForm struct {
+		owner string
+		form  wiretypes.CardForm
 	}
 	nativeForms := map[string]nativeForm{}
 	// Native children never receive semantic assessments. A harness form
@@ -583,7 +605,20 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		if !native.PendingInput || native.Agent.State != core.NativeAgentStateRunning {
 			continue
 		}
-		current := native.Agent.OwnerSessionID
+		owner := native.Agent.OwnerSessionID
+		var form wiretypes.CardForm
+		if req := native.PendingInputRequestID; req != nil {
+			var raised int64
+			if native.PendingInputRaisedAtMs != nil {
+				raised = *native.PendingInputRaisedAtMs
+			}
+			var message string
+			if native.PendingInputMessage != nil {
+				message = *native.PendingInputMessage
+			}
+			form = wiretypes.CardFormNative(source, native.GenerationOrdinal, *req, raised, message)
+		}
+		current := owner
 		visited := map[string]struct{}{}
 		needsPublicationOwner := true
 		for {
@@ -596,11 +631,12 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				break
 			}
 			questions[current] = struct{}{}
-			if needsPublicationOwner {
+			if needsPublicationOwner && native.PendingInputRequestID != nil {
+				addForm(current, owner, form)
 				// A session's own request takes precedence over any descendant.
 				selected, held := nativeForms[current]
-				if !held || (current == native.Agent.OwnerSessionID && selected.V1.Agent.OwnerSessionID != current) {
-					nativeForms[current] = nativeForm{V0: source, V1: native}
+				if !held || (current == native.Agent.OwnerSessionID && selected.owner != current) {
+					nativeForms[current] = nativeForm{owner: owner, form: form}
 				}
 				needsPublicationOwner = record.NotificationsIgnored
 			}
@@ -616,30 +652,28 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 	type formSource struct {
 		id          string
 		personOwned bool
+		form        wiretypes.CardForm
 	}
 	var sources []formSource
-	for id, tail := range runtimeArg.Transcripts.All() {
-		if len(tail.Header.PendingElicitations) == 0 {
-			continue
-		}
-		personOwned := false
-		for i := range tail.Header.PendingElicitations {
-			if !tail.Header.PendingElicitations[i].GoesToParent() {
-				personOwned = true
-				break
+	direct := map[string]wiretypes.CardForm{}
+	collect := func(id string, request core.ElicitationRequest, key string, personOwned bool) {
+		var raised int64
+		if committed != nil {
+			if turn := committed.Turns.GetShared(id); turn != nil {
+				raised = turn.PendingFormTimes[key]
 			}
 		}
-		sources = append(sources, formSource{id, personOwned})
+		form := wiretypes.CardFormElicitation(&request, raised)
+		sources = append(sources, formSource{id, personOwned, form})
 	}
-	// Every review's questions count, whichever review stands for the
-	// session in its status.
-	for i := range runtimeArg.Metadata.Reviews {
-		review := &runtimeArg.Metadata.Reviews[i]
-		for j := range review.Questions {
-			question := &review.Questions[j]
-			// A reviewer is a managed child: its ordinary questions belong
-			// to the reviewed session's agent, like any child's.
-			sources = append(sources, formSource{question.Role, !question.Request.GoesToParent()})
+	for id, tail := range runtimeArg.Transcripts.All() {
+		for _, request := range tail.Header.PendingElicitations {
+			collect(id, request, request.ID, !request.GoesToParent())
+		}
+	}
+	for _, review := range runtimeArg.Metadata.Reviews {
+		for _, q := range review.Questions {
+			collect(q.Role, q.SessionRequest(), q.Request.ID, !q.Request.GoesToParent())
 		}
 	}
 	for _, source := range sources {
@@ -654,6 +688,8 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			// A form answered here takes precedence over any descendant.
 			waitingHolders[id] = id
 			holders[id] = id
+			addForm(id, id, source.form)
+			direct[id] = source.form
 		}
 		if !personOwned {
 			continue
@@ -681,6 +717,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				waitingHolders[current] = id
 			}
 			if needsPublicationOwner && !ancestor.NotificationsIgnored {
+				addForm(current, id, source.form)
 				if _, held := holders[current]; !held {
 					holders[current] = id
 				}
@@ -735,13 +772,12 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				state = core.SessionAttentionFailed
 			} else if hasQuestion {
 				state = core.SessionAttentionNeedsInput
-			} else if verdict != nil && !verdict.SubtreeIdle {
+			} else if verdict != nil && !subtreeSettled(verdict) {
 				state = core.SessionAttentionWorking
 			} else {
 				state = core.SessionAttentionIdle
 			}
-		case record.State == core.SessionStateDisconnected || view == nil || !view.Connected ||
-			(view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable):
+		case sessionUnreachable(record, view, transitioning):
 			state = core.SessionAttentionUnreachable
 		case failedReview(reviewsOf(runtimeArg, id)):
 			state = core.SessionAttentionFailed
@@ -753,7 +789,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				// Findings deliver themselves to the agent's mailbox. They
 				// do not wait for a person. A real reviewer question is
 				// already `NeedsInput` above, via `questions.contains(id)`.
-				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean && verdict != nil && verdict.SubtreeIdle {
+				if _, clean := phase.Verdict.(core.ReviewVerdictClean); clean && subtreeSettled(verdict) {
 					state = core.SessionAttentionIdle
 				} else {
 					state = core.SessionAttentionWorking
@@ -784,7 +820,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				state = core.SessionAttentionImportant
 			} else if legacyImportant {
 				state = core.SessionAttentionImportant
-			} else if verdict != nil && verdict.Idle && verdict.SubtreeIdle {
+			} else if subtreeSettled(verdict) {
 				state = core.SessionAttentionIdle
 			} else {
 				state = core.SessionAttentionWorking
@@ -795,19 +831,23 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		if state == core.SessionAttentionIdle && verdictWorking {
 			state = core.SessionAttentionWorking
 		}
-		var holder *string
-		if held, ok := holders[id]; ok && state == core.SessionAttentionNeedsInput {
-			holder = &held
-		}
 		var card *wiretypes.NotificationCard
 		switch state {
 		case core.SessionAttentionNeedsInput, core.SessionAttentionImportant, core.SessionAttentionIdle, core.SessionAttentionWorking:
 			if !transitioning && record.State != core.SessionStateCheckpointing {
-				var native *nativeForm
-				if form, ok := nativeForms[id]; ok {
-					native = &form
+				var holder *string
+				var form *wiretypes.CardForm
+				if state == core.SessionAttentionNeedsInput {
+					held, ok := holders[id]
+					native, hasNative := nativeForms[id]
+					if ok && (held == id || !hasNative || native.owner != id) {
+						f := direct[held]
+						holder, form = &held, &f
+					} else if hasNative {
+						holder, form = &native.owner, &native.form
+					}
 				}
-				if built, ok := notificationCard(runtimeArg, id, state, raisedQuestion, holder, native, committed); ok {
+				if built, ok := notificationCard(runtimeArg, id, state, raisedQuestion, holder, form); ok {
 					card = &built
 				}
 			}
@@ -910,7 +950,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			delete(waitingHolders, id)
 		}
 	}
-	return attentionProjection{muted: muted,
+	return attentionProjection{muted: muted, forms: forms,
 		states:  attention,
 		targets: targets,
 		holders: waitingHolders,
@@ -1006,10 +1046,7 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return text, true
 }
 
-func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention, raisedQuestion *core.InferredQuestion, holder *string, native *struct {
-	V0 string
-	V1 *core.NativeAgentSummary
-}, committed *store.CommittedState) (wiretypes.NotificationCard, bool) {
+func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention, raisedQuestion *core.InferredQuestion, holder *string, form *wiretypes.CardForm) (wiretypes.NotificationCard, bool) {
 	record := runtimeArg.Records.GetShared(id)
 	if record == nil {
 		return wiretypes.NotificationCard{}, false
@@ -1075,89 +1112,12 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	default:
 		badge = core.NotificationKindImportant
 	}
-	var directForm *wiretypes.CardForm
-	if holder != nil {
-		holderID := *holder
-		raisedAt := func(request string) int64 {
-			if committed == nil {
-				return 0
-			}
-			turn := committed.Turns.GetShared(holderID)
-			if turn == nil {
-				return 0
-			}
-			return turn.PendingFormTimes[request]
-		}
-		if tail := runtimeArg.Transcripts.GetShared(holderID); tail != nil {
-			pending := tail.Header.PendingElicitations
-			for i := len(pending) - 1; i >= 0; i-- {
-				request := &pending[i]
-				if !runtimeArg.Subagents.ContainsKey(holderID) || !request.GoesToParent() {
-					form := wiretypes.CardFormElicitation(request, raisedAt(request.ID))
-					directForm = &form
-					break
-				}
-			}
-		}
-		if directForm == nil {
-			var questions []*wiretypes.ReviewerQuestion
-			for i := range runtimeArg.Metadata.Reviews {
-				review := &runtimeArg.Metadata.Reviews[i]
-				for j := range review.Questions {
-					questions = append(questions, &review.Questions[j])
-				}
-			}
-			for i := len(questions) - 1; i >= 0; i-- {
-				question := questions[i]
-				if question.Role == holderID && !question.Request.GoesToParent() {
-					raisedAtMs := raisedAt(question.Request.ID)
-					request := question.SessionRequest()
-					form := wiretypes.CardFormElicitation(&request, raisedAtMs)
-					directForm = &form
-					break
-				}
-			}
-		}
-	}
-	var nativeRequest *string
-	if native != nil && badge == core.NotificationKindNeedsInput {
-		nativeRequest = native.V1.PendingInputRequestID
-	}
-	nativeIsOwn := nativeRequest != nil && native.V1.Agent.OwnerSessionID == id
-	var cardHolder *string
-	var form *wiretypes.CardForm
-	switch {
-	case directForm != nil && ((holder != nil && *holder == id) || !nativeIsOwn):
-		if holder != nil {
-			held := *holder
-			cardHolder = &held
-		}
-		form = directForm
-	case nativeRequest != nil:
-		owner := native.V1.Agent.OwnerSessionID
-		cardHolder = &owner
-		var raisedAtMs int64
-		if native.V1.PendingInputRaisedAtMs != nil {
-			raisedAtMs = *native.V1.PendingInputRaisedAtMs
-		}
-		var message string
-		if native.V1.PendingInputMessage != nil {
-			message = *native.V1.PendingInputMessage
-		}
-		built := wiretypes.CardFormNative(native.V0, native.V1.GenerationOrdinal, *nativeRequest, raisedAtMs, message)
-		form = &built
-	default:
-		if holder != nil {
-			held := *holder
-			cardHolder = &held
-		}
-	}
 	return wiretypes.NotificationCard{
 		SinceMs: 0,
 		Badge:   badge,
 		Entries: entries,
 
-		Holder: cardHolder,
+		Holder: holder,
 		Form:   form,
 	}, true
 }

@@ -162,6 +162,8 @@ type corpusExpected struct {
 	SubtreeIdle        bool                  `json:"subtree_idle"`
 	WorkingSubagents   int                   `json:"working_subagents"`
 	ActivityKind       string                `json:"activity_kind"`
+	// DescendantsDisconnected is omitted from the fixture when false.
+	DescendantsDisconnected bool `json:"descendants_disconnected"`
 }
 
 func (e *corpusExpected) UnmarshalJSON(data []byte) error {
@@ -211,6 +213,9 @@ func corpusBuild(t *testing.T, c *corpusCase) (wiretypes.RuntimeProjection, stor
 		var operational *core.SharedSnapshot[core.RelayOperationalState]
 		if session.Operational != nil {
 			defaults := runtimeTestOperational(id)
+			// A connected worker has reported its goal and execution state. The
+			// dashboard reads a Codex worker that has not as unknown, not idle.
+			defaults.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 			encoded, err := json.Marshal(defaults)
 			if err != nil {
 				t.Fatal(err)
@@ -479,6 +484,7 @@ func TestTurnStatusCorpus(t *testing.T) {
 				{"working_descendants", some(verdict.WorkingDescendants), jsonOf(want.WorkingDescendants)},
 				{"api.subtree_idle", wire("subtree_idle"), jsonOf(want.SubtreeIdle)},
 				{"api.working_subagents", wire("working_subagents"), jsonOf(want.WorkingSubagents)},
+				{"descendants_disconnected", some(verdict.DescendantsDisconnected), jsonOf(want.DescendantsDisconnected)},
 			}
 			for _, f := range fields {
 				prefix := fmt.Sprintf("%s/%s %s", c.Name, id, f.name)

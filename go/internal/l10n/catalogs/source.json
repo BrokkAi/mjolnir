@@ -16153,6 +16153,11 @@
       ],
       "other": "Sub-agents %s were stopped by the suspend"
     },
+    "Sub-agent disconnected": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Sub-agent policy": {
       "in": [
         "internal/setup/doctor_harness.go"

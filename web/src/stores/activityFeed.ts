@@ -30,9 +30,17 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
       case 'decision':
         if (ref.decision_id) entry = byId.get(activityDecisionId(ref.decision_id));
         break;
-      case 'form':
-        entry = byId.get(`form:${sessionId}:${ref.holder}:${ref.request_id}:${timestampMs}`);
+      case 'form': {
+        if (row.notifications_ignored || !ref.request_id || !ref.holder || ref.form_message == null) break;
+        const formRow = { ...row, notification_card: {
+          badge: 'needs_input' as const, holder: ref.holder, entries: [], dismissal: null,
+          form: { source: ref.native ? 'native' as const : 'elicitation' as const, request_id: ref.request_id,
+            raised_at_ms: timestampMs, message: ref.form_message },
+        } };
+        entry = { kind: 'notification', id: `form:${sessionId}:${ref.seq}`, sessionId, timestampMs, part: 'form',
+          item: { row: formRow, timestamp: timestampMs, badge: 'needs_input' } };
         break;
+      }
       case 'work_complete':
         if (ref.episode_id) entry = byId.get(workCompleteEntryId(sessionId, ref.episode_id));
         break;
@@ -59,7 +67,8 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
 // rendered sequence while one request is in flight and forget stale replies.
 export function activityReader(refresh: () => void) {
   let generation = 0;
-  let incarnation: string | null = null;
+  let incarnation = '';
+  let highWater = 0;
   let desired = 0;
   let acknowledged = 0;
   let saving = false;
@@ -68,7 +77,7 @@ export function activityReader(refresh: () => void) {
   let seen = new Set<string>();
   function reset() {
     generation++;
-    desired = acknowledged = 0;
+    desired = acknowledged = highWater = 0;
     saving = false;
     clearTimeout(retry);
     retry = undefined;
@@ -80,7 +89,7 @@ export function activityReader(refresh: () => void) {
     const current = generation;
     saving = true;
     const sent = desired;
-    void markActivityRead(sent).then(result => {
+    void markActivityRead(sent, incarnation).then(result => {
       if (generation !== current) return;
       if (result.read_through_seq < sent) throw new Error('Activity changed before acknowledgement');
       saving = false;
@@ -98,10 +107,11 @@ export function activityReader(refresh: () => void) {
     });
   }
   function project(session: Session, feed: ActivityFeed, visible: boolean) {
-    if (incarnation !== session.snapshotIncarnation) {
+    if (incarnation !== feed.incarnation || feed.high_water_seq < highWater) {
       reset();
-      incarnation = session.snapshotIncarnation;
+      incarnation = feed.incarnation;
     }
+    highWater = feed.high_water_seq;
     const { entries, sequences, launches } = activityDeck(session, feed);
     acknowledged = Math.max(acknowledged, feed.read_through_seq);
     if (visible && session.auth === 'signed_in' && sameCursor(session.cursor, session.decisionCardsCursor)) {
