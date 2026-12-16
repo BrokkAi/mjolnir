@@ -281,6 +281,12 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 			return DashboardActionNone{}
 		}
 	}
+	// Decision drafts have no prompt history service. Do not let the
+	// editor enter a search that can never get a result.
+	editorKey := standbyPromptKey(key).Key()
+	if code, mod := chat.NormalizeKey(editorKey.Code, editorKey.Mod); code == 'r' && mod.Contains(tea.ModCtrl) {
+		return DashboardActionNone{}
+	}
 	if key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
 		return d.decisionActionKey(card, conversation, decisionControlAsk, key.IsRepeat)
 	}
@@ -430,7 +436,7 @@ func (d *DashboardState) submitDecision(
 	}
 	commandID, err := client.NewCommandID("decision-response")
 	if err != nil {
-		state.errors[card.DecisionID] = l10n.F("Could not send: %v", err)
+		d.decisionFailure(card.DecisionID, l10n.F("Could not send: %v", err))
 		return DashboardActionNone{}
 	}
 	state.inFlight[card.DecisionID] = decisionInFlight{commandID: commandID, kind: kind, text: note}
@@ -458,7 +464,7 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 	state := &d.notifications.decisions
 	cmd, err := client.NewCommandID("decision-question")
 	if err != nil {
-		state.errors[id] = l10n.F("Could not send: %v", err)
+		d.decisionFailure(id, l10n.F("Could not send: %v", err))
 		return DashboardActionNone{}
 	}
 	if reply.askID == "" {
@@ -535,7 +541,7 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 	reply := state.replies[decisionReplyKeyPrefix+decisionID]
 	if result != nil {
 		delete(state.inFlight, decisionID)
-		state.errors[decisionID] = decisionFailureText(result)
+		d.decisionFailure(decisionID, decisionFailureText(result))
 		return true
 	}
 	if flight.question {
@@ -550,6 +556,13 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 		reply.askID = ""
 	}
 	return true
+}
+
+// The status row can be above the viewport even while the buttons are
+// visible. Report failures in the shared notice bar and keep them on the card.
+func (d *DashboardState) decisionFailure(id, message string) {
+	d.notifications.decisions.errors[id] = message
+	d.SetFailureNotice(message)
 }
 
 func decisionFailureText(err error) string {

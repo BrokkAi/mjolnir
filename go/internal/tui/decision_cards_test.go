@@ -747,6 +747,7 @@ func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
 	d.ShowPriority()
 	d.focus = FocusNotifications
 	d.HandleKey(altKey('2'))
+	d.HandleKey(ctrlKey('r'))
 	typeDecisionText(d, "why?")
 	control := SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlAsk}
 	drawn(d, 120, 70)
@@ -932,6 +933,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if d.ApplyClipboardText(&paste, "other card") {
 		t.Fatal("clipboard read followed a replacement in the same session")
 	}
+	d.HandleKey(ctrlKey('r'))
 	typeDecisionText(d, "keep both?")
 	lines = draw()
 	ask, ok := componentEventsClick(d, point(lines, "Ask")).(DashboardActionAskDecisionQuestion)
@@ -940,6 +942,10 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	}
 	d.HandlePaste("blocked")
 	d.DecisionResponseFinished(ask.DecisionID, ask.CommandID, fmt.Errorf("lost response"))
+	if text, ok := d.Notice(); !ok || !strings.Contains(text, "lost response") {
+		t.Fatalf("missing failure notice outside the scrolling card: %q", text)
+	}
+	d.ClearNotice()
 	retry, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
 	if !ok || retry.RequestID != ask.RequestID || retry.Question != ask.Question {
 		t.Fatalf("inline retry %#v", retry)
@@ -954,6 +960,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 		t.Fatalf("inline steer %#v", steer)
 	}
 	d.DecisionResponseFinished(steer.DecisionID, steer.CommandID, fmt.Errorf("not delivered"))
+	d.ClearNotice()
 	d.HandleKey(key(tea.KeyEscape))
 	lines = draw()
 	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)
