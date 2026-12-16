@@ -3626,6 +3626,7 @@
       "one": "Le sous-agent %s a été arrêté par la suspension",
       "other": "Les sous-agents %s ont été arrêtés par la suspension"
     },
+    "Sub-agent disconnected": "Sous-agent déconnecté",
     "Sub-agent policy": "Politique des sous-agents",
     "Sub-agent question": "Question du sous-agent",
     "Sub-agents": "Sous-agents",

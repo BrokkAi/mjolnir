@@ -74,11 +74,9 @@ test('Activity orders notifications, expands the full message, offers Open, Dism
   server.handle('GET', '/api/v1/sessions/n1/notification-message', () => ({
     json: { session_id: 'n1', text: '**Full** question body' },
   }));
-  server.handle('POST', '/api/v1/actions', ({ entry }) => {
-    if (entry.body?.action === 'set-operator-away') {
-      server.publishDelta({ metadata: { operator_away: entry.body.away } });
-    }
-    return {};
+  server.handle('PUT', '/api/v1/operator/away', ({ entry }) => {
+    server.publishDelta({ metadata: { operator_away: entry.body?.away } });
+    return { status: 204 };
   });
   const { context, page, guards } = await guardedPage(browser, {
     viewport: PHONE,
@@ -113,14 +111,14 @@ test('Activity orders notifications, expands the full message, offers Open, Dism
     }
     expect(postedActions(server).filter(body => body.action === 'dismiss-notification')).toHaveLength(0);
 
-    // AFK is a single toggle that posts the operator state.
+    // AFK is a single toggle that puts the operator state.
     await page.getByRole('button', { name: 'Go AFK' }).click();
     await expect.poll(() =>
-      postedActions(server).filter(body => body.action === 'set-operator-away').length,
+      server.requests('PUT', '/api/v1/operator/away').length,
     ).toBe(1);
     expect(
-      postedActions(server).find(body => body.action === 'set-operator-away'),
-    ).toEqual({ action: 'set-operator-away', away: true });
+      server.requests('PUT', '/api/v1/operator/away')[0].body,
+    ).toEqual({ away: true });
     await expect(page.getByText(/Operator away is on/)).toBeVisible();
     await guards.assertClean();
   } finally {

@@ -15,6 +15,7 @@ The desktop app, under desktop/build/:
     icons/*.png  Linux, one file per size, which is how electron-builder
                  installs them into the hicolor theme.
     icon.png     1024 pixels. The window icon on Linux, and the preview.
+    trayTemplate.png, trayTemplate@2x.png  macOS menu bar silhouettes.
 
 The web viewer, under web/public/ and again in the bundle the Go build embeds
 (go/internal/server/data/web/dist/), and the documentation site's favicon:
@@ -77,7 +78,7 @@ def hammer(detail: bool) -> str:
     {bolt}"""
 
 
-def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool, shrink: float = 1.0) -> str:
+def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool, shrink: float = 1.0, template: bool = False) -> str:
     size = 1024 - 2 * inset
     scale = size / 1000 * (1.0 if detail else 1.08) * shrink
     # Turned 35 degrees, the hammer's box is off centre; (-62, 66) puts it back.
@@ -85,6 +86,10 @@ def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool, shrink:
         f"translate({inset + size / 2} {inset + size / 2}) scale({scale}) "
         f"translate(-62 66) rotate(35) translate(-500 -500)"
     )
+    if template:
+        return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g transform="{place}"><path d="{HEAD}"/><path d="{HANDLE}"/><path d="{POMMEL}"/></g>
+</svg>'''
     tile = f'x="{inset}" y="{inset}" width="{size}" height="{size}" rx="{radius}"'
     glow = f'<rect {tile} fill="url(#glow)"/>' if detail else ""
     under = (
@@ -164,6 +169,9 @@ def main() -> int:
     for px in (16, 24, 32, 48, 64, 128, 256, 512):
         render(plain(px), px, BUILD / "icons" / f"{px}x{px}.png")
     render(plain(1024), 1024, BUILD / "icon.png")
+    tray = svg(inset=0, radius=0, tile_shadow=False, detail=False, template=True)
+    render(tray, 18, BUILD / "trayTemplate.png")
+    render(tray, 36, BUILD / "trayTemplate@2x.png")
 
     with tempfile.TemporaryDirectory() as scratch:
         tmp = Path(scratch)

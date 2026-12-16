@@ -66,13 +66,25 @@ export interface ConnectionsOptions {
   env: NodeJS.ProcessEnv;
   load: () => Promise<Persisted>;
   save: (state: Persisted) => Promise<void>;
+  /** Saving failed; live connection changes still take effect. */
+  onSaveError?: (error: unknown) => void;
   /** Told whenever what state() answers may have changed. */
   onChange?: () => void;
 }
 
 export class Connections {
   private readonly options: ConnectionsOptions;
-  private activeId: string | null = null;
+  private selection: { id: string | null } = { id: null };
+  private get activeId(): string | null { return this.selection.id; }
+  private set activeId(id: string | null) {
+    if (id !== this.selection.id) this.selection = { id };
+  }
+
+  /** The selection cannot become current again after switching away and back. */
+  selectionScope(): () => boolean {
+    const selected = this.selection;
+    return () => this.selection === selected;
+  }
   private remotes: StoredConnection[] = [];
   private local: Target | null = null;
   private localError: string | null = null;
@@ -106,10 +118,8 @@ export class Connections {
   private async load(): Promise<void> {
     const persisted = await this.options.load();
     this.remotes = persisted.remotes;
-    this.activeId = persisted.activeId;
-    if (this.activeId !== LOCAL_ID && !this.remotes.some(remote => remote.id === this.activeId)) {
-      this.activeId = LOCAL_ID;
-    }
+    this.activeId = persisted.activeId === LOCAL_ID || this.remotes.some(remote => remote.id === persisted.activeId)
+      ? persisted.activeId : LOCAL_ID;
     // A window that asked before the saved connections were read learns
     // which daemon it is waiting for.
     this.options.onChange?.();
@@ -144,6 +154,18 @@ export class Connections {
 
   get activeIsLocal(): boolean {
     return this.activeId === LOCAL_ID;
+  }
+
+  /** A configured destination, including the local daemon while it is unreachable. */
+  destination(id: string): { name: string; local: boolean } | null {
+    if (id === LOCAL_ID) return { name: 'This computer', local: true };
+    const remote = this.remotes.find(item => item.id === id);
+    return remote ? { name: remote.name, local: false } : null;
+  }
+
+  /** The selected connection, including a local daemon still being discovered. */
+  get selectedId(): string | null {
+    return this.activeId;
   }
 
   /**
@@ -235,7 +257,16 @@ export class Connections {
     await this.persist();
   }
 
-  private persist(): Promise<void> {
-    return this.options.save({ activeId: this.activeId, remotes: this.remotes });
+  private async persist(): Promise<void> {
+    try {
+      await this.options.save({ activeId: this.activeId, remotes: this.remotes });
+    } catch (error) {
+      try {
+        if (this.options.onSaveError) this.options.onSaveError(error);
+        else console.error('Could not save daemon connections:', error);
+      } catch (reportError) {
+        console.error('Could not report daemon connection save failure:', reportError);
+      }
+    }
   }
 }
