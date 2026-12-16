@@ -976,7 +976,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	draft.SetSingleLinePromptText("Why")
 	for _, shortcut := range []tea.KeyPressMsg{ctrlKey('u'), ctrlKey('w'), key(21), altKey('b'), altKey('d')} {
 		d.HandleKey(shortcut)
-		if d.inlineDecisions.editing || draft.SingleLinePromptText() != "Why" {
+		if d.Focus() == FocusDecisionReply || draft.SingleLinePromptText() != "Why" {
 			t.Fatalf("%v edited a hidden decision draft", shortcut)
 		}
 	}
@@ -984,7 +984,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if lines := draw(); !anyLineContains(lines, "Enter edit reply") || !anyLineContains(lines, "Quick reply: Why") {
 		t.Fatalf("visible inbox draft in navigation mode: %v", lines)
 	}
-	if sent := d.HandleKey(key(tea.KeyEnter)); !d.inlineDecisions.editing || d.decisionBlocked(&checkin) {
+	if sent := d.HandleKey(key(tea.KeyEnter)); d.Focus() != FocusDecisionReply || d.decisionBlocked(&checkin) {
 		t.Fatalf("Enter should focus the visible inbox draft: %#v", sent)
 	}
 	d.HandleKey(key(tea.KeyEscape))
@@ -1019,10 +1019,22 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	draw()
 	d.HandleKey(key(tea.KeyEscape))
 	draw()
-	if sent := d.HandleKey(key(tea.KeyEnter)); !d.inlineDecisions.editing || d.decisionBlocked(&checkin) {
+	if sent := d.HandleKey(key(tea.KeyEnter)); d.Focus() != FocusDecisionReply || d.decisionBlocked(&checkin) {
 		t.Fatalf("Enter after Escape should only focus the editor: %#v", sent)
 	}
 	draw()
+	// The input loop may deliver the entire round trip without drawing.
+	d.HandleKey(key(tea.KeyTab))
+	if !d.PromptHasFocus() {
+		t.Fatalf("Tab from Quick Reply landed on %v", d.Focus())
+	}
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if d.Focus() != FocusSessionDecisions {
+		t.Fatalf("Shift+Tab from Prompt landed on %v", d.Focus())
+	}
+	if sent := d.HandleKey(key(tea.KeyEnter)); d.Focus() != FocusDecisionReply || d.decisionBlocked(&checkin) {
+		t.Fatalf("Enter after returning to the card sent the saved draft: %#v", sent)
+	}
 	instruction, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
 	if !ok || instruction.Kind != core.DecisionResponseKindNote || instruction.Note != "Proceed" || instruction.DecisionID != checkin.DecisionID {
 		t.Fatalf("check-in instruction %#v", instruction)

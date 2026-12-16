@@ -268,7 +268,7 @@ func (d *DashboardState) ShowSession() {
 func (d *DashboardState) normalizeFocus() {
 	switch d.mainView {
 	case MainViewPriority:
-		if d.focus == FocusPrompt || d.focus == FocusTranscript || d.focus == FocusSessionDecisions {
+		if d.focus == FocusPrompt || d.focus == FocusTranscript || d.focus.tabStop() == FocusSessionDecisions {
 			d.focus = FocusNotifications
 		}
 	case MainViewSession:

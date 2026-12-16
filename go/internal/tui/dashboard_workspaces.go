@@ -601,7 +601,7 @@ func (d *DashboardState) FocusSessions() bool {
 // Pane sizes are the user's setting, so Tab never changes them.
 func (d *DashboardState) CycleFocus(reverse bool) bool {
 	previous := d.focus
-	d.focus = cycleControl(d.focus, d.focusRing(), reverse)
+	d.focus = cycleControl(d.focus.tabStop(), d.focusRing(), reverse)
 	if d.focus != FocusNotifications {
 		d.notifications.decisions.qaArmed = ""
 	}

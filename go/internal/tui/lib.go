@@ -1132,7 +1132,17 @@ const (
 	FocusTranscript
 	FocusPrompt
 	FocusSessionDecisions
+	FocusDecisionReply
 )
+
+// The conversation card and its reply share one Tab stop. Returning to
+// the card always lands on navigation, even before the next draw.
+func (f Focus) tabStop() Focus {
+	if f == FocusDecisionReply {
+		return FocusSessionDecisions
+	}
+	return f
+}
 
 // SupportPane is a dashboard pane whose height the user can control.
 type SupportPane uint8

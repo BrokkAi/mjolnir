@@ -432,7 +432,7 @@ func headingFor(dashboard *DashboardState, scope Scope) string {
 // it after the prefix, so typing in a conversation lists the Sessions pane's
 // group rather than none at all.
 func paneScope(focus Focus) Scope {
-	switch focus {
+	switch focus.tabStop() {
 	case FocusWorkspaces:
 		return ScopeGlobal
 	case FocusTargets:

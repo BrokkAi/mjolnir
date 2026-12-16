@@ -341,7 +341,7 @@ func (h KeyHint) acceptsFocus(focus Focus) bool {
 	if !chat.IsCharKeyCode(h.code) {
 		return true
 	}
-	switch focus {
+	switch focus.tabStop() {
 	case FocusPrompt:
 		return false
 	case FocusNotifications, FocusTranscript, FocusSessionDecisions:

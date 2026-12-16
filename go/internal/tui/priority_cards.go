@@ -263,7 +263,7 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 			row.Min.X += labelWidth
 		}
 		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
-		editing := !c.conversation || dashboard.inlineDecisions.editing
+		editing := !c.conversation || dashboard.focus == FocusDecisionReply
 		editor.DrawSingleLinePrompt(frame, row, editing && !blocked && active && c.focused && !dashboard.ModalOpen())
 	})
 	if card.Suspended {
@@ -875,7 +875,6 @@ type inlineDecisionPane struct {
 	active      string // last painted decision, independent of layout and feed order
 	step        int    // explicit previous/next request, applied on the next draw
 	top, rows   int
-	editing     bool
 	revealInput bool
 }
 
@@ -911,9 +910,10 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	if pane.active != card.DecisionID {
 		d.notifications.scrollbar.Clear()
 		d.notifications.decisions.qaArmed = ""
+		d.focus = d.focus.tabStop()
 		*pane = inlineDecisionPane{active: card.DecisionID}
 	}
-	focused := d.focus == FocusSessionDecisions
+	focused := d.focus.tabStop() == FocusSessionDecisions
 	panel := chat.Panel(focused).WithPadding(chat.Padding{Left: 1, Right: 1})
 	ctx := streamContext{dashboard: d, conversation: true, focused: focused, width: panel.Inner(available).Dx(), now: d.now()}
 	entry := d.decisionEntry(card)
