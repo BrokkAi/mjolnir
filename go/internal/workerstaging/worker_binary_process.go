@@ -1429,7 +1429,7 @@ func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecut
 		digest = strings.ToLower(value.SHA256)
 	case WorkerBinaryAvailabilityLocal:
 		parent := filepath.Dir(value.Path)
-		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
+		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == pinnedWorkerFileName() && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
 			digest = strings.ToLower(filepath.Base(parent))
 		} else {
 			if err := ctx.Err(); err != nil {
