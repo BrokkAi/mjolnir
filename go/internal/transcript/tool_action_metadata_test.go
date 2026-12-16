@@ -316,12 +316,25 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	if preview == nil || operator == nil {
 		t.Fatal("missing argv preview")
 	}
+	for _, path := range []string{"./git ", " git", "git  status"} {
+		p := ToolCommandPreview(&unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": []string{path, "status"}})})
+		if p == nil {
+			t.Fatalf("no preview for %q", path)
+		}
+		if got, ok := parser.CommandPatternKey(*p); ok {
+			t.Errorf("ambiguous executable %q grouped as %q", *p, got)
+		}
+	}
 	for source, want := range map[string]string{
 		OneLine("git commit -m '"+strings.Repeat("x", 300)+"'", 256): "",
 		`LANG="$locale" git status`:                                  "git",
 		`/my\ tools/git status`:                                      "git",
 		`"/my tools/git" status`:                                     "git",
 		"helper () { git status; }":                                  "",
+		OneLine("git "+strings.Repeat("x", 250)+"&& make", 256):      "",
+		OneLine("git "+strings.Repeat("x", 249)+"& make", 256):       "git",
+		"git show;…":                                                 "",
+		"git status &":                                               "git",
 		"git show; echo 'clipped…":                                   "git",
 		"git status &&":                                              "",
 		"git <<EOF":                                                  "",

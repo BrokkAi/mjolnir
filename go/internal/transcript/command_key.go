@@ -19,13 +19,18 @@ func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
 	if p.parser == nil {
 		p.parser = syntax.NewParser(syntax.Variant(syntax.LangBash))
 	}
+	// The clipping marker is display text, never shell source.
+	source, clipped := strings.CutSuffix(source, "…")
 	file, err := p.parser.Parse(strings.NewReader(source), "")
 	if len(file.Stmts) == 0 {
 		return "", false
 	}
 	stmt := file.Stmts[0]
-	if !stmt.Semicolon.IsValid() && (err != nil || strings.HasSuffix(source, "…")) {
-		return "", false
+	// A separator at the cut may be only part of an operator such as &&.
+	if err != nil || clipped {
+		if !stmt.Semicolon.IsValid() || int(stmt.End().Offset()) >= len(source) {
+			return "", false
+		}
 	}
 	// Bash accepts an unfinished here-document at EOF. A one-line
 	// preview cannot contain the closing line, even in a pipeline.

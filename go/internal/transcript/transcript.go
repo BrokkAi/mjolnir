@@ -729,19 +729,15 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 			}
 			argv[i] = text
 		}
-		if len(argv) == 0 {
+		if len(argv) == 0 || argv[0] == "" {
 			return nil
 		}
-		first := strings.TrimSpace(argv[0])
-		if first == "" {
-			return nil
-		}
-		if isShellInterpreter(first) {
+		if isShellInterpreter(argv[0]) {
 			if script, ok := shellScriptArgument(argv[1:]); ok {
 				return toolSummarySourceShell{script: script}
 			}
 		}
-		return toolSummarySourceArgv{executable: first, arguments: slices.Clone(argv[1:])}
+		return toolSummarySourceArgv{executable: argv[0], arguments: argv[1:]}
 	}
 	return nil
 }
