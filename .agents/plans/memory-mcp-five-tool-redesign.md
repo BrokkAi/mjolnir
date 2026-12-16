@@ -15,7 +15,7 @@ After this redesign completes, both agents (via the `mj-memory` MCP server serve
 2. `search_history` performs full-text SQLite FTS5 search across all sessions or scoped `session_ids` with a required `query`, returning excerpts carrying `i`, honest `role` (`user`, `assistant`, `tool`, or `event`), and (for tool calls) `action_id`.
 3. `read_session` reads a slice or page of one session's transcript in canonical unfiltered `i` coordinates, returning a compact redacted session header, messages with structured tool metadata and `action_id`, and clean message-boundary continuations (with no `aggregate` mode).
 4. `list_actions` filters, sorts (`newest`, `oldest`, `slowest`), and optionally hydrates redacted tool inputs and outputs (via orthogonal `action_ids`, `include_input`, `include_output`, `offset`, and a page `max_chars` budget) across one or many sessions, always returning `{ actions: [...] }` with canonical snapshot `i`.
-5. `summarize_actions` aggregates tool calls across one or many sessions grouped by `tool`, `command`, `session`, or `error`, with optional exemplar `samples` carrying `(action_id, session_id, i)` so an agent can spot recurring shell or tool patterns in a single call, inspect representative inputs/outputs with `list_actions`, and jump straight into surrounding conversation with `read_session`.
+5. `summarize_actions` aggregates tool calls across one or many sessions grouped by `tool`, `session`, or `error`, with optional exemplar `samples` carrying `(action_id, session_id, i)` so an agent can spot recurring shell or tool patterns in a single call, inspect representative inputs/outputs with `list_actions`, and jump straight into surrounding conversation with `read_session`.
 
 You can observe the result end-to-end against an isolated daemon (`env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID ... go/bin/mj --instance memory-v4-smoke` with private `MJ_DATA_DIR`, `MJ_CONFIG_DIR`, `HOME`, `XDG_DATA_HOME`, and `SESSIONWIKI_DATA`): exercise a real managed session containing a failing ordinary shell command and a retained `spawn_worker` call alongside a polled Antigravity fixture, talk directly to `mj-worker memory-mcp --history-socket <path>` to verify `tools/list` advertises exactly the five tools and all five execute cleanly, verify CLI commands (`mj history sessions`, `mj history search`, `mj history read`, `mj history actions`, `mj history summary`) and live-to-archived transitions, and verify rolling wire compatibility between protocol-124 workers and the protocol-125 daemon.
 
@@ -135,7 +135,7 @@ Key terms used throughout this plan:
 
 Repository files touched across the four milestones:
 
-- Extraction and pattern keys: `go/internal/transcript/transcript.go`, `go/internal/transcript/transcript_bash.go`, new `go/internal/transcript/command_key.go`, `go/internal/transcript/tool_action_metadata_test.go`, `go/internal/mjimport/nativeparser/tool_summary_mjolnir_test.go`.
+- Preview extraction: `go/internal/transcript/transcript.go`, `go/internal/transcript/tool_action_metadata_test.go`, `go/internal/mjimport/nativeparser/tool_summary_mjolnir_test.go`.
 - Store snapshot loader: `go/internal/store/database_materialized.go` (export `LoadToolCallDetailIn` accepting an existing `Queryer` + `dataDir` so batch hydration reuses the read transaction).
 - Core wire types, validation, relay gating, MCP allowlist, and guidance: `go/internal/core/history.go`, `go/internal/core/history_test.go`, `go/internal/core/relay.go`, `go/internal/core/relay_protocol_test.go`, `go/internal/core/mjolnir_mcp.go`, `go/internal/core/session_instructions.go`.
 - Negotiated peer protocol plumbing: `go/internal/sessionruntime/session_manager_standalone.go`, `go/internal/sessionruntime/session_manager_standalone_history_test.go`, `go/internal/daemon/daemon_process_run.go`, `go/internal/daemon/server_runtime_api.go`.
@@ -149,9 +149,9 @@ Repository files touched across the four milestones:
 
 The implementation proceeds in four incremental, independently verifiable milestones. No SQLite schema migration is performed.
 
-### Milestone 1: Scoped History Preview Extraction, and `mvdan.cc/sh` Command Pattern Keys
+### Milestone 1: Scoped History Preview Extraction
 
-Goal: Capture `command_preview` for Antigravity and other fixture-verified harness keys without altering live non-history UI presentation caches, and add best-effort shell command pattern extraction reusing the existing bash parser in `go/internal/transcript/`.
+Goal: Capture `command_preview` for Antigravity and other fixture-verified harness keys without altering live non-history UI presentation caches.
 
 Work:
 
@@ -162,10 +162,7 @@ Work:
    - In the target-key fallback list (line 770), add only the fixture-verified path keys from the native adapters: `"Path"`, `"TargetFile"` (Antigravity `adapters_antigravity.go:1005-1016`), `"notebook_path"` (Claude `adapters_claude_code.go:306-327`), and `"target_path"`, `"targetPath"`, `"filename"` (Muse `adapters_muse.go:827-857`) alongside existing `"path"`, `"file_path"`, `"filePath"`, `"filepath"`, `"pattern"`. Do NOT add unproven generic keys (`script`, `query`, `url`) that could widen permanent searchable retention.
    - Note explicitly: this improves newly projected Mjolnir calls and newly polled/refreshed native calls; already-compacted or unchanged cached rows are not retroactively rewritten.
 
-2. In `go/internal/transcript/command_key.go`:
-   Use the existing shell parser to read the first command word. Use the executable basename, normalize Windows launcher suffixes, and skip subcommand inference. The bounded, redacted preview can lose information. Keep the tool name as the fallback. Quote executable paths with spaces when flattening argument lists for new previews.
-
-Result and proof: Run `go/scripts/go-dev test ./internal/transcript ./internal/core ./internal/mjimport/nativeparser -count=1`. Add real-fixture regressions (marking the Antigravity blank-preview defect with `// Hard-won: ef7b33f3aa: ...`) proving `testdata/antigravity/agy-1.5.7-linux.jsonl:2,5` produces non-empty redacted `command_preview`s, protected Mjolnir MCP calls stay `nil`, and `CommandPatternKey` handles assignments, wrappers, paths with spaces, Windows launchers and dynamic names.
+Result and proof: Run `go/scripts/go-dev test ./internal/transcript ./internal/core ./internal/mjimport/nativeparser -count=1`. Add real-fixture regressions (marking the Antigravity blank-preview defect with `// Hard-won: ef7b33f3aa: ...`) proving `testdata/antigravity/agy-1.5.7-linux.jsonl:2,5` produces non-empty redacted `command_preview`s and protected Mjolnir MCP calls stay `nil`.
 
 
 ### Milestone 2: Core v4 Wire Types, Negotiated Protocol Dispatch, Unified Engine, and Scaled Benchmark
@@ -193,7 +190,7 @@ Work:
    - Add ONE shared public boundary helper `DecodePublicHistoryQuery(tool string, rawArgs json.RawMessage) (HistoryQuery, error)` used identically by `workermcp/memory_mcp_history.go` (for the 5 advertised tools) and `server/server_api_history.go` (for HTTP):
      - Enforces the 5 public tools (`list_sessions`, `search_history`, `read_session`, `list_actions`, `summarize_actions`).
      - Inspects raw JSON keys BEFORE decoding to reject removed/v3-only fields even when passed as zero/false: rejects `aggregate`, `start`, `before`, and `limit` on `read_session`, and rejects the unadvertised singular `session_id` alias on `search_history` at the strict public boundary (while `workermcp/memory_mcp_history.go` retains explicit resumed-transcript compatibility only for the legacy calls protected by `memory_mcp_test.go:246-330`, as detailed in Milestone 3).
-     - Enforces non-whitespace `query` (1-4096 bytes) on `search_history`, rejects explicit `session_ids: []` and `action_ids: []` everywhere (treating absent or `null` `session_ids` on `search_history` as omitted), validates `role` in `{"user", "assistant", "tool", "event", "dialogue"}`, validates `sort` in `{"newest", "oldest", "slowest"}`, validates `group_by` in `{"tool", "command", "session", "error"}`, validates `sort_by` in `{"count", "failed", "duration"}`, validates `since`/`until`, `min_duration_ms >= 0`, limits, and requires `offset > 0` on `list_actions` ONLY when `len(action_ids) == 1` and `include_input != include_output` (exactly one true).
+     - Enforces non-whitespace `query` (1-4096 bytes) on `search_history`, rejects explicit `session_ids: []` and `action_ids: []` everywhere (treating absent or `null` `session_ids` on `search_history` as omitted), validates `role` in `{"user", "assistant", "tool", "event", "dialogue"}`, validates `sort` in `{"newest", "oldest", "slowest"}`, validates `group_by` in `{"tool", "session", "error"}`, validates `sort_by` in `{"count", "failed", "duration"}`, validates `since`/`until`, `min_duration_ms >= 0`, limits, and requires `offset > 0` on `list_actions` ONLY when `len(action_ids) == 1` and `include_input != include_output` (exactly one true).
      - Wraps all public/engine client input errors (invalid arguments, bad cursor, out-of-range offset, malformed FTS query, `"self"` without a caller on HTTP, ambiguous/invalid project) in `core.Refusal` (invalid request) so `server_api_failure.go:188-204` returns HTTP 400 instead of 500 while relay MCP returns the same clear error string.
 
 3. Snapshot-reusing detail loader (`go/internal/store/database_materialized.go`):
@@ -234,7 +231,6 @@ Work:
      - Share the exact scope, self-exclusion, `unresolved_sessions`, tool filter, and filter predicates with `listActions` (with `group_by == "error"` implying `a.is_error = 1`).
      - Exact group identities:
        - `tool`: raw stored `tool_name` (exact binary grouping).
-       - `command`: keyed internally by `(kind, key)` where `kind="command"` uses `transcript.CommandPatternKey(command_preview)` for command tools with non-empty preview and `kind="tool"` falls back to `tool_name`, emitting both `key` and `kind` on each group so shell commands and non-shell tools never collide.
        - `session`: `session_id`; resolve redacted live `title`, `project`, `harness` ONLY for the `<= limit` winning sessions.
        - `error`: structured tuple `(tool_name, exit_code, signal, trim160(error_snippet))` with explicit `tool_name`, `exit_code`, `signal`, `error_snippet` fields on the group and deterministic display `key`.
      - Metrics: `total`, `failed`, `measured` (count of `duration_ms IS NOT NULL AND duration_ms >= 0`), `total_duration_ms` (`null` when `measured == 0`, `0` when all measured are `0`), `max_duration_ms` (`null` when `measured == 0`), `total_groups`.
@@ -292,7 +288,7 @@ Work:
 2. Run a reproducible isolated end-to-end check (see `Concrete Steps`) with inherited `MJ_CONFIG_DIR`, `MJ_DATA_DIR`, and `MJ_SESSION_ID` unset and `SESSIONWIKI_DATA` pinned inside `$TMP`:
    - Start isolated daemon (`--instance memory-v4-smoke`).
    - Seed both (a) a real managed session with a failing shell command, a retained `spawn_worker` call, and a child session ID, and (b) a polled Antigravity fixture (`agy-1.5.7-linux.jsonl` copied into the isolated `$HOME` Antigravity root). Wait/poll until `mj history sessions --json` reports both sessions and `index_state == "ready"`.
-   - Exercise all 5 CLI subcommands (`mj history sessions`, `search`, `read`, `actions`, `summary --group-by command --samples 2`), verifying HTTP 400 on malformed cursor/offset/blank query.
+   - Exercise all 5 CLI subcommands (`mj history sessions`, `search`, `read`, `actions`, `summary --group-by tool --samples 2`), verifying HTTP 400 on malformed cursor/offset/blank query.
    - Connect directly to `go/bin/mj-worker memory-mcp --history-socket <worker-socket>` over stdio JSON-RPC to observe live `tools/list` (exact 5 names) and live `tools/call` across all 5 tools.
    - Destroy/archive the managed session and confirm `mj history sessions`, `search`, `read`, `summary`, and `actions --tool spawn_worker --input` all still return complete data while non-spawn warm output reports unavailable cleanly.
    - Stop the isolated daemon (`env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID ... go/bin/mj --instance memory-v4-smoke daemon stop`), confirm PID exited, and remove `$TMP`.
@@ -301,6 +297,12 @@ Work:
    - Update localized docs (`es/`, `fr/`, `pt-br/`) following `.agents/docs/docs-translation.md` (note per `AGENTS.md:569-571`, English docs updates are required and translations may be refreshed in the same pass or tracked cleanly).
 4. Run final quality gates (outside sandbox for `go test`): `gofmt -l`, `go/scripts/sumcheck`, `golangci-lint run ./...` (from `go/`), `GOOS=darwin go vet ./...` and `GOOS=windows go vet ./...` (from `go/`), `CGO_ENABLED=1 go/scripts/go-dev test -race ./internal/core ./internal/history ./internal/workermcp ./internal/worker ./internal/sessionruntime`, and `go -C go/scripts/l10ncheck run . ../..`. Commit clean reviewable slices and run `request_review` before pushing to `origin/master`.
 
+
+### Follow-up on this branch after publishing the five tools
+
+Add `command` to the public decoder, MCP schema and CLI choices together. Implement `CommandPatternKey(commandPreview string) (string, bool)` in `go/internal/transcript/command_key.go` with the existing shell parser. For command tools, group by the first visible literal executable basename after leading assignments. Normalize Windows launcher suffixes. Preserve wrappers, leave arguments uninterpreted and use the tool name for unknown names. Key groups by the pair `(kind, key)` and return both fields so a command and a tool with the same name stay separate.
+
+Test assignments, wrappers, paths with spaces, Windows launchers, dynamic names and truncated previews. Benchmark command grouping and run `mj history summary --group-by command --samples 2` against the isolated fixture across harnesses. Verify the fourth grouping under each sort order and update localized examples.
 
 ## Concrete Steps
 
@@ -341,7 +343,7 @@ Reproducible isolated Milestone 4 smoke test skeleton:
     #      $MJ history sessions --json
     #      $MJ history search "migration" --json
     #      $MJ history read <session_id> --begin <i> --end <i+1> --role dialogue --json
-    #      $MJ history summary --group-by command --samples 2 --json
+    #      $MJ history summary --group-by tool --samples 2 --json
     #      $MJ history actions --failed --output --max-chars 8000 --json
     #      $MJ history actions --tool spawn_worker --input --json
     # 4. Probe worker MCP stdio directly:
@@ -360,7 +362,7 @@ Follow `AGENTS.md:645-688`: add integration, golden, tricky-condition, and real-
 4. **Honest `tool` vs. `event` counts:** On a fixture session with 28 indexed tool calls and 4 mailbox/system notices, `list_sessions` reports `message_counts.tool == 28`, `message_counts.event == 4`, `action_count == 28`. Reading with explicit `slice_begin=0, slice_end=32` (or paginating the 20-item default via `next`) returns all 28 messages for `role="tool"` and 4 messages for `role="event"`.
 5. **Authoritative detail availability & privacy:** Using the existing broken warm-detail regression pattern (`go/internal/history/query_test.go:54-105`), unprobed list rows emit `detail_available: null` for warm sessions, `true` for retained `spawn_*`, and `false` for archived non-spawn rows. Probed batch hydration via `LoadToolCallDetailIn` withholds protected non-spawn MCP I/O, returns retained `spawn_*` input before and after archive, allows ordinary non-Mjolnir homonyms (`web_fetch`), reports unavailable `.mjtd` per-row without failing sibling rows, and redacts secrets on titles, projects, candidates, inputs, and outputs.
 6. **Batch I/O budgeting, non-polymorphic `input`, and cursors:** `list_actions` paginates cleanly under `max_chars` (including `max_chars=1` with both `include_input` and `include_output` emitting `output_deferred: true` rather than zero-progress continuations), emits `input` only for complete JSON values and `input_excerpt` with `input_chars`/`input_offset`/`input_next_offset` when truncated or paged, handles Unicode/emoji and JSON scalars, sorts `newest`/`oldest`/`slowest` deterministically with `NULLS LAST` and zero-value preservation, and never emits a trailing `next_cursor` on the final page.
-7. **Cross-harness pattern discovery:** Given real fixtures mixing Claude `Bash`, Codex `exec_command` (including `/bin/bash -lc ...`), and Antigravity `testdata/antigravity/agy-1.5.7-linux.jsonl:2,5`, `summarize_actions(group_by="command", samples=2)` groups previews with the same literal executable name with exemplar `(action_id, session_id, i)` samples. All four `group_by` dimensions (`tool`, `command`, `session`, `error`) and three `sort_by` orders (`count`, `failed`, `duration`) are verified with ties, unmeasured `NULL` vs. measured `0` durations, and repeated/blank previews filling up to `samples`.
+7. **Summary coverage.** All three `group_by` dimensions (`tool`, `session`, `error`) and three `sort_by` orders (`count`, `failed`, `duration`) are verified with ties, unmeasured `NULL` vs. measured `0` durations, and repeated/blank previews filling up to `samples`.
 8. **HTTP 400 vs. 500 & CLI parity:** HTTP returns 400 (via `core.Refusal`) on blank search query, `aggregate: false` on read, `session_ids: []`, invalid cursor, out-of-range offset, malformed FTS query, and `"self"` over HTTP. CLI renders all five subcommands in both `--json` and human-readable modes (including hydrated I/O, truncation notices, usage, and summary samples).
 9. **Scaled read benchmark & EXPLAIN verification:** `EXPLAIN QUERY PLAN` for unrestricted `list_sessions` uses `idx_history_sessions_sort` with no temporary B-tree sort, and `BenchmarkHistoryV4Queries` on a scaled isolated fixture completes all 5 query shapes well within the 60-second query budget with bounded allocations.
 
@@ -377,17 +379,17 @@ Example end-to-end pattern-discovery call flow once implemented:
     1. summarize_actions({
          "project": "mjolnir",
          "since": "2026-12-01",
-         "group_by": "command",
+         "group_by": "tool",
          "sort_by": "count",
          "limit": 20,
          "samples": 2
        })
        -> {
             "total": 412, "failed": 37, "measured": 410, "total_duration_ms": 184210,
-            "group_by": "command", "total_groups": 48,
+            "group_by": "tool", "total_groups": 48,
             "groups": [
               {
-                "key": "go test", "kind": "command", "count": 94, "failed": 19,
+                "key": "run_command", "count": 94, "failed": 19,
                 "measured": 94, "total_duration_ms": 122400, "max_duration_ms": 8420,
                 "samples": [
                   {
@@ -437,10 +439,6 @@ In `go/internal/core/relay.go`:
 In `go/internal/store/database_materialized.go`:
 
     func LoadToolCallDetailIn(q Queryer, dataDir string, sessionID string, stableID string) (core.ToolCallDetailResult, error)
-
-In `go/internal/transcript/command_key.go`:
-
-    func CommandPatternKey(commandPreview string) (string, bool)
 
 In `go/internal/sessionruntime/session_manager_standalone.go`:
 
