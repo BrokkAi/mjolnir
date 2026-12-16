@@ -38,6 +38,9 @@ function makeTray(platform: NodeJS.Platform = 'win32') {
 
 test('a tray menu shows both counts and drops targets after a clear or connection switch', () => {
   const { controller, opened, state, menu, setConnection } = makeTray('linux');
+  assert.equal(controller.isActive(), false);
+  controller.setLinuxHostAvailable(true);
+  assert.equal(controller.isActive(), true);
   controller.setState(state());
   assert.equal(menu()[0].label, '1 needs you · 3 working');
   const item = menu()[2];
@@ -131,6 +134,9 @@ test('closing the window keeps the app in the tray by default and only quitting 
   assert.equal(shouldHideWindowOnClose('darwin', false, { ...DEFAULT_DESKTOP_PREFS, showTray: false, minimizeToTray: false }, false), true);
   assert.equal(shouldHideWindowOnClose('darwin', true, DEFAULT_DESKTOP_PREFS, true), false);
   const linux = makeTray('linux');
+  assert.equal(linux.controller.isActive(), false);
+  linux.controller.setLinuxHostAvailable(true);
+  assert.equal(linux.controller.isActive(), true);
   assert.equal(linux.menu().find(item => item.type === 'checkbox')?.checked, false);
   linux.controller.setMinimizeToTray(true);
   assert.equal(linux.menu().find(item => item.type === 'checkbox')?.checked, true);

@@ -439,9 +439,8 @@ const (
 	// ObservationCheckProbeBuild: its build matches the local probe binary,
 	// so it reports what a probe would.
 	ObservationCheckProbeBuild ObservationCheck = iota
-	// ObservationCheckNoProbe: none. This machine runs no worker, so no
-	// probe can ever describe a profile, and a session's worker is the only
-	// source there is.
+	// ObservationCheckNoProbe: none. A caller with no local probe to compare
+	// against lets a session's observation stand in for one.
 	ObservationCheckNoProbe
 )
 
@@ -450,9 +449,6 @@ const (
 // a managed bare worker that matches it may; container and ambient
 // installations cannot establish that match. False is Rust's None.
 func ObservationCheckFor(target core.TargetLocator) (ObservationCheck, bool) {
-	if !core.LocalProfileProbes {
-		return ObservationCheckNoProbe, true
-	}
 	switch target.(type) {
 	case core.TargetLocatorLocalBare, core.TargetLocatorSshBare, core.TargetLocatorSshHostBare, core.TargetLocatorAwsEc2:
 		return ObservationCheckProbeBuild, true
@@ -666,8 +662,8 @@ func resolveCachedDiscovery(refresh bool, current func(choices *core.ProfileConf
 	return Discovery{Choices: *cached, Probed: false, Failure: err}, nil
 }
 
-// DiscoveryUnsupported is discovery that no retry can make succeed: this
-// machine runs no local worker to probe a profile with. The profile's
+// DiscoveryUnsupported is discovery that no retry can make succeed, such as
+// a machine with no local worker to probe a profile with. The profile's
 // capabilities stay unknown; its sessions still offer the harness's own
 // choices.
 type DiscoveryUnsupported struct{}
@@ -704,11 +700,6 @@ func DiscoveryIsUnsupported(err error) bool {
 }
 
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
-	// Checked first, so a profile that is also not signed in is still
-	// reported as the failure no retry can fix.
-	if !core.LocalProfileProbes {
-		return core.ProfileConfig{}, DiscoveryUnsupported{}
-	}
 	if err := profile.EnsureReady(profileID); err != nil {
 		return core.ProfileConfig{}, err
 	}
