@@ -282,7 +282,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		hasRequestQueue bool
 		remoteRecovery  bool
 		sourceTarget    string
-		isSubagent      bool
 	}
 	facts, err := withOwner2(r, func(owner *runtimeStateOwner) (sourceFacts, error) {
 		controllerArg := owner.controller()
@@ -301,7 +300,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			hasRequestQueue: controllerArg.SourceHasRequestQueue(source.ID),
 			remoteRecovery: (source.State == core.SessionStateError || active) &&
 				controller.RecordedPlacementIsRemote(source.Target),
-			isSubagent: controllerArg.State.Subagents.ContainsKey(selection.SessionID),
 		}, nil
 	})
 	if err != nil {
@@ -422,14 +420,10 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 				preparation.StopsSubagents = true
 			}
 		}
-		operationalSnapshot := snapshot.Operational
-		operational := operationalSnapshot.Mut()
-		operational.QueuedPrompts = []core.QueuedRelayPrompt{}
+		operational := snapshot.Operational.Get()
 		purpose := core.MovePurposeManual
 		if quota != nil && preparation.InPlace && !preparation.CrossHarness {
-			purpose = controller.QuotaMovePurpose(facts.isSubagent)
-		} else {
-			operational.CheckpointBarrier = nil
+			purpose = core.MovePurposeQuotaRetry
 		}
 		preparation.Active = preparation.Active || !operational.SafeToMove(facts.harness, purpose)
 		if quota != nil && purpose != core.MovePurposeManual {
@@ -442,7 +436,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 				preparation.Selection.SessionID,
 				preparation.Fingerprint,
 				operational,
-				facts.isSubagent,
 			)
 			if err != nil {
 				return core.MovePreparation{}, err

@@ -653,7 +653,7 @@ var ErrQuotaMoveBusy = errors.New("waiting for active work before automatic Move
 const QuotaMoveDeferred = "deferred"
 
 // Bind automatic Move confirmation to the turn that stopped for quota.
-func QuotaMoveFingerprint(sessionID string, base string, operational *core.RelayOperationalState, child bool) (string, error) {
+func QuotaMoveFingerprint(sessionID string, base string, operational *core.RelayOperationalState) (string, error) {
 	var protocol uint32
 	if operational.RelayProtocolVersion != nil {
 		protocol = *operational.RelayProtocolVersion
@@ -664,7 +664,7 @@ func QuotaMoveFingerprint(sessionID string, base string, operational *core.Relay
 	if !core.QuotaRecoveryIsCurrent(operational) {
 		return "", errors.New("quota Move assessment was superseded")
 	}
-	if !child && operational.NativeSessionIsReady() && operational.Facts().QuotaMoveWorkInFlight() {
+	if operational.QuotaMoveWorkInFlight() {
 		return "", ErrQuotaMoveBusy
 	}
 	return digest([]any{

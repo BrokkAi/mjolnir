@@ -130,7 +130,7 @@ func (r quotaRetry) blocked(view *client.ManagedSessionView, now time.Time) bool
 	if !equalOptions(r.revision, optionalAssessmentRevision(view)) {
 		return false
 	}
-	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().Facts().QuotaMoveWorkInFlight()
+	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().QuotaMoveWorkInFlight()
 }
 
 func (r quotaRetry) panickedFor(view *client.ManagedSessionView) bool {

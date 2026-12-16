@@ -685,20 +685,14 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				return err
 			}
 			if operation.QuotaStopReason != nil {
-				check := operational
-				check.QueuedPrompts = nil
-				purpose := QuotaMovePurpose(c.State.Subagents.ContainsKey(id))
-				if purpose == core.MovePurposeQuotaRetry && check.Facts().QuotaMoveWorkInFlight() {
+				if operational.QuotaMoveWorkInFlight() {
 					return ErrQuotaMoveBusy
 				}
-				if !check.SafeToMove(sourceHarness, purpose) {
+				if !operational.SafeToMove(sourceHarness, core.MovePurposeQuotaRetry) {
 					return errors.New("automatic quota Move aborted because the session is working")
 				}
 			} else if !operation.AcknowledgeInterruption {
-				check := operational
-				check.QueuedPrompts = nil
-				check.CheckpointBarrier = nil
-				if !(check.SafeToMove(sourceHarness, core.MovePurposeManual) && !inPlaceRestartBlockedByWork(&operational)) {
+				if !(operational.SafeToMove(sourceHarness, core.MovePurposeManual) && !inPlaceRestartBlockedByWork(&operational)) {
 					return errors.New("active work started after preparation; confirm Move again with interruption acknowledgement")
 				}
 			} else if inPlaceRestartBlockedByWork(&operational) {

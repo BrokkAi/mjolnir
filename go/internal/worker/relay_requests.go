@@ -1179,9 +1179,11 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 	if r.verdictHarness != nil {
 		harness = *r.verdictHarness
 	}
-	context := core.NewIdleContext(harness, core.WorkerReplacementOther).
-		WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
-	context.Suspend = suspend
+	context := core.NewIdleContext(harness, core.WorkerReplacementOther)
+	if suspend {
+		context = core.NewSuspendIdleContext(harness)
+	}
+	context = context.WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
 	// Non-waking notices travel in the checkpoint. A wake owns the next
 	// turn, and a hook is already delivering every event in its lease.
 	if lease := r.hookLease(); lease != nil {
