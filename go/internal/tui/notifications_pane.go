@@ -621,6 +621,8 @@ func (d *DashboardState) editQuickReply(reply *QuickReply, key tea.KeyPressMsg) 
 	result := reply.editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
 	if reply.editor.SingleLinePromptText() != before {
 		reply.askID = ""
+		// Modified keys can edit the text without claiming the key.
+		result.Consumed = true
 	}
 	switch action := result.Action.(type) {
 	case chat.ChatActionCycleFocus:

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -1055,10 +1056,14 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		return DashboardActionNone{}
 	}
 
-	// Once typing starts the single-line editor owns horizontal motion.
-	// Escape restores card navigation without discarding the draft.
+	// Only typing can start an edit from navigation. Readline shortcuts
+	// must never change a saved draft before the editor has focus.
+	editable := !d.decisionBlocked(card)
+	if editable && pressed.modifiers&^tea.ModShift == 0 && unicode.IsPrint(pressed.code) {
+		pane.edit()
+	}
 	vertical := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown
-	if !vertical && !d.decisionBlocked(card) && (pane.editing || chat.IsCharKeyCode(pressed.code) || key.Text != "") {
+	if editable && pane.editing && !vertical {
 		reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
 		action := d.editQuickReply(reply, key)
 		if action != nil {

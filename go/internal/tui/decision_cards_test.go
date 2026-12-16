@@ -972,7 +972,14 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	checkin.ReviewRound = 3
 	d.SetDecisionCards([]core.DecisionCard{checkin})
 	draw()
-	d.decisionReplyMut(checkin.DecisionID, session.ID).editor.SetSingleLinePromptText("Why")
+	draft := d.decisionReplyMut(checkin.DecisionID, session.ID).editor
+	draft.SetSingleLinePromptText("Why")
+	for _, shortcut := range []tea.KeyPressMsg{ctrlKey('u'), ctrlKey('w'), key(21), altKey('b'), altKey('d')} {
+		d.HandleKey(shortcut)
+		if d.inlineDecisions.editing || draft.SingleLinePromptText() != "Why" {
+			t.Fatalf("%v edited a hidden decision draft", shortcut)
+		}
+	}
 	d.HandleKey(key(tea.KeyEnd))
 	if lines := draw(); !anyLineContains(lines, "Enter edit reply") || !anyLineContains(lines, "Quick reply: Why") {
 		t.Fatalf("visible inbox draft in navigation mode: %v", lines)
@@ -988,7 +995,8 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	}
 	lines = draw()
 	componentEventsClick(d, point(lines, "Quick reply:"))
-	typeDecisionText(d, "?")
+	d.HandleKey(ctrlKey('u'))
+	typeDecisionText(d, "Why?")
 	lines = draw()
 	appendCombinedGolden(&output, "review question in the conversation", 120, 40, lines)
 	bottom := d.inlineDecisions.top
