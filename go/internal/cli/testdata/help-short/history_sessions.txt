@@ -1,0 +1,20 @@
+List retained sessions and activity counts
+
+Usage: mj history sessions [OPTIONS]
+
+Options:
+  -i, --instance <NAME>    Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --project <PROJECT>  Filter by project path or name
+      --no-splash          Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --session <SESSION>  Restrict to this session; repeat for several sessions
+      --since <SINCE>      Include sessions overlapping this lower time bound
+      --until <UNTIL>      Include sessions overlapping this upper time bound
+      --order <ORDER>      Session ordering [default: newest] [possible values: newest, oldest]
+      --cursor <CURSOR>    Resume from a previous next_cursor
+      --harness <HARNESS>  Filter by harness
+      --archived           Show archived sessions only
+      --unarchived         Exclude archived sessions
+      --usage              Include token usage and costs
+      --limit <LIMIT>      Most sessions to return (1–100)
+      --json               Print the response as JSON instead of text
+  -h, --help               Print help

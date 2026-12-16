@@ -228,7 +228,8 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		return queryHistory(t, "search_history", `{"query":"retry inventory","limit":1`+extra+"}")
 	}
 	first := search("")
-	defaults := search(`,"max_chars":0`)
+	// Older workers sent zero to request the default search budget.
+	defaults := queryAt(t, "search_history", `{"query":"retry inventory","limit":1,"max_chars":0}`, core.RelayHistoryV3Protocol)
 	if hit := defaults["sessions"].([]any)[0].(object)["hits"].([]any)[0].(object); hit["text"] != "🙂🙂 retry inventories" {
 		t.Fatalf("default excerpt %v", hit)
 	}

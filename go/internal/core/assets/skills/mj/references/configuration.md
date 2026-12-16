@@ -485,12 +485,7 @@ See [GitHub watch](/github-watch/) for event delivery.
 
 ## Session history `[sessionwiki]`
 
-[SessionWiki](https://github.com/jbellis/sessionwiki) is a separate tool that
-indexes AI coding sessions from many tools into one full-text SQLite index. The
-daemon always writes Mjolnir's sessions into that index under the tool name
-`mjolnir`, and Session History searches it. This section only chooses whether old
-sessions are archived, because archiving is the only part that deletes
-anything.
+Each daemon keeps session history in its own SQLite database. It imports older SessionWiki records once. Use `mj history sessions` to check the index. The setting below controls automatic archiving.
 
 ```toml
 [sessionwiki]
@@ -501,25 +496,7 @@ archive_after_days = 30
 | --- | --- | --- | --- | --- |
 | `archive_after_days` | integer | no | unset (keep every session) | Suspended sessions older than this many days are removed from Mjolnir once the history index has indexed them. `0` is rejected. |
 
-An `enabled` key written by an earlier build is still read and then ignored;
-indexing is no longer optional.
-
-Because indexing is always on and Session History searches the index and nothing else,
-the first upgrade to this build builds the index before Resume can be searched.
-The search box says **Indexing…** until that first build finishes, which on a
-large corpus of other tools' sessions can take several minutes. The list and the
-tabs work throughout, and the box opens by itself when the build ends.
-
-The history index uses SessionWiki's default location and format. There is no
-index path setting; set `SESSIONWIKI_DATA` if you move it.
-A daemon running against an overridden `MJ_DATA_DIR` indexes into
-`$MJ_DATA_DIR/sessionwiki` instead, so a test or lab daemon never writes your
-own index. Each Mjolnir instance indexes only its own sessions, and every
-instance shares the one tool name, so a single search covers them all.
-
-See [Session history](/sessions/#session-history)
-for what archiving deletes and keeps, and for the rule that the `sessionwiki`
-command-line tool must match the version Mjolnir links.
+Indexing stays enabled even if an older configuration contains `enabled = false`. Results may be incomplete while the daemon imports history.
 
 ## Sub-agents `[subagents]`
 

@@ -7,25 +7,23 @@ Arguments:
 
 Options:
       --begin <BEGIN>
-          Slice start in role-filtered messages; negative counts from the end
+          Start index before role filtering, counting from the end if negative
   -i, --instance <NAME>
           Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
       --end <END>
-          Exclusive slice end in role-filtered messages; negative counts from the end
+          Exclusive end index before role filtering, counting from the end if negative
       --no-splash
           Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --role <ROLE>
-          Restrict messages to this role [possible values: user, assistant, tool, dialogue]
+          Restrict messages to this role [possible values: user, assistant, tool, event, dialogue]
       --offset <OFFSET>
-          Character offset within the first returned message
+          Character offset within a single message
       --max-chars <MAX_CHARS>
           Total text budget for returned messages
       --max-message-chars <MAX_MESSAGE_CHARS>
           Per-message character budget
       --tail
           Read the last page of the selected range
-      --aggregate
-          Summarize the selected messages instead of printing them
       --json
           Print the response as JSON instead of text
   -h, --help

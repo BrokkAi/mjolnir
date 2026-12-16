@@ -1,7 +1,7 @@
 ---
 title: "Référence de configuration"
 description: "Référence complète du fichier config.toml de Mjolnir, y compris les profils, les secrets, les bundles, les machines, les environnements d'exécution, la relecture, la visionneuse, les chemins et les surcharges d'environnement."
-sourceHash: "e2f81e496cfa"
+sourceHash: "4248f01bb3b7"
 ---
 
 Mjolnir conserve la configuration propre à chaque utilisateur dans `config.toml`.
@@ -527,12 +527,7 @@ Consultez [GitHub Watch](/fr/github-watch/) pour la remise des événements.
 
 ## Historique des sessions `[sessionwiki]`
 
-[SessionWiki](https://github.com/jbellis/sessionwiki) est un outil distinct qui
-indexe les sessions de code IA de nombreux outils dans un seul index SQLite en
-texte intégral. Le démon écrit toujours les sessions de Mjolnir dans cet index
-sous le nom d'outil `mjolnir`, et l'historique des sessions y effectue ses
-recherches. Cette section choisit seulement si les anciennes sessions sont
-archivées, car l'archivage est la seule partie qui supprime quelque chose.
+Chaque démon conserve l’historique des sessions dans sa propre base SQLite. Il importe une fois les anciens enregistrements de SessionWiki. Utilisez `mj history sessions` pour consulter l’index. Le réglage suivant contrôle l’archivage automatique.
 
 ```toml
 [sessionwiki]
@@ -543,30 +538,7 @@ archive_after_days = 30
 | --- | --- | --- | --- | --- |
 | `archive_after_days` | entier | non | non défini (conserver toutes les sessions) | Les sessions suspendues plus anciennes que ce nombre de jours sont supprimées de Mjolnir une fois que l'index de l'historique les a indexées. `0` est rejeté. |
 
-Une clé `enabled` écrite par un build antérieur est toujours lue, puis ignorée ;
-l'indexation n'est plus facultative.
-
-Comme l'indexation est toujours active et que l'historique des sessions ne
-cherche que dans l'index, la première mise à niveau vers ce build construit
-l'index avant que Reprendre ne puisse faire l'objet d'une recherche.
-La zone de recherche affiche **Indexation…** jusqu'à la fin de cette première
-construction, ce qui peut prendre plusieurs minutes sur un grand corpus de
-sessions d'autres outils. La liste et les onglets fonctionnent pendant tout ce
-temps, et la zone s'ouvre d'elle-même lorsque la construction se termine.
-
-L'index de l'historique utilise l'emplacement et le format par défaut de
-SessionWiki. Il n'existe aucun paramètre de chemin de l'index ; définissez
-`SESSIONWIKI_DATA` si vous le déplacez.
-Un démon qui s'exécute avec un `MJ_DATA_DIR` surchargé indexe plutôt dans
-`$MJ_DATA_DIR/sessionwiki`, de sorte qu'un démon de test ou de laboratoire
-n'écrit jamais dans votre propre index. Chaque instance de Mjolnir n'indexe que
-ses propres sessions, et toutes les instances partagent le même nom d'outil, si
-bien qu'une seule recherche les couvre toutes.
-
-Consultez [Historique des sessions](/fr/sessions/#historique-des-sessions)
-pour ce que l'archivage supprime et conserve, et pour la règle selon laquelle
-l'outil en ligne de commande `sessionwiki` doit correspondre à la version que
-Mjolnir intègre.
+L’indexation reste active même si une ancienne configuration contient `enabled = false`. Les résultats peuvent être incomplets pendant l’importation de l’historique.
 
 ## Sous-agents `[subagents]`
 

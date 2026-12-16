@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida de las sesiones
 description: Crear, poner en cola, desconectar, guardar puntos de control, detener, reanudar, importar y recuperar sesiones de Mjolnir.
-sourceHash: "f3e9a4046a05"
+sourceHash: "c121b13c507e"
 ---
 
 Una sesión de Mjolnir es una conversación duradera más el destino en el que se ejecuta su harness de código. El tablero puede ir y venir: el worker del lado del destino es dueño de la cola de prompts duradera y del diario de eventos, mientras que el daemon de cada usuario se encarga de la conexión, del ciclo de vida y de la orquestación de los puntos de control, además de mantener una proyección local de ese estado.
@@ -584,17 +584,18 @@ ID o texto. Sustituye `SESSION` por el ID de sesión o un prefijo único y
 `ACTION` por el ID de una acción de los resultados.
 
 ```sh
+mj history sessions --usage
 mj history search "migration"
-mj history read SESSION --begin=-5
-mj history summary SESSION
+mj history read SESSION --begin=-5 --role user
+mj history summary --session SESSION --group-by tool --samples 2
 mj history actions --failed
-mj history action ACTION --input
+mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
 
-El ejemplo de lectura devuelve los últimos cinco mensajes. Añade `--role user`
-para ver las últimas cinco solicitudes. El intervalo incluye `--begin` y excluye
-`--end`. Usa `--json` para obtener resultados estructurados.
+El ejemplo de lectura muestra las solicitudes del usuario entre los últimos cinco mensajes. El intervalo incluye `--begin` y excluye `--end`. El filtro de rol se aplica después. Usa el índice `i` del resultado o de la acción para leer su contexto. Por ejemplo, `--begin 12 --end 13` selecciona el mensaje 12. Añade `--json` para obtener resultados estructurados.
+
+Para detalles largos, repite `--action ACTION` con solo `--input` o `--output` y pasa la siguiente posición correspondiente a `--offset`. El límite de caracteres se aplica a toda la página.
 
 Tras compactar o eliminar la sesión, las llamadas conservan una vista previa
 del comando, el estado de salida, la duración y un extracto del error si están

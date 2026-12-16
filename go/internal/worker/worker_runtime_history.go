@@ -94,7 +94,9 @@ func (e *historyEndpoint) RequestsForProtocol(protocolVersion uint32) []core.His
 		delete(e.pending, id)
 		message := fmt.Sprintf("%s requires controller relay protocol %d (connected controller uses %d); upgrade or restart the daemon",
 			feature, required, protocolVersion)
-		if required == core.RelayHistoryV3Protocol {
+		if required == core.RelayHistoryV4Protocol {
+			message += "; list_sessions, list_actions, summarize_actions, role-filtered read_session and search_history with include_self or tool/event roles require history v4"
+		} else if required == core.RelayHistoryV3Protocol {
 			message += `; query_actions, read_session slices or aggregate, and search_history listing or project/since/until filters require a newer daemon`
 		} else if required == core.RelayReadSessionV2Protocol {
 			message += `, or retry without tail, before, max_message_chars, role="dialogue", or "self"`
@@ -141,7 +143,7 @@ func (e *historyEndpoint) Complete(result core.HistoryResult) {
 
 // Query queues a history query for the controller and waits for its answer.
 func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery) (core.HistoryResult, error) {
-	if err := query.Validate(); err != nil {
+	if err := core.ValidateHistoryRequest(query, core.RelayProtocolVersion); err != nil {
 		return core.HistoryResult{}, err
 	}
 	tool := core.HistoryQueryToolName(query)

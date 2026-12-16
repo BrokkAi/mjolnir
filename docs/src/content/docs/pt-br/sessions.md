@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "f3e9a4046a05"
+sourceHash: "c121b13c507e"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -617,17 +617,18 @@ projeto, ID ou texto. Substitua `SESSION` pelo ID da sessão ou um prefixo
 único e `ACTION` pelo ID de uma ação nos resultados.
 
 ```sh
+mj history sessions --usage
 mj history search "migration"
-mj history read SESSION --begin=-5
-mj history summary SESSION
+mj history read SESSION --begin=-5 --role user
+mj history summary --session SESSION --group-by tool --samples 2
 mj history actions --failed
-mj history action ACTION --input
+mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
 
-O exemplo de leitura mostra as últimas cinco mensagens. Adicione `--role user`
-para ver os cinco últimos pedidos. O intervalo inclui `--begin` e exclui
-`--end`. Use `--json` para obter resultados estruturados.
+O exemplo de leitura mostra os pedidos do usuário entre as últimas cinco mensagens. O intervalo inclui `--begin` e exclui `--end`. O filtro de função é aplicado depois. Use o índice `i` do resultado ou da ação para ler o contexto. Por exemplo, `--begin 12 --end 13` seleciona a mensagem 12. Adicione `--json` para obter resultados estruturados.
+
+Para detalhes longos, repita `--action ACTION` apenas com `--input` ou `--output` e passe a próxima posição correspondente para `--offset`. O limite de caracteres se aplica à página inteira.
 
 Após a compactação ou exclusão, as chamadas mantêm uma prévia do comando e,
 quando disponíveis, o status de saída, a duração e um trecho do erro. A saída

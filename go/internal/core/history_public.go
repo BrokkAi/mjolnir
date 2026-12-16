@@ -196,3 +196,38 @@ func (q HistoryQuerySummarizeActions) Validate() error {
 	}
 	return validateHistoryPage(q.SessionIDs, q.Project, q.Since, q.Until, q.Limit)
 }
+
+// DecodePublicHistoryQuery keeps retired wire options out of both public APIs.
+func DecodePublicHistoryQuery(tool string, raw json.RawMessage) (HistoryQuery, error) {
+	var removed []string
+	switch tool {
+	case "list_sessions", "list_actions", "summarize_actions":
+	case "search_history":
+		removed = []string{"session_id"}
+	case "read_session":
+		removed = []string{"aggregate", "start", "before", "limit"}
+	default:
+		return nil, RefusalUnusablef("unknown history tool")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, RefusalUnusablef("history arguments must be an object")
+	}
+	for _, key := range removed {
+		if fields[key] != nil {
+			return nil, RefusalUnusablef("%s does not accept %s", tool, key)
+		}
+	}
+	data, err := transcriptMarshalAdjacent("tool", tool, "arguments", raw)
+	if err != nil {
+		return nil, err
+	}
+	query, err := DecodeHistoryQuery(data)
+	if err != nil {
+		return nil, RefusalUnusable(err.Error())
+	}
+	if err := ValidateHistoryRequest(query, RelayHistoryV4Protocol); err != nil {
+		return nil, RefusalUnusable(err.Error())
+	}
+	return query, nil
+}

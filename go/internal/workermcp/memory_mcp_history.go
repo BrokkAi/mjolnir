@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,18 +67,8 @@ func (c *historyClient) call(params any) (any, bool, error) {
 	if !ok {
 		arguments = jsonvalue.Object{}
 	}
-	encoded, err := jsonvalue.Marshal(jsonvalue.Object{
-		{Key: "tool", Value: name},
-		{Key: "arguments", Value: arguments},
-	})
+	query, err := decodeMemoryCall(name, arguments)
 	if err != nil {
-		return nil, false, err
-	}
-	query, err := core.DecodeHistoryQuery(encoded)
-	if err != nil {
-		return nil, false, err
-	}
-	if err := query.Validate(); err != nil {
 		return nil, false, err
 	}
 	result, err := c.send(query)
@@ -241,12 +232,45 @@ func (r *historyShutdownReader) Close() error {
 	return nil
 }
 
-// historyToolDefinitions is the MCP definitions of the history tools:
-// `search_history`, `read_session`, and `query_actions`. `get_session_brief`,
-// `search_sessions`, and `search_session` still dispatch through
-// historyClient.call for resumed transcripts and older workers; retire
-// their variants and handlers once RelayMinProtocolVersion >=
-// RelayReadSessionV2Protocol.
+// Resumed transcripts can still issue retired tool calls and legacy paging.
+// The singular session spelling is accepted only at the worker boundary.
+func decodeMemoryCall(name string, arguments any) (core.HistoryQuery, error) {
+	obj, _ := arguments.(jsonvalue.Object)
+	legacy := false
+	switch name {
+	case "read_session":
+		for _, k := range []string{"start", "before", "limit"} {
+			if _, ok := obj.Get(k); ok {
+				legacy = true
+			}
+		}
+		if _, ok := obj.Get("aggregate"); ok {
+			legacy = false
+		}
+	case "search_history":
+		_, legacy = obj.Get("session_id")
+	case "list_actions", "list_sessions", "summarize_actions":
+	default:
+		legacy = true
+	}
+	if legacy {
+		encoded, err := jsonvalue.Marshal(jsonvalue.Object{{Key: "tool", Value: name}, {Key: "arguments", Value: arguments}})
+		if err != nil {
+			return nil, err
+		}
+		q, err := core.DecodeHistoryQuery(encoded)
+		if err != nil {
+			return nil, err
+		}
+		return q, core.ValidateHistoryRequest(q, core.RelayHistoryV4Protocol)
+	}
+	raw, err := jsonvalue.Marshal(arguments)
+	if err != nil {
+		return nil, err
+	}
+	return core.DecodePublicHistoryQuery(name, raw)
+}
+
 func historyToolDefinitions() []any {
 	type member = jsonvalue.Member
 	integer := func(members ...member) jsonvalue.Object {
@@ -278,82 +302,49 @@ func historyToolDefinitions() []any {
 	str := func(description string) jsonvalue.Object {
 		return jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: description}}
 	}
-	searchHistory := tool(
-		"search_history",
-		"Full-text search of earlier coding sessions, across all of them or within chosen ones. Matching is SQLite FTS5 with the `porter unicode61` tokenizer, case-insensitive, never regular expressions. Supported: Porter word stemming (`inventory` finds `inventories`, `retry` finds `retries`); whitespace-separated terms, all of which must match (AND); \"quoted phrases\" matching adjacent tokens in order (still Porter-stemmed, not literal byte-exact: \"retry inventory\" can match \"retries inventories\"); `OR` or `|` between alternatives, which bind tighter than AND (`1591 OR 1589 mbx` means `(1591 OR 1589) AND mbx`); and an explicit trailing `*` for prefixes (`a25b06ab*`, `5992*`, `diff-scop*`), which is how to find a short SHA, a session ID prefix, or a partial word. Not supported: regular expressions, and leading or mid-word wildcards (`*foo`, `foo*bar`). Scope: omit session_ids to search all indexed top-level sessions newest first, excluding the calling session (reported as self_hits_omitted). A global search returns one excerpt and a match count per session, up to limit. Continue with next_cursor or search within a session for every hit. Pass session_ids (1 to 50 session IDs, unique prefixes, native UUIDs, or \"self\") for an uncapped search inside those sessions only. Sub-agent transcripts are not indexed; they appear in unresolved_sessions with parent_session_id and report_dir. Every hit carries i (message index), excerpt_offset, next_offset (when the excerpt was cut), text_chars, and hits_in_session. Omit query or use an empty query to list recent sessions; since and until filter sessions by interval overlap. Expand a hit with read_session(session_id, slice_begin=i, slice_end=i+1), use slice_begin=-1 for the last message, or aggregate=true for a whole-session summary. With zero hits, term_counts lists the matches per term, and prefix_hits shows how many a trailing `*` would add. Indexed snapshots can lag live sessions and may omit timestamps or older tool output.",
-		jsonvalue.Object{
-			{Key: "project", Value: str("Filter by project path.")},
-			{Key: "since", Value: str("Inclusive interval overlap start: RFC3339 or UTC YYYY-MM-DD.")},
-			{Key: "until", Value: str("Inclusive interval overlap end: RFC3339 or UTC YYYY-MM-DD.")},
-			{Key: "query", Value: str("Optional; omit or leave empty to list sessions. Terms, \"phrases\", `a OR b` alternatives, and `prefix*` terms. Not a regular expression.")},
-			{Key: "session_ids", Value: jsonvalue.Object{
-				{Key: "type", Value: "array"},
-				{Key: "items", Value: jsonvalue.Object{{Key: "type", Value: "string"}}},
-				{Key: "maxItems", Value: 50},
-				{Key: "description", Value: "Search only these sessions: session IDs, unique prefixes, native UUIDs, or \"self\" for the calling session. Omit to search all sessions."},
-			}},
-			{Key: "role", Value: jsonvalue.Object{
-				{Key: "type", Value: "string"},
-				{Key: "enum", Value: []any{"user", "assistant", "tool", "dialogue"}},
-				{Key: "description", Value: "Match only messages from this role. \"dialogue\" matches user and assistant messages, not tool summaries."},
-			}},
-			{Key: "order", Value: jsonvalue.Object{
-				{Key: "type", Value: "string"},
-				{Key: "enum", Value: []any{"newest", "oldest"}},
-				{Key: "default", Value: "newest"},
-				{Key: "description", Value: "Order sessions by creation time and messages by position, newest or oldest first."},
-			}},
-			{Key: "limit", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 50}, member{Key: "default", Value: 20},
-				member{Key: "description", Value: "Hits per page. Context messages do not count."})},
-			{Key: "context_messages", Value: integer(member{Key: "minimum", Value: 0}, member{Key: "maximum", Value: 5}, member{Key: "default", Value: 0},
-				member{Key: "description", Value: "Adjacent messages to return before and after each hit."})},
-			{Key: "max_chars", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 64000}, member{Key: "default", Value: 16000},
-				member{Key: "description", Value: "Character budget for the page. A page returns fewer hits plus next_cursor rather than exceed it."})},
-			{Key: "cursor", Value: str("next_cursor from the previous page of the same query, role, and scope.")},
-		},
-	)
+	enum := func(values ...string) jsonvalue.Object {
+		items := make([]any, len(values))
+		for i, v := range values {
+			items[i] = v
+		}
+		return jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "enum", Value: items}}
+	}
+	bounded := func(minimum, maximum int) jsonvalue.Object {
+		return integer(member{Key: "minimum", Value: minimum}, member{Key: "maximum", Value: maximum})
+	}
+	boolType := jsonvalue.Object{{Key: "type", Value: "boolean"}}
+	role := enum("user", "assistant", "tool", "event", "dialogue")
+	slice := jsonvalue.Object{{Key: "type", Value: []any{"integer", "null"}}}
+	cursor := str("Resume with next_cursor and the same filters and budgets.")
+	order := enum("newest", "oldest")
+	scope := jsonvalue.Object{
+		{Key: "session_ids", Value: jsonvalue.Object{{Key: "type", Value: "array"}, {Key: "items", Value: id}, {Key: "minItems", Value: 1}, {Key: "maxItems", Value: 50}}},
+		{Key: "project", Value: str("Project path or name.")},
+		{Key: "since", Value: str("Inclusive lower bound, RFC3339 or UTC YYYY-MM-DD.")},
+		{Key: "until", Value: str("Inclusive upper bound, RFC3339 or UTC YYYY-MM-DD.")},
+		{Key: "include_self", Value: append(boolType, member{Key: "description", Value: "Include the calling session in global queries. Explicit IDs always include it."})},
+	}
+	filters := slices.Concat(scope, jsonvalue.Object{
+		{Key: "tool", Value: str("Exact tool name, case insensitive.")},
+		{Key: "text", Value: str("Literal substring of tool name, command preview, error or retained parameters.")},
+		{Key: "failed_only", Value: boolType}, {Key: "exit_code", Value: integer()}, {Key: "min_duration_ms", Value: index}, {Key: "limit", Value: bounded(1, 100)},
+	})
 	return []any{
-		searchHistory,
-		tool(
-			"read_session",
-			"Read a session using Python-style signed slice_begin and slice_end over role-filtered messages. Use slice_begin=-1 for the last message. To follow next or earlier, replace prior paging arguments with the returned fields and preserve role and text budgets. If both appear, save earlier while following next to finish a split message. Set aggregate=true for a compact structural summary, action counts, capped failure and slow samples, and full-slice usage. Indexed snapshots can lag live sessions. Cite session IDs and message indices.",
-			jsonvalue.Object{
-				{Key: "session_id", Value: id},
-				{Key: "slice_begin", Value: jsonvalue.Object{{Key: "type", Value: []any{"integer", "null"}}, {Key: "description", Value: "Inclusive Python-style signed slice start."}}},
-				{Key: "slice_end", Value: jsonvalue.Object{{Key: "type", Value: []any{"integer", "null"}}, {Key: "description", Value: "Exclusive Python-style signed slice end."}}},
-				{Key: "tail", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}, {Key: "description", Value: "Read the last page of the selected slice. The earlier continuation sets this to true."}}},
-				{Key: "aggregate", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
-				{Key: "offset", Value: index},
-				{Key: "role", Value: jsonvalue.Object{
-					{Key: "type", Value: "string"},
-					{Key: "enum", Value: []any{"user", "assistant", "tool", "dialogue"}},
-					{Key: "description", Value: "Only messages from this role; \"dialogue\" is user plus assistant."},
-				}},
-				{Key: "max_chars", Value: chars},
-				{Key: "max_message_chars", Value: integer(member{Key: "minimum", Value: 0}, member{Key: "maximum", Value: 64000},
-					member{Key: "description", Value: "Show at most this many characters of each message; 0 means no cap."})},
-			},
-			"session_id",
-		),
-		tool("query_actions", "List or summarize tool calls across visible indexed sessions. Drill into one action_id with include_input or include_output. output_limit bounds each redacted preview in bytes. History covers top-level sessions. Full redacted spawn_* inputs survive archival. Other protected MCP payloads are withheld.", jsonvalue.Object{
-			{Key: "action_id", Value: str("Action to inspect. List actions again if a native transcript refresh expired the ID.")},
-			{Key: "session_id", Value: id},
-			{Key: "session_ids", Value: jsonvalue.Object{{Key: "type", Value: "array"}, {Key: "items", Value: jsonvalue.Object{{Key: "type", Value: "string"}}}}},
-			{Key: "project", Value: str("Project path.")},
-			{Key: "tool", Value: str("Tool name filter.")},
-			{Key: "command", Value: str("Case-insensitive literal text anywhere in the retained command or target preview (up to 256 characters, sometimes shorter).")},
-			{Key: "search", Value: str("Search action metadata.")},
-			{Key: "failed_only", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
-			{Key: "exit_code", Value: integer()},
-			{Key: "min_duration_ms", Value: integer(member{Key: "minimum", Value: 0})},
-			{Key: "since", Value: str("RFC3339 or UTC YYYY-MM-DD.")},
-			{Key: "until", Value: str("RFC3339 or UTC YYYY-MM-DD.")},
-			{Key: "summary_only", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
-			{Key: "include_input", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
-			{Key: "include_output", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
-			{Key: "output_limit", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 262144})},
-			{Key: "limit", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 100})},
-			{Key: "cursor", Value: str("Cursor from the preceding page.")},
-		}),
+		tool("list_sessions", "Browse retained top-level sessions and inspect message, action, failure and subagent counts. Include usage for tokens and cost in 10^-10 USD. Snapshots can lag live sessions.", slices.Concat(scope, jsonvalue.Object{
+			{Key: "harness", Value: str("Harness name.")}, {Key: "archived", Value: boolType}, {Key: "include_usage", Value: boolType}, {Key: "order", Value: order}, {Key: "limit", Value: bounded(1, 100)}, {Key: "cursor", Value: cursor},
+		})),
+		tool("search_history", "Search indexed transcripts with FTS5 stemming, quoted phrases, OR and prefix*. Global searches return one excerpt per session. Set session_ids for individual hits. Expand snapshot index i with read_session slice_begin=i, slice_end=i+1. Tool hits carry action_id.", slices.Concat(scope, jsonvalue.Object{
+			{Key: "query", Value: append(str("Nonblank full-text query, up to 4096 bytes."), member{Key: "minLength", Value: 1})}, {Key: "role", Value: role}, {Key: "order", Value: order}, {Key: "limit", Value: bounded(1, 50)}, {Key: "context_messages", Value: bounded(0, 5)}, {Key: "max_chars", Value: chars}, {Key: "cursor", Value: cursor},
+		}), "query"),
+		tool("read_session", "Read one indexed snapshot. Signed Python slice bounds count all messages before role filtering. Use slice_begin=-1 for the last message. Follow next or earlier by replacing paging arguments. For truncated text request just [i,i+1) with offset=next_offset. Tool messages carry action_id.", jsonvalue.Object{
+			{Key: "session_id", Value: id}, {Key: "slice_begin", Value: slice}, {Key: "slice_end", Value: slice}, {Key: "tail", Value: boolType}, {Key: "offset", Value: index}, {Key: "role", Value: role}, {Key: "max_chars", Value: chars}, {Key: "max_message_chars", Value: bounded(0, 64000)},
+		}, "session_id"),
+		tool("list_actions", "List calls with canonical snapshot index i. Native refresh can expire action IDs. Request redacted input or output within max_chars. For offset use one action_ids entry and exactly one detail field. Protected payloads are withheld except retained redacted spawn inputs.", slices.Concat(filters, jsonvalue.Object{
+			{Key: "action_ids", Value: jsonvalue.Object{{Key: "type", Value: "array"}, {Key: "items", Value: str("Opaque action_id.")}, {Key: "minItems", Value: 1}}},
+			{Key: "sort", Value: enum("newest", "oldest", "slowest")}, {Key: "include_input", Value: boolType}, {Key: "include_output", Value: boolType}, {Key: "offset", Value: index}, {Key: "max_chars", Value: bounded(1, 262144)}, {Key: "cursor", Value: cursor},
+		})),
+		tool("summarize_actions", "Rank groups across matching calls. Group by tool, session or error. Samples carry action_id, session_id and snapshot index i for list_actions and read_session.", slices.Concat(filters, jsonvalue.Object{
+			{Key: "group_by", Value: enum("tool", "session", "error")}, {Key: "sort_by", Value: enum("count", "failed", "duration")}, {Key: "samples", Value: bounded(0, 5)},
+		})),
 	}
 }

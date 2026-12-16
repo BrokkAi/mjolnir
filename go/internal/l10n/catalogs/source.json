@@ -2726,6 +2726,11 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s does not accept %s": {
+      "in": [
+        "internal/core/history_public.go"
+      ]
+    },
     "%s does not exist": {
       "in": [
         "internal/setup/doctor.go",
@@ -2992,11 +2997,6 @@
     "%s must be an integer": {
       "in": [
         "internal/chat/chat_elicitation.go"
-      ]
-    },
-    "%s must be true or false": {
-      "in": [
-        "internal/server/server_api_history.go"
       ]
     },
     "%s names model_provider %s, which is not a Codex built-in provider, and has no [model_providers.%s] custom-provider table": {
@@ -4027,6 +4027,11 @@
     "Account directory": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Action ordering": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Active sessions keep working; Mjolnir reattaches to them on your next invocation.": {
@@ -5295,7 +5300,12 @@
         "internal/chat/chat_remote.go"
       ]
     },
-    "Character offset within the first returned message": {
+    "Character offset for one action and one detail field": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
+    "Character offset within a single message": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -8356,9 +8366,19 @@
         "internal/client/settings_detection.go"
       ]
     },
+    "Examples per group (0–5)": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
     "Examples: 8g or 4096m. Leave blank for no limit.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Exclude archived sessions": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Exclude this session from GitHub watcher delivery targets. Sub-agents inherit the choice": {
@@ -8366,7 +8386,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Exclusive slice end in role-filtered messages; negative counts from the end": {
+    "Exclusive end index before role filtering, counting from the end if negative": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -8507,12 +8527,7 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "Filter by literal text in the command preview": {
-      "in": [
-        "internal/cli/history_commands.go"
-      ]
-    },
-    "Filter by literal text in the tool, preview, or error": {
+    "Filter by harness": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -8537,7 +8552,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Filter by tool name or kind": {
+    "Filter by tool name": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -8550,6 +8565,11 @@
     "Finalizing imported session…": {
       "in": [
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "Find text in tool names, commands, errors or retained parameters": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Find, adopt, or explicitly destroy managed workers missing from state": {
@@ -8804,7 +8824,7 @@
         "internal/cli/trace.go"
       ]
     },
-    "Full-text query; omit to list sessions": {
+    "Full-text query": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -9018,6 +9038,11 @@
     "Grok Build subscription": {
       "in": [
         "internal/client/settings_profiles.go"
+      ]
+    },
+    "Group actions by this field": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Group sessions by project, or list the ones that need you first without project headings.": {
@@ -9441,16 +9466,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Include actions started at or after this time": {
-      "in": [
-        "internal/cli/history_commands.go"
-      ]
-    },
-    "Include actions started at or before this time": {
-      "in": [
-        "internal/cli/history_commands.go"
-      ]
-    },
     "Include disabled profiles, probing once for any without a report": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9482,6 +9497,11 @@
       ]
     },
     "Include the redacted tool output when retained": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
+    "Include token usage and costs": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -9540,11 +9560,6 @@
     "Inspect and report the migration without changing either host": {
       "in": [
         "internal/cli/migrate.go"
-      ]
-    },
-    "Inspect one tool call by its action_id": {
-      "in": [
-        "internal/cli/history_commands.go"
       ]
     },
     "Inspect or control the persistent per-user daemon": {
@@ -9983,7 +9998,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "List or summarize tool calls across retained sessions": {
+    "List retained sessions and activity counts": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -10021,6 +10036,11 @@
     "List the workspaces sessions can be created in": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "List tool calls across retained sessions": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Listen address and port": {
@@ -10417,7 +10437,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Maximum preview bytes (1–262144)": {
+    "Maximum results (1–100)": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -10772,14 +10792,14 @@
         "internal/tui/setup_schema.go"
       ]
     },
-    "Most actions to return (1–100)": {
-      "in": [
-        "internal/cli/history_commands.go"
-      ]
-    },
     "Most entries to return in one page (one session only)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Most sessions to return (1–100)": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Most sessions to return (1–50)": {
@@ -11411,7 +11431,8 @@
     },
     "No matches": {
       "in": [
-        "internal/chat/chat_config_picker.go"
+        "internal/chat/chat_config_picker.go",
+        "internal/cli/history_commands.go"
       ]
     },
     "No matching command": {
@@ -11815,11 +11836,6 @@
       "in": [
         "internal/cli/main.go",
         "internal/tui/wizards_render.go"
-      ]
-    },
-    "Opaque action_id from history actions or a summary": {
-      "in": [
-        "internal/cli/history_commands.go"
       ]
     },
     "Opaque task id from `mj sessions --session <id> --json`": {
@@ -12699,11 +12715,6 @@
         "internal/cli/update_command.go"
       ]
     },
-    "Print only aggregate counts and by-tool totals": {
-      "in": [
-        "internal/cli/history_commands.go"
-      ]
-    },
     "Print only the API bearer token for external HTTP clients": {
       "in": [
         "internal/cli/root.go"
@@ -13302,6 +13313,11 @@
     "Raise `kernel.keys.maxkeys` and `kernel.keys.maxbytes` with sysctl on %s, and close finished sessions promptly.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Rank groups by this metric": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Raw checkout is kept in place; untracked files do not travel with the snapshot.": {
@@ -14174,6 +14190,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Restrict to this action ID, repeat for several calls": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
     "Restrict to this session; repeat for several sessions": {
       "in": [
         "internal/cli/history_commands.go"
@@ -15024,7 +15045,7 @@
         "internal/tui/resume.go"
       ]
     },
-    "Search or list retained session history": {
+    "Search retained session history": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -15838,6 +15859,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Show archived sessions only": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
     "Show counts in the terminal title": {
       "in": [
         "internal/client/settings_schema.go"
@@ -16039,11 +16065,6 @@
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
       "in": [
         "internal/setup/doctor.go"
-      ]
-    },
-    "Slice start in role-filtered messages; negative counts from the end": {
-      "in": [
-        "internal/cli/history_commands.go"
       ]
     },
     "Some child sessions could not resume. %s": {
@@ -16252,6 +16273,11 @@
     "Start after this sequence; use next_after_seq to resume after a page": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Start index before role filtering, counting from the end if negative": {
+      "in": [
+        "internal/cli/history_commands.go"
       ]
     },
     "Start or stop dictating into the composer.": {
@@ -16564,12 +16590,7 @@
         "internal/cli/root.go"
       ]
     },
-    "Summarize one session's messages, actions, and usage": {
-      "in": [
-        "internal/cli/history_commands.go"
-      ]
-    },
-    "Summarize the selected messages instead of printing them": {
+    "Summarize tool calls across retained sessions": {
       "in": [
         "internal/cli/history_commands.go"
       ]
@@ -18270,6 +18291,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Total character budget for action details": {
+      "in": [
+        "internal/cli/history_commands.go"
+      ]
+    },
     "Total text budget for returned hits": {
       "in": [
         "internal/cli/history_commands.go"
@@ -19768,11 +19794,6 @@
     "accounting retained after cleanup": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "action_id belongs to GET /api/v1/history/actions/{action_id}, not the collection endpoint": {
-      "in": [
-        "internal/server/server_api_history.go"
       ]
     },
     "actions": {
@@ -21398,9 +21419,9 @@
         "internal/chat/chat_active_render.go"
       ]
     },
-    "history action parameter %s must appear once with a value": {
+    "history arguments must be an object": {
       "in": [
-        "internal/server/server_api_history.go"
+        "internal/core/history_public.go"
       ]
     },
     "history index from a newer version": {
@@ -21922,6 +21943,11 @@
         "internal/cli/main.go"
       ]
     },
+    "limit must be 1–50 and context_messages 0–5": {
+      "in": [
+        "internal/core/history_public.go"
+      ]
+    },
     "list containers matching %s: %w": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -22159,6 +22185,16 @@
     "matches": {
       "in": [
         "internal/chat/components.go"
+      ]
+    },
+    "max_chars must be 1–64000": {
+      "in": [
+        "internal/core/history_public.go"
+      ]
+    },
+    "max_chars must be 1–64000 and max_message_chars 0–64000": {
+      "in": [
+        "internal/core/history_public.go"
       ]
     },
     "mbx %s, bare sessions only": {
@@ -22989,11 +23025,6 @@
     "output %d": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "output_limit must be an unsigned integer": {
-      "in": [
-        "internal/server/server_api_history.go"
       ]
     },
     "over pace": {
@@ -24483,6 +24514,16 @@
     "session suspended": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "session_id must not be blank": {
+      "in": [
+        "internal/core/history_public.go"
+      ]
+    },
+    "session_ids must not be empty": {
+      "in": [
+        "internal/core/history_public.go"
       ]
     },
     "sessions": {
@@ -25976,9 +26017,9 @@
         "internal/server/server_api_files.go"
       ]
     },
-    "unknown history action parameter %s": {
+    "unknown history tool": {
       "in": [
-        "internal/server/server_api_history.go"
+        "internal/core/history_public.go"
       ]
     },
     "unknown image operation": {

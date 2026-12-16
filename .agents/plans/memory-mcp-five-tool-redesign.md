@@ -29,8 +29,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 - [x] Milestone 1: Narrow history `command_preview` extraction with the real Antigravity fixture.
 - [ ] Follow-up after the five public tools ship: executable-only command grouping.
 - [x] Milestone 2: Core `HistoryQuery` v4 wire types, `RelayHistoryV4Protocol`, negotiated peer-protocol dispatch (`sessionruntime` -> `daemon` -> `history`), unified `go/internal/history/` engine, faithful v3 compatibility paths, and scaled query/EXPLAIN benchmark.
-- [ ] Milestone 3: `mj-memory` MCP 5-tool surface, `mjolnir_mcp.go` allowlist/privacy, `HistoryGuidance` and 9 golden files, HTTP `/api/v1/history/*` routes with `core.Refusal` 400 errors, `cli/api_client.go` + `client/http_sessions.go`, and `mj history` CLI + l10n catalog updates.
-- [ ] Milestone 4: Isolated-daemon + `mj-worker worker memory-mcp` end-to-end verification, rolling v3/v4 protocol tests, cross-OS vet/lint/sumcheck/race gates, and user docs updates (`sessions.md`, `profiles.md`, `security.md`, `troubleshooting.md`, `workspaces-bundles.md`, and `configuration.md`).
+- [x] Milestone 3: `mj-memory` MCP 5-tool surface, `mjolnir_mcp.go` allowlist/privacy, `HistoryGuidance` and 9 golden files, HTTP `/api/v1/history/*` routes with `core.Refusal` 400 errors, `cli/api_client.go` + `client/http_sessions.go`, and `mj history` CLI + l10n catalog updates.
+- [x] Milestone 4: Isolated-daemon + `mj-worker worker memory-mcp` end-to-end verification, rolling v3/v4 protocol tests, cross-OS vet/lint/sumcheck/race gates, and user docs updates (`sessions.md`, `profiles.md`, `security.md`, `troubleshooting.md`, `workspaces-bundles.md`, and `configuration.md`).
 
 
 ## Surprises & Discoveries
@@ -64,6 +64,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 
 ## Decision Log
+
+- The user chose to retain the shared catalog rule for host paths. A path on multiple hosts remains ambiguous even alongside explicit IDs. Use the project ID or omit the path for exact calls (issue #2171). Keep the HTTP endpoint on its existing protocol until HTTP and MCP activate together.
 
 - The user selected one value validator for direct engine, HTTP and MCP requests. `core.ValidateHistoryRequest` checks values for the negotiated protocol before opening a read transaction. `core.DecodePublicHistoryQuery` checks field names and delegates to that validator. Protocols 124 and 125 keep their historical behavior for empty search scopes, empty queries and legacy paging.
 
@@ -120,6 +122,10 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 Milestone 1 uses only the adapter keys listed below. The Antigravity capture now yields both cargo commands and the source path. Existing compacted or unchanged cached rows are not rewritten.
 
 Milestone 2. On 1,000 sessions and 50,000 actions, BenchmarkHistoryV4Queries measured 6.18 ms for sessions, 109 ms for a sparse tool name, 259 ms for tool samples, 196 ms for high-cardinality errors and 69.2 ms for a long filtered read on Linux amd64. After restoring timestamp index ordering, EXPLAIN showed idx_history_sessions_sort for sessions and idx_history_actions_started for both initial and continuation newest action pages with no temporary sort. The latest run measured 6.58 ms for sessions, 205 ms for the sparse tool, 281 ms for tool samples, 191 ms for errors and 79 ms for the filtered read. Sparse case-insensitive tool searches can scan much of the time index. Upstream now uses schema revision 213. The history changes introduce no migrations. The cross-protocol fixture reads the same assistant slice at index 3 on protocols 124 and 125 and at index 1 on protocol 126.
+
+Milestones 3 and 4. The engine landed in 1ea746c1fd. Protocol 126 activates the five public tools together. The isolated daemon run verified CLI and stdio calls for all five, strict HTTP refusals, mixed paging rejection, a live child, the explicitly requested native scan, and reading retained data after archival. The three grouping dimensions each passed all three sort orders. The executable-only extension has a separate review.
+
+The package suites passed except for the existing quota recovery notice expectation (#2167), also reproduced on the unchanged base. Race tests passed including the complete session-runtime shard after retrying a live-sync timeout. Linux, Windows and Darwin vet, sumcheck, lint, catalog checks, and the localized docs build with link checks passed on the prepared changes. The timestamp index needs no migration.
 
 ## Context and Orientation
 

@@ -1,7 +1,7 @@
 ---
 title: "Referência de configuração"
 description: "Referência completa do config.toml do Mjolnir, incluindo perfis, segredos, bundles, máquinas, ambientes de execução, revisão, visualizador, caminhos e substituições por variáveis de ambiente."
-sourceHash: "e2f81e496cfa"
+sourceHash: "4248f01bb3b7"
 ---
 
 O Mjolnir guarda a configuração por usuário em `config.toml`. Os espaços de
@@ -524,12 +524,7 @@ Consulte [GitHub Watch](/pt-br/github-watch/) para a entrega de eventos.
 
 ## Histórico de sessões `[sessionwiki]`
 
-O [SessionWiki](https://github.com/jbellis/sessionwiki) é uma ferramenta
-separada que indexa sessões de programação com IA de muitas ferramentas em um
-único índice de texto completo em SQLite. O daemon sempre grava as sessões do
-Mjolnir nesse índice com o nome de ferramenta `mjolnir`, e o Histórico de
-sessões pesquisa nele. Esta seção só escolhe se as sessões antigas são
-arquivadas, porque o arquivamento é a única parte que exclui alguma coisa.
+Cada daemon mantém o histórico de sessões em seu próprio banco de dados SQLite. Ele importa os registros antigos do SessionWiki uma vez. Use `mj history sessions` para consultar o índice. A configuração abaixo controla o arquivamento automático.
 
 ```toml
 [sessionwiki]
@@ -540,29 +535,7 @@ archive_after_days = 30
 | --- | --- | --- | --- | --- |
 | `archive_after_days` | inteiro | não | não definido (manter todas as sessões) | As sessões suspensas mais antigas do que esse número de dias são removidas do Mjolnir depois que o índice de histórico as indexa. `0` é rejeitado. |
 
-Uma chave `enabled` gravada por um build anterior ainda é lida e depois
-ignorada; a indexação não é mais opcional.
-
-Como a indexação está sempre ativada e o Histórico de sessões pesquisa no índice
-e em nada mais, o primeiro upgrade para este build cria o índice antes que
-Retomar possa ser pesquisado.
-A caixa de pesquisa mostra **Indexando…** até que essa primeira criação termine,
-o que, em um grande corpus de sessões de outras ferramentas, pode levar vários
-minutos. A lista e as abas funcionam durante todo o processo, e a caixa se abre
-sozinha quando a criação termina.
-
-O índice de histórico usa o local e o formato padrão do SessionWiki. Não há uma
-configuração para o caminho do índice; defina `SESSIONWIKI_DATA` se você movê-lo.
-Um daemon executado com um `MJ_DATA_DIR` substituído indexa em
-`$MJ_DATA_DIR/sessionwiki`, de modo que um daemon de teste ou de laboratório
-nunca grava no seu próprio índice. Cada instância do Mjolnir indexa apenas as
-próprias sessões, e todas as instâncias compartilham o mesmo nome de
-ferramenta, de modo que uma única pesquisa cobre todas elas.
-
-Consulte [Histórico de sessões](/pt-br/sessions/#histórico-de-sessões)
-para o que o arquivamento exclui e mantém e para a regra de que a ferramenta de
-linha de comando `sessionwiki` precisa corresponder à versão que o Mjolnir
-vincula.
+A indexação continua ativa mesmo que uma configuração antiga contenha `enabled = false`. Os resultados podem estar incompletos durante a importação do histórico.
 
 ## Subagentes `[subagents]`
 

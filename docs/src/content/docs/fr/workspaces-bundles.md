@@ -1,7 +1,7 @@
 ---
 title: Espaces de travail et bundles
 description: Organiser les sessions Mjolnir, composer des projets multidépôts, utiliser des dépôts distants Git en réseau et comprendre la mémoire persistante des projets.
-sourceHash: "d4a1803a0727"
+sourceHash: "38d025d57f40"
 ---
 
 Les espaces de travail et les bundles répondent à des problèmes différents :
@@ -308,6 +308,8 @@ bac à sable est désactivé. Le contexte de démarrage donne son chemin aux age
 fournit les 200 premières lignes ou les 25 premiers KiB de `MEMORY.md` : gardez donc cet index court
 et placez-y des liens vers des documents ciblés. Le serveur MCP `mj-memory` ne fournit que
 des outils d'historique des sessions et de provenance du code.
+
+Utilisez `list_sessions` pour parcourir l’historique, `summarize_actions` pour repérer les commandes récurrentes et `list_actions` pour examiner des exemples.
 
 `search_history` recherche par défaut dans les sessions de premier niveau indexées de tous les projets,
 et pas seulement dans la mémoire persistante du projet courant. Il utilise SQLite FTS5 avec la
