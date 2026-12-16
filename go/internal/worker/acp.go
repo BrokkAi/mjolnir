@@ -549,13 +549,14 @@ const (
 	// ReloadResolutionRefusedBeforeCommit: the reload stopped before its
 	// staged candidate was committed; the old harness state stands.
 	ReloadResolutionRefusedBeforeCommit
+	// The old bridge kept serving work that arrived during preparation.
+	ReloadResolutionBusy
 	// ReloadResolutionFailedAfterCommit: the candidate was committed and the
 	// replacement harness then failed to start.
 	ReloadResolutionFailedAfterCommit
 )
 
-// ReloadResolution is how an in-place reload ended (Rust enum
-// ReloadResolution); Message is set for the two failures.
+// ReloadResolution is how an in-place reload ended. Message explains a failure.
 type ReloadResolution struct {
 	Kind    ReloadResolutionKind
 	Message string
@@ -660,6 +661,7 @@ func (a *reloadAck) discard() {
 // reload dropped unanswered closes it, as Rust drops the oneshot sender.
 type CommandRequestReloadLaunchConfig struct {
 	LaunchConfig *core.WorkerLaunchConfig
+	IdleFor      core.MovePurpose
 	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
 	// the new launch prepared, which replace the running bridge's.
 	SubagentMCPSocket     *SubagentMcpSocket
@@ -682,6 +684,15 @@ type CommandRequestReloadLaunchConfig struct {
 // its leases: everything that holds this request and lets it go.
 func (r CommandRequestReloadLaunchConfig) refuse(message string) {
 	r.Resolved.answer(reloadResolutionRefused(message))
+	releaseReloadLeases(r.Leases)
+}
+
+func (r CommandRequestReloadLaunchConfig) refuseBusy() {
+	if r.IdleFor == "" {
+		r.refuse("cannot reload launch configuration while a turn is active")
+		return
+	}
+	r.Resolved.answer(ReloadResolution{Kind: ReloadResolutionBusy, Message: "active work started during Move preparation"})
 	releaseReloadLeases(r.Leases)
 }
 

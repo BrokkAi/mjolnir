@@ -1140,13 +1140,12 @@ func replacementProviderBlocker(facts *ActivityFacts, context *IdleContext) (str
 	return "", false
 }
 
-// MovePurpose is why a Move is being admitted. Checkpoint callers use this to
-// select noninterrupting quota recovery.
-type MovePurpose int
+// MovePurpose selects the activity check for an uninterrupted Move.
+type MovePurpose string
 
 const (
-	MovePurposeManual MovePurpose = iota
-	MovePurposeQuotaRetry
+	MovePurposeManual     MovePurpose = "manual"
+	MovePurposeQuotaRetry MovePurpose = "quota_retry"
 )
 
 // Move carries its queue. A quota switch handles the armed recovery itself,

@@ -1249,6 +1249,31 @@ func (s *servedSession) serve() (SessionRestart, error) {
 	}
 }
 
+// The command loop decides whether to retire the bridge. On the relay writer
+// no event can finish applying between the activity check and the event gate.
+// A reserved or queued event may announce work the snapshot cannot see yet.
+func (s *servedSession) canRetireBridge(purpose core.MovePurpose) bool {
+	if s.spec.TerminalOwner == nil {
+		return false
+	}
+	owner := s.spec.TerminalOwner.Value()
+	if owner == nil {
+		return false
+	}
+	idle, err := RelayTryReadValue(owner, func(r *DurableRelay) bool {
+		state := r.OperationalState()
+		if gate := s.events.gate; gate != nil {
+			gate.mu.Lock()
+			defer gate.mu.Unlock()
+			if gate.queued != 0 || gate.quiesced {
+				return false
+			}
+		}
+		return state.SafeToMove(s.spec.Harness, purpose)
+	})
+	return err == nil && idle
+}
+
 // command handles one command while no prompt runs. done says the session
 // ends with restart.
 func (s *servedSession) command(request CommandRequest) (restart SessionRestart, done bool, err error) {
@@ -1383,6 +1408,10 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, request.Target, request.Resolved)
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
+		if request.IdleFor != "" && !s.canRetireBridge(request.IdleFor) {
+			request.refuseBusy()
+			return nil, false, nil
+		}
 		var resumeSession *string
 		if request.LaunchConfig.NativeSessionID != nil {
 			nativeSessionID := *request.LaunchConfig.NativeSessionID
@@ -2265,7 +2294,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestStopBackgroundTask:
 				resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, command.Target, command.Resolved)
 			case CommandRequestReloadLaunchConfig:
-				command.refuse("cannot reload launch configuration while a turn is active")
+				command.refuseBusy()
 			}
 		case turnModeRestored:
 			modeRestoration = nil

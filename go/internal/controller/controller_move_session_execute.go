@@ -672,7 +672,7 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	}
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
-			// New reloads require protocol 93; already-started legacy holds settle above.
+			// Already-started legacy holds settle above.
 			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, operation.QuotaStopReason != nil); err != nil {
 				return err
 			}
@@ -928,10 +928,19 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
 	}
+	reload := core.RelayRequestRestartHarnessInPlace{
+		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
+		LaunchConfig: launchConfig, CandidateID: &candidate,
+	}
+	if operation.QuotaStopReason != nil {
+		reload.IdleFor = core.MovePurposeQuotaRetry
+	} else if !operation.AcknowledgeInterruption && state.protocolVersion >= core.RelayIdleReloadProtocol {
+		reload.IdleFor = core.MovePurposeManual
+	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,
 		func(ctx context.Context, client *sessionruntime.RelayClient) (struct{}, error) {
-			return struct{}{}, client.RestartHarnessInPlace(ctx, operation.OperationID, state.expectedStoreID, &launchConfig, &candidate)
+			return struct{}{}, client.RestartHarnessInPlace(ctx, reload)
 		})
 	stopWatching()
 	resumed := executor.EndResumableWork("in-place Move reload")
@@ -986,6 +995,11 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	case isRejected && rejected.Err.Code == core.RelayErrorCodeInvalidState && rejected.Err.Detail == nil:
 		*state.reloadProgress = inPlaceReloadProgressBeforeCommit
 		c.State.Sessions.Insert(id, *previousSession)
+		// Only a retryable pre-commit refusal leaves the same quota
+		// assessment waiting for work. Committed reloads have typed details.
+		if operation.QuotaStopReason != nil && rejected.Err.Retryable {
+			return ErrQuotaMoveBusy
+		}
 	case reloadInProgress:
 		*state.reloadProgress = inPlaceReloadProgressUnknown
 		c.State.Sessions.Insert(id, *previousSession)

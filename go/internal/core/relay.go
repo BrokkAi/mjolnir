@@ -368,7 +368,9 @@ const (
 	// and sequence on terminal writes so a retried write is applied once.
 	RelaySessionTerminalInputProtocol uint32 = 123
 	RelayHistoryV3Protocol            uint32 = 124
-	RelayProtocolVersion              uint32 = RelayHistoryV3Protocol
+	// The bridge checks worker activity before retiring for an unattended Move.
+	RelayIdleReloadProtocol uint32 = 125
+	RelayProtocolVersion    uint32 = RelayIdleReloadProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

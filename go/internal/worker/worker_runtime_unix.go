@@ -6090,6 +6090,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan ReloadResolution, 1)
 	reload := CommandRequestReloadLaunchConfig{
+		IdleFor: request.IdleFor,
 		// The coordinator reconciles the service at committed reload
 		// admission.
 		UtilMCPSocket: nil,
@@ -6121,6 +6122,9 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
 	}
 	if !resolutionOK || resolution.Kind != ReloadResolutionStarted {
+		if resolutionOK && resolution.Kind == ReloadResolutionBusy {
+			return answer(core.RelayError(core.RelayErrorCodeInvalidState, resolution.Message, true, nil))
+		}
 		// The reload has ended; its acknowledgement discarded a transition
 		// the coordinator did not claim.
 		message := "ACP runtime stopped before completing in-place harness restart"

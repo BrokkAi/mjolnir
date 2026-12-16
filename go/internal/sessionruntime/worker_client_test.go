@@ -6087,7 +6087,7 @@ func TestInPlaceReloadWaitsForTheWorkerPastTheControlDeadline(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, ok := envelope.Request.(core.RelayRequestRestartHarnessInPlace); !ok {
+				if reload, ok := envelope.Request.(core.RelayRequestRestartHarnessInPlace); !ok || reload.IdleFor != core.MovePurposeQuotaRetry {
 					return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(envelope.Request))
 				}
 				close(requested)
@@ -6107,7 +6107,9 @@ func TestInPlaceReloadWaitsForTheWorkerPastTheControlDeadline(t *testing.T) {
 		work := make(chan error, 1)
 		go func() {
 			candidate := "candidate-1"
-			work <- client.RestartHarnessInPlace(context.Background(), "move-1", "store-1", &launch, &candidate)
+			work <- client.RestartHarnessInPlace(context.Background(), core.RelayRequestRestartHarnessInPlace{
+				OperationID: "move-1", ExpectedStoreID: "store-1", LaunchConfig: launch, CandidateID: &candidate, IdleFor: core.MovePurposeQuotaRetry,
+			})
 		}()
 		<-requested
 		time.Sleep(relayRPCTimeout * 4)

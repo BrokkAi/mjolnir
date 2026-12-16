@@ -19,12 +19,12 @@ func PreReleaseWorkerManualRefusal(sessionID string) string {
 		"(Run `mj restart --session %s` or choose Restart agent in the UI.)", sessionID)
 }
 
-// Notice for automatic quota Move when the worker predates Relay Protocol 93.
+// Unattended reloads need a worker that checks for work at bridge retirement.
 func PreReleaseWorkerQuotaNotice(sessionID string) string {
 	return fmt.Sprintf("automatic quota Move skipped for %s: this session's worker predates "+
-		"credential-preserving in-place Move (relay protocol %d required). "+
+		"the final activity check for in-place Move (relay protocol %d required). "+
 		"Waiting for quota reset, or run `mj restart --session %s` first.",
-		sessionID, core.RelayRetiredLoginAndContinuityProtocol, sessionID)
+		sessionID, core.RelayIdleReloadProtocol, sessionID)
 }
 
 // Format a deferred environment change notice for a same-target Move.
@@ -32,13 +32,13 @@ func DeferredEnvironmentChangeNotice(change string) string {
 	return fmt.Sprintf("%s takes effect when this session's environment is next recreated", change)
 }
 
-// Validate that a worker supports Slice 5A in-place moves.
+// Validate that a worker supports the requested in-place Move.
 func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, isAutomaticQuota bool) error {
-	if workerProtocol >= core.RelayRetiredLoginAndContinuityProtocol {
-		return nil
-	}
-	if isAutomaticQuota {
+	if isAutomaticQuota && workerProtocol < core.RelayIdleReloadProtocol {
 		return errors.New(PreReleaseWorkerQuotaNotice(sessionID))
 	}
-	return errors.New(PreReleaseWorkerManualRefusal(sessionID))
+	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {
+		return errors.New(PreReleaseWorkerManualRefusal(sessionID))
+	}
+	return nil
 }

@@ -1083,12 +1083,12 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_QUOTA_ACTIVE_ADMISSION_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
-		for _, race := range []string{"idle", "running", "completed", "barrier", "old-worker"} {
+		for _, race := range []string{"idle", "running", "completed", "barrier", "reload", "old-worker"} {
 			barrier := "0"
 			if race == "barrier" {
 				barrier = "1"
 			}
-			maxProtocol := core.RelayRetiredLoginAndContinuityProtocol
+			maxProtocol := core.RelayIdleReloadProtocol
 			if race == "old-worker" {
 				maxProtocol--
 			}
@@ -1120,6 +1120,9 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 	moveSessionMust(t, err)
 	moveSessionSeedQuotaAssessment(t, relay, "quota-user-turn")
 	relay.Shutdown()
+	if os.Getenv("MJ_QUOTA_ACTIVE_RACE") == "reload" {
+		moveSessionMust(t, os.WriteFile(filepath.Join(sourceRelay, "reject-in-place-restart"), []byte("busy"), 0o666))
+	}
 
 	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
 	handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
@@ -1161,7 +1164,7 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 	}
 	request, requestErr := state.prepareQuotaMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, &quota)
 	if race == "old-worker" {
-		if text := moveSessionRequireError(t, requestErr, "prepare the quota Move"); !strings.Contains(text, "worker predates credential-preserving in-place Move") {
+		if text := moveSessionRequireError(t, requestErr, "prepare the quota Move"); !strings.Contains(text, "worker predates the final activity check") {
 			t.Fatalf("%s", text)
 		}
 		durable := moveSessionLoadMove(t)
@@ -1231,8 +1234,8 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 		t.Fatalf("the %s Move was accepted", race)
 	}
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
-	if race == "barrier" {
-		// A turn started while dispatch was being held. The aborted attempt
+	if race == "barrier" || race == "reload" {
+		// Work began under the hold or at bridge retirement. The aborted attempt
 		// must release the worker without consuming the quota assessment.
 		moveSessionMust(t, moveErr)
 		durable := moveSessionLoadMove(t)

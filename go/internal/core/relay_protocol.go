@@ -1273,8 +1273,13 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayCheckpointMailboxPagesProtocol
 	case RelayRequestReadCheckpointNativeUse:
 		return RelayNativeUseEvidenceProtocol
+	case RelayRequestRestartHarnessInPlace:
+		if request.IdleFor != "" {
+			return RelayIdleReloadProtocol
+		}
+		return RelayInPlaceMoveProtocol
 	case RelayRequestHoldInPlaceMoveDispatch, RelayRequestDiscardHeldMoveCommands, RelayRequestSubmitFront,
-		RelayRequestReleaseInPlaceMoveDispatch, RelayRequestRestartHarnessInPlace:
+		RelayRequestReleaseInPlaceMoveDispatch:
 		return RelayInPlaceMoveProtocol
 	case RelayRequestSubmit:
 		return RelayCommandMinimumProtocol(request.Command)
@@ -2693,6 +2698,8 @@ type RelayRequestRestartHarnessInPlace struct {
 	ExpectedStoreID string             `json:"expected_store_id"`
 	LaunchConfig    WorkerLaunchConfig `json:"launch_config"`
 	CandidateID     *string            `json:"candidate_id,omitempty"`
+	// Empty for an acknowledged interruption or a legacy request.
+	IdleFor MovePurpose `json:"idle_for,omitempty"`
 }
 
 func (RelayRequestRestartHarnessInPlace) isRelayRequest() {}
