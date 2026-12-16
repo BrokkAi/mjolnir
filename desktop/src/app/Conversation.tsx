@@ -178,9 +178,10 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
+  const feedReady = Boolean(detail && cached?.hasLoaded);
   const scroll = useConversationScroll({
     sessionId,
-    enabled: Boolean(detail && cached?.hasLoaded),
+    enabled: feedReady,
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
     prependVersion: cached?.olderPrepends ?? 0,
@@ -202,6 +203,15 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     refreshSessionDetail(sessionId);
   }, [sessionId]);
 
+  // Decisions arrive independently of the transcript and its first history request.
+  const decisionList = session && decisions.length > 0 && (
+    <div className="mx-3 mt-3 space-y-3">
+      {decisions.map(card => (
+        <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()}
+          conversation={{ releaseFollow: scroll.releaseFollow, resume: openSessionResume }} />
+      ))}
+    </div>
+  );
   let body: ReactNode;
   const loading = (text: string) => (
     <Centered>
@@ -209,9 +219,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
       <p>{text}</p>
     </Centered>
   );
-  if (!session) {
-    body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
-  } else if (isSummaryRow(session)) {
+  if (!detail) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
     body = (
@@ -237,7 +245,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           </p>
         )}
         {fullRowError && <ConversationErrorBanner message={fullRowError} onRetry={retry} />}
-        {cached.hasLoaded ? (
+        {feedReady ? (
           <TranscriptFeed
             sessionId={sessionId}
             cached={cached}
@@ -245,13 +253,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
             streamingKey={streamingKey}
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
           >
-            {decisions.length > 0 && (
-              <div className="mx-3 mt-3 space-y-3">
-                {decisions.map(card => (
-                  <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation={{ releaseFollow: scroll.releaseFollow, resume: openSessionResume }} />
-                ))}
-              </div>
-            )}
+            {decisionList}
           </TranscriptFeed>
         ) : cached.error ? (
           <ErrorCard message={combinedError} onRetry={retry} />
@@ -280,7 +282,12 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           <span className="truncate">{withElements(t('Sub-agent of %s'), <span className="text-fg">{parent.title}</span>)}</span>
         </button>
       )}
-      {body}
+      {decisionList && !feedReady ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {body}
+          <div className="mx-auto max-w-3xl pb-6">{decisionList}</div>
+        </div>
+      ) : body}
       {detail && detail.capabilities.open ? (
         <>
           <LiveActivityBars session={detail} />

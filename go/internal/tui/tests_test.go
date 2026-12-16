@@ -1123,7 +1123,7 @@ func TestAStoppedSubagentOpensAsItsStoredReadOnlyTranscript(t *testing.T) {
 	card := decisionFixtureCard("stopped", child.ID)
 	card.Suspended = true
 	dashboard.SetDecisionCards([]core.DecisionCard{card})
-	if screen := draw(dashboard); !strings.Contains(screen, card.Headline) || !strings.Contains(screen, "read-only") {
+	if screen := strings.Join(renderCombinedGolden(dashboard, 120, 40), "\n"); !strings.Contains(screen, card.Headline) || !strings.Contains(screen, "read-only") {
 		t.Fatalf("missing suspended decision or stopped notice:\n%s", screen)
 	}
 	dashboard.SetDecisionCards(nil)
@@ -2297,6 +2297,17 @@ func TestAStoppedNotificationIsARowAndAttentionAdvances(t *testing.T) {
 
 		// Enter resumes a stopped record and refuses one with nothing left.
 		dashboard.SelectActiveSession("quiet")
+		if state == core.SessionStateStopped {
+			card := decisionFixtureCard("stopped", "quiet")
+			card.Suspended = true
+			dashboard.SetDecisionCards([]core.DecisionCard{card})
+			dashboard.ReleaseSuspendedPane(dashboard.FocusedPane(), "quiet")
+			screen := strings.Join(renderCombinedGolden(dashboard, 120, 40), "\n")
+			if !strings.Contains(screen, card.Headline) {
+				t.Fatalf("stopped row lost its decision without a worker:\n%s", screen)
+			}
+			dashboard.SetDecisionCards(nil)
+		}
 		dashboard.FocusSessions()
 		dashboard.HandleKey(key(tea.KeyEnter))
 		if state == core.SessionStateStopped {

@@ -86,7 +86,6 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 	if !ok {
 		return
 	}
-	transcriptArea = d.drawSessionDecisions(frame, transcriptArea)
 	block := chat.NewBlock().WithBorders(chat.BordersAll).WithTitle(title)
 	inner := block.Inner(transcriptArea)
 	frame.RenderWidget(block, transcriptArea)

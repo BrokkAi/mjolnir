@@ -66,3 +66,5 @@ Revised 2026-12-16 after user feedback to put terminal decisions between the tra
 Updated after keyboard review on 2026-12-16. Tab now visits the visible decision pane. Up, Down and page keys scroll the visible card. The existing decision shortcuts operate on that card. The golden also checks that Enter cannot confirm a replacement card before it is painted.
 
 The single-card revision also uses the same pane in go/internal/tui/stopped_subagents.go. Desktop Resume goes through openSessionResume in desktop/src/app/sessionNavigation.ts to keep unsent files safe in both panes. The golden checks card navigation and changing feed order.
+
+Updated after history-loading review on 2026-12-16. Render decisions from the independent session feed even while a transcript is opening or unavailable. Both kinds of stopped session now exercise the common terminal layout. A temporary React render check exercised missing, blocked, failed and loaded history plus the split-pane attachment guard.

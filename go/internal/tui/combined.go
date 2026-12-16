@@ -827,6 +827,11 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		renderPriority(frame, conversationArea, dashboard, chats)
 	} else {
 		paneID, paneRect, transcriptArea, promptArea := band.id, band.rect, band.transcript, band.prompt
+		// Decisions arrive independently of attachment and stored history.
+		// Live chat reserves their rows after fitting its current question.
+		if !hasFocusedChat && selectedTransition == nil {
+			transcriptArea = dashboard.drawSessionDecisions(frame, transcriptArea)
+		}
 		switch {
 		case dashboard.IsNativeAgent(selectedSessionID) && hasSelectedSession:
 			dashboard.renderNativeAgent(frame, paneID, selectedSessionID, transcriptArea, promptArea)
