@@ -61,6 +61,13 @@ export const roleLabels: Record<string, () => string> = {
   primary: () => t('Primary agents'), orchestrator: () => t('Orchestrators'), subtle: () => t('Subtle subagents'),
   straightforward: () => t('Straightforward subagents'), oracle: () => t('Oracles'), reviewer: () => t('Reviewers'),
   subagent: () => t('Other subagents'), unclassified_subagent: () => t('Unclassified subagents'),
+  internal_guardian: () => t('Permission Guardian'), internal_compaction: () => t('Handoff summaries'),
+  internal_utility: () => t('Other utility work'),
+};
+
+export const internalPurposeLabels: Record<string, () => string> = {
+  guardian: () => t('Permission Guardian'), compaction: () => t('Handoff summaries'),
+  utility: () => t('Other utility work'),
 };
 
 export interface ProviderRow {
@@ -84,6 +91,7 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
     ...(report.quota_projections ?? []).map(q => q.profile_id),
     ...(report.profile_role_usage ?? []).flatMap(r => r.profile ? [r.profile] : []),
     ...(report.profile_usage ?? []).flatMap(r => r.profile ? [r.profile] : []),
+    ...(report.internal_usage ?? []).map(u => u.profile),
   ]);
   const groups = new Map<string, string[]>();
   for (const id of ids) {
@@ -176,9 +184,11 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
       }
     }
     const profileUsage = (report.profile_usage ?? []).filter(p => p.profile && members.includes(p.profile));
-    const unknown = profileUsage.some(p => 'Err' in p.cost_usd_ticks);
+    const internalUsage = (report.internal_usage ?? []).filter(u => members.includes(u.profile));
+    const unknown = profileUsage.some(p => 'Err' in p.cost_usd_ticks) || internalUsage.some(u => 'Err' in u.cost_usd_ticks);
     const isPartial = profileUsage.some(p => p.coverage.full_turn_reports < p.coverage.recorded_turns || (p.coverage.unfinished_turns ?? 0) > 0);
-    const estimatedCost = unknown ? '?' : `${usd(profileUsage.reduce((sum, p) => sum + ticks(p.cost_usd_ticks), 0) / 1e10)}${isPartial ? '+' : ''}`;
+    const internalCost = internalUsage.reduce((sum, u) => sum + ticks(u.cost_usd_ticks), 0);
+    const estimatedCost = unknown ? '?' : `${usd((profileUsage.reduce((sum, p) => sum + ticks(p.cost_usd_ticks), 0) + internalCost) / 1e10)}${isPartial ? '+' : ''}`;
     const roleMap = new Map<string, { cost: number; tokens: number; subCost: number; subTokens: number; unknownCost: boolean; models: ModelUsageEstimate[] }>();
     for (const role of report.profile_role_usage ?? []) {
       if (!role.profile || !members.includes(role.profile)) continue;
@@ -193,6 +203,19 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
       entry.tokens += tokens;
       if (quotaMembers.includes(role.profile)) entry.subTokens += tokens;
       roleMap.set(role.role, entry);
+    }
+    for (const usage of internalUsage) {
+      const role = `internal_${usage.purpose}`;
+      const entry = roleMap.get(role) ?? { cost: 0, tokens: 0, subCost: 0, subTokens: 0, unknownCost: false, models: [] };
+      for (const model of usage.models) {
+        entry.cost += ticks(model.cost_usd_ticks);
+        entry.subCost += ticks(model.cost_usd_ticks);
+        entry.tokens += model.totals.total_tokens?.tokens ?? 0;
+        entry.subTokens += model.totals.total_tokens?.tokens ?? 0;
+        entry.unknownCost ||= 'Err' in model.cost_usd_ticks || (model.unreported_turns ?? 0) > 0;
+      }
+      entry.models.push(...usage.models);
+      roleMap.set(role, entry);
     }
     const entries = [...roleMap];
     const useCost = entries.some(([, r]) => r.cost > 0);

@@ -113,7 +113,7 @@ func (f *claudeStubFixture) backend(candidates []claudeCandidate, ctx context.Co
 		"HOME":                    "/daemon/home",
 		"LANG":                    "C.UTF-8",
 	}
-	return newClaudePrintCompactionBackend(ctx, filepath.Join(f.root, "claude-stub"), host, map[string]string{}, candidates, nil)
+	return newClaudePrintCompactionBackend(ctx, filepath.Join(f.root, "claude-stub"), host, map[string]string{}, candidates, nil, "")
 }
 
 func (f *claudeStubFixture) record(name string, file string) string {
@@ -551,7 +551,7 @@ func TestThePinnedCLISummarizesThroughALocalAPIWithAKeyAndWithAStrippedLogin(t *
 	backend := newClaudePrintCompactionBackend(context.Background(), cli, host, map[string]string{}, []claudeCandidate{
 		candidate("key", withKey, claudeAuthEnvironment),
 		candidate("login", map[string]string{"ANTHROPIC_BASE_URL": baseURL}, claudeAuthStrippedLogin(stripped)),
-	}, nil)
+	}, nil, "")
 
 	// 5,000 canaries are about 180 KB, past every pipe buffer on the way in.
 	var prompt strings.Builder

@@ -94,7 +94,7 @@ func TestDisabledProfilesAreIneligibleForUtilityWork(t *testing.T) {
 	config.Profiles["codex"] = profile
 	runtime := &UtilityLlmRuntime{}
 
-	_, err := runtime.Resolve(context.Background(), &config)
+	_, err := runtime.Resolve(context.Background(), &config, core.InternalUseGuardian, "")
 	var unavailable *utilityResolveError
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("error = %v", err)
@@ -142,13 +142,16 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 	config.Profiles = map[string]core.HarnessProfile{}
 	for _, id := range []string{"exhausted", "unsupported", "broken"} {
 		profile := core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, id))
+		profile.AllowInternalGuardian = true
 		runtime.backendCache[id] = cachedBackend{
 			profile: profile,
 			backend: selectionBackend{discoveryFailed: id == "broken"},
 		}
 		config.Profiles[id] = profile
 	}
-	config.Profiles["unauthenticated"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, "unauthenticated"))
+	unauthenticated := core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, "unauthenticated"))
+	unauthenticated.AllowInternalGuardian = true
+	config.Profiles["unauthenticated"] = unauthenticated
 
 	resets := int64(nowSeconds()) + 3600
 	report := wiretypes.ProfileQuota{
@@ -189,7 +192,7 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 		}
 		// Each resolve prunes the cache for disabled profiles.
 		selection := &UtilityLlmRuntime{backendCache: maps.Clone(runtime.backendCache)}
-		_, err := selection.Resolve(context.Background(), &config)
+		_, err := selection.Resolve(context.Background(), &config, core.InternalUseGuardian, "")
 		if err == nil {
 			t.Fatalf("%v: the selection resolved", tc.ids)
 		}
@@ -285,13 +288,78 @@ func TestNewestModelUsesAliasThenNaturalVersion(t *testing.T) {
 		modelWithWindow("muse-spark-1.3-contributor", nil),
 		modelWithWindow("muse-spark-1.3", nil),
 		modelWithWindow("muse-spark-1.4-image", nil),
+		modelWithWindow("muse-ember-1.1-contributor", nil),
+		modelWithWindow("muse-ember-1.1", nil),
+		modelWithWindow("muse-ember-1.0", nil),
 	}
 	newest := newestFamilyModel(utilityFamilyMuse, catalog)
 	if newest == nil {
-		t.Fatal("regular Muse Spark model")
+		t.Fatal("regular Muse Ember model")
 	}
-	if newest.ID != "muse-spark-1.3" {
+	if newest.ID != "muse-ember-1.1" {
 		t.Fatalf("newest = %q", newest.ID)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindMuse, "/profiles/muse")
+	selected, problem := selectUtilityModel(&profile, utilityFamilyMuse, catalog)
+	if selected == nil || selected.ID != "muse-ember-1.1" || problem != "" {
+		t.Fatalf("automatic = %v, %q", selected, problem)
+	}
+	explicit := "muse-spark-1.3"
+	profile.UtilityModel = &explicit
+	selected, problem = selectUtilityModel(&profile, utilityFamilyMuse, catalog)
+	if selected == nil || selected.ID != "muse-spark-1.3" || problem != "" {
+		t.Fatalf("explicit = %v, %q", selected, problem)
+	}
+	missing := "muse-spark-9.9"
+	profile.UtilityModel = &missing
+	selected, problem = selectUtilityModel(&profile, utilityFamilyMuse, catalog)
+	if selected != nil || !strings.Contains(problem, "not in the provider's catalog") {
+		t.Fatalf("missing = %v, %q", selected, problem)
+	}
+}
+
+func TestUtilityResolutionRequiresExplicitInternalUseForEachPurpose(t *testing.T) {
+	root := t.TempDir()
+	runtime := &UtilityLlmRuntime{backendCache: map[string]cachedBackend{}}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	profile := core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, "muse"))
+	profile.AllowInternalGuardian = true
+	runtime.backendCache["guardian-only"] = cachedBackend{
+		profile: profile,
+		backend: selectionBackend{},
+	}
+	config.Profiles["guardian-only"] = profile
+
+	for _, purpose := range []core.InternalUsePurpose{core.InternalUseCompaction, core.InternalUseUtility} {
+		_, err := runtime.Resolve(context.Background(), &config, purpose, "")
+		var unavailable *utilityResolveError
+		if !errors.As(err, &unavailable) || unavailable.kind != utilityResolveKindNoUtilityModel {
+			t.Fatalf("%s: error = %v", purpose, err)
+		}
+	}
+}
+
+func TestInternalInferenceRecorderSeesPurposeSessionAndUsage(t *testing.T) {
+	var recorded []core.InternalInferenceUsage
+	SetInternalInferenceRecorder(func(record core.InternalInferenceUsage) { recorded = append(recorded, record) })
+	defer SetInternalInferenceRecorder(nil)
+	reply := `{"verdict":"yes"}`
+	candidate := candidateFor("muse", core.HarnessKindMuse, utilityFamilyMuse, UtilityQuotaClassHealthy, 100)
+	candidate.backend = failoverBackend{reply: &reply}
+	candidate.Purpose = core.InternalUseGuardian
+	candidate.SessionID = "session-1"
+	if _, _, _, err := InferStructuredWithFailover(context.Background(), []UtilityCandidate{candidate},
+		"Return a structured verdict.", "May I proceed?", "utility_test", textSchema("verdict")); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 1 {
+		t.Fatalf("recorded = %+v", recorded)
+	}
+	got := recorded[0]
+	if got.Purpose != core.InternalUseGuardian || got.ProfileID != "muse" || got.Model != "test-model" ||
+		got.SessionID == nil || *got.SessionID != "session-1" {
+		t.Fatalf("record = %+v", got)
 	}
 }
 
@@ -536,6 +604,9 @@ func liveProfiles(t *testing.T, requested [][2]string) core.Config {
 		if profile.Kind != kind {
 			t.Fatalf("profile %q is %s, want %s", profileID, profile.Kind, kind)
 		}
+		profile.AllowInternalGuardian = true
+		profile.AllowInternalCompaction = true
+		profile.AllowInternalUtility = true
 		config.Profiles[profileID] = profile
 	}
 	return config
@@ -561,7 +632,7 @@ func TestUtilityLlmLiveAllProfiles(t *testing.T) {
 	}
 	config := liveProfiles(t, requested)
 	ctx := context.Background()
-	candidates, err := (&UtilityLlmRuntime{}).Resolve(ctx, &config)
+	candidates, err := (&UtilityLlmRuntime{}).Resolve(ctx, &config, core.InternalUseGuardian, "")
 	if err != nil {
 		t.Fatalf("resolve all four utility profiles: %v", err)
 	}
@@ -618,7 +689,7 @@ func TestUtilityLlmLiveMuse(t *testing.T) {
 	config := liveProfiles(t, [][2]string{{"MJ_UTILITY_LIVE_MUSE_PROFILE", string(core.HarnessKindMuse)}})
 	profileID := os.Getenv("MJ_UTILITY_LIVE_MUSE_PROFILE")
 	ctx := context.Background()
-	candidates, err := (&UtilityLlmRuntime{}).Resolve(ctx, &config)
+	candidates, err := (&UtilityLlmRuntime{}).Resolve(ctx, &config, core.InternalUseGuardian, "")
 	if err != nil {
 		t.Fatalf("resolve the live Muse utility profile: %v", err)
 	}
@@ -629,7 +700,7 @@ func TestUtilityLlmLiveMuse(t *testing.T) {
 	if candidate.ProfileID != profileID || candidate.Harness != core.HarnessKindMuse {
 		t.Fatalf("candidate = %v", candidate)
 	}
-	if !utilityFamilyMuse.matches(candidate.Model) || !strings.HasPrefix(candidate.Model, "muse-spark-") {
+	if !utilityFamilyMuse.matches(candidate.Model) || !strings.HasPrefix(candidate.Model, "muse-ember-") {
 		t.Fatalf("model = %q", candidate.Model)
 	}
 	for _, excluded := range []string{"contributor", "image", "voice"} {
@@ -661,7 +732,7 @@ func TestUtilityLlmLiveDeepseekCodex(t *testing.T) {
 		t.Fatalf("family = %v, %v", family, ok)
 	}
 	ctx := context.Background()
-	candidates, err := (&UtilityLlmRuntime{}).Resolve(ctx, &config)
+	candidates, err := (&UtilityLlmRuntime{}).Resolve(ctx, &config, core.InternalUseGuardian, "")
 	if err != nil {
 		t.Fatalf("resolve the live DeepSeek-on-Codex utility profile: %v", err)
 	}

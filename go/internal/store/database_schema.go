@@ -6459,6 +6459,37 @@ PRAGMA user_version=%[1]d;`, workCompleteIgnoredRevision))
 		}
 	}
 
+	// Compatible: adds one table recording Mjolnir's own model calls for
+	// attribution. Older readers ignore it and older writers never touch it,
+	// so existing rows survive. The compatibility floor stays where it is.
+	if version < internalInferenceUsageRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS internal_inference_usage (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 created_at_ms INTEGER NOT NULL,
+                 purpose TEXT NOT NULL,
+                 profile_id TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 session_id TEXT,
+                 input_tokens INTEGER NOT NULL DEFAULT 0 CHECK(input_tokens >= 0),
+                 output_tokens INTEGER NOT NULL DEFAULT 0 CHECK(output_tokens >= 0),
+                 thought_tokens INTEGER NOT NULL DEFAULT 0 CHECK(thought_tokens >= 0),
+                 cached_read_tokens INTEGER NOT NULL DEFAULT 0 CHECK(cached_read_tokens >= 0),
+                 cached_write_tokens INTEGER NOT NULL DEFAULT 0 CHECK(cached_write_tokens >= 0),
+                 elapsed_ms INTEGER NOT NULL DEFAULT 0 CHECK(elapsed_ms >= 0)
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS internal_inference_usage_created
+                 ON internal_inference_usage(created_at_ms);
+             CREATE INDEX IF NOT EXISTS internal_inference_usage_session
+                 ON internal_inference_usage(session_id, profile_id, purpose);
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, internalInferenceUsageRevision)); err != nil {
+			return err
+		}
+	}
+
 	// Older daemons would write to the retired index and miss mutations. Existing
 	// transcripts are projected in bounded batches after startup.
 	if version < historyStoreRevision {

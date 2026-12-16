@@ -2209,6 +2209,21 @@ type HarnessProfile struct {
 	// guardian SSH). On by default. Turn it off to send pending harness
 	// approval requests directly to the person.
 	MjolnirGuardian bool `json:"mjolnir_guardian" toml:"mjolnir_guardian"`
+	// AllowInternalGuardian is whether Mjolnir's permission Guardian may use
+	// this profile's account for its own Stage 2 reviews. Off by default.
+	AllowInternalGuardian bool `json:"allow_internal_guardian,omitempty" toml:"allow_internal_guardian,omitempty"`
+	// AllowInternalCompaction is whether Mjolnir's handoff and compaction
+	// summaries may use this profile's account. Off by default.
+	AllowInternalCompaction bool `json:"allow_internal_compaction,omitempty" toml:"allow_internal_compaction,omitempty"`
+	// AllowInternalUtility is whether Mjolnir may use this profile's account
+	// for other utility inference, such as project-memory merges. Off by
+	// default.
+	AllowInternalUtility bool `json:"allow_internal_utility,omitempty" toml:"allow_internal_utility,omitempty"`
+	// UtilityModel names the exact model this profile offers to Mjolnir's
+	// own inference. Nil chooses automatically: for Muse that is the newest
+	// regular Ember model, never Spark or a Contributor model unless named
+	// here.
+	UtilityModel *string `json:"utility_model,omitempty" toml:"utility_model,omitempty"`
 	// AWS is the IAM role Mjolnir assumes for each session of a profile that
 	// authenticates with the AWS credential chain (Bedrock), so the session
 	// gets short-lived credentials limited to that role instead of a copy of
@@ -2239,6 +2254,10 @@ func (h HarnessProfile) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(h.Environment.IsEmpty(), "environment", h.Environment)
 	object.fieldUnless(h.ContextWindowBytes == nil, "context_window_bytes", h.ContextWindowBytes)
 	object.fieldUnless(h.GuardianReviewModel == nil, "guardian_review_model", h.GuardianReviewModel)
+	object.fieldUnless(isFalse(h.AllowInternalGuardian), "allow_internal_guardian", h.AllowInternalGuardian)
+	object.fieldUnless(isFalse(h.AllowInternalCompaction), "allow_internal_compaction", h.AllowInternalCompaction)
+	object.fieldUnless(isFalse(h.AllowInternalUtility), "allow_internal_utility", h.AllowInternalUtility)
+	object.fieldUnless(h.UtilityModel == nil, "utility_model", h.UtilityModel)
 	object.fieldUnless(isFalse(h.LoadBalancingMayConsumeCredits), "load_balancing_may_consume_credits", h.LoadBalancingMayConsumeCredits)
 	object.fieldUnless(h.CodexProfile == nil, "codex_profile", h.CodexProfile)
 	object.fieldUnless(h.ClaudePermissionMode == nil, "claude_permission_mode", h.ClaudePermissionMode)
@@ -2767,6 +2786,23 @@ func (h HarnessProfile) validate(id string) error {
 		// which EnsureReady reads; another harness never does.
 		if h.Kind != HarnessKindCodex {
 			return l10n.NewError("profile %s: `guardian_review_model` applies only to a Codex profile whose config.toml names a custom model provider, because Mjolnir generates the model catalog only for those", debugString(id))
+		}
+	}
+	if h.AllowInternalGuardian && !h.Kind.SupportsInternalUse(InternalUseGuardian) {
+		return l10n.NewError("profile %s: `allow_internal_guardian` is not supported for a %s profile", debugString(id), h.Kind.ID())
+	}
+	if h.AllowInternalCompaction && !h.Kind.SupportsInternalUse(InternalUseCompaction) {
+		return l10n.NewError("profile %s: `allow_internal_compaction` is not supported for a %s profile", debugString(id), h.Kind.ID())
+	}
+	if h.AllowInternalUtility && !h.Kind.SupportsInternalUse(InternalUseUtility) {
+		return l10n.NewError("profile %s: `allow_internal_utility` is not supported for a %s profile", debugString(id), h.Kind.ID())
+	}
+	if h.UtilityModel != nil {
+		if strings.TrimSpace(*h.UtilityModel) == "" {
+			return l10n.NewError("profile %s: `utility_model` must be a model name or left unset", debugString(id))
+		}
+		if !h.Kind.SupportsUtilityModel() {
+			return l10n.NewError("profile %s: `utility_model` applies only to a profile that can serve Mjolnir's own inference", debugString(id))
 		}
 	}
 	if h.ClaudePermissionMode != nil && h.Kind != HarnessKindClaude {

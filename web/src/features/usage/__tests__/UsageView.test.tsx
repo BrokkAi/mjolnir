@@ -202,3 +202,15 @@ it('renders filtered agent role and model totals with partial counters', async (
   expect(within(table).getByText('Model A').parentElement).toHaveTextContent('1 unreported');
   expect(within(table).getByText('Model B').parentElement!.querySelectorAll('td')[1]).toHaveTextContent(/^500\+$/);
 });
+
+it('shows Mjolnir internal inference calls by purpose, profile and model', async () => {
+  vi.mocked(getUsageReport).mockResolvedValue({ ...report, internal_usage: [{
+    profile: 'muse', purpose: 'guardian', calls: 12, cost_usd_ticks: { Ok: 500000000 },
+    models: [{ model: 'muse-ember-1.1', cost_usd_ticks: { Ok: 500000000 }, totals: { total_tokens: { tokens: 2500000, reported_turns: 12 } } }],
+  }] } as never);
+  render(<UsageView />);
+  const heading = await screen.findByText('Mjolnir internal work');
+  const table = heading.parentElement!.querySelector('table')!;
+  expect(within(table).getByText('Permission Guardian · muse').parentElement).toHaveTextContent('12$0.052,500,000');
+  expect(within(table).getByText('muse-ember-1.1').parentElement).toHaveTextContent('$0.052,500,000');
+});
