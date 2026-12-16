@@ -197,7 +197,7 @@ func (d *DashboardState) HandlePaste(pasted string) {
 	if d.focus.tabStop() == FocusSessionDecisions {
 		if card := d.sessionDecision(); card != nil && !d.decisionBlocked(card) {
 			d.decisionReplyMut(card.DecisionID, card.SessionID).paste(pasted)
-			d.focusDecisionReply()
+			d.focus = FocusDecisionReply
 		}
 		return
 	}

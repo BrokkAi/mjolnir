@@ -503,7 +503,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		d.toggleDecisionContext(card, control.Index)
 	case decisionControlReply:
 		if !d.decisionBlocked(card) {
-			d.focusDecisionReply()
+			d.focus = FocusDecisionReply
 		}
 	case decisionControlSteer:
 		text := d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText()
@@ -1002,11 +1002,6 @@ func (d *DashboardState) sessionDecision() *core.DecisionCard {
 	return card
 }
 
-func (d *DashboardState) focusDecisionReply() {
-	d.focus = FocusDecisionReply
-	d.inlineDecisions.revealInput = true
-}
-
 // Without a highlighted option, Enter belongs to the focused field.
 // A draft can be visible while the user is still navigating the card.
 func (f Focus) replyEnter() decisionControlKind {
@@ -1016,22 +1011,11 @@ func (f Focus) replyEnter() decisionControlKind {
 	return decisionControlReply
 }
 
-// Keyboard actions can reach a draft outside the viewport, including one
-// written in Priority. Reveal it before a fresh press can submit it.
 func (d *DashboardState) decisionActionKey(card *core.DecisionCard, conversation bool, kind decisionControlKind, repeat bool) DashboardAction {
 	if repeat {
 		return DashboardActionNone{}
 	}
 	control := SurfaceControlDecision{Conversation: conversation, DecisionID: card.DecisionID, Kind: kind}
-	if conversation && !d.decisionBlocked(card) && (kind != decisionControlConfirm || d.focus == FocusDecisionReply) {
-		input := control
-		input.Kind = decisionControlReply
-		// ControlArea also remembers controls scrolled out of view.
-		if !d.surfaceForm.IsEnabled(input) {
-			d.focusDecisionReply()
-			return DashboardActionNone{}
-		}
-	}
 	return d.activateDecisionControl(control)
 }
 
@@ -1054,7 +1038,6 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 			return nil
 		}
 		d.focus = FocusSessionDecisions
-		pane.revealInput = false
 		return DashboardActionNone{}
 	}
 
@@ -1062,14 +1045,13 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	// must never change a saved draft before the editor has focus.
 	editable := !d.decisionBlocked(card)
 	if editable && pressed.modifiers&^tea.ModShift == 0 && unicode.IsPrint(pressed.code) {
-		d.focusDecisionReply()
+		d.focus = FocusDecisionReply
 	}
 	vertical := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown
 	if editable && d.focus == FocusDecisionReply && !vertical {
 		reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
 		action := d.editQuickReply(reply, key)
 		if action != nil {
-			pane.revealInput = true
 			return action
 		}
 		// The editor applies repeats but reports them as unconsumed.
@@ -1080,7 +1062,7 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	if pressed.modifiers != 0 {
 		return nil
 	}
-	height := pane.area.Dy() - 2
+	height := pane.height
 	switch pressed.code {
 	case tea.KeyLeft:
 		pane.step = -1
@@ -1109,7 +1091,6 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	default:
 		return nil
 	}
-	pane.revealInput = false
 	pane.top = min(max(0, pane.top), pane.rows-height)
 	return DashboardActionNone{}
 }

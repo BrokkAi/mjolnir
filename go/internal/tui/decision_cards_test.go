@@ -827,6 +827,47 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 	}
 }
 
+func TestSessionDecisionPinnedDraftWithWrappedButtons(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	card := decisionFixtureCard("review", session.ID)
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	draw := func(height int) []string {
+		buffer, _ := combinedDraw(16, height, func(frame *chat.Frame) {
+			d.beginSurfaceFrame()
+			d.drawSessionDecisions(frame, uv.Rect(0, 0, 16, height))
+			d.endSurfaceFrame()
+		})
+		return bufferLines(buffer)
+	}
+	d.focus = FocusSessionDecisions
+	draw(30)
+	d.HandleKey(altKey('2'))
+	typeDecisionText(d, "note")
+	lines := draw(30)
+	if !anyLineContains(lines, "note") || !anyLineContains(lines, "Ask") || !anyLineContains(lines, "Steer") {
+		t.Fatalf("expected wrapped actions below the pinned draft: %v", lines)
+	}
+
+	// At minimum height the card has one scrolling row. The last line
+	// of Confirm must still be clickable without covering the editor.
+	at := point(draw(6), "note")
+	d.HandleKey(key(tea.KeyPgDown))
+	if point(draw(6), "note") != at || d.inlineDecisions.top != 1 {
+		t.Fatal("Page Down should advance the body by one row and keep the draft fixed")
+	}
+	d.HandleKey(key(tea.KeyEscape))
+	d.HandleKey(key(tea.KeyEnd))
+	lines = draw(6)
+	componentEventsClick(d, point(lines, "note"))
+	lines = draw(6)
+	answer, ok := componentEventsClick(d, point(lines, "option")).(DashboardActionRespondDecision)
+	if !ok || answer.OptionID != "redis" || answer.Note != "note" {
+		t.Fatalf("clipped confirmation with visible draft sent %#v, rows %v", answer, lines)
+	}
+}
+
 func TestGoldenSessionDecisionPane(t *testing.T) {
 	session := runningSession()
 	d := dashboardWithSession(session)
@@ -978,7 +1019,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	for _, shortcut := range []tea.KeyPressMsg{ctrlKey('u'), ctrlKey('w'), key(21), altKey('b'), altKey('d')} {
 		d.HandleKey(shortcut)
 		if d.Focus() == FocusDecisionReply || draft.SingleLinePromptText() != "Why" {
-			t.Fatalf("%v edited a hidden decision draft", shortcut)
+			t.Fatalf("%v edited an unfocused decision draft", shortcut)
 		}
 	}
 	d.HandleKey(key(tea.KeyEnd))
@@ -990,26 +1031,29 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	}
 	d.HandleKey(key(tea.KeyEscape))
 	d.HandleKey(key(tea.KeyHome))
-	draw()
-	if sent := d.HandleKey(altKey('k')); d.decisionBlocked(&checkin) {
-		t.Fatalf("sent a hidden inbox draft: %#v", sent)
+	lines = draw()
+	if !anyLineContains(lines, "Quick reply: Why") || !anyLineContains(lines, checkin.Headline) {
+		t.Fatalf("saved draft missing at top of decision: %v", lines)
 	}
+	fromCard, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if !ok || fromCard.Question != "Why" || d.Focus() != FocusSessionDecisions {
+		t.Fatalf("Ask from navigation changed focus or sent the wrong question: %#v", fromCard)
+	}
+	d.DecisionResponseFinished(checkin.DecisionID, fromCard.CommandID, nil)
 	lines = draw()
 	componentEventsClick(d, point(lines, "Quick reply:"))
 	d.HandleKey(ctrlKey('u'))
 	typeDecisionText(d, "Why?")
 	lines = draw()
 	appendCombinedGolden(&output, "review question in the conversation", 120, 40, lines)
-	bottom := d.inlineDecisions.top
-	d.HandleKey(key(tea.KeyUp))
-	draw()
-	if d.inlineDecisions.top != bottom-1 {
-		t.Fatal("Up did not scroll the card while editing")
-	}
+	draftAt := point(lines, "Quick reply: Why?")
 	d.HandleKey(key(tea.KeyDown))
-	draw()
-	if d.inlineDecisions.top != bottom {
-		t.Fatal("Down did not scroll the card while editing")
+	if point(draw(), "Quick reply: Why?") != draftAt || d.inlineDecisions.top != 1 {
+		t.Fatal("Down should scroll only the card body while editing")
+	}
+	d.HandleKey(key(tea.KeyUp))
+	if point(draw(), "Quick reply: Why?") != draftAt || d.inlineDecisions.top != 0 {
+		t.Fatal("Up should scroll only the card body while editing")
 	}
 	questionAction, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
 	if !ok || questionAction.Question != "Why?" || questionAction.DecisionID != checkin.DecisionID {

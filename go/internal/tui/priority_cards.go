@@ -871,16 +871,33 @@ func decisionReplyScroll(top, height, reply, end int) int {
 // inlineDecisionPane owns the viewport and visible card identity. The inbox and session
 // share the decision body, selection, disclosures and pending response.
 type inlineDecisionPane struct {
-	area        uv.Rectangle
-	active      string // last painted decision, independent of layout and feed order
-	step        int    // explicit previous/next request, applied on the next draw
-	top, rows   int
-	revealInput bool
+	area              uv.Rectangle
+	active            string // last painted decision, independent of layout and feed order
+	step              int    // explicit previous/next request, applied on the next draw
+	top, rows, height int
+}
+
+// Pin the status, draft and actions below the scrolling card. Leave at
+// least one row for reading. If the buttons wrap too far, scroll them
+// with the card and keep just the editor fixed.
+func (s *priorityStream) pinDecisionReply(reply, height int) []streamRow {
+	start := reply - 1 // status
+	if len(s.rows)-start >= height {
+		start = reply
+	}
+	if len(s.rows)-start >= height {
+		editor := s.rows[reply]
+		s.rows = slices.Delete(s.rows, reply, reply+1)
+		return []streamRow{editor}
+	}
+	footer := s.rows[start:]
+	s.rows = s.rows[:start]
+	return footer
 }
 
 func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Rectangle) uv.Rectangle {
 	id, ok := d.CurrentSessionID()
-	// The lower half must fit a border and at least one content row.
+	// The lower half must fit a top border, a scrolling row and the draft.
 	if !ok || available.Dy()/2 < 3 || available.Dx() < 5 {
 		return available
 	}
@@ -919,23 +936,29 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	entry := d.decisionEntry(card)
 	var stream priorityStream
 	replyRow := ctx.addDecisionCard(&stream, 0, &entry, focused, false)
-	pane.rows = len(stream.rows)
-	upper, area := chat.SplitConversation(available, pane.rows+2)
-	pane.area = area
-	ctx.viewport = panel.Inner(area)
-	height := ctx.viewport.Dy()
-	if pane.revealInput {
-		pane.top = decisionReplyScroll(pane.top, height, replyRow, pane.rows)
-		pane.revealInput = false
+	upper, area := chat.SplitConversation(available, len(stream.rows)+2)
+	if area.Dy() == 3 {
+		panel = panel.WithBorders(chat.BordersAll &^ chat.BordersBottom)
 	}
-	pane.top = min(max(0, pane.top), pane.rows-height)
+	pane.area = area
+	body := panel.Inner(area)
+	footer := stream.pinDecisionReply(replyRow, body.Dy())
+	body.Max.Y -= len(footer)
+	pane.rows, pane.height = len(stream.rows), body.Dy()
+	pane.top = min(max(0, pane.top), pane.rows-pane.height)
 	frame.RenderWidget(panel, area)
 	if len(cards) > 1 {
 		d.drawCardSteps(frame, area, cardStepLabel(index, len(cards)), index, len(cards), pane.active)
 	}
-	for offset, row := range stream.rows[pane.top : pane.top+height] {
-		row.paint(frame, uv.Rect(ctx.viewport.Min.X, ctx.viewport.Min.Y+offset, ctx.width, 1))
+	paint := func(rows []streamRow, y int) {
+		// Wrapped button hit areas must stay inside their own region.
+		ctx.viewport = uv.Rect(body.Min.X, y, ctx.width, len(rows))
+		for offset, row := range rows {
+			row.paint(frame, uv.Rect(body.Min.X, y+offset, ctx.width, 1))
+		}
 	}
-	d.drawCardScrollbar(frame, area, ctx.viewport, &stream, pane.top)
+	paint(stream.rows[pane.top:pane.top+pane.height], body.Min.Y)
+	paint(footer, body.Max.Y)
+	d.drawCardScrollbar(frame, area, body, &stream, pane.top)
 	return upper
 }

@@ -14,15 +14,15 @@
 │  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭──────────────────────────────────────────────────────────────────────────────╮
 │                                      ││  DECISION  default · ACP pretty name · 5m ago                                ▐
-│                                      ││ Which storage backend should the cache use?                                  ▐
-│                                      ││ Both pass the load test; they differ in what they cost to run.               ▐
+│                                      ││ Which storage backend should the cache use?                                  │
+│                                      ││ Both pass the load test; they differ in what they cost to run.               │
 │                                      ││                                                                              │
 │                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
 │                                      ││                                                                              │
 │                                      ││ Load test                                                                    │
-│                                      ││ Backend   p50   p99                                                          │
-│                                      ││ ────────  ────  ─────                                                        │
-│                                      ││ Postgres  2 ms  14 ms                                                        │
+│                                      ││                                                                              │
+│                                      ││ Quick reply:                                                                 │
+│                                      ││  Ask   Steer   Dismiss                                                       │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
 │                                      ││> What would you like to build?                                               │
@@ -61,10 +61,10 @@ Tab pane · Ctrl-V paste · Enter send · Ctrl-R history · Shift-Enter newline 
 │                                      ││                                                                              │
 │                                      ││ Context                                                                      │
 │                                      ││ ▾ ?1 What does Redis cost per month?                                         │
-│                                      ││ ▾ ?2 Can we roll back?                                                       │
-│                                      ││ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                   ▐
-│                                      ││ Quick reply: unsent inbox draft                                              ▐
-│                                      ││  Ask   Steer   Confirm option 2   Dismiss                                    ▐
+│                                      ││ ▾ ?2 Can we roll back?                                                       ▐
+│                                      ││ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                   │
+│                                      ││ Quick reply: unsent inbox draft                                              │
+│                                      ││  Ask   Steer   Confirm option 2   Dismiss                                    │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
 │                                      ││> What would you like to build?                                               │
@@ -95,13 +95,13 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
 │› · ACP pretty name                 ⋯ │╭──────────────────────────────────────────────────────────────────────────────╮
 │  Idle  podman  codex-1               ││  DECISION  default · ACP pretty name · 5m ago                                ▐
-│  │ No messages yet                   ││ Which storage backend should the cache use?                                  ▐
+│  │ No messages yet                   ││ Which storage backend should the cache use?                                  │
 │  │                                   ││ Both pass the load test; they differ in what they cost to run.               │
 │                                      ││                                                                              │
 │                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
 │                                      ││                                                                              │
-│                                      ││ Load test                                                                    │
-│                                      ││ Backend   p50   p99                                                          │
+│                                      ││ Quick reply:                                                                 │
+│                                      ││  Ask   Steer   Dismiss                                                       │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
 │                                      ││ QUESTION  Question                                                           │
@@ -139,11 +139,11 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 │  Idle  podman  codex-1               ││      Blocks the migration.                                                   │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││ Context                                                                      │
-│                                      ││ ▴ ?1 What does Redis cost per month?                                         │
+│                                      ││ ▴ ?1 What does Redis cost per month?                                         ▐
 │                                      ││     About $180 for the smallest HA pair.                                     │
-│                                      ││     — infra/pricing.md                                                       │
-│                                      ││ ▾ ?2 Can we roll back?                                                       ▐
 │                                      ││ Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                   │
+│                                      ││ Quick reply:                                                                 │
+│                                      ││  Ask   Steer   Confirm option 1   Dismiss                                    │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
 │                                      ││ QUESTION  Question                                                           │
@@ -179,13 +179,13 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
 │› · ACP pretty name                 ⋯ │╭───────────────────────────────────────────────────────────────────────‹ 2/2 ›╮
 │  Idle  podman  codex-1               ││  DECISION  default · ACP pretty name · 5m ago                                ▐
-│  │ No messages yet                   ││ Second decision for this session                                             ▐
+│  │ No messages yet                   ││ Second decision for this session                                             │
 │  │                                   ││ Both pass the load test; they differ in what they cost to run.               │
 │                                      ││                                                                              │
 │                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
-│                                      ││                                                                              │
-│                                      ││ Load test                                                                    │
-│                                      ││ Backend   p50   p99                                                          │
+│                                      ││ Alt+k ask · Enter edit reply · Alt+1-9 choose · Alt+q 1-9 context            │
+│                                      ││ Quick reply:                                                                 │
+│                                      ││  Ask   Steer   Dismiss                                                       │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
 │                                      ││ QUESTION  Question                                                           │
@@ -220,14 +220,14 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
 │› · ACP pretty name                 ⋯ │╭──────────────────────────────────────────────────────────────────────────────╮
-│  Idle  podman  codex-1               ││      Blocks the migration.                                                   │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││ Context                                                                      │
-│                                      ││ ▾ ?1 What does Redis cost per month?                                         │
-│                                      ││ ▾ ?2 Can we roll back?                                                       │
+│  Idle  podman  codex-1               ││  Review check-in (round 3)  default · ACP pretty name · 5m ago               ▐
+│  │ No messages yet                   ││ Which storage backend should the cache use?                                  │
+│  │                                   ││ Both pass the load test; they differ in what they cost to run.               │
+│                                      ││                                                                              │
+│                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
 │                                      ││ Alt+k ask · Enter steer & resume · Alt+1-9 choose · Alt+q 1-9 context        │
-│                                      ││ Quick reply: Why?                                                            ▐
-│                                      ││  Ask (keep paused)   Steer & resume                                          ▐
+│                                      ││ Quick reply: Why?                                                            │
+│                                      ││  Ask (keep paused)   Steer & resume                                          │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
 │                                      ││ QUESTION  Question                                                           │
