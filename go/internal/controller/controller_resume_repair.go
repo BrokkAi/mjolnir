@@ -1749,7 +1749,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			if err != nil {
 				return core.MaterializedSession{}, err
 			}
-			if _, err := plan.ExecuteConcurrent(executor); err != nil {
+			if err := executeSetupPlan(sessionID, &plan, executor); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		}

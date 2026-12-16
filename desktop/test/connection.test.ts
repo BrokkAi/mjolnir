@@ -309,3 +309,368 @@ test('forwarded responses own their upstream body stream and propagate cancellat
   assert.equal(noContent.status, 204);
   assert.equal(noContent.body, null);
 });
+
+test('a scoped action is refused if the selected connection changes during admission', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }),
+    env: process.env,
+    load: async () => ({
+      activeId: 'remote-1',
+      remotes: [
+        { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: 'mj_session=first' },
+        { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: 'mj_session=second' },
+      ],
+    }),
+    save: async () => undefined,
+    onChange: () => undefined,
+  });
+  await connections.start();
+
+  const accepted = await forward(
+    new Request('mj://app/api/v1/actions', { method: 'POST', headers: { 'x-mj-desktop-action': 'first' } }),
+    connections,
+    async (_url, init) => new Response(new Headers(init?.headers).get('x-mj-desktop-action') ?? 'stripped'),
+    { current: connections.selectionScope(), kind: 'presence' },
+  );
+  assert.equal(await accepted.text(), 'stripped');
+
+  let releaseAdmission!: () => void;
+  let admissionStarted!: () => void;
+  const started = new Promise<void>(resolve => { admissionStarted = resolve; });
+  const admission = new Promise<void>(resolve => { releaseAdmission = resolve; });
+  connections.settled = async () => {
+    admissionStarted();
+    await admission;
+  };
+  let sends = 0;
+  const response = forward(
+    new Request('mj://app/api/v1/action', { method: 'POST', body: 'do it' }),
+    connections,
+    async () => {
+      sends++;
+      return new Response('sent');
+    },
+    { current: () => connections.selectedId === 'remote-1', kind: 'presence' },
+  );
+
+  await started;
+  await connections.select('remote-2');
+  releaseAdmission();
+
+  const refused = await response;
+  assert.equal(refused.status, 409);
+  assert.equal(sends, 0);
+});
+
+for (const [method, path, payload] of [
+  ['PUT', '/api/v1/operator/away', { away: true }],
+] as const) {
+  test(`a lost response cannot replay ${method} ${path}`, async () => {
+    const connections = new Connections({
+      fetch: async () => new Response(null, { status: 204 }),
+      findLocal: async () => { throw new Error('discovery unavailable'); },
+      env: process.env,
+      load: async () => ({ activeId: 'local', remotes: [] }),
+      save: async () => undefined,
+    });
+    await connections.start();
+    const local = { origin: 'http://localhost', cookie: null };
+    connections.target = () => local;
+    let sends = 0;
+    const response = await forward(
+      new Request('mj://app' + path, { method, body: JSON.stringify(payload) }),
+      connections,
+      async () => {
+        sends++;
+        throw new Error('connection reset after delivery');
+      },
+    );
+    assert.equal(response.status, 502);
+    assert.equal(sends, 1);
+  });
+}
+
+test('unlock expires a scoped renderer lock while daemon admission waits', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  let release!: () => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  connections.settled = async () => { started(); await waiting; };
+  let lockId: string | null = 'first-lock';
+  const selected = connections.selectionScope();
+  let sends = 0;
+  const result = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: JSON.stringify({ away: true }) }), connections,
+    async () => { sends++; return new Response(null, { status: 204 }); },
+    { current: () => lockId === 'first-lock' && selected(), kind: 'presence' });
+  await entered;
+  lockId = null;
+  release();
+  assert.equal((await result).status, 409);
+  assert.equal(sends, 0);
+});
+
+
+test('notification destinations include local even when discovery fails', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => { throw new Error('daemon unavailable'); }, env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [
+      { id: 'remote-1', name: 'forge', origin: 'http://first.invalid', cookie: null },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  assert.equal(connections.state().connections.some(item => item.id === 'local'), false);
+  await connections.select('remote-1');
+  assert.deepEqual(connections.destination('local'), { name: 'This computer', local: true });
+  assert.deepEqual(connections.destination('remote-1'), { name: 'forge', local: false });
+  await connections.remove('remote-1');
+  assert.equal(connections.destination('remote-1'), null);
+});
+
+test('a queued presence request cannot adopt a new daemon after selection changes', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  const { actionScope, AttentionContexts } = await import('../electron/attentionContext.ts');
+  const contexts = new AttentionContexts();
+  const original = contexts.capture();
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  connections.settled = async () => { entered(); await waiting; };
+  let sends = 0;
+  const request = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: '{}' }), connections,
+    async () => { sends++; return new Response(null, { status: 204 }); },
+    { current: actionScope(contexts, original, true), kind: 'presence' });
+  await started;
+  contexts.invalidate();
+  await connections.select('remote-2');
+  release();
+  assert.equal((await request).status, 409);
+  assert.equal(sends, 0);
+});
+
+test('a scoped lock request expires if unlocked during admission', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  const { actionScope, AttentionContexts } = await import('../electron/attentionContext.ts');
+  const contexts = new AttentionContexts();
+  let locked = true;
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  connections.settled = async () => { entered(); await waiting; };
+  let sends = 0;
+  const request = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: '{}' }), connections,
+    async () => { sends++; return new Response(null, { status: 204 }); },
+    { current: actionScope(contexts, contexts.capture(), true, () => locked), kind: 'presence' });
+  await started;
+  locked = false;
+  release();
+  assert.equal((await request).status, 409);
+  assert.equal(sends, 0);
+});
+
+test('connection changes and local discovery continue after persistence failures', async () => {
+  const errors: unknown[] = [];
+  let discoveryAttempts = 0;
+  const failure = new Error('disk is full');
+  const connections = new Connections({
+    fetch: async () => new Response(JSON.stringify({ signed_in: false }), { status: 200 }),
+    findLocal: async () => { discoveryAttempts++; throw new Error('local unavailable'); },
+    env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }),
+    save: async () => { throw failure; },
+    onSaveError: error => errors.push(error),
+  });
+  await connections.start();
+  await connections.select('remote-2');
+  assert.equal(connections.selectedId, 'remote-2');
+  assert.equal(await connections.add({ name: 'third', url: 'http://third.invalid' }), null);
+  assert.ok(connections.state().connections.some(item => item.name === 'third'));
+  await connections.noteCookies('http://second.invalid', new Response(null, { headers: { 'set-cookie': 'mj_session=new; Path=/' } }));
+  assert.equal(connections.target()?.cookie, 'mj_session=new');
+  await connections.remove('remote-2');
+  assert.equal(connections.selectedId, 'local');
+  assert.equal(discoveryAttempts, 1);
+  assert.deepEqual(errors, [failure, failure, failure, failure]);
+});
+
+test('document scope rejects queued old requests while permitting the new document to start', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  const { AttentionContexts, documentScope } = await import('../electron/attentionContext.ts');
+  const contexts = new AttentionContexts();
+  let active = true;
+  const old = documentScope(contexts, active);
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  connections.settled = async () => { entered(); await waiting; };
+  const calls: string[] = [];
+  const fetch = async (url: string | URL | Request) => { calls.push(String(url)); return new Response(null, { status: 204 }); };
+  const request = forward(new Request('mj://app/api/v1/config', { method: 'PUT', body: '{}' }), connections, fetch, { current: old, kind: 'ordinary' });
+  await started;
+  active = false;
+  contexts.invalidate();
+  await connections.select('remote-2');
+  const inactive = documentScope(contexts, active);
+  assert.equal((await forward(new Request('mj://app/api/v1/config'), connections, fetch, { current: inactive, kind: 'ordinary' })).status, 409);
+  release();
+  assert.equal((await request).status, 409);
+  active = true;
+  assert.equal(inactive(), false);
+  const current = documentScope(contexts, active);
+  assert.equal((await forward(new Request('mj://app/api/v1/config'), connections, fetch, { current, kind: 'ordinary' })).status, 204);
+  assert.deepEqual(calls, ['http://second.invalid/api/v1/config']);
+});
+
+test('late same-origin response cannot replace the new selection cookie', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://shared.invalid', cookie: 'mj_session=first' },
+      { id: 'remote-2', name: 'second', origin: 'http://shared.invalid', cookie: 'mj_session=second' },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  const { AttentionContexts, documentScope } = await import('../electron/attentionContext.ts');
+  const contexts = new AttentionContexts();
+  const current = documentScope(contexts, true);
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const request = forward(new Request('mj://app/api/v1/config'), connections, async () => {
+    entered(); await waiting;
+    return new Response(null, { status: 204, headers: { 'set-cookie': 'mj_session=old; Path=/' } });
+  }, { current, kind: 'ordinary' });
+  await started;
+  contexts.invalidate();
+  await connections.select('remote-2');
+  release();
+  assert.equal((await request).status, 204);
+  assert.equal(connections.target()?.cookie, 'mj_session=second');
+});
+
+test('notification action 401 reports stale without replaying or renewing cookies', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => { throw new Error('discovery unavailable'); }, env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [] }), save: async () => undefined,
+  });
+  await connections.start();
+  connections.target = () => ({ origin: 'http://localhost', cookie: 'mj_session=original' });
+  let recoveries = 0;
+  connections.refreshLocal = async () => { recoveries++; };
+  let cookieUpdates = 0;
+  connections.noteCookies = async () => { cookieUpdates++; };
+  let sends = 0;
+  const response = await forward(new Request('mj://app/api/v1/actions', { method: 'POST', body: '{}' }), connections, async () => {
+    sends++;
+    return new Response(null, { status: 401, headers: { 'set-cookie': 'mj_session=; Path=/' } });
+  }, { current: () => true, kind: 'notification' });
+  assert.equal(response.status, 409);
+  assert.match(await response.text(), /notification is no longer current/i);
+  assert.equal(sends, 1);
+  assert.equal(recoveries, 0);
+  assert.equal(cookieUpdates, 0);
+});
+
+test('new document requests can wait for the initial saved selection', async () => {
+  let load!: (value: Persisted) => void;
+  const pending = new Promise<Persisted>(resolve => { load = resolve; });
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }), findLocal: async () => ({ path: 'mj', prefix: [] }),
+    env: process.env, load: () => pending, save: async () => undefined,
+  });
+  const { AttentionContexts, documentScope } = await import('../electron/attentionContext.ts');
+  const contexts = new AttentionContexts();
+  const calls: string[] = [];
+  const request = forward(new Request('mj://app/api/v1/config'), connections, async url => {
+    calls.push(String(url));
+    return new Response(null, { status: 204 });
+  }, { current: documentScope(contexts, true), kind: 'ordinary' });
+  load({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] });
+  assert.equal((await request).status, 204);
+  assert.deepEqual(calls, ['http://first.invalid/api/v1/config']);
+});
+
+test('ordinary local transport recovery keeps its document guard through retry', async () => {
+  for (const invalidate of [false, true]) {
+    const connections = new Connections({
+      fetch: async () => new Response(null, { status: 204 }),
+      findLocal: async () => { throw new Error('discovery unavailable'); }, env: process.env,
+      load: async () => ({ activeId: 'local', remotes: [] }), save: async () => undefined,
+    });
+    await connections.start();
+    let target = { origin: 'http://old.invalid', cookie: null as string | null };
+    connections.target = () => target;
+    const { AttentionContexts, documentScope } = await import('../electron/attentionContext.ts');
+    const contexts = new AttentionContexts();
+    const current = documentScope(contexts, true);
+    let recoveries = 0;
+    connections.refreshLocal = async () => {
+      recoveries++;
+      target = { origin: 'http://new.invalid', cookie: null };
+      if (invalidate) contexts.invalidate();
+    };
+    const calls: string[] = [];
+    const response = await forward(new Request('mj://app/api/v1/config', { method: 'PUT', body: '{}' }), connections, async url => {
+      calls.push(String(url));
+      if (calls.length === 1) throw new Error('connection refused');
+      return new Response(null, { status: 204 });
+    }, { current, kind: 'ordinary' });
+    assert.equal(recoveries, 1);
+    assert.equal(response.status, invalidate ? 409 : 204);
+    assert.deepEqual(calls, invalidate ? ['http://old.invalid/api/v1/config'] : ['http://old.invalid/api/v1/config', 'http://new.invalid/api/v1/config']);
+  }
+});
+
+test('remote notification action 401 keeps the ordinary signed-out response', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: 'mj_session=old' },
+    ] }), save: async () => undefined,
+  });
+  await connections.start();
+  const response = await forward(new Request('mj://app/api/v1/actions', { method: 'POST', body: '{}' }), connections,
+    async () => new Response(null, { status: 401 }),
+    { current: () => true, kind: 'notification' });
+  assert.equal(response.status, 401);
+});
