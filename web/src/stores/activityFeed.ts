@@ -1,3 +1,4 @@
+import { t } from '../l10n';
 import { markActivityRead } from '../api/client';
 import type { ActivityFeed } from '../api/types';
 import { activityDecisionId, filterAcceptedActivity, projectActivity, workCompleteEntryId, type ActivityEntry } from '../features/notifications/notificationsLogic';
@@ -29,6 +30,8 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
     const { session_id: sessionId, created_at_ms: timestampMs, completion } = ref;
     const row = session.sessionsById[sessionId];
     if (!row) continue;
+    const history = (id: string, label: string, headline = ref.headline ?? ''): ActivityEntry =>
+      ({ kind: 'history', id, sessionId, timestampMs, row, headline, label });
     let entry: ActivityEntry | undefined;
     switch (ref.kind) {
       case 'completion':
@@ -42,12 +45,16 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
         const id = activityDecisionId(ref.decision_id);
         entry = byId.get(id);
         if (!entry && !row.notifications_ignored) {
-          entry = { kind: 'history', id, sessionId, timestampMs, row, headline: ref.headline ?? '' };
+          entry = history(id, t('Decision'));
         }
         break;
       }
       case 'form': {
         if (row.notifications_ignored || !ref.request_id || !ref.holder || ref.form_message == null) break;
+        if (ref.historical) {
+          entry = history(`form:${sessionId}:${ref.seq}`, t('Input request'), ref.form_message);
+          break;
+        }
         const formRow = { ...row, notification_card: {
           badge: 'needs_input' as const, holder: ref.holder, entries: [], dismissal: null,
           form: { source: ref.native ? 'native' as const : 'elicitation' as const, request_id: ref.request_id,
@@ -57,15 +64,23 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
           item: { row: formRow, timestamp: timestampMs, badge: 'needs_input' } };
         break;
       }
-      case 'work_complete':
-        if (ref.episode_id) entry = byId.get(workCompleteEntryId(sessionId, ref.episode_id));
+      case 'work_complete': {
+        if (row.notifications_ignored || !ref.episode_id) break;
+        const id = workCompleteEntryId(sessionId, ref.episode_id);
+        if (!ref.historical) entry = byId.get(id);
+        entry ??= history(id, t('Work complete'), t('Agent has finished its work'));
         break;
+      }
       case 'failure': {
         const target = row.notification_dismissal;
         const failure = fallback.get(sessionId);
-        if (failure && row.attention === ref.failure_attention &&
+        if (row.notifications_ignored) break;
+        const id = `failure:${sessionId}:${ref.seq}`;
+        if (!ref.historical && failure && row.attention === ref.failure_attention &&
             (target && 'failure' in target ? target.failure.generation : 0) === (ref.failure_gen ?? 0)) {
-          entry = { ...failure, id: `failure:${sessionId}:${ref.seq}` };
+          entry = { ...failure, id };
+        } else {
+          entry = history(id, ref.failure_attention === 'unreachable' ? t('Unreachable') : t('Failed'));
         }
       }
     }

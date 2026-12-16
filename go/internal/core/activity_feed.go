@@ -27,6 +27,7 @@ type ActivityFeedEntry struct {
 	Kind             ActivityKind            `json:"kind"`
 	SessionID        string                  `json:"session_id"`
 	CreatedAtMs      int64                   `json:"created_at_ms"`
+	Historical       bool                    `json:"historical,omitempty"`
 	LaunchID         string                  `json:"launch_id,omitempty"`
 	Headline         string                  `json:"headline,omitempty"`
 	DecisionID       string                  `json:"decision_id,omitempty"`

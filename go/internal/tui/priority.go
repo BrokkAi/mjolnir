@@ -54,6 +54,7 @@ type priorityEventKind uint8
 const (
 	_ priorityEventKind = iota
 	priorityEventCompletion
+	priorityEventHistory
 	priorityEventForm
 	priorityEventRecordedFailure
 	priorityEventFallbackFailure

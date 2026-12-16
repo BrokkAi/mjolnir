@@ -1012,12 +1012,27 @@ func (e *NotificationEntry) allowsQuickReply() bool {
 	return e.history == nil && !e.isFailure()
 }
 
+func activityHistoryLabel(h *core.ActivityFeedEntry) string {
+	switch {
+	case h.Kind == core.ActivityForm:
+		return l10n.T("Input request")
+	case h.Kind == core.ActivityWorkComplete:
+		return l10n.T("Work complete")
+	case h.Kind == core.ActivityFailure:
+		if h.FailureAttention == core.SessionAttentionUnreachable {
+			return l10n.T("Unreachable")
+		}
+		return l10n.T("Session failed")
+	}
+	return l10n.T("Decision")
+}
+
 // marker is the glyph that opens the entry's header: `?` for a question, `!`
 // for an update, and the failure glyph for a session that broke.
 func (e *NotificationEntry) marker() string {
 	switch {
 	case e.history != nil:
-		return l10n.T("Decision") + " ·"
+		return activityHistoryLabel(e.history) + " ·"
 	case e.isFailure():
 		return attentionGlyph(e.level)
 	case e.level == AttentionLevelWaiting:
@@ -1862,8 +1877,20 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 }
 
 func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
-	if entry.history != nil {
-		return entry.history.Headline
+	if h := entry.history; h != nil {
+		switch {
+		case h.Kind == core.ActivityWorkComplete:
+			return l10n.T("Agent has finished its work")
+		case h.Kind == core.ActivityForm:
+			if h.FormMessage != nil {
+				return *h.FormMessage
+			}
+		case h.Kind == core.ActivityFailure:
+			if h.Headline == "" {
+				return activityHistoryLabel(h)
+			}
+		}
+		return h.Headline
 	}
 	if entry.decision != nil {
 		return ""

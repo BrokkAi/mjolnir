@@ -178,8 +178,10 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 	if n != 1 || after.Revision != before.Revision+1 {
 		return errors.New("stale Activity revision")
 	}
-	for k := range before.Rows {
-		if _, ok := after.Rows[k]; !ok {
+	// A reused slot moves its prior event to a history key at the
+	// same sequence. Free all changed slots before inserting either row.
+	for k, previous := range before.Rows {
+		if next, ok := after.Rows[k]; !ok || next.Seq != previous.Seq {
 			if _, err := tx.Exec("DELETE FROM activity_feed_entries WHERE event_key=?", k); err != nil {
 				return err
 			}

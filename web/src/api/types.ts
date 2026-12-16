@@ -982,6 +982,7 @@ export interface ActivityFeed {
     completion?: NotificationStackEntry;
     decision_id?: string;
     headline?: string;
+    historical?: boolean;
     holder?: string;
     request_id?: string;
     episode_id?: string;

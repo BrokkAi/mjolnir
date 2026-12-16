@@ -175,7 +175,7 @@ func TestActivityFeedPendingFormsAreIndependent(t *testing.T) {
 	}
 	advanceActivity(&s, 2)
 	entries = publish(a)
-	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].RequestID != "9" {
+	if len(entries) != 2 || entries[0].Seq != 1 || entries[0].RequestID != "9" || !entries[1].Historical || *entries[1].FormMessage != b.Message {
 		t.Fatalf("after answering b: %+v", entries)
 	}
 }
@@ -197,11 +197,11 @@ func TestActivityFeedReusedSlots(t *testing.T) {
 	}
 	publish(20, core.SessionAttentionFailed)
 	publish(20, core.SessionAttentionFailed)
-	if s.HighWaterSeq != 4 || len(s.Rows) != 2 {
+	if s.HighWaterSeq != 4 || len(s.Rows) != 4 {
 		t.Fatalf("replacements: %+v", s)
 	}
 	for _, r := range s.Rows {
-		if r.Seq <= s.ReadThroughSeq || r.State != store.ActivityRetained {
+		if (r.Seq <= s.ReadThroughSeq) != r.Historical || r.State != store.ActivityRetained {
 			t.Fatalf("new occurrence inherited old state: %+v", r)
 		}
 	}
@@ -221,8 +221,8 @@ func TestActivityFeedNativeRequestLifetime(t *testing.T) {
 	}
 	p.NativeAgents.GetMut("a").GenerationOrdinal++
 	publish()
-	if len(s.Rows) != 2 || s.HighWaterSeq != 3 {
-		t.Fatalf("new generation or sibling retained resolved form: %+v", s.Rows)
+	if len(s.Rows) != 3 || s.HighWaterSeq != 3 {
+		t.Fatalf("lost native input history: %+v", s.Rows)
 	}
 }
 
@@ -483,5 +483,57 @@ func TestActivityDecisionSurvivesSessionFailureAndResolution(t *testing.T) {
 	entries := owner.current.Load().feed.Entries
 	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].Headline != card.Headline {
 		t.Fatalf("question after resolution: %+v", entries)
+	}
+}
+
+func TestActivityHistorySurvivesSlotReuseAndRestart(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state := testRuntimeState(t)
+	reload := func() {
+		s, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.activity.publish(s)
+	}
+	reload()
+	p := attnRuntime()
+	publish := func() []core.ActivityFeedEntry {
+		p.ActivityFeed = state.activity.current.Load().feed
+		f, err := state.updateActivity(&p, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Entries
+	}
+	first := "first failure"
+	p.Records.GetMut("parent").LastError = &first
+	p.Records.GetMut("parent").UpdatedAt = "1970-01-01T00:00:00.010Z"
+	p.Metadata.SessionAttention.Insert("parent", core.SessionAttentionFailed)
+	fail := func(gen uint64) {
+		p.Metadata.NotificationDismissals.Insert("parent", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: gen}})
+	}
+	fail(1)
+	p.Verdicts.Insert("child", wiretypes.SessionVerdict{WorkComplete: &core.WorkCompleteNotice{EpisodeID: "done", IdleSinceMs: 20}})
+	publish()
+	fail(2)
+	second := "second failure"
+	p.Records.GetMut("parent").LastError = &second
+	p.Verdicts.Remove("child")
+	publish()
+	p.Metadata.SessionAttention.Remove("parent")
+	p.Metadata.NotificationDismissals.Remove("parent")
+	publish()
+	reload()
+	entries := publish()
+	if len(entries) != 3 || entries[0].Headline != first || entries[1].EpisodeID != "done" || entries[2].Headline != second {
+		t.Fatalf("history: %+v", entries)
+	}
+	for i, e := range entries {
+		if e.Seq != uint64(i+1) || !e.Historical {
+			t.Fatalf("event %d: %+v", i, e)
+		}
 	}
 }

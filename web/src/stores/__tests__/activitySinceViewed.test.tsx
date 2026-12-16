@@ -366,3 +366,27 @@ it('renders a decision event even after its live card is gone', () => {
     stop();
   }
 });
+
+it('keeps prior requests, work and failures as text beside a new live request', () => {
+  const prior = { session_id: 's', created_at_ms: 10, historical: true };
+  const form = { ...prior, kind: 'form' as const, holder: 's', request_id: 'slot', form_message: 'First' };
+  const feed = { incarnation: 'history', revision: 1, read_through_seq: 0, high_water_seq: 4, entries: [
+    { ...form, seq: 1 },
+    { ...prior, seq: 2, kind: 'work_complete' as const, episode_id: 'done' },
+    { ...prior, seq: 3, kind: 'failure' as const, headline: 'Worker stopped' },
+    { ...form, seq: 4, historical: false, form_message: 'Second' },
+  ] };
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed }),
+    sessionsById: { s: liveRow('s') }, decisionCards: [] });
+  const stop = installActivitySinceViewed();
+  try {
+    expect(getPriorityActivityEntries()).toMatchObject([
+      { kind: 'history', headline: 'First' },
+      { kind: 'history', label: 'Work complete' },
+      { kind: 'history', headline: 'Worker stopped' },
+      { kind: 'notification', part: 'form' },
+    ]);
+  } finally {
+    stop();
+  }
+});

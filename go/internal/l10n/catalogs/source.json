@@ -9418,6 +9418,11 @@
         "internal/chat/chat_transcript_render.go"
       ]
     },
+    "Input request": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
     "Inside the container": {
       "in": [
         "internal/client/settings_schema.go"
@@ -15223,6 +15228,7 @@
     "Session failed": {
       "in": [
         "internal/tui/combined.go",
+        "internal/tui/notifications_pane.go",
         "internal/tui/notify.go"
       ]
     },
@@ -18166,6 +18172,7 @@
     "Unreachable": {
       "in": [
         "internal/chat/chat_transcript_render.go",
+        "internal/tui/notifications_pane.go",
         "internal/tui/render_sessions.go"
       ]
     },
@@ -18784,6 +18791,7 @@
     },
     "Work complete": {
       "in": [
+        "internal/tui/notifications_pane.go",
         "internal/tui/priority_cards.go"
       ]
     },

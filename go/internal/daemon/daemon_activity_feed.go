@@ -44,6 +44,9 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 
 func activityKey(e core.ActivityFeedEntry) string {
 	// Quote each string independently. Holder, request and episode IDs can contain colons.
+	if e.Historical {
+		return fmt.Sprintf("history:%d", e.Seq)
+	}
 	prefix := fmt.Sprintf("%s:%q:", e.Kind, e.SessionID)
 	switch e.Kind {
 	case core.ActivityDecision:
@@ -114,7 +117,11 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 					}
 				}
 			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention}, muted)
+			var detail string
+			if record.LastError != nil {
+				detail = *record.LastError
+			}
+			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail}, muted)
 		}
 		if w, ok := p.ActivityWork[id]; ok && muted {
 			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs}, true)
@@ -198,14 +205,35 @@ func replacedActivity(old, current store.ActivityRow) bool {
 	panic("unknown Activity kind")
 }
 
+// Releasing a live control only frees its reusable key. The event
+// keeps its FIFO position and text until eviction.
+func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key string, r store.ActivityRow) {
+	delete(s.Rows, key)
+	if r.State != store.ActivityRetained || r.Kind == core.ActivityLaunch {
+		return
+	}
+	record := p.Records.GetShared(r.SessionID)
+	if record == nil || record.Archived || record.NotificationsIgnored {
+		return
+	}
+	r.Historical = true
+	s.Rows[activityKey(r.ActivityFeedEntry)] = r
+}
+
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 	fresh, keys := activityCandidates(p)
 	for key, r := range s.Rows {
+		if r.Historical {
+			if record := p.Records.GetShared(r.SessionID); record == nil || record.Archived || record.NotificationsIgnored {
+				delete(s.Rows, key)
+			}
+			continue
+		}
 		if current, ok := fresh[key]; ok {
 			if replacedActivity(r, current) {
-				delete(s.Rows, key)
+				finishActivity(s, p, key, r)
 				continue
 			}
 			delete(fresh, key)
@@ -248,7 +276,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 			}
 			s.Rows[key] = r
 		} else if activityResolved(p, r) {
-			delete(s.Rows, key)
+			finishActivity(s, p, key, r)
 		} else if r.Kind != core.ActivityForm {
 			// Only a current form publication knows its route. During
 			// reconnect the old display session may already be muted.
@@ -309,8 +337,12 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 		slices.SortFunc(retained, func(a, b string) int { return cmp.Compare(s.Rows[a].Seq, s.Rows[b].Seq) })
 		for _, k := range retained[:len(retained)-activityWindow] {
 			r := s.Rows[k]
-			r.State = store.ActivityEvicted
-			s.Rows[k] = r
+			if r.Historical {
+				delete(s.Rows, k)
+			} else {
+				r.State = store.ActivityEvicted
+				s.Rows[k] = r
+			}
 			s.EvictedThroughSeq = max(s.EvictedThroughSeq, r.Seq)
 		}
 	}

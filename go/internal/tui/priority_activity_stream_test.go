@@ -1313,3 +1313,24 @@ func TestActivityQuestionIsReadableWithoutLiveCard(t *testing.T) {
 		t.Fatalf("acknowledged %d after the card arrived, want 45", got)
 	}
 }
+
+func TestActivityHistoryDoesNotActOnReusedForm(t *testing.T) {
+	d := notificationsPaneDashboard()
+	first, next := "First request", "Second request"
+	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 4, Entries: []core.ActivityFeedEntry{
+		{Seq: 1, Kind: core.ActivityForm, SessionID: "q1", Historical: true, Holder: "q1", RequestID: "same", FormMessage: &first},
+		{Seq: 2, Kind: core.ActivityWorkComplete, SessionID: "q1", Historical: true, EpisodeID: "done"},
+		{Seq: 3, Kind: core.ActivityFailure, SessionID: "q1", Historical: true, Headline: "Worker stopped"},
+		{Seq: 4, Kind: core.ActivityForm, SessionID: "q1", Holder: "q1", RequestID: "same", FormMessage: &next},
+	}})
+	deck := d.priorityDeck()
+	if len(deck) != 4 || !d.cardFormRequested(&deck[3]) {
+		t.Fatalf("deck: %+v", deck)
+	}
+	for i, want := range []string{first, "Agent has finished its work", "Worker stopped"} {
+		e := &deck[i]
+		if d.selectedNotificationText(e) != want || e.key() == deck[3].key() || d.cardFormRequested(e) || e.allowsQuickReply() || d.entryIsDecision(e) || e.target != nil {
+			t.Fatalf("history %d picked up live actions or changed content: %+v", i, e)
+		}
+	}
+}

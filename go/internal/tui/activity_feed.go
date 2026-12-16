@@ -44,6 +44,21 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 	for _, ref := range refs {
 		id := ref.SessionID
 		key := priorityCardKey{sessionID: id}
+		history := func() {
+			if entry := d.notificationEntry(id, AttentionLevelIdle, nil, nil); entry != nil {
+				entry.activitySeq = ref.Seq
+				entry.history = &ref
+				if ref.Kind != core.ActivityDecision {
+					entry.event = priorityEventKey{kind: priorityEventHistory, ordinal: ref.Seq}
+				}
+				entry.recency = uint64(max(ref.CreatedAtMs, 0))
+				result = append(result, *entry)
+			}
+		}
+		if ref.Historical {
+			history()
+			continue
+		}
 		switch ref.Kind {
 		case core.ActivityLaunch:
 			continue // only browsers receive the launch alert
@@ -76,6 +91,7 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 				generation = episode.event.ordinal
 			}
 			if !ok || attention != ref.FailureAttention || generation != ref.FailureGen {
+				history()
 				continue
 			}
 			key.event = episode.event
@@ -95,14 +111,8 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 		if entry, ok := live[key]; ok {
 			entry.activitySeq = ref.Seq
 			result = append(result, entry)
-		} else if ref.Kind == core.ActivityDecision {
-			// Only the controls depend on the separate live Decision Card watch.
-			if entry := d.notificationEntry(id, AttentionLevelIdle, nil, nil); entry != nil {
-				entry.activitySeq = ref.Seq
-				entry.history = &ref
-				entry.recency = uint64(max(ref.CreatedAtMs, 0))
-				result = append(result, *entry)
-			}
+		} else {
+			history()
 		}
 	}
 	return result

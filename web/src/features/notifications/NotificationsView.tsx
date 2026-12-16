@@ -694,9 +694,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                         className={`min-w-0 break-words text-sm text-fg ${showHeader ? 'border-t border-line pt-3' : ''}`}>
                         <div className="text-xs text-muted">
                           {showHeader && <><span data-priority-session-name>{sessionName}</span>{workspace ? ` · ${workspace}` : ''} · </>}
-                          {t('Decision')} · {relativeTime(entry.timestampMs, now)}
+                          {entry.label} · {relativeTime(entry.timestampMs, now)}
                         </div>
-                        <h2 className="font-semibold">{entry.headline}</h2>
+                        {entry.headline && <h2 className="font-semibold">{entry.headline}</h2>}
                         <button type="button" className="text-xs text-muted hover:underline" onClick={() => navigate(priorityDestination(row))}>{t('Open Session ↗')}</button>
                       </li>
                     );

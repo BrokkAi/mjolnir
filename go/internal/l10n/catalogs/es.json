@@ -2201,6 +2201,7 @@
     "Index sync failed: %s": "La sincronización del índice falló: %s",
     "Inline with output": "Con su salida",
     "Input arguments": "Argumentos de entrada",
+    "Input request": "Solicitud de información",
     "Inside the container": "Dentro del contenedor",
     "Inspect a session's diagnostic trace": "Inspeccionar la traza de diagnóstico de una sesión",
     "Inspect and report the migration without changing either host": "Inspeccionar la migración e informar de ella sin modificar ninguno de los dos hosts",

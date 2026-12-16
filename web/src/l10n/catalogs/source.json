@@ -1270,7 +1270,8 @@
     },
     "Agent has finished its work": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Agents": {
@@ -2496,7 +2497,8 @@
     "Decision": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/NotificationsView.tsx",
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Decision navigation": {
@@ -3008,7 +3010,8 @@
     },
     "Failed": {
       "in": [
-        "desktop/src/app/model.ts"
+        "desktop/src/app/model.ts",
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Fetching session detail": {
@@ -3468,6 +3471,11 @@
     "Input needed": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Input request": {
+      "in": [
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Install Mjolnir": {
@@ -7362,7 +7370,8 @@
     "Unreachable": {
       "in": [
         "desktop/src/app/model.ts",
-        "web/src/features/notifications/notificationsLogic.ts"
+        "web/src/features/notifications/notificationsLogic.ts",
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Unread": {
@@ -7552,7 +7561,8 @@
     },
     "Work complete": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/stores/activityFeed.ts"
       ]
     },
     "Working": {
