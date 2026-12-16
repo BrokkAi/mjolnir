@@ -396,6 +396,23 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 	if next.Kind != wiretypes.RuntimeFrameDelta || next.Changes.DecisionCardsDeferred || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
 		t.Fatalf("one new card among %d answered %+v", open, next)
 	}
+	// A single card may outgrow a runtime frame as its evidence grows.
+	large := strings.Repeat("x", core.MaxFrameBytes+1)
+	_, err = state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{
+		SessionID: lead.ID, DecisionID: "dec_card-extra", RequestID: "large",
+		Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: large}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := terminal.RuntimeChanges(ctx, &next.Cursor, false)
+	if err != nil || updated.Changes == nil || !updated.Changes.DecisionCardsDeferred {
+		t.Fatalf("card larger than one frame was not deferred: %v", err)
+	}
+	changes, _ := read(&next.Cursor, updated.Cursor)
+	if len(changes) != 1 || changes[0].Value == nil || len(changes[0].Value.Evidence) != 2 || changes[0].Value.Evidence[1].(core.DecisionEvidenceMarkdown).Text != large {
+		t.Fatal("single large card did not stream intact")
+	}
 }
 
 // The runtime history keeps up to thousands of publications. An open card that

@@ -363,32 +363,18 @@ func AssignDecisionQAIDs(existing, incoming []DecisionQA) ([]DecisionQA, error) 
 	}
 	return out, nil
 }
-func ValidateDecisionCardSize(c DecisionCard) error {
-	return ValidateDecisionCardWithReplies(c, nil)
-}
 
-// ValidateDecisionCardWithReplies checks the same limit on both sides of
-// an exchange. Reserve the serialized question plus a complete Q&A entry
-// for each outstanding ask. The largest of 824 observed entries was 2719
-// bytes (Dec 2026), rounded up to the next KiB. Longer replies can still
-// use any unreserved room.
-func ValidateDecisionCardWithReplies(c DecisionCard, unanswered map[string]int) error {
-	b, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	if len(b) > MaxElicitationBytes {
-		return fmt.Errorf("decision card exceeds %d bytes", MaxElicitationBytes)
-	}
-	remaining := MaxElicitationBytes - len(b)
-	for question, count := range unanswered {
-		encoded, err := json.Marshal(question)
-		if err != nil {
-			return err
+// ValidateDecisionDelivery checks only the immutable context a reply must
+// carry to the worker. Evidence, history and Q&A stream to the dashboard.
+func ValidateDecisionDelivery(c DecisionCard) error {
+	for _, option := range c.Options {
+		if _, err := ValidateDecisionResponse(c, DecisionResponseKindOption, option.ID, "", c.CreatedAtMs); err != nil {
+			return fmt.Errorf("cannot deliver option %q: %w", option.ID, err)
 		}
-		remaining -= count * (len(encoded) + 3*1024)
-		if remaining < 0 {
-			return fmt.Errorf("not enough room on this card for outstanding replies")
+	}
+	if c.IsReviewCheckin() {
+		if _, err := ValidateDecisionQuestion(c, "?", 1, c.CreatedAtMs); err != nil {
+			return fmt.Errorf("cannot deliver a check-in question: %w", err)
 		}
 	}
 	return nil
@@ -407,7 +393,7 @@ func ValidateDecisionQuestion(c DecisionCard, question string, seq, now int64) (
 	if strings.TrimSpace(question) == "" {
 		return MailboxEvent{}, InvalidDecisionResponse("question required")
 	}
-	text := "The user asks about open review check-in " + quoteDecision(c.DecisionID) + ". This question grants no approval. Keep the review paused. Answer on the open card with append_decision_context. Use context_qa with the exact question text to use its reserved space. If the answer exceeds the card limit, shorten it. Only if the options change, withdraw_decision and propose_decision with review_checkin: true. A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
+	text := "The user asks about open review check-in " + quoteDecision(c.DecisionID) + ". This question grants no approval. Keep the review paused. Answer on the open card with append_decision_context. Only if the options change, withdraw_decision and propose_decision with review_checkin: true. A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
 	event := MailboxEvent{Key: fmt.Sprintf("decision-question:%s:%d", c.DecisionID, seq), Source: "decision-question", Wake: true, CreatedAtMs: uint64(max(now, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: text}}
 	return event, ValidateDecisionResponseBudget(event)
 }

@@ -30,13 +30,13 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 - [x] Milestone 1: Blocked-reviewer verdict classification (`Review blocked:` / `Review incomplete:`) — implement, test, review, and push.
 - [x] Milestone 2: Dirty-tree `override_review` via `CaptureScopeOverrideTrees` — implement, test, review, and push.
 - [x] Milestone 3: Implement, test and review durable `review_runs` and `decision_cards.review_id`.
-- [ ] Publish M3 after resolving the baseline validation decision.
+- [x] Published M3 as 38bd9dbfb3 after the user approved the verified baseline failures in #2165 and #2166.
 - [x] Milestone 4: Implement Ask, update translations, rebuild the web viewer and exercise the focused checks and deterministic browser suite.
 - [ ] Complete integrated validation and publish M4 after M3.
 
 ## Surprises & Discoveries
 
-- M4 review found that questions could exhaust the 64 KiB card, and a partial reply or unrelated evidence could consume space intended for another answer. The store replays appends in order and counts one answer per matching Q&A question. Both writes reserve each unanswered question’s encoded text plus 3 KiB. The largest serialized Q&A among 824 entries measured on December 16 was 2,719 bytes. The mailbox tells the agent to use the exact question text. A store regression covers repeated questions, unrelated context, oversized replies and a follow-up after answering.
+- M4 review found that the 64 KiB limit on a whole card could prevent a question or the corresponding answer. Reserving room for replies still excluded large cards. At the third review check-in the user directed us to remove the limit. The dashboard already streams deferred cards outside the runtime snapshot. The worker receives a mailbox message with the decision ID and quoted context, without the accumulated evidence or Q&A. The relay still checks that message. The terminal now gives Ask its own row so that a narrow pane can still show Resume and navigation.
 
 - Observation: `go/internal/store/data/database/baseline.sql` is the frozen revision-185 snapshot, NOT HEAD schema 205; fresh stores initialize from `baseline.sql` and replay migrations 186..HEAD on top (`decision_cards` was added at rev 189, `descendant_interrupts` at rev 204, and `workCompleteRevision` at rev 205).
   Evidence: `go/internal/store/data/database/baseline.sql:1-8`, `go/internal/store/database.go:33-54`, and `go/internal/store/database_schema.go:1072-1080,5808-5826,6261-6283`. Neither Milestone 3 nor Milestone 4 edits `baseline.sql`.
@@ -79,7 +79,7 @@ M1 classifies blocked reports before synthesis. The host test exercises the driv
 
 M2 uses the worker relay’s protocol boundary to limit committed-tree capture to new workers. Real Git fixtures cover staged and unstaged edits, same-tree amendments and push-hook enforcement.
 
-M3 passed review and the store and reviewhost suites. Publication awaits a decision on the existing TestTurnStatusCorpus failure ([#2165](https://github.com/BrokkAi/mjolnir/issues/2165)). All 90 discrepancies also occur on an unmodified archive of d78cffc678. M3 reuses one per-root record for logging and storage. The acknowledged save carries override counts only after the worker records the ref. Both single-card and open-card reads already use readDecision.
+M3 passed review and the store and reviewhost suites. The user approved publication with the existing TestTurnStatusCorpus failure ([#2165](https://github.com/BrokkAi/mjolnir/issues/2165)). All 90 discrepancies also occur on an unmodified archive of d78cffc678. M3 reuses one per-root record for logging and storage. The acknowledged save carries override counts only after the worker records the ref. Both single-card and open-card reads already use readDecision.
 
 M4 uses the existing card append sequence and mailbox transaction for questions. The terminal and web keep a stable request ID for retries. Web validation passed 624 component tests, 8 unit tests and 35 deterministic browser cases, including Ask on a phone viewport. The Priority browser expectations now include unanswered questions already counted in Decisions. The Go catalog refresh also required the missing Work Complete translations and marking the idle-suspend refusal for translation. The full CLI run reproduced [#2166](https://github.com/BrokkAi/mjolnir/issues/2166), which failed three times on the unmodified d78cffc678 archive. The full daemon run matched all 90 discrepancies from #2165.
 
@@ -231,7 +231,7 @@ Add the compatible SQLite migration (next free revision after Milestone 3, curre
          PRAGMA user_version=%[1]d;
 
 2. Core types & mailbox event (`go/internal/core/decision.go`):
-   - Add `DecisionUserQuestion` (`Question string`, `AskedAtMs int64`, JSON `question`, `asked_at_ms`) and `UserQuestions []DecisionUserQuestion` (`json:"user_questions,omitempty"`) on `DecisionCard` (`:110-134`), included in `ValidateDecisionCardSize`.
+   - Add `DecisionUserQuestion` (`Question string`, `AskedAtMs int64`, JSON `question`, `asked_at_ms`) and `UserQuestions []DecisionUserQuestion` (`json:"user_questions,omitempty"`) on `DecisionCard` (`:110-134`).
    - Add `FormatDecisionQuestionMailboxText(c DecisionCard, question string) string` (reusing `quote()` from `:383-397` to quote `c.DecisionID` and `c.Headline` safely, stating clearly: the user asked a clarifying question on open review check-in card `<id>`, this question grants no approval and any active review pause remains paused, answer on this card via `append_decision_context` while it remains open, or call `withdraw_decision` followed by `propose_decision(review_checkin: true)` only if options genuinely change and the card is still open, and a later answer or withdrawal supersedes this question).
    - Add `DecisionQuestionMailboxEvent(c DecisionCard, appendSeq int64, question string, askedAtMs int64) MailboxEvent` with `Key: fmt.Sprintf("decision-question:%s:%d", c.DecisionID, appendSeq)`, `Source: "decision-question"` (NOT `"decision"`, so `IsDecisionResponse()` stays `false` and `client/transcript.go` + `reviewhost/review_host_reviewer.go` never misclassify it as a terminal decision receipt!), `Wake: true`, `Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionQuestionMailboxText(c, question)}`.
    - Add `ValidateDecisionQuestion(c DecisionCard, question string, appendSeq int64, askedAtMs int64) (MailboxEvent, error)` validating non-blank trimmed text within existing note/mailbox limits and returning `InvalidDecisionResponse` on bad input.
@@ -245,7 +245,7 @@ Add the compatible SQLite migration (next free revision after Milestone 3, curre
      - Check existing append `(decision_id, storedReqID)`: if found with identical `user_question`, return `AskDecisionQuestionOutcome{Card: c, Duplicate: true}` (even if the card later resolved!); if found with different `user_question`, return `DecisionConflictError{c}` (HTTP 409).
      - Require `c.Status == core.DecisionCardStatusOpen` (else `DecisionConflictError{c}`), `c.IsReviewCheckin()` (else `core.InvalidDecisionResponse("clarifying questions are only supported on review check-in cards")`), and unarchived session (else `core.RefusalPreconditionf("target session is archived and cannot receive messages")`).
      - Allocate `nextSeq` inside the transaction (`SELECT COALESCE(MAX(append_seq), 0) + 1 FROM decision_card_appends WHERE decision_id=?1`).
-     - Validate updated card size (`core.ValidateDecisionCardSize`) and construct + encode the `DecisionQuestionMailboxEvent` (verifying mailbox payload budget).
+     - Construct and encode the question event, verifying the mailbox payload budget. No size limit applies to the accumulated decision card.
      - Insert into `decision_card_appends(decision_id, request_id, session_id, created_at_ms, append_seq, evidence_json, context_qa_json, user_question)` with `'[]', '[]', trimmedQuestion`, verify `RowsAffected() == 1` (else roll back), call `stampDecisionChange(tx, in.DecisionID)`, and call `EnqueueMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true, false)` (rolling back on error/refusal).
      - Never modify `decision_cards.status` and never touch `turn_review_state`!
      - After commit of a non-duplicate ask, call `NotifyMailboxTargetChanged(in.SessionID)`.

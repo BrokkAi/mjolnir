@@ -241,15 +241,22 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
 	})
 
+	// Keep Ask separate so its translated label never displaces navigation.
+	if card.IsReviewCheckin() && !card.Suspended {
+		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+			reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
+			canAsk := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
+			c.drawButtons(frame, row, entry, []streamButton{
+				{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canAsk},
+			})
+		})
+	}
+
 	// Buttons: confirm a highlighted option, resume or open the session,
 	// dismiss, skip.
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		var buttons []streamButton
-		if card.IsReviewCheckin() {
-			reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
-			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""})
-		}
-		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
+		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
 			buttons = append(buttons, streamButton{
 				SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
 				l10n.F("Confirm option %d", choice+1), !blocked,

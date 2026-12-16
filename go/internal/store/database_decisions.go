@@ -58,31 +58,6 @@ type DecisionConflictError struct{ Card core.DecisionCard }
 func (e DecisionConflictError) Error() string { return "decision response conflicts with resolution" }
 
 func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
-	return readDecisionTrackingReplies(q, session, id, nil)
-}
-
-// Replay in append order so an earlier Q&A cannot answer a later ask.
-// Each matching entry answers one occurrence, even for repeated questions.
-type pendingDecisionQuestions map[string]int
-
-func (p pendingDecisionQuestions) apply(question string, answers []core.DecisionQA) {
-	if p == nil {
-		return
-	}
-	if question != "" {
-		p[question]++
-	}
-	for _, a := range answers {
-		q := strings.TrimSpace(a.Question)
-		if p[q] > 1 {
-			p[q]--
-		} else {
-			delete(p, q)
-		}
-	}
-}
-
-func readDecisionTrackingReplies(q Queryer, session, id string, pending pendingDecisionQuestions) (core.DecisionCard, error) {
 	var c core.DecisionCard
 	var opts, ev, qa string
 	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json,kind,COALESCE(review_root,''),COALESCE(review_round,0),COALESCE(review_id,'') FROM decision_cards WHERE session_id=?1 AND decision_id=?2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa, &c.Kind, &c.ReviewRoot, &c.ReviewRound, &c.ReviewID)
@@ -122,7 +97,6 @@ func readDecisionTrackingReplies(q Queryer, session, id string, pending pendingD
 		if err = json.Unmarshal([]byte(qa), &questions); err != nil {
 			return c, err
 		}
-		pending.apply(question, questions)
 		c.Evidence = append(c.Evidence, blocks...)
 		c.ContextQA = append(c.ContextQA, questions...)
 		c.UpdatedAtMs = max(c.UpdatedAtMs, ms)
@@ -233,7 +207,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if err != nil {
 				return out, err
 			}
-			if err = core.ValidateDecisionCardSize(out.Card); err != nil {
+			if err = core.ValidateDecisionDelivery(out.Card); err != nil {
 				return out, err
 			}
 			if checkin {
@@ -285,8 +259,7 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 		if id == "" || question == "" {
 			return out, core.InvalidDecisionResponse("request id and question required")
 		}
-		pending := pendingDecisionQuestions{}
-		c, err := readDecisionTrackingReplies(tx, in.SessionID, in.DecisionID, pending)
+		c, err := readDecision(tx, in.SessionID, in.DecisionID)
 		if err != nil {
 			return out, err
 		}
@@ -323,10 +296,6 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 		}
 		c.UserQuestions = append(c.UserQuestions, core.DecisionUserQuestion{Question: question, AskedAtMs: now})
 		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
-		pending.apply(question, nil)
-		if err := core.ValidateDecisionCardWithReplies(c, pending); err != nil {
-			return out, core.InvalidDecisionResponse(err.Error())
-		}
 		result, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json,user_question)
  VALUES(?,?,?,?,?,'[]','[]',?)`, c.DecisionID, id, c.SessionID, now, seq, question)
 		if err != nil {
@@ -368,8 +337,7 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if strings.TrimSpace(in.RequestID) == "" {
 			return core.DecisionCard{}, fmt.Errorf("request id required")
 		}
-		pending := pendingDecisionQuestions{}
-		c, err := readDecisionTrackingReplies(tx, in.SessionID, in.DecisionID, pending)
+		c, err := readDecision(tx, in.SessionID, in.DecisionID)
 		if err != nil {
 			return c, err
 		}
@@ -394,20 +362,13 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if err != nil {
 			return c, err
 		}
-		c.Evidence = append(c.Evidence, in.Append.Evidence...)
-		c.ContextQA = append(c.ContextQA, qaAssigned...)
 		now := core.EpochMillis()
-		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
 		ev, err := encode(in.Append.Evidence)
 		if err != nil {
 			return c, err
 		}
 		qa, err := encode(qaAssigned)
 		if err != nil {
-			return c, err
-		}
-		pending.apply("", qaAssigned)
-		if err = core.ValidateDecisionCardWithReplies(c, pending); err != nil {
 			return c, err
 		}
 		inserted, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)

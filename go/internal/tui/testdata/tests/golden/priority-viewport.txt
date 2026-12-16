@@ -157,35 +157,35 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view �
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === a review check-in has no Dismiss (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Important update ─────────────────────────────────────────────────╮
 │ default ?2                         ≡ ││ Activity (0)   Decisions (3)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
-│ Create   Open   Filter: _____________│││ Which approach should we take?                                              │
-│                                      │││ The question stays here until you answer or clear it.                       │
-│› Priority  3 decisions               ││                                                                              │
-│  3m ago  Round 3 is not converging   │││ ? Older question · hel · age unknown                                        │
-│                                      │││ Which approach should we take?                                              │
-│hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       │
-│  ! Important update                ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           │││ ? Newest question · hel · age unknown                                       │
-│  │ No messages yet                   │││ Which approach should we take?                                              │
-│  │                                   │││ The question stays here until you answer or clear it.                       │
-│                                      ││                                                                              │
-│  ? Newest question                 ⋯ ││┃ Decider d1  Review check-in (round 3)  mj-1891-worktree · default · 3m ago  │
-│  Question  podman [2]  codex-1       ││┃ Round 3 is not converging                                                   │
-│  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              │
-│  │                                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│                                      ││┃                                                                             │
-│  ? Older question                  ⋯ ││┃   1  Continue                                                               │
-│  Question  podman [3]  codex-1       ││┃      Continue fixing findings on the current approach.                      │
-│  │ No messages yet                   ││┃   2  Redesign                                                               │
-│  │                                   ││┃      Pause and simplify or redesign the approach.                           │
-│                                      ││┃   3  Push a clean subset                                                    │
-│                                      ││┃      Push a clean subset first while tricky pieces iterate.                 │
-│                                      ││┃ Alt+k ask · Enter steer & resume · Alt+1-9 choose                           │
-│                                      ││┃ Quick reply:                                                Steer & resume  │
-│                                      ││┃  Ask (keep paused)   Go to Session                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ Which approach should we take?                                              │
+│ Create   Open   Filter: _____________│││ The question stays here until you answer or clear it.                       ▐
+│                                      ││                                                                              ▐
+│› Priority  3 decisions               │││ ? Older question · hel · age unknown                                        ▐
+│  3m ago  Round 3 is not converging   │││ Which approach should we take?                                              ▐
+│                                      │││ The question stays here until you answer or clear it.                       ▐
+│hel ──────────────────────────────────││                                                                              ▐
+│  ! Important update                ⋯ │││ ? Newest question · hel · age unknown                                       ▐
+│  Idle  podman [1]  codex-1           │││ Which approach should we take?                                              ▐
+│  │ No messages yet                   │││ The question stays here until you answer or clear it.                       ▐
+│  │                                   ││                                                                              ▐
+│                                      ││┃ Decider d1  Review check-in (round 3)  mj-1891-worktree · default · 3m ago  ▐
+│  ? Newest question                 ⋯ ││┃ Round 3 is not converging                                                   ▐
+│  Question  podman [2]  codex-1       ││┃ Both pass the load test; they differ in what they cost to run.              ▐
+│  │ No messages yet                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  │                                   ││┃                                                                             ▐
+│                                      ││┃   1  Continue                                                               ▐
+│  ? Older question                  ⋯ ││┃      Continue fixing findings on the current approach.                      ▐
+│  Question  podman [3]  codex-1       ││┃   2  Redesign                                                               ▐
+│  │ No messages yet                   ││┃      Pause and simplify or redesign the approach.                           ▐
+│  │                                   ││┃   3  Push a clean subset                                                    ▐
+│                                      ││┃      Push a clean subset first while tricky pieces iterate.                 ▐
+│                                      ││┃ Alt+k ask · Enter steer & resume · Alt+1-9 choose                           ▐
+│                                      ││┃ Quick reply:                                                Steer & resume  ▐
+│                                      ││┃  Ask (keep paused)                                                          ▐
+│                                      ││┃  Go to Session                                                              ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │

@@ -646,6 +646,29 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	}
 }
 
+func TestDecisionAskKeepsNarrowCardActionsVisible(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.focus = FocusNotifications
+	text := strings.Join(drawn(d, 80, 110), "\n")
+	for _, label := range []string{"Go to Session", "Skip", "Ask (keep paused)"} {
+		if !strings.Contains(text, label) {
+			t.Fatalf("missing %s on narrow card:\n%s", label, text)
+		}
+	}
+	d.HandleKey(altKey('2'))
+	card.Suspended = true
+	d.SetDecisionCards([]core.DecisionCard{card})
+	drawn(d, 80, 110)
+	if !d.surfaceForm.IsEnabled(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}) {
+		t.Fatal("suspended check-in lost Resume")
+	}
+}
+
 func TestDecisionAskRetryKeepsCardAndNewerDraft(t *testing.T) {
 	d := decisionFixtureDashboard()
 	card := decisionFixtureCard("dec_1", "d1")

@@ -192,13 +192,12 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", core.MaxElicitationBytes)}}}}
-	if _, err = appendDecisionContextWith(conn, a); err == nil {
-		t.Fatal("oversized append accepted")
-	}
-	var n int
-	if err = conn.QueryRow("SELECT count(*) FROM decision_card_appends").Scan(&n); err != nil || n != 0 {
-		t.Fatalf("append rollback %d: %v", n, err)
+	evidence := strings.Repeat("x", 128*1024)
+	a := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: evidence}}}}
+	got, err := appendDecisionContextWith(conn, a)
+	schemaTestMust(t, err)
+	if len(got.Evidence) != 1 || got.Evidence[0].(core.DecisionEvidenceMarkdown).Text != evidence {
+		t.Fatal("lost large evidence append")
 	}
 }
 
@@ -317,10 +316,6 @@ func TestDecisionParallelAppendReplay(t *testing.T) {
 	var n int
 	if err = conn.QueryRow("SELECT count(*) FROM decision_card_appends").Scan(&n); err != nil || n != 2 {
 		t.Fatalf("rows %d: %v", n, err)
-	}
-	large := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "too-big", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", core.MaxElicitationBytes)}}}}
-	if _, err = appendDecisionContextWith(conn, large); err == nil {
-		t.Fatal("whole-card bound not enforced")
 	}
 }
 
@@ -1279,7 +1274,7 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	}
 }
 
-func TestDecisionQuestionsLeaveRoomForAnswers(t *testing.T) {
+func TestDecisionQuestionsOnLargeCheckin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
 	schemaTestMust(t, SaveSessionTo(path, &record))
@@ -1287,40 +1282,19 @@ func TestDecisionQuestionsLeaveRoomForAnswers(t *testing.T) {
 	schemaTestMust(t, err)
 	defer conn.Close()
 	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
-	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, strings.Repeat("x", core.MaxElicitationBytes-8192))
+	large := strings.Repeat("x", 128*1024)
+	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, large)
 	schemaTestMust(t, err)
-	ask := func(id, question string) error {
-		_, err := askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: id, Question: question})
-		return err
+	for i, question := range []string{"?", large} {
+		_, err = askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: fmt.Sprint(i), Question: question})
+		schemaTestMust(t, err)
 	}
-	update := func(id string, input core.DecisionAppendInput) error {
-		_, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: id, Append: input})
-		return err
-	}
-	answer := func(id, q string, size int) error {
-		return update(id, core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: q, Answer: strings.Repeat("x", size)}}})
-	}
-	schemaTestMust(t, answer("before", "Why?", 10))
-	schemaTestMust(t, ask("a", "Why?"))
-	schemaTestMust(t, ask("b", "Why?"))
-	schemaTestMust(t, answer("other", "Who?", 10))
-	if err := update("evidence", core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 2048)}}}); err == nil {
-		t.Fatal("unrelated update consumed reply space")
-	}
-	if err := answer("first", "Why?", 5000); err == nil {
-		t.Fatal("first answer consumed space for the second")
-	}
-	schemaTestMust(t, answer("first", "Why?", 2600))
-	var invalid core.InvalidDecisionResponse
-	if !errors.As(ask("third", "What next?"), &invalid) || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 2 {
-		t.Fatal("a follow-up displaced the second answer or sent mail")
-	}
-	schemaTestMust(t, answer("second", "Why?", 1200))
-	schemaTestMust(t, ask("third", "What next?"))
+	_, err = appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "answer", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: large}}}})
+	schemaTestMust(t, err)
 	got, err := readDecision(conn, "lead", card.DecisionID)
 	schemaTestMust(t, err)
-	if len(got.UserQuestions) != 3 || len(got.ContextQA) != 4 {
-		t.Fatalf("got %d questions and %d answers", len(got.UserQuestions), len(got.ContextQA))
+	if got.Status != core.DecisionCardStatusOpen || len(got.UserQuestions) != 2 || got.UserQuestions[0].Question != "?" || got.UserQuestions[1].Question != large || len(got.ContextQA) != 1 || got.ContextQA[0].Answer != large || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 2 {
+		t.Fatal("large check-in lost questions, context or delivery")
 	}
 }
 
