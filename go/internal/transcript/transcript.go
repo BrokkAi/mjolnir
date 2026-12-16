@@ -747,8 +747,17 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 		return nil
 	}
 	var preview string
-	for _, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
+	for i, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
 		if source := commandSource(raw); source != nil {
+			// DSH sends a literal executable with a separate args array.
+			// Keep the existing preview scope, without retaining those arguments.
+			if script, ok := source.(toolSummarySourceShell); ok && i == 0 {
+				obj, _ := rawInput.(jsonvalue.Object)
+				args, _ := obj.Get("args")
+				if _, ok := args.([]any); ok {
+					source = toolSummarySourceArgv{executable: script.script}
+				}
+			}
 			switch source := source.(type) {
 			case toolSummarySourceShell:
 				preview = source.script

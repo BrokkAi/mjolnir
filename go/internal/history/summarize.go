@@ -44,7 +44,7 @@ func (a actionRow) group(by string, commands map[string]string) groupKey {
 	case "command":
 		// Previews also contain file paths and search patterns.
 		switch strings.ToLower(a.name) {
-		case "bash", "sh", "shell", "run_command", "exec_command", "shell_command", "exec", "terminal", "execute":
+		case "bash", "sh", "shell", "command", "run_command", "exec_command", "shell_command", "exec", "terminal", "execute":
 			if a.preview == "" {
 				break
 			}

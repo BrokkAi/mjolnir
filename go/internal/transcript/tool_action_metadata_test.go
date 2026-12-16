@@ -295,12 +295,24 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	preview := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["/my tools/git","-C","my repo","status"]}`)})
 	operator := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["./build&debug","status"]}`)})
+	dsh := ToolCommandPreview(&unstable.ToolCall{Title: "run_command", RawInput: json.RawMessage(`{"command":"/my tools/cargo","args":["test","unretained"]}`)})
+	if dsh == nil || strings.Contains(*dsh, "unretained") {
+		t.Fatal("unexpected DSH preview")
+	}
 	if preview == nil || operator == nil {
 		t.Fatal("missing argv preview")
 	}
 	for source, want := range map[string]string{
 		OneLine("git commit -m '"+strings.Repeat("x", 300)+"'", 256): "git",
 		`LANG="$locale" git status`:                                  "git",
+		*dsh:                                                         "cargo",
+		">/tmp/build.log make":                                       "make",
+		"LANG=C 2>log git status | cat":                              "git",
+		"2>log git commit -m 'clipped…":                              "git",
+		"'incomplete…":                                               "",
+		"./build.exe status":                                         "build.exe",
+		"./Build.exe status":                                         "Build.exe",
+		"C:/bin/GIT.EXE status":                                      "git",
 		*operator:                                                    "build&debug",
 		*preview:                                                     "git",
 		`LANG=C /usr/bin/git -C "my repo" status`:                    "git",
@@ -312,16 +324,16 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 		"bash -lc 'git status'":                                      "bash",
 		"./build=debug status":                                       "build=debug",
 		`C:\bin\git.exe status`:                                      "git",
-		"npm.cmd install":                                            "npm",
+		"npm.cmd install":                                            "npm.cmd",
 		`"$runner" test | cat`:                                       "",
 		OneLine(`"./build  debug" status`, 256):                      "",
 		"if git status; then echo yes; fi":                           "",
 		"./build-* status":                                           "",
 		"'./build-*' status":                                         "build-*",
 		"./Build test":                                               "Build",
-		"GIT.EXE status":                                             "git",
-		"git.exe status":                                             "git",
-		"go.exe test":                                                "go",
+		"GIT.EXE status":                                             "GIT.EXE",
+		"git.exe status":                                             "git.exe",
+		"go.exe test":                                                "go.exe",
 		"git…":                                                       "",
 		"git status…":                                                "git",
 	} {

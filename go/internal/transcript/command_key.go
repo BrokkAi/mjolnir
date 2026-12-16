@@ -9,53 +9,55 @@ import (
 )
 
 // CommandPatternKey reports the first literal executable visible in a saved
-// preview. Wrappers keep their own names. Ignore the arguments, which can
-// end in the middle of a quoted word when the preview is clipped.
+// preview. Wrappers keep their own names and arguments stay uninterpreted.
 func CommandPatternKey(source string) (string, bool) {
-	for word, err := range syntax.NewParser(syntax.Variant(syntax.LangBash)).WordsSeq(strings.NewReader(source)) {
-		if err != nil {
-			return "", false
-		}
-		// The statement grammar distinguishes assignments and reserved
-		// words from ordinary command names such as ./build=debug.
-		raw := wordText(word, source)
-		file, err := parseShell(raw)
-		if err != nil || len(file.Stmts) != 1 {
-			return "", false
-		}
-		call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
-		if !ok {
-			return "", false
-		}
-		if len(call.Args) == 0 {
-			continue
-		}
-		if isDynamicWord(word) {
-			return "", false
-		}
-		for _, part := range word.Parts {
-			if lit, ok := part.(*syntax.Lit); ok && strings.ContainsAny(lit.Value, "*?[{~") {
-				return "", false
-			}
-		}
-		name, ok := shellLiteralText(word, source)
-		if core.IsWindowsAbsolute(raw) {
-			name = raw
-		}
-		if !ok || strings.HasSuffix(name, "…") || strings.Contains(name, "[redacted:") {
-			return "", false
-		}
-		name = executableBasename(name)
-		// OneLine collapses whitespace even inside quotes.
-		if strings.ContainsFunc(name, unicode.IsSpace) {
-			return "", false
-		}
-		// Keep case-sensitive command names distinct. Windows launcher
-		// suffixes identify names that can be folded.
-		if lower := strings.ToLower(name); launcherName(lower) != lower {
-			name = launcherName(lower)
-		}
-		return name, name != ""
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	if strings.HasSuffix(source, "…") {
+		// The preview may end inside a quoted argument. Only accept a
+		// command word whose entire source span was actually recorded.
+		syntax.RecoverErrors(len(source))(parser)
 	}
-	return "", false
+	file, _ := parser.Parse(strings.NewReader(source), "")
+	if len(file.Stmts) == 0 {
+		return "", false
+	}
+	stmt := file.Stmts[0]
+	for {
+		binary, ok := stmt.Cmd.(*syntax.BinaryCmd)
+		if !ok {
+			break
+		}
+		stmt = binary.X
+	}
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return "", false
+	}
+	word := call.Args[0]
+	raw := wordText(word, source)
+	if raw == "" || isDynamicWord(word) {
+		return "", false
+	}
+	for _, part := range word.Parts {
+		if lit, ok := part.(*syntax.Lit); ok && strings.ContainsAny(lit.Value, "*?[{~") {
+			return "", false
+		}
+	}
+	name, ok := shellLiteralText(word, source)
+	if core.IsWindowsAbsolute(raw) {
+		name = raw
+	}
+	if !ok || strings.HasSuffix(name, "…") || strings.Contains(name, "[redacted:") {
+		return "", false
+	}
+	base := executableBasename(name)
+	// OneLine collapses whitespace even inside quotes.
+	if strings.ContainsFunc(base, unicode.IsSpace) {
+		return "", false
+	}
+	// Bare names and POSIX paths carry no evidence of a Windows target.
+	if core.IsWindowsAbsolute(name) {
+		base = launcherName(strings.ToLower(base))
+	}
+	return base, base != ""
 }
