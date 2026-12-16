@@ -1055,17 +1055,20 @@
     "tool status": {
       "done": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       },
       "failed": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       },
       "running": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       }
     },
@@ -1092,7 +1095,8 @@
       },
       "Tool": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/web.go"
         ]
       }
     },
@@ -2903,16 +2907,6 @@
     "%s is not available.": {
       "in": [
         "internal/tui/availability.go"
-      ]
-    },
-    "%s is not installed here. Install %s, or turn the profile off in Settings › Profiles.": {
-      "in": [
-        "internal/setup/setup_availability.go"
-      ]
-    },
-    "%s is not installed here: %s does not exist and `%s` is not on PATH. Install %s, or turn the profile off in Settings › Profiles.": {
-      "in": [
-        "internal/setup/setup_availability.go"
       ]
     },
     "%s is not installed on this computer": {
@@ -23324,6 +23318,11 @@
     "process tree": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "profile %s cannot launch on target %s: %s": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
       ]
     },
     "profile %s contains an invalid environment variable name": {

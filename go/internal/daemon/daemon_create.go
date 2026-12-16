@@ -132,7 +132,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				}
 				config.Profiles = pinned
 			}
-			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents)
+			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents, config.Targets[request.TargetTemplateID])
 			if err != nil {
 				return client.RegisteredSession{}, err
 			}
