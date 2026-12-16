@@ -894,10 +894,20 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
 		t.Fatal("confirmed while changing cards")
 	}
+	d.HandleKey(key(tea.KeyTab))
+	if !d.PromptHasFocus() {
+		t.Fatalf("Tab during card change left focus on %v", d.Focus())
+	}
+	d.CycleFocus(true)
 	lines = draw()
 	appendCombinedGolden(&output, "next session decision starts at its own top", 120, 40, lines)
 	d.HandleKey(altKey('2'))
 	componentEventsClick(d, point(lines, "‹ 2/2 ›"))
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if !d.TranscriptHasFocus() {
+		t.Fatalf("Shift-Tab during card change left focus on %v", d.Focus())
+	}
+	d.CycleFocus(false)
 	draw()
 	d.HandleKey(key(tea.KeyEnd))
 	draw()
@@ -917,7 +927,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	lines = draw()
 	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)
 	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" {
-		t.Fatalf("keyboard confirmation %#v", answer)
+		t.Fatalf("clicked confirmation %#v", answer)
 	}
 	d.SetDecisionCards(nil)
 	draw()

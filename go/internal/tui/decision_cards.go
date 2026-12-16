@@ -974,13 +974,15 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	if !ok || pane.area.Empty() || !d.ChatInputAvailable(id) {
 		return nil
 	}
+	card := d.decisionCard(pane.active)
+	if card == nil || card.SessionID != id || pane.step != 0 {
+		// No card owns this key until the next draw. The dashboard still
+		// handles pane navigation, including Tab in the same input batch.
+		return nil
+	}
 	pressed := readPaneKey(key)
 	key.Mod = pressed.modifiers
 	key.Code = pressed.code
-	card := d.decisionCard(pane.active)
-	if card == nil || card.SessionID != id || pane.step != 0 {
-		return DashboardActionNone{}
-	}
 	if d.handleDecisionKey(key, card) {
 		return DashboardActionNone{}
 	}
