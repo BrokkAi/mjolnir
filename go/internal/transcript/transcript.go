@@ -2483,7 +2483,7 @@ func HistoryToolName(call *acp.ToolCall) (string, bool) {
 	for _, s := range []string{stringValue(call.Name), call.Title} {
 		if token, _, _, ok := core.ToolTitleToken(s); ok && core.IsToolNameToken(token) {
 			if strings.HasPrefix(token, "mcp__") {
-				return core.RedactHistorySecrets(token), false
+				return externalMCPName(token[strings.LastIndex(token, "__")+2:]), false
 			}
 			if i := strings.LastIndex(token, "__"); i >= 0 {
 				token = token[i+2:]
@@ -2494,14 +2494,15 @@ func HistoryToolName(call *acp.ToolCall) (string, bool) {
 	return string(toolCallKind(call)), false
 }
 
-// Keep third-party MCP names distinct from built-ins (including spawn_*).
-// Raw server values can be URLs or paths. Only retain identifier tokens.
+// Only the tool leaf was retained in v3. Preserve the fact that a call
+// used MCP without indexing another field from the raw envelope.
 func historyMCPName(server, tool string) (string, bool) {
 	if core.IsProtectedMjolnirMCPServer(server) {
 		return tool, true
 	}
-	if !core.IsToolNameToken(server) || strings.ContainsAny(server, "/:") {
-		server = "external"
-	}
-	return core.RedactHistorySecrets("mcp__" + strings.TrimPrefix(server, "mcp__") + "__" + tool), false
+	return externalMCPName(tool), false
+}
+
+func externalMCPName(tool string) string {
+	return "mcp__" + core.RedactHistorySecrets(tool)
 }

@@ -13,6 +13,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+// V3 kept only the leaf of an external MCP name. Use that spelling
+// consistently for filters, aggregate keys and results on mixed indexes.
+const legacyToolName = `(CASE WHEN substr(a.tool_name,1,5)='mcp__' THEN substr(a.tool_name,6) ELSE a.tool_name END)`
+
 func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	var f filter
 	if err := r.scope(&f, q.Project, q.SessionID, q.SessionIDs); err != nil {
@@ -28,7 +32,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 		f.add("a.action_key=?", *q.ActionID)
 	}
 	if q.Tool != nil {
-		f.add("a.tool_name=? COLLATE NOCASE", *q.Tool)
+		f.add(legacyToolName+"=? COLLATE NOCASE", *q.Tool)
 	}
 	if q.FailedOnly {
 		f.add("a.is_error=1")
@@ -43,11 +47,11 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 		f.add("instr(lower(a.command_preview||' '||coalesce(a.params_json,'')),lower(?))>0", *q.Command)
 	}
 	if q.Search != nil {
-		f.add("instr(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet),lower(?))>0", *q.Search)
+		f.add("instr(lower("+legacyToolName+"||' '||a.command_preview||' '||a.error_snippet),lower(?))>0", *q.Search)
 	}
 	from := " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE 1" + f.sql
 	if q.SummaryOnly {
-		rows, err := r.db.Query("SELECT tool_name,count(*),sum(is_error),sum(duration_ms),max(duration_ms)"+from+" GROUP BY tool_name ORDER BY count(*) DESC,tool_name", f.args...)
+		rows, err := r.db.Query("SELECT "+legacyToolName+" AS legacy_name,count(*),sum(is_error),sum(duration_ms),max(duration_ms)"+from+" GROUP BY legacy_name ORDER BY count(*) DESC,legacy_name", f.args...)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +97,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	}
 	result := object{}
 	actions := []object{}
-	rows, err := r.db.Query(`SELECT action_key,session_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,a.started_at_ms,
+	rows, err := r.db.Query(`SELECT action_key,session_id,stable_id,`+legacyToolName+`,status,is_error,exit_code,signal,duration_ms,a.started_at_ms,
  command_preview,error_snippet,params_json IS NOT NULL,CASE WHEN ? THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
 		" ORDER BY a.started_at_ms DESC,action_key DESC LIMIT ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1)...)
 	if err != nil {

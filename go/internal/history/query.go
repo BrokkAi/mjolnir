@@ -668,7 +668,7 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 const originalIndex = `(SELECT count(*) FROM history_messages n WHERE n.session_id=m.session_id AND (n.sort_pos,n.item_key)<(m.sort_pos,m.item_key))`
 
 func (r reader) aggregate(result object, f filter, id string, lo, hi, n int64) (object, error) {
-	rows, err := r.db.Query(`SELECT m.role,a.tool_name,a.action_key,a.is_error,a.duration_ms,a.command_preview,a.exit_code,a.error_snippet FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id`+f.sql+" ORDER BY m.sort_pos,m.item_key LIMIT ? OFFSET ?", append(f.args, hi-lo, lo)...)
+	rows, err := r.db.Query(`SELECT m.role,`+legacyToolName+`,a.action_key,a.is_error,a.duration_ms,a.command_preview,a.exit_code,a.error_snippet FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id`+f.sql+" ORDER BY m.sort_pos,m.item_key LIMIT ? OFFSET ?", append(f.args, hi-lo, lo)...)
 	if err != nil {
 		return nil, err
 	}

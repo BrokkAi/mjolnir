@@ -289,6 +289,7 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 
 func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	for source, want := range map[string]string{
+		OneLine("/bin/bash -lc 'git status "+strings.Repeat("x", 300)+"'", 256):   "git status",
 		core.RedactHistorySecrets("sudo -u root git status"):                      "git status",
 		"sudo -n nice -n 1 git status":                                            "git status",
 		"/bin/bash -lc 'X=y env A=B /usr/bin/git -C repo status | cat'":           "git status",
@@ -304,11 +305,13 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 func TestHistoryMCPIdentitySurvivesProjection(t *testing.T) {
 	for _, call := range []*unstable.ToolCall{
 		{Title: "mcp__github__create_issue"},
+		{Title: "mcp__sk-abcdef012345678901234567890123__create_issue"},
+		{RawInput: json.RawMessage(`{"server":"sk-abcdef012345678901234567890123","tool":"create_issue"}`)},
 		{Title: "web_fetch", RawInput: json.RawMessage(`{"server":"external","tool":"web_fetch","arguments":{}}`)},
 		{Title: "mcp__external__close"},
 	} {
 		name, protected := HistoryToolName(call)
-		if protected || core.ActionCategory(name) != "mcp" {
+		if protected || core.ActionCategory(name) != "mcp" || strings.Contains(name, "sk-abcdef") {
 			t.Fatalf("%s projected as %q, protected=%v", call.Title, name, protected)
 		}
 	}

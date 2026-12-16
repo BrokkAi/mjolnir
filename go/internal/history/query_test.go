@@ -806,3 +806,19 @@ func TestHistoryDoesNotWriteReplacementUnderDiscoveredIdentity(t *testing.T) {
 		t.Fatalf("stored %d messages: %v", count, err)
 	}
 }
+
+func TestLegacyToolFilterSpansMCPProjectionUpgrade(t *testing.T) {
+	db := isolatedHistory(t)
+	_, err := db.Exec(`INSERT INTO history_sessions(session_id,source,tool) VALUES ('mixed','native','codex');
+ INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES ('mixed','a',1,'tool','old'),('mixed','b',2,'tool','new');
+ INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status)
+ SELECT item_key,session_id,id,CASE WHEN item_key='a' THEN 'create_issue' ELSE 'mcp__create_issue' END,'completed' FROM history_messages`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := queryHistory(t, "query_actions", `{"tool":"create_issue","summary_only":true}`)
+	groups := result["by_tool"].([]any)
+	if len(groups) != 1 || groups[0].(object)["count"] != float64(2) || groups[0].(object)["tool_name"] != "create_issue" {
+		t.Fatal(result)
+	}
+}

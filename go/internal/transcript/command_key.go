@@ -13,6 +13,14 @@ var subcommand = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]*$")
 func CommandPatternKey(source string) (string, bool) {
 	if script, ok := wrappedShellScript(source); ok {
 		source = script
+	} else if prefix, cut := strings.CutSuffix(source, "…"); cut {
+		// OneLine can remove the closing quote of a Codex shell wrapper.
+		for _, quote := range []string{"'", `"`} {
+			if script, ok := wrappedShellScript(prefix + quote); ok {
+				source = script
+				break
+			}
+		}
 	}
 	words := previewWords(source)
 	for len(words) > 0 {
