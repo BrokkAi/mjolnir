@@ -2731,7 +2731,7 @@ it('projects questions and work complete, suppresses phantom activity, and defer
   const map = new Map(rows.map(row => [row.id, row]));
   const cards = [decision('d', 'card', NOW)];
   expect(projectActivity([cardRow], cards, []).map(entry => entry.id)).toEqual(['decision:d']);
-  expect(projectActivity([cardRow], [], []).map(entry => entry.id)).toEqual(['notification:card']);
+  expect(projectActivity([cardRow], [], []).map(entry => entry.id)).toEqual([]);
   const entries = flattenDecisionGroups(decisionSessionGroups(cards, map, [elicitation]));
   expect(new Set(entries.map(entry => entry.kind))).toEqual(new Set(['decision', 'work_complete', 'elicitation']));
   const skipped = entries[0].key;

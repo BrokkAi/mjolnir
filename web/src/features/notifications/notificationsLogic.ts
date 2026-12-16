@@ -146,13 +146,8 @@ export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, 
   for (const row of rows) {
     if (notificationsIgnored(row)) continue;
     const card = row.notification_card;
-    const attention = row.attention;
-    const include =
-      Boolean(card) ||
-      attention === 'needs_input' ||
-      attention === 'important' ||
-      isFailedAttention(attention);
-    if (!include) continue;
+    // Waiting can be inherited. Only the form's published owner has an item.
+    if (!card && !isFailedSession(row)) continue;
     if (acceptedMatches(row, accepted)) continue;
     items.push({
       row,
@@ -221,11 +216,9 @@ export function fallbackActivityId(row: SessionRow, occurrence: number): string 
     : `failure:${row.id}:observed:${occurrence}`;
 }
 
-export function hasFallbackActivity(row: SessionRow, hasVisibleDecision = false): boolean {
+export function hasFallbackActivity(row: SessionRow): boolean {
   const card = row.notification_card;
-  return isFailedSession(row) || (card
-    ? !card.entries.length && !card.form
-    : (row.attention === 'needs_input' && !hasVisibleDecision) || row.attention === 'important');
+  return isFailedSession(row) || (!!card && !card.entries.length && !card.form);
 }
 
 export function activityDecisionId(decisionId: string): string {
@@ -269,7 +262,7 @@ export function projectActivity(
         timestampMs: elicitationTimestamp(row), sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'form',
       });
     }
-    if (hasFallbackActivity(row, decisionSessions.has(row.id))) {
+    if (hasFallbackActivity(row)) {
       const id = fallbackEpisodes.get(row.id)?.id ?? fallbackActivityId(row, 0);
       const timestamp = failed ? sessionTimestamp(row) : item.timestamp;
       result.push({

@@ -253,11 +253,16 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.RawLine(""),
 	)
 	var waiting []*core.SessionRecord
-	for _, entry := range dashboard.AttentionQueue() {
-		if entry.Level != AttentionLevelWaiting {
+	seen := make(map[string]bool)
+	// Decisions puts the highest priority at the bottom of the deck.
+	entries := dashboard.priorityEntries(PriorityTabDecisions)
+	for i := len(entries) - 1; i >= 0; i-- {
+		id := entries[i].sessionID
+		if seen[id] {
 			continue
 		}
-		if session := dashboard.state.Get().Sessions.GetShared(entry.SessionID); session != nil {
+		seen[id] = true
+		if session := dashboard.state.Get().Sessions.GetShared(id); session != nil {
 			waiting = append(waiting, session)
 		}
 	}

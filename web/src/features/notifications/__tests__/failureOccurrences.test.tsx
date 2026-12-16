@@ -10,28 +10,22 @@ import { actionablePriorityEntries, activityEntries } from '../notificationsLogi
 
 afterEach(() => useSessionStore.getState().handleSignedOut());
 
-it('counts a cardless request again after it leaves and returns, but not on refresh', () => {
-  const waiting = liveRow('s', { title: 'Waiting ancestor', attention: 'needs_input' });
-  useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'activity' });
-  useSessionStore.setState({ auth: 'signed_in', meta: metadata(), sessionsById: { s: waiting }, decisionCards: [] });
+// Hard-won: #2164: inherited waiting created phantom Activity and Send & Next targets.
+it('only targets the published owner of a muted child’s promoted form', () => {
+  const inherited = liveRow('ancestor', { attention: 'needs_input', notification_card: null });
+  const child = liveRow('child', { attention: 'needs_input', notifications_ignored: true });
+  const owner = liveRow('owner', { attention: 'needs_input', notification_card: {
+    holder: 'child', badge: 'needs_input', entries: [], dismissal: null, since_ms: 1,
+    form: { source: 'native', request_id: 'request', message: 'Proceed?' },
+  } });
+  const rows = [inherited, child, owner, liveRow('other', { attention: 'important' })];
+  expect(actionablePriorityEntries(rows, [], {}).map(entry => entry.sessionId)).toEqual(['owner']);
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata(),
+    sessionsById: Object.fromEntries(rows.map(row => [row.id, row])), decisionCards: [] });
   const stop = installActivitySinceViewed();
-  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
-  const firstId = result.current.entries![0].id;
-  act(() => setActivityViewing(true));
-  act(() => setActivityViewing(false));
-  act(() => useSessionStore.setState({ sessionsById: { s: { ...waiting, last_activity_at_ms: 500 } } }));
-  expect(result.current.entries?.[0].id).toBe(firstId);
-  expect(result.current.count).toBe(0);
-  act(() => useSessionStore.setState({ sessionsById: { s: liveRow('s', { attention: 'idle' }) } }));
-  expect(result.current.entries).toHaveLength(0);
-  act(() => useSessionStore.setState({ sessionsById: { s: waiting } }));
-  expect(result.current.entries).toHaveLength(1);
-  expect(result.current.entries?.[0].id).not.toBe(firstId);
-  expect(result.current.count).toBe(1);
-  const view = render(<NotificationsView />);
-  expect(screen.getByText('Waiting ancestor')).toBeInTheDocument();
-  view.unmount();
-  act(() => { setActivityViewing(false); stop(); });
+  const { result } = renderHook(() => useActivitySinceViewed());
+  expect(result.current).toBe(1);
+  act(() => stop());
 });
 
 it('keeps evicted and unmuted sessions reachable by Send & Next', () => {

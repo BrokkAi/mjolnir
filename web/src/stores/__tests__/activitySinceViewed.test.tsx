@@ -200,7 +200,7 @@ it('frees an accepted work-complete event before retaining a new arrival', () =>
   act(() => stop());
 });
 
-it('tracks a cardless input episode only when an open decision does not explain it', () => {
+it('never creates a cardless item when a decision closes', () => {
   const row = liveRow('s', { attention: 'needs_input', notification_card: null });
   useSessionStore.setState({ auth: 'signed_in', meta: metadata(), sessionsById: { s: row }, decisionCards: [decision('d')] });
   const stop = installActivitySinceViewed();
@@ -208,7 +208,7 @@ it('tracks a cardless input episode only when an open decision does not explain 
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:d']);
   expect(result.current.count).toBe(1);
   act(() => useSessionStore.setState({ decisionCards: [] }));
-  expect(result.current.entries?.map(entry => entry.id)).toEqual(['notification:s:observed:1']);
+  expect(result.current.entries?.map(entry => entry.id)).toEqual([]);
   act(() => useSessionStore.setState({ decisionCards: [decision('d')] }));
   expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:d']);
   act(() => stop());
@@ -267,31 +267,6 @@ it('suppresses a muted work-complete episode hidden by a decision card across un
   act(() => useSessionStore.setState({ sessionsById: { s: { ...row, notifications_ignored: false } } }));
   act(() => useSessionStore.setState({ decisionCards: [] }));
   expect(result.current.entries).toEqual([]);
-  expect(result.current.count).toBe(0);
-  act(() => { setActivityViewing(false); stop(); });
-});
-
-it('preserves a seen cardless question identity while a decision card temporarily hides it', () => {
-  const row = liveRow('s', { attention: 'needs_input', notification_card: null });
-  useSessionStore.setState({ auth: 'signed_in', meta: metadata(), sessionsById: { s: row }, decisionCards: [] });
-  const stop = installActivitySinceViewed();
-  const { result } = renderHook(() => ({ entries: useTrackedActivity(), count: useActivitySinceViewed() }));
-  const initialId = result.current.entries?.[0]?.id;
-  expect(initialId).toBe('notification:s');
-  expect(result.current.count).toBe(1);
-  // Mark the cardless question seen.
-  act(() => setActivityViewing(true));
-  expect(result.current.count).toBe(0);
-  act(() => setActivityViewing(false));
-  // An open Decision Card temporarily hides the fallback question; view Activity while it is open.
-  act(() => useSessionStore.setState({ decisionCards: [decision('d')] }));
-  expect(result.current.entries?.map(entry => entry.id)).toEqual(['decision:d']);
-  act(() => setActivityViewing(true));
-  expect(result.current.count).toBe(0);
-  act(() => setActivityViewing(false));
-  // When the Decision Card clears and the same cardless question remains, keep the same seen identity.
-  act(() => useSessionStore.setState({ decisionCards: [] }));
-  expect(result.current.entries?.map(entry => entry.id)).toEqual([initialId]);
   expect(result.current.count).toBe(0);
   act(() => { setActivityViewing(false); stop(); });
 });

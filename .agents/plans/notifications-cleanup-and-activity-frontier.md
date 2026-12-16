@@ -21,7 +21,7 @@ After this plan is implemented, a single daemon-owned, SQLite-persisted 1,000-en
 - [x] (2026-12-16 03:21Z) Conducted two-oracle audit of initial plan draft and synced `master` to `84c0a208be` (incorporating `decisionCardQuestionsRevision = 207` and `a066dd5322` keeping GLiDE-inferred questions out of Decisions).
 - [x] (2026-12-16 03:56Z) Confirmed user product decision (`dec_47ee1ddb3bb6b38b8b6e59d4871dbc77` -> `sync_all_explicit_q_only`): full daemon-owned Activity feed + global read frontier synced across all clients/restarts while keeping viewed items visible, dashboard `?` restricted to explicit Decisions/requests (GLiDE-inferred questions clear via Activity read frontier), and narrow "Dismiss failure" replacing generic "Dismiss notification".
 - [x] (2026-12-16 04:00Z) Rewrote ExecPlan `.agents/plans/notifications-cleanup-and-activity-frontier.md` against `db960d837f` (`workCompleteIgnoredRevision = 208`, next revision `209`) incorporating all oracle structural corrections and user decisions.
-- [ ] Milestone 1: Independent quick wins (can ship first or sequentially) — AFK "Waiting for you" = Decisions in TUI and Desktop, plus `#2164` subtractive fix for inherited child-elicitation Activity fallback.
+- [x] Milestone 1: Independent quick wins (can ship first or sequentially) — AFK "Waiting for you" = Decisions in TUI and Desktop, plus `#2164` subtractive fix for inherited child-elicitation Activity fallback.
 - [ ] Milestone 2: SQLite schema revision 209 (`activity_feed_entries`, `activity_read_frontier`, `session_activity_cutoffs`), daemon Activity feed owner, explicit-Decision `?` narrowing, retained-selector lazy message lookup, and `POST /api/v1/activity/read`.
 - [ ] Milestone 3: Wire transport & client adoption across Go TUI, Web, and Electron Desktop (replacing client-local queues/seen sets and removing all conversation-receipt leaks into Activity/Important).
 - [ ] Milestone 4: Retire generic "Dismiss notification" / "Clear notifications" controls across TUI, Desktop, Web Activity, docs, and l10n while retaining narrow "Dismiss failure", Decisions Dismiss, and Mute/Ignore; run full validation.
@@ -87,7 +87,7 @@ After this plan is implemented, a single daemon-owned, SQLite-persisted 1,000-en
 
 ## Outcomes & Retrospective
 
-Plan revised against `origin/master` `84c0a208be`, audited by both oracles, and approved on product choices (`dec_47ee1ddb3bb6b38b8b6e59d4871dbc77`). Ready for handoff and Milestone 1 implementation. Update this section after each milestone lands.
+Plan revised against `origin/master` `84c0a208be`, audited by both oracles, and approved on product choices (`dec_47ee1ddb3bb6b38b8b6e59d4871dbc77`). Milestone 1 uses Decisions for AFK ordering and limits Activity to published payloads and failures. The TUI golden now excludes both classifier-only rows. Web tests, Desktop selector tests and TUI goldens passed.
 
 ## Context and Orientation
 

@@ -3,15 +3,12 @@
 // AFK on: this window, another client, `mj daemon afk on` or auto-AFK. Coming
 // back is one click or one key.
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Hammer, LoaderCircle } from 'lucide-react';
-import type { SessionRow } from '@/api/types';
 import { afkExplanation, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
-import { countsDecisionCard } from '@/stores/selectors';
-import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf, tn } from '@/l10n';
-import { lastActivityMs } from './model';
+import { useDecisionInbox } from './useDecisionInbox';
 import { Button, withElements } from './ui';
 
 /** Go AFK from a button, the palette, a shortcut or the menu. */
@@ -26,23 +23,11 @@ function comeBack(): void {
   void setOperatorAway(false);
 }
 
-/** Sessions waiting for the person: a question, a permission or an open Decision Card. */
-function useWaiting(): SessionRow[] {
-  const rows = useSessionStore(state => state.sessionsById);
-  const cards = useSessionStore(state => state.decisionCards);
-  return useMemo(() => {
-    const ids = new Set(cards.filter(card => countsDecisionCard(card, rows[card.session_id])).map(card => card.session_id));
-    return Object.values(rows)
-      .filter(row => row.attention === 'needs_input' || ids.has(row.id))
-      .sort((a, b) => lastActivityMs(b) - lastActivityMs(a));
-  }, [rows, cards]);
-}
-
 const LISTED = 5;
 
 export function AwayScreen() {
   const { away, error } = useOperatorAway();
-  const waiting = useWaiting();
+  const { waiting } = useDecisionInbox();
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!away) return;
