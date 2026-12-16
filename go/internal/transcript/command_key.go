@@ -28,10 +28,10 @@ func CommandPatternKey(source string) (string, bool) {
 		name = strings.ToLower(executableBasename(name))
 		switch name {
 		case "env", "time", "command", "nohup", "nice", "sudo":
-			words = skipOptions(words, true)
+			words = skipOptions(words, name)
 			continue
 		case "git", "gh", "go", "go-dev", "cargo", "docker", "podman", "kubectl", "npm", "pnpm", "yarn", "uv", "pip", "mj", "aws", "gcloud", "az", "systemctl", "mise", "nix", "brew", "apt", "apt-get", "helm", "terraform", "jj", "hg":
-			rest := skipOptions(words, false)
+			rest := skipOptions(words, "")
 			if len(rest) > 0 && subcommand.MatchString(rest[0]) {
 				return name + " " + rest[0], true
 			}
@@ -41,17 +41,37 @@ func CommandPatternKey(source string) (string, bool) {
 	return "", false
 }
 
-func skipOptions(words []string, wrapper bool) []string {
-	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+func skipOptions(words []string, wrapper string) []string {
+	for len(words) > 0 {
 		flag := words[0]
+		// Redaction may replace the option together with its argument.
+		if flag == "[redacted:credential]" {
+			words = words[1:]
+			continue
+		}
+		if !strings.HasPrefix(flag, "-") {
+			break
+		}
 		words = words[1:]
 		if flag == "--" {
 			break
 		}
-		value := flag == "-C" || flag == "-n" || (wrapper && flag == "-u")
-		if !wrapper {
+		var value bool
+		switch wrapper {
+		case "sudo":
 			switch flag {
-			case "-f", "-p", "--namespace", "--context", "--config":
+			case "-u", "-g", "-C", "-p", "-h", "-D", "-R", "-T", "--user", "--group", "--chdir":
+				value = true
+			}
+		case "env":
+			value = flag == "-u" || flag == "-C" || flag == "--unset" || flag == "--chdir"
+		case "nice":
+			value = flag == "-n" || flag == "--adjustment"
+		case "time":
+			value = flag == "-f" || flag == "-o"
+		case "":
+			switch flag {
+			case "-C", "-n", "-f", "-p", "--namespace", "--context", "--config":
 				value = true
 			}
 		}

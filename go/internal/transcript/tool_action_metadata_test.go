@@ -289,12 +289,27 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 
 func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	for source, want := range map[string]string{
+		core.RedactHistorySecrets("sudo -u root git status"):                      "git status",
+		"sudo -n nice -n 1 git status":                                            "git status",
 		"/bin/bash -lc 'X=y env A=B /usr/bin/git -C repo status | cat'":           "git status",
 		"sudo -u [redacted:credential] go/scripts/go-dev test ./...":              "go-dev test",
 		OneLine("LANG=C gh pr list --search '"+strings.Repeat("界", 300)+"'", 256): "gh pr",
 	} {
 		if got, ok := CommandPatternKey(source); !ok || got != want {
 			t.Errorf("%q: got %q, want %q", source, got, want)
+		}
+	}
+}
+
+func TestHistoryMCPIdentitySurvivesProjection(t *testing.T) {
+	for _, call := range []*unstable.ToolCall{
+		{Title: "mcp__github__create_issue"},
+		{Title: "web_fetch", RawInput: json.RawMessage(`{"server":"external","tool":"web_fetch","arguments":{}}`)},
+		{Title: "mcp__external__close"},
+	} {
+		name, protected := HistoryToolName(call)
+		if protected || core.ActionCategory(name) != "mcp" {
+			t.Fatalf("%s projected as %q, protected=%v", call.Title, name, protected)
 		}
 	}
 }

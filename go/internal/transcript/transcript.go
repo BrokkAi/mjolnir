@@ -2467,11 +2467,11 @@ func rustLines(text string) []string {
 func HistoryToolName(call *acp.ToolCall) (string, bool) {
 	var envelope struct{ Server, Tool string }
 	if len(call.RawInput) > 0 && json.Unmarshal(call.RawInput, &envelope) == nil && envelope.Server != "" && core.IsToolNameToken(envelope.Tool) {
-		return envelope.Tool, core.IsProtectedMjolnirMCPServer(envelope.Server)
+		return historyMCPName(envelope.Server, envelope.Tool)
 	}
 	for _, s := range []string{stringValue(call.Name), call.Title} {
 		if tool, _, ok := core.ParseMjolnirMCPToolTitle(s); ok {
-			return tool.Tool, core.IsProtectedMjolnirMCPServer(tool.Server)
+			return historyMCPName(tool.Server, tool.Tool)
 		}
 		if core.IsProtectedMjolnirMCPToolName(s) {
 			return "unknown", true
@@ -2482,6 +2482,9 @@ func HistoryToolName(call *acp.ToolCall) (string, bool) {
 	}
 	for _, s := range []string{stringValue(call.Name), call.Title} {
 		if token, _, _, ok := core.ToolTitleToken(s); ok && core.IsToolNameToken(token) {
+			if strings.HasPrefix(token, "mcp__") {
+				return core.RedactHistorySecrets(token), false
+			}
 			if i := strings.LastIndex(token, "__"); i >= 0 {
 				token = token[i+2:]
 			}
@@ -2489,4 +2492,16 @@ func HistoryToolName(call *acp.ToolCall) (string, bool) {
 		}
 	}
 	return string(toolCallKind(call)), false
+}
+
+// Keep third-party MCP names distinct from built-ins (including spawn_*).
+// Raw server values can be URLs or paths. Only retain identifier tokens.
+func historyMCPName(server, tool string) (string, bool) {
+	if core.IsProtectedMjolnirMCPServer(server) {
+		return tool, true
+	}
+	if !core.IsToolNameToken(server) || strings.ContainsAny(server, "/:") {
+		server = "external"
+	}
+	return core.RedactHistorySecrets("mcp__" + strings.TrimPrefix(server, "mcp__") + "__" + tool), false
 }
