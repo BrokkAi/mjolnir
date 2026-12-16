@@ -152,25 +152,38 @@ func isManagedCheckpointArchiveName(name string) bool {
 	return store.ParseManagedCheckpointArchiveName(name) != nil
 }
 
+// Save the last transcript before retiring environments or deleting Keep data.
+// The checkpoint itself stays in place until cleanup succeeds.
+func retainHistoryBeforeDestroy(sessionID string, current *core.CheckpointMetadata, force bool) error {
+	if current == nil {
+		return nil
+	}
+	err := RetainCheckpointHistory(sessionID, current, nil)
+	if errors.Is(err, errUnverifiedCheckpoint) {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if force {
+			slog.Warn("forced destroy is discarding an unverifiable checkpoint", "session_id", sessionID, "error", err)
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("retain checkpoint history: %w", err)
+	}
+	return nil
+}
+
 // Remove every checkpoint archive that belongs to a session being destroyed:
 // the one its record points at, and any other `<session_id>-<n>-archive-<hex>`
-// file in `directory`, such as the handoff archive a Move wrote and the record
+// file in the sessions directory, such as the handoff archive a Move wrote and the record
 // no longer references. A file belongs to the session only when its parsed
 // session ID equals `session_id`, so a session whose ID is a prefix of this
 // one is never touched. Retained Move sources are workspaces and checkouts
 // recorded in the database, not archive files, so they are not affected.
-func removeSessionCheckpointArchives(directory string, sessionID string, current *core.CheckpointMetadata, force bool) error {
+func removeSessionCheckpointArchives(sessionID string, current *core.CheckpointMetadata) error {
+	directory := core.CurrentDataLayout().SessionsDir()
 	if current != nil {
-		if err := RetainCheckpointHistory(sessionID, current, nil); err != nil {
-			switch {
-			case errors.Is(err, errUnverifiedCheckpoint) && errors.Is(err, fs.ErrNotExist):
-				// Already gone. Continue removing any older Move archives.
-			case force && errors.Is(err, errUnverifiedCheckpoint):
-				slog.Warn("forced destroy is discarding an unverifiable checkpoint", "session_id", sessionID, "error", err)
-			default:
-				return fmt.Errorf("retain checkpoint history: %w", err)
-			}
-		}
 		if err := os.Remove(current.ArchivePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove session recovery archive %s: %w", current.ArchivePath, err)
 		}

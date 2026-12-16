@@ -3886,6 +3886,9 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if session.State.IsActive() {
 		return "", false, fmt.Errorf("refusing to destroy active session %s", sessionID)
 	}
+	if err := retainHistoryBeforeDestroy(sessionID, session.Checkpoint, false); err != nil {
+		return "", false, err
+	}
 	operation, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
 		return "", false, err
@@ -3932,7 +3935,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 		slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
 		return "", false, err
 	}
-	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint, false); err != nil {
+	if err := removeSessionCheckpointArchives(sessionID, session.Checkpoint); err != nil {
 		return "", false, err
 	}
 	if err := removeSessionMirrorData(sessionID); err != nil {
@@ -4058,6 +4061,10 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 		if err != nil {
 			return err
 		}
+		current, err := retiredCheckpointForDestroy(id)
+		if err != nil {
+			return err
+		}
 		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
 			return err
 		}
@@ -4085,7 +4092,7 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			slog.Warn("could not delete EC2 keep S3 data during retired-session Destroy; its durable record was retained for retry", "session_id", id, "error", err)
 			return err
 		}
-		return finishRetiredSessionDestroy(id)
+		return finishRetiredSessionDestroy(id, current)
 	}()
 	if destroyed != nil {
 		return core.RefusalPreconditionf(
@@ -4131,10 +4138,14 @@ func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.Ret
 		if err != nil {
 			return struct{}{}, err
 		}
+		current, err := retiredCheckpointForDestroy(id)
+		if err != nil {
+			return struct{}{}, err
+		}
 		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, finishRetiredSessionDestroy(id)
+		return struct{}{}, finishRetiredSessionDestroy(id, current)
 	})
 	return err
 }
@@ -4298,6 +4309,9 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			return DestroyOutcome{}, fmt.Errorf("unknown session %s", sessionID)
 		}
 		session := *current
+		if err := retainHistoryBeforeDestroy(sessionID, session.Checkpoint, true); err != nil {
+			return DestroyOutcome{}, err
+		}
 		// Reachable workers may still hold the last refreshed source grant.
 		placementGone := loss != nil && loss.StillMatches(&session, &c.Config)
 		retired := func() error {
@@ -4425,7 +4439,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
 			return DestroyOutcome{}, err
 		}
-		if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint, true); err != nil {
+		if err := removeSessionCheckpointArchives(sessionID, session.Checkpoint); err != nil {
 			return DestroyOutcome{}, err
 		}
 		if warnings, err := CleanupSessionHostSnapshotCache(sessionID, executor); err != nil {
@@ -4793,12 +4807,16 @@ func removeSessionMirrorData(sessionID string) error {
 	return nil
 }
 
-func finishRetiredSessionDestroy(sessionID string) error {
-	checkpoint, err := store.LoadSessionCheckpoint(sessionID)
+func retiredCheckpointForDestroy(sessionID string) (*core.CheckpointMetadata, error) {
+	current, err := store.LoadSessionCheckpoint(sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, checkpoint, true); err != nil {
+	return current, retainHistoryBeforeDestroy(sessionID, current, true)
+}
+
+func finishRetiredSessionDestroy(sessionID string, current *core.CheckpointMetadata) error {
+	if err := removeSessionCheckpointArchives(sessionID, current); err != nil {
 		return err
 	}
 	if err := removeSessionMirrorData(sessionID); err != nil {
