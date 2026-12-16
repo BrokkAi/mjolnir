@@ -343,7 +343,7 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 		live.BackgroundCommands = []core.BackgroundCommand{{ID: "monitor:1", StartedAtMs: 1_000}}
 	})
 	monitor := firstViewerRow(t, project(operational))
-	if monitor.Verdict.Idle || monitor.Activity == "[idle]" || monitor.ActivityDetails == nil || monitor.ActivityDetails.Kind == core.ApiActivityKindIdle {
+	if monitor.Verdict.OwnIdle || monitor.Activity == "[idle]" || monitor.ActivityDetails == nil || monitor.ActivityDetails.Kind == core.ApiActivityKindIdle {
 		t.Fatalf("monitor reported idle: %+v", monitor)
 	}
 	edit(func(live *core.RelayOperationalState) {
@@ -351,7 +351,7 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 		live.ActiveAgentTerminals = []core.ActiveAgentTerminal{{TerminalID: "terminal", StartedAtMs: 900}}
 	})
 	terminal := firstViewerRow(t, project(operational))
-	if terminal.Verdict.Idle || terminal.Activity == "[idle]" || terminal.ActivityDetails == nil || terminal.ActivityDetails.Kind == core.ApiActivityKindIdle {
+	if terminal.Verdict.OwnIdle || terminal.Activity == "[idle]" || terminal.ActivityDetails == nil || terminal.ActivityDetails.Kind == core.ApiActivityKindIdle {
 		t.Fatalf("terminal reported idle: %+v", terminal)
 	}
 	edit(func(live *core.RelayOperationalState) {
@@ -359,7 +359,7 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 		live.Assessment = &core.TurnAssessment{Status: core.StatusPending}
 	})
 	pending := firstViewerRow(t, project(operational))
-	if pending.Verdict.Idle || pending.Activity != "" || pending.ActivityDetails != nil {
+	if pending.Verdict.OwnIdle || pending.Activity != "" || pending.ActivityDetails != nil {
 		t.Fatalf("pending reported idle: %+v", pending)
 	}
 	edit(func(live *core.RelayOperationalState) { live.InferredIdleSinceMs = nil; live.Assessment = nil })
@@ -443,7 +443,7 @@ func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 	view.Connected = false
 	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
 	session := firstViewerRow(t, project())
-	if session.Verdict.Idle {
+	if session.Verdict.OwnIdle {
 		t.Fatal("the verdict of a disconnected worker is idle")
 	}
 	if session.IsIdle {

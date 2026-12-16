@@ -281,7 +281,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				state:           session.State,
 				nowEpochSeconds: nowEpochSeconds,
 				attention:       attention,
-				ownIdle:         verdict.Idle,
+				ownIdle:         verdict.OwnIdle,
 				subtreeIdle:     verdict.SubtreeIdle,
 				working:         verdict.Working,
 				hasVerdict:      hasVerdict,
@@ -702,7 +702,7 @@ func sessionActivityLine(
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       attention,
-		ownIdle:         verdict.Idle,
+		ownIdle:         verdict.OwnIdle,
 		subtreeIdle:     verdict.SubtreeIdle,
 		working:         verdict.Working,
 		hasVerdict:      hasVerdict,
@@ -763,9 +763,9 @@ func sessionActivityLine(
 			status = l10n.T("expecting the agent to continue")
 		case facts.state.IsActive():
 			switch {
-			case workingDescendants > 0 && verdict.Idle:
+			case workingDescendants > 0 && verdict.OwnIdle:
 				status = l10n.Count(workingDescendants, "%d subagent", "%d subagents", workingDescendants)
-			case hasVerdict && verdict.Idle && !verdict.Working && verdict.DescendantsDisconnected:
+			case hasVerdict && verdict.OwnIdle && !verdict.Working && verdict.DescendantsDisconnected:
 				// Something is wrong under an idle session, and nothing is
 				// running to say otherwise: say so in place of the idle clock.
 				status = l10n.T("Sub-agent disconnected")
@@ -909,7 +909,7 @@ func compactSessionLines(
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       attention,
-		ownIdle:         verdict.Idle,
+		ownIdle:         verdict.OwnIdle,
 		subtreeIdle:     verdict.SubtreeIdle,
 		working:         verdict.Working,
 		hasVerdict:      hasVerdict,
@@ -1057,7 +1057,7 @@ func sessionDisplayClock(
 		return "", false
 	}
 	verdict, hasVerdict := dashboard.verdictOK(session.ID)
-	if verdict.Idle ||
+	if verdict.OwnIdle ||
 		(detail.activity.Execution != nil &&
 			(*detail.activity.Execution == core.RelayExecutionStateClosing ||
 				*detail.activity.Execution == core.RelayExecutionStateClosed)) {
@@ -1072,7 +1072,7 @@ func sessionDisplayClock(
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       dashboard.AttentionLevel(session.ID),
-		ownIdle:         verdict.Idle,
+		ownIdle:         verdict.OwnIdle,
 		subtreeIdle:     verdict.SubtreeIdle,
 		working:         verdict.Working,
 		hasVerdict:      hasVerdict,

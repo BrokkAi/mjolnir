@@ -678,7 +678,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		// known about it, never as idle: a turn that outlives a daemon
 		// restart is still running, and calling it idle made automation treat
 		// it as finished (#1025).
-		parked := session.Verdict.Idle && session.State == "parked"
+		parked := session.Verdict.OwnIdle && session.State == "parked"
 		var activityState core.ActivityState
 		if parked {
 			activityState = core.ActivityState{Kind: core.ActivityStateIdle, SinceMs: clonedPointer(session.LastActivityAtMs)}
@@ -709,7 +709,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		case core.RelayExecutionStateClosed:
 			session.ChatPhase = server.ViewerChatPhaseClosed
 		}
-		session.IsIdle = session.Verdict.Idle
+		session.IsIdle = session.Verdict.OwnIdle
 		session.Attention = core.SessionAttentionUnknown
 		if attention := metadata.SessionAttention.GetShared(session.ID); attention != nil {
 			session.Attention = *attention
@@ -785,7 +785,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.RetryAssessmentPending = activity != nil && activity.CheckingResponse
 		suppressIdleActivity := false
 		if connected != nil && activity != nil {
-			if adjusted, ok := activity.WithDaemonIdle(session.Verdict.Idle); ok {
+			if adjusted, ok := activity.WithDaemonIdle(session.Verdict.OwnIdle); ok {
 				activity = &adjusted
 			} else {
 				suppressIdleActivity = true

@@ -521,7 +521,6 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 				(moveOp.Phase == core.MovePhaseFailed || moveOp.Phase == core.MovePhaseCancelled) &&
 				!moveOp.IsResolved())
 	}
-	idle := dashboard.State == core.DashboardIdleIdle
 	neededBackgroundHiddenByInference := false
 	if live != nil {
 		facts := live.Facts()
@@ -567,7 +566,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		MoveRetry:           moveRetry,
 		LiveDashboard:       !record.Archived && (state.IsActive() || transition != nil),
 		MoveQueueHeld:       queueHeld,
-		Idle:                idle,
+		OwnIdle:             dashboard.State == core.DashboardIdleIdle,
 		Working:             working,
 		ReviewWorking:       reviewIsWorking,
 		ActiveWork:          activeWork,

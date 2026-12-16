@@ -92,7 +92,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			if verdict == nil {
 				return busy{}, false
 			}
-			return busy{verdict.Working, verdict.Idle, verdict.SubtreeIdle, verdict.DescendantsBusy, verdict.WorkingDescendants, verdict.ReviewWorking}, true
+			return busy{verdict.Working, verdict.OwnIdle, verdict.SubtreeIdle, verdict.DescendantsBusy, verdict.WorkingDescendants, verdict.ReviewWorking}, true
 		}
 		for id, nextVerdict := range previous.Verdicts.Changes(next.Verdicts, sessionVerdictsEqual) {
 			beforeBusy, beforeOK := busyOf(previous.Verdicts.GetShared(id))
@@ -499,7 +499,7 @@ func failureIdentitiesEqual(a, b *core.FailureIdentity) bool {
 // it is not work: that descendant's own row says what is wrong with it, and
 // this session's status says a sub-agent is disconnected.
 func subtreeSettled(verdict *wiretypes.SessionVerdict) bool {
-	if verdict == nil || !verdict.Idle {
+	if verdict == nil || !verdict.OwnIdle {
 		return false
 	}
 	return verdict.SubtreeIdle || (!verdict.DescendantsBusy && !verdict.ReviewWorking && !verdict.Working)
