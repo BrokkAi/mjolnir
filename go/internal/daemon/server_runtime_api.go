@@ -693,10 +693,7 @@ func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (
 
 // Rust: `ExportRuntime::wiki_sync_request`.
 func (r *RuntimeState) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
-	target := r.wiki.RequestSync(native)
-	status := r.wiki.State()
-	status.Target = &target
-	return status, nil
+	return r.wiki.RequestSync(native), nil
 }
 
 // Rust: `ExportRuntime::wiki_sync_watch`.

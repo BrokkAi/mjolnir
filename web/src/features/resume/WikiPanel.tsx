@@ -34,9 +34,8 @@ function describe(error: unknown): string {
 }
 
 function wikiStatusNote(status: WikiStatus | undefined): string {
+  if (status?.error) return tf('Some archived sessions may be missing. %s', status.error);
   switch (status?.state) {
-    case 'failed':
-      return tf('Some archived sessions may be missing. %s', status.error ?? '');
     case 'indexing':
       return t('The index is updating; results may be incomplete.');
     case 'version_mismatch':

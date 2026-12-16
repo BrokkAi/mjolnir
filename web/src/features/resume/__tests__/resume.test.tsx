@@ -324,7 +324,7 @@ describe('resume and session history', () => {
     const { urls } = mockFetch({
       '/api/v1/wiki/search': () => jsonResponse({
         rows: [WIKI_ROW],
-        status: recovered ? { state: 'ready' } : { state: 'failed', error: 'Unreadable archive' },
+        status: recovered ? { state: 'ready' } : { state: 'indexing', error: 'Unreadable archive' },
       }),
       '/api/v1/wiki/sync': () => jsonResponse({ epoch: 'a', version: 1, target: 2, finished: 1 }),
       '/api/v1/wiki/sync/watch': () => {
@@ -335,6 +335,7 @@ describe('resume and session history', () => {
     render(<ResumeView workspaceId="w1" />);
     fireEvent.click(screen.getByRole('tab', { name: 'Session history' }));
     expect(await screen.findByText(/Unreadable archive/)).toBeInTheDocument();
+    expect(urls().some(url => url.includes('archive_error=true'))).toBe(true);
     expect(screen.getByRole('button', { name: /Archived chat/ })).toBeInTheDocument();
     expect(urls().some(url => url.includes('/wiki/sync'))).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Index native sessions' }));

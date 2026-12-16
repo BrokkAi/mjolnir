@@ -1165,11 +1165,12 @@ type FinishedReviewQuery struct {
 
 // WikiSearchQuery is the query of the wiki search. Rust: deny_unknown_fields.
 type WikiSearchQuery struct {
-	Q        *string `json:"q" serde:"default"`
-	Limit    *uint   `json:"limit" serde:"default"`
-	UserOnly *bool   `json:"user_only" serde:"default"`
-	Order    *string `json:"order" serde:"default"`
-	Tab      *string `json:"tab" serde:"default"`
+	ArchiveError bool    `json:"archive_error,omitempty"`
+	Q            *string `json:"q" serde:"default"`
+	Limit        *uint   `json:"limit" serde:"default"`
+	UserOnly     *bool   `json:"user_only" serde:"default"`
+	Order        *string `json:"order" serde:"default"`
+	Tab          *string `json:"tab" serde:"default"`
 }
 
 // WikiBriefQuery is the query of the wiki brief. Rust: deny_unknown_fields.

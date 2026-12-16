@@ -3,11 +3,13 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -886,6 +888,25 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	}
 }
 
+func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
+	s := w.RequestSync(native)
+	target := *s.Target
+	for s.Finished < target {
+		var err error
+		s, err = w.WatchAfter(ctx, s.Epoch, s.Version, func(time.Duration) {})
+		if err != nil {
+			return err
+		}
+	}
+	if failed, ok := s.Outcome.(client.WikiSyncOutcomeFailed); ok {
+		return errors.New(failed.Reason)
+	}
+	if s.Successful != s.Finished {
+		return fmt.Errorf("missing history result: %+v", s)
+	}
+	return nil
+}
+
 func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	db := isolatedHistory(t)
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
@@ -914,7 +935,7 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); w.RunWarm(ctx) }()
 	defer func() { cancel(); <-done }()
-	if err := w.waitCovered(ctx, archiveGeneration); err != nil {
+	if err := waitForHistory(ctx, w, false); err != nil {
 		t.Fatal(err)
 	}
 	check := func(want int) {
@@ -925,28 +946,28 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 		}
 	}
 	check(0)
-	if err := w.SyncNow(ctx, false); err != nil {
+	if err := waitForHistory(ctx, w, false); err != nil {
 		t.Fatal(err)
 	}
 	check(0)
-	if err := w.SyncNow(ctx, true); err != nil {
+	if err := waitForHistory(ctx, w, true); err != nil {
 		t.Fatal(err)
 	}
 	check(1)
 	if err := os.WriteFile(path, []byte("incomplete"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.SyncNow(ctx, false); err != nil {
+	if err := waitForHistory(ctx, w, false); err != nil {
 		t.Fatalf("ordinary sync reread native files: %v", err)
 	}
-	if err := w.SyncNow(ctx, true); err == nil {
+	if err := waitForHistory(ctx, w, true); err == nil {
 		t.Fatal("explicit sync missed damaged transcript")
 	}
-	failed := w.State()
-	if err := w.SyncNow(ctx, false); err != nil {
+	failed := w.native.Borrow()
+	if err := waitForHistory(ctx, w, false); err != nil {
 		t.Fatal(err)
 	}
-	if after := w.State(); after.Version != failed.Version || after.Successful >= failed.Finished {
+	if after := w.native.Borrow(); after.Version != failed.Version || after.Successful >= failed.Finished {
 		t.Fatalf("ordinary search masked failed scan: %+v -> %+v", failed, after)
 	}
 	// A failed startup can recover on explicit retry, independently of
@@ -968,22 +989,43 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); retry.RunWarm(retryCtx) }()
 	defer func() { stop(); <-stopped }()
-	if err := retry.SyncNow(retryCtx, false); err == nil {
+	archiveErr := waitForHistory(retryCtx, retry, false)
+	if archiveErr == nil {
 		t.Fatal("missed unreadable archive")
-	} else if status := retry.Status(); status.State != client.WikiIndexStateFailed || status.Error != err.Error() {
-		t.Fatalf("search lost archive failure: %+v, want %v", status, err)
 	}
+	checkArchiveFailure := func() {
+		t.Helper()
+		if status := retry.Status(); status.State != client.WikiIndexStateIndexing || status.Error != archiveErr.Error() {
+			t.Fatalf("search lost archive failure: %+v, want %v", status, archiveErr)
+		}
+		if err := waitForHistory(retryCtx, retry, false); err == nil || err.Error() != archiveErr.Error() {
+			t.Fatalf("archive watch returned %v, want %v", err, archiveErr)
+		}
+	}
+	checkArchiveFailure()
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForHistory(retryCtx, retry, true); err != nil {
+		t.Fatalf("archive failure masked native success: %v", err)
+	}
+	checkArchiveFailure()
+	if err := os.WriteFile(path, []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nativeErr := waitForHistory(retryCtx, retry, true)
+	if nativeErr == nil || strings.Contains(nativeErr.Error(), archiveErr.Error()) {
+		t.Fatalf("expected only the native error, got %v", nativeErr)
+	}
+	checkArchiveFailure()
 	if err := os.Rename(archive, archive+".old"); err != nil {
 		t.Fatal(err)
 	}
-	if err := retry.SyncNow(retryCtx, true); err == nil {
-		t.Fatal("missed unreadable native source")
+	if err := waitForHistory(retryCtx, retry, true); err == nil || err.Error() != nativeErr.Error() {
+		t.Fatalf("native error changed after archive recovery: %v, want %v", err, nativeErr)
 	}
-	if err := retry.SyncNow(retryCtx, false); err != nil {
+	if err := waitForHistory(retryCtx, retry, false); err != nil {
 		t.Fatalf("native failure masked archive recovery: %v", err)
-	}
-	if state := retry.State(); state.Successful != archiveGeneration || state.Finished <= state.Successful {
-		t.Fatalf("incorrect recovery: %+v", state)
 	}
 	if status := retry.Status(); status.State != client.WikiIndexStateReady || status.Error != "" {
 		t.Fatalf("stale failure after recovery: %+v", status)

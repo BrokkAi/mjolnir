@@ -980,6 +980,10 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)
 	}
+	// Older dashboards reject unknown fields even on a partial result.
+	if !query.ArchiveError {
+		page.Status.Error = ""
+	}
 	return JSONResponse(http.StatusOK, page), nil
 }
 
