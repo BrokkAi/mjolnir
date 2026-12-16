@@ -16,6 +16,7 @@ import { operatorAwayShown, presenceFailureCurrent, setOperatorAway, useOperator
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
+import { useDesktopPrefs } from './desktopPrefs';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { FindBar, openFind } from './FindBar';
@@ -400,17 +401,24 @@ function Boot({ onConnections }: { onConnections: () => void }) {
 }
 
 /**
- * Show the language the daemon's configuration chooses, once its snapshot
- * has arrived; until then the language this window showed last stands.
+ * Show the desktop window's language choice, or the language the daemon's
+ * configuration chooses when the desktop follows it, once its snapshot has
+ * arrived; until then the language this window showed last stands.
  */
 function useConfiguredLanguage(): void {
   const configured = useSessionStore(state => (state.meta === null ? null : (state.meta.language ?? AUTO)));
+  const desktop = useDesktopPrefs();
+  const preference = desktop.prefs?.language;
   useEffect(() => {
     if (configured === null) return;
-    configureLanguage(configured).catch((error: unknown) => {
+    // Wait for the saved desktop preference before applying the daemon's
+    // language, so a local choice does not flash the daemon's language first.
+    if (bridge && !desktop.ready) return;
+    const choice = preference && preference !== 'daemon' ? preference : configured;
+    configureLanguage(choice).catch((error: unknown) => {
       useUiStore.getState().pushToast('error', tf('Could not load the translation: %s', String(error)));
     });
-  }, [configured]);
+  }, [configured, desktop.ready, preference]);
 }
 
 function useDesktopThemeSync(): void {
