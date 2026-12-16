@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user selected one value validator for direct engine, HTTP and MCP requests. `core.ValidateHistoryRequest` checks values for the negotiated protocol before opening a read transaction. `core.DecodePublicHistoryQuery` checks field names and delegates to that validator. Protocols 124 and 125 keep their historical behavior for empty search scopes, empty queries and legacy paging.
+
 - The user chose to reject mixed paging at new workers. Reject slice bounds combined with `start`, `before` or `limit` even at default values. Keep accepting older workers’ transmitted defaults under protocols 124 and 125. Legacy paging on its own remains available for resumed sessions.
 
 - The user split executable grouping into a separate review after the preview capture and five tools ship. The first version of the summary groups by tool, session or error. Command grouping below describes the follow-up on this branch.

@@ -64,9 +64,6 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 		case core.HistoryQuerySummarizeActions:
 			result, err = r.summarizeActions(q)
 		case core.HistoryQuerySearchHistory:
-			if !r.v4() && (q.IncludeSelf || q.Role != nil && *q.Role == "event") {
-				return core.RefusalUnusable("include_self and the event role require history v4")
-			}
 			result, err = r.search(q)
 		case core.HistoryQueryQueryActions:
 			result, err = r.actions(q)
@@ -74,9 +71,6 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 			if r.v4() && !q.Aggregate && (q.DefaultReadSlice() || q.SliceBegin != nil || q.SliceEnd != nil) {
 				result, err = r.readCanonical(q)
 			} else {
-				if q.Role != nil && *q.Role == "event" {
-					return core.RefusalUnusable("the event role requires a history v4 slice")
-				}
 				result, err = r.read(q)
 			}
 		case core.HistoryQueryGetSessionBrief:

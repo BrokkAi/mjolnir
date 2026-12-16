@@ -573,11 +573,50 @@ func (q HistoryQueryReadSession) Validate() error {
 	return q.validateRead(false)
 }
 
-// ValidateHistoryRequest preserves default paging fields written alongside
-// slice bounds by older workers. New callers must choose one paging format.
+// ValidateHistoryRequest checks decoded values for the originating worker's
+// protocol. Public API decoders check field presence before calling it.
 func ValidateHistoryRequest(query HistoryQuery, peerProtocol uint32) error {
-	if read, ok := query.(HistoryQueryReadSession); ok && peerProtocol < RelayHistoryV4Protocol {
-		return read.validateRead(true)
+	modern := peerProtocol >= RelayHistoryV4Protocol
+	switch q := query.(type) {
+	case HistoryQuerySearchHistory:
+		if !modern {
+			if q.IncludeSelf || q.Role != nil && *q.Role == "event" {
+				return errors.New("include_self and the event role require history v4")
+			}
+			break
+		}
+		if err := historyValidateQuery(q.Query); err != nil {
+			return err
+		}
+		if q.SessionIDs != nil && len(*q.SessionIDs) == 0 {
+			return errors.New("session_ids must not be empty")
+		}
+		if q.Limit < 1 || q.Limit > 50 || q.ContextMessages > 5 {
+			return errors.New("limit must be 1–50 and context_messages 0–5")
+		}
+		if q.MaxChars < 1 || q.MaxChars > 64000 {
+			return errors.New("max_chars must be 1–64000")
+		}
+	case HistoryQueryReadSession:
+		if q.Role != nil && *q.Role == "event" && (!modern || q.legacyReadArguments()) {
+			return errors.New("the event role requires a history v4 slice")
+		}
+		if !modern {
+			// Older workers can serialize defaults alongside slice bounds.
+			return q.validateRead(true)
+		}
+		if strings.TrimSpace(q.SessionID) == "" {
+			return errors.New("session_id must not be blank")
+		}
+		if q.MaxChars < 1 || q.MaxChars > 64000 || q.MaxMessageChars != nil && *q.MaxMessageChars > 64000 {
+			return errors.New("max_chars must be 1–64000 and max_message_chars 0–64000")
+		}
+	case HistoryQueryListSessions, HistoryQueryListActions, HistoryQuerySummarizeActions:
+		if !modern {
+			return errors.New("this history tool requires history v4")
+		}
+	case HistoryQuerySearchSessions, HistoryQuerySearchSession, HistoryQueryGetSessionBrief, HistoryQueryQueryActions:
+		// Resumed transcripts still use the original wire contract.
 	}
 	return query.Validate()
 }

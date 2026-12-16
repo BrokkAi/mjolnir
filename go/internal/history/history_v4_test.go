@@ -35,7 +35,7 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		`{"tool":"read_session","arguments":{"session_id":"s","role":"event","max_chars":18446744073709551615}}`,
+		`{"tool":"read_session","arguments":{"session_id":"s","role":"event"}}`,
 		`{"tool":"search_history","arguments":{"query":"retry","role":"event"}}`,
 	} {
 		query, err := core.DecodeHistoryQuery([]byte(raw))
@@ -45,6 +45,26 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 		req := core.HistoryRequest{Query: query}
 		if !Execute(t.Context(), req, nil, 125).IsError || Execute(t.Context(), req, nil, 126).IsError {
 			t.Fatalf("unexpected protocol acceptance for %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"tool":"search_history","arguments":{"query":"retry","session_ids":[]}}`,
+		`{"tool":"search_history","arguments":{}}`,
+		`{"tool":"search_history","arguments":{"query":"retry","limit":0}}`,
+		`{"tool":"read_session","arguments":{"session_id":""}}`,
+		`{"tool":"read_session","arguments":{"session_id":"  "}}`,
+		`{"tool":"read_session","arguments":{"session_id":"s","max_chars":18446744073709551615}}`,
+	} {
+		q, err := core.DecodeHistoryQuery([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := core.ValidateHistoryRequest(q, 125); err != nil {
+			t.Fatalf("v3 validation changed for %s: %v", raw, err)
+		}
+		_, err = queryJSON(t.Context(), q, nil, store.UsagePricingContext{}, false, core.RelayHistoryV4Protocol)
+		if _, ok := core.RefusalOf(err); !ok {
+			t.Fatalf("expected invalid request for %s, got %v", raw, err)
 		}
 	}
 	missing, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"unknown"}}`))
