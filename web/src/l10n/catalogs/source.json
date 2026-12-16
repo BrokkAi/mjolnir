@@ -6094,6 +6094,11 @@
         "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
+    "Sub-agent disconnected": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Sub-agent of %s": {
       "in": [
         "desktop/src/app/Conversation.tsx"

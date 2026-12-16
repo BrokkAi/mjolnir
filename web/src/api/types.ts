@@ -177,6 +177,8 @@ export interface WorkCompleteNotice {
 
 export interface SessionVerdict {
   subtree_idle?: boolean;
+  /** A sub-agent or native agent under this session is disconnected. */
+  descendants_disconnected?: boolean;
   work_complete?: WorkCompleteNotice | null;
   transition?: SessionTransitionKind | null;
   transition_failure?: SessionTransitionKind | null;

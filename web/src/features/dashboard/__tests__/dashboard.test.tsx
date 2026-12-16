@@ -512,6 +512,19 @@ it('keeps the needs-input tone while a decision session is working', async () =>
 });
 
 
+it('says a sub-agent is disconnected instead of Idle, but only when nothing under the session is working', async () => {
+  const { sessionActivityLabel } = await import('../SessionCard');
+  const base = liveRow('parent', { activity: 'Idle', activity_details: { kind: 'idle' }, is_idle: true, attention: 'idle' });
+  const disconnected = { ...base, verdict: { ...base.verdict, idle: true, working: false, descendants_disconnected: true } };
+  expect(sessionActivityLabel(disconnected)).toBe('Sub-agent disconnected');
+  // A sibling that is really working is what the row reports.
+  const working = { ...disconnected, verdict: { ...disconnected.verdict, working: true } };
+  expect(sessionActivityLabel(working)).toBe('Working');
+  // A session that needs a person keeps its own label.
+  const asking = { ...disconnected, attention: 'needs_input' as const };
+  expect(sessionActivityLabel(asking)).not.toBe('Sub-agent disconnected');
+});
+
 it('uses the daemon working verdict over a stale raw idle activity', async () => {
   const { sessionActivityLabel } = await import('../SessionCard');
   const base = liveRow('connected', { activity: 'Idle', activity_details: { kind: 'idle' }, is_idle: false });
