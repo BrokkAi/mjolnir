@@ -68,11 +68,16 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 		hit = "h.id"
 		f.args = append(f.args, match)
 		if !recent {
-			order = "h.best,"
+			order = "h.best NULLS LAST,"
 		}
 	}
-	if query != "" {
-		f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(s.session_id,?) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
+	if query != "" && userOnly {
+		f.add(hit + " IS NOT NULL")
+	} else if query != "" {
+		f.add("(instr(lower(s.title),lower(?)) OR instr(lower(s.project),lower(?)) OR instr(lower(s.session_id),lower(?)) OR instr(lower(s.native_id),lower(?)) OR "+hit+" IS NOT NULL)", query, query, query, query)
+		// Pasted IDs take precedence over sessions that quote them in either sort mode.
+		order = "(s.session_id=? COLLATE NOCASE) DESC,(s.native_id=? COLLATE NOCASE) DESC," + order
+		f.args = append(f.args, query, query)
 	}
 	rows, err := q.Query(`SELECT s.session_id,tool,title,project,source_key,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
  nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),

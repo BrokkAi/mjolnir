@@ -590,17 +590,36 @@ func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 		id := fmt.Sprintf("row-%d", i)
 		row := store.HistorySource{ID: id, Harness: "codex", Native: fmt.Sprintf("Custom-Thread-%d", i), Tool: "codex", End: &end, Messages: []store.HistoryMessage{{Key: "a", Position: 1, Role: "user", Text: text}}}
 		row.Messages = append(row.Messages, store.HistoryMessage{Key: "b", Position: 2, Role: "assistant", Text: "a weaker match for needle at the end of the transcript"})
+		if i == 1 {
+			row.Title, row.Project = "quoted", "elsewhere"
+			row.Messages = append(row.Messages, store.HistoryMessage{Key: "c", Position: 3, Role: "user", Text: "see row-0 and Custom-Thread-0"})
+		}
 		if err := store.UpsertPolledNativeSession(t.Context(), &row); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, c := range []struct {
-		query   string
-		recent  bool
-		want    string
-		snippet string
-	}{{"needle", false, "row-0", texts[0]}, {"needle", true, "row-1", texts[1]}, {"custom-thread-0", true, "row-0", ""}} {
-		rows, err := QueryRows(t.Context(), c.query, 1, nil, nil, nil, false, false, c.recent, "", NativeScope{})
+		query            string
+		userOnly, recent bool
+		want, snippet    string
+	}{
+		{"needle", false, false, "row-0", texts[0]},
+		{"needle", false, true, "row-1", texts[1]},
+		{"row-0", false, false, "row-0", ""},
+		{"row-0", false, true, "row-0", ""},
+		{"custom-thread-0", false, false, "row-0", ""},
+		{"custom-thread-0", false, true, "row-0", ""},
+		{"row-0", true, false, "row-1", "see row-0 and Custom-Thread-0"},
+		{"custom-thread-0", true, true, "row-1", "see row-0 and Custom-Thread-0"},
+		{"quoted", true, false, "", ""},
+		{"elsewhere", true, true, "", ""},
+		{"row-1", true, false, "", ""},
+		{"weaker", true, true, "", ""},
+	} {
+		rows, err := QueryRows(t.Context(), c.query, 1, nil, nil, nil, false, c.userOnly, c.recent, "", NativeScope{})
+		if err == nil && c.want == "" && len(rows) == 0 {
+			continue
+		}
 		if err != nil || len(rows) != 1 || rows[0].ID != c.want {
 			t.Fatalf("%+v: rows=%+v error=%v", c, rows, err)
 		}
