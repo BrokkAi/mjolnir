@@ -693,12 +693,7 @@ func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (
 
 // Rust: `ExportRuntime::wiki_sync_request`.
 func (r *RuntimeState) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
-	// Managed history is projected with each write. Ordinary searches
-	// only need to wait for the one-time archive migration.
-	target := r.wiki.State().Successful
-	if native || target == 0 {
-		target = r.wiki.RequestSync(native)
-	}
+	target := r.wiki.RequestSync(native)
 	status := r.wiki.State()
 	status.Target = &target
 	return status, nil

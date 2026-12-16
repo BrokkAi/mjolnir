@@ -118,13 +118,21 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if len(livePending.Matches) != 2 {
 		t.Fatalf("expected managed matches during native sync, got matches %+v", livePending.Matches)
 	}
-	next := state.Wiki().RequestSync(false)
+	search, err := state.WikiSyncRequest(false)
+	if err != nil || search.Target == nil || *search.Target != first || search.Requested != first {
+		t.Fatalf("search queued a second sync during startup: %+v, %v", search, err)
+	}
+	next := state.Wiki().RequestSync(true)
 	if next != first+1 {
 		t.Fatalf("a request during a pass is covered by generation %d, want %d", next, first+1)
 	}
-	for _, full := range []bool{false, true, false, true} {
-		if got := state.Wiki().RequestSync(full); got != next {
-			t.Fatalf("a burst request (full %v) is covered by generation %d, want %d", full, got, next)
+	for _, native := range []bool{false, true, false, true} {
+		want := first
+		if native {
+			want = next
+		}
+		if got := state.Wiki().RequestSync(native); got != want {
+			t.Fatalf("request (native %v) is covered by generation %d, want %d", native, got, want)
 		}
 	}
 	changes := state.Wiki().Watch()

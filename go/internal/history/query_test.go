@@ -909,7 +909,7 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); w.RunWarm(ctx) }()
 	defer func() { cancel(); <-done }()
-	if err := w.waitCovered(ctx, 1); err != nil {
+	if err := w.waitCovered(ctx, archiveGeneration); err != nil {
 		t.Fatal(err)
 	}
 	check := func(want int) {
@@ -936,5 +936,12 @@ func TestNativeHistoryRequiresExplicitSync(t *testing.T) {
 	}
 	if err := w.SyncNow(ctx, true); err == nil {
 		t.Fatal("explicit sync missed damaged transcript")
+	}
+	failed := w.State()
+	if err := w.SyncNow(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if after := w.State(); after.Version != failed.Version || after.Successful >= failed.Finished {
+		t.Fatalf("ordinary search masked failed scan: %+v -> %+v", failed, after)
 	}
 }

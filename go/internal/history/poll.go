@@ -24,18 +24,21 @@ import (
 type WikiSyncState = client.WikiSyncStatus
 type WikiIndexer struct{ inner *poller }
 type poller struct {
-	mu              sync.Mutex
-	nativeRequested bool
-	updates         *async.WatchCell[WikiSyncState]
-	notify          chan struct{}
+	mu      sync.Mutex
+	updates *async.WatchCell[WikiSyncState]
+	notify  chan struct{}
 }
+
+// Startup owns the first generation. Ordinary searches only observe it.
+// Every later generation is an explicit request to index native sessions.
+const archiveGeneration uint64 = 1
 
 func SpawnWikiIndexer() WikiIndexer {
 	epoch, err := core.NewSessionID()
 	if err != nil {
 		panic(err)
 	}
-	return WikiIndexer{&poller{updates: async.NewWatchCell(WikiSyncState{Epoch: epoch}), notify: make(chan struct{}, 1)}}
+	return WikiIndexer{&poller{updates: async.NewWatchCell(WikiSyncState{Epoch: epoch, Requested: archiveGeneration}), notify: make(chan struct{}, 1)}}
 }
 func InertWikiIndexer() WikiIndexer        { return SpawnWikiIndexer() }
 func (w WikiIndexer) State() WikiSyncState { return w.inner.updates.Borrow() }
@@ -56,11 +59,11 @@ func (w WikiIndexer) update(fn func(*WikiSyncState)) WikiSyncState {
 	return s
 }
 func (w WikiIndexer) RequestSync(native bool) uint64 {
+	if !native {
+		return archiveGeneration
+	}
 	s := w.update(func(s *WikiSyncState) {
-		// Coalescing ordinary search requests must never clear a pending
-		// explicit request or carry it over to the following generation.
-		w.inner.nativeRequested = w.inner.nativeRequested || native
-		s.Requested = s.Started + 1
+		s.Requested = max(archiveGeneration, s.Started) + 1
 	})
 	select {
 	case w.inner.notify <- struct{}{}:
@@ -116,30 +119,26 @@ func (w WikiIndexer) waitCovered(ctx context.Context, target uint64) error {
 }
 
 func (w WikiIndexer) RunWarm(ctx context.Context) {
-	// Migrate the previously indexed archive on startup. Reading harness
-	// homes requires a separate explicit request, including after restart.
-	w.RequestSync(false)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-w.inner.notify:
-		}
+	for ctx.Err() == nil {
 		if s := w.State(); s.Requested <= s.Finished {
-			continue
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.inner.notify:
+				continue
+			}
 		}
-		var native bool
-		w.update(func(s *WikiSyncState) {
-			native, w.inner.nativeRequested = w.inner.nativeRequested, false
-			s.Started = s.Requested
+		// A native request may already be queued before startup runs.
+		pass := w.update(func(s *WikiSyncState) {
+			s.Started++
 			s.Running = &client.WikiSyncProgress{Phase: "history"}
 		})
-		err := poll(ctx, native)
+		err := poll(ctx, pass.Started > archiveGeneration)
 		if ctx.Err() != nil {
 			return
 		}
 		if previous, failed := w.State().Outcome.(client.WikiSyncOutcomeFailed); err != nil && (!failed || previous.Reason != err.Error()) {
-			slog.Warn("history refresh incomplete, retry on next request", "error", err)
+			slog.Warn("history refresh incomplete, retry on explicit sync or restart", "error", err)
 		}
 		w.update(func(s *WikiSyncState) {
 			s.Running = nil
