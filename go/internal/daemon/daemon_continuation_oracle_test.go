@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -549,19 +548,21 @@ func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
 	state.sessionManager = remote.Control
 	env := continuationEnvironment(remote)
 	env.profile = func(string) (string, bool) { return "source", true }
-	type attempt struct {
-		plan plan
-		err  error
-	}
-	attempts := make(chan attempt, 3)
+	var preparations, admissions atomic.Int64
 	env.quota = func(ctx context.Context, id string, current client.ManagedSessionView, answerOnly bool) (plan, error) {
-		p, err := prepare(ctx, state, id, &current, answerOnly)
-		attempts <- attempt{p, err}
-		if err != nil {
-			return nil, err
+		preparations.Add(1)
+		return prepare(ctx, state, id, &current, answerOnly)
+	}
+	moved := make(chan core.MoveSessionRequest, 1)
+	env.startQuotaMove = func(_ context.Context, request core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
+		defer work.Release()
+		if admissions.Add(1) == 1 {
+			// Work started after preparation and finished before the
+			// controller returned. There will be no further worker update.
+			return core.MoveOutcome{Outcome: controller.QuotaMoveDeferred}, nil
 		}
-		releaseMoveReservation(p)
-		return planObsolete{}, nil
+		moved <- request
+		return core.MoveOutcome{Outcome: "completed"}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	gate := core.NewGate()
@@ -589,29 +590,18 @@ func TestQuotaMoveRetriesAfterLastBackgroundCommand(t *testing.T) {
 		}
 	}
 	publish(2, false)
-	select {
-	case got := <-attempts:
-		if !errors.Is(got.err, errQuotaMoveBusy) {
-			t.Fatalf("busy preparation = %+v, %v", got.plan, got.err)
-		}
-	default:
-		t.Fatal("missing initial quota assessment")
-	}
 	publish(1, false)
-	if len(attempts) != 0 || len(gate.ActiveLabels()) != 0 {
-		t.Fatal("retried or held admission while a command was still running")
-	}
 	publish(0, true)
-	if len(attempts) != 0 {
-		t.Fatal("retried while a tool was still running")
+	if preparations.Load() != 1 || admissions.Load() != 0 || len(gate.ActiveLabels()) != 0 {
+		t.Fatal("retried or held admission while work was still running")
 	}
 	publish(0, false)
 	select {
-	case got := <-attempts:
-		if move, ok := got.plan.(planMove); !ok || move.destination != "destination" {
-			t.Fatalf("idle preparation = %+v, %v", got.plan, got.err)
+	case request := <-moved:
+		if !equalOptionalString(request.Preparation.Selection.ProfileID, "destination") {
+			t.Fatal("wrong destination after waiting")
 		}
-	default:
-		t.Fatal("unchanged quota assessment did not retry when work finished")
+	case <-time.After(5 * time.Second):
+		t.Fatal("unchanged quota assessment did not retry after work finished")
 	}
 }

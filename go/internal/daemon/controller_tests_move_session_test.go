@@ -1231,6 +1231,18 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 		t.Fatalf("the %s Move was accepted", race)
 	}
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+	if race == "barrier" {
+		// A turn started while dispatch was being held. The aborted attempt
+		// must release the worker without consuming the quota assessment.
+		moveSessionMust(t, moveErr)
+		durable := moveSessionLoadMove(t)
+		if outcome.Outcome != controller.QuotaMoveDeferred || durable.Phase != core.MovePhaseCancelled ||
+			durable.QuotaCompletedCommandID != nil || durable.InPlaceState.IsFenced() ||
+			moveSessionSnapshot(t, sourceRelay).InPlaceMoveHold != nil {
+			t.Fatalf("late work did not defer cleanly: %+v, phase %v", outcome, durable.Phase)
+		}
+		return
+	}
 	if race != "idle" {
 		var text string
 		if moveErr != nil {
@@ -1244,17 +1256,15 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 			}
 			text = *outcome.Error
 		}
-		expected := map[string]string{"running": "superseded", "completed": "changed", "barrier": "working"}[race]
+		expected := map[string]string{"running": "superseded", "completed": "changed"}[race]
 		if expected == "" {
 			t.Fatalf("unexpected race %q", race)
 		}
 		if !strings.Contains(text, expected) {
 			t.Fatalf("%s does not contain %q", text, expected)
 		}
-		if race != "barrier" {
-			if calls := executor.MoveStopCalls(); calls != 0 {
-				t.Fatalf("stop calls = %d, want 0", calls)
-			}
+		if calls := executor.MoveStopCalls(); calls != 0 {
+			t.Fatalf("stop calls = %d, want 0", calls)
 		}
 		return
 	}

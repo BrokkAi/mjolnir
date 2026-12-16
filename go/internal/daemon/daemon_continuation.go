@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1197,8 +1198,16 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 		s.pending[id] = p
 		kept = true
 	case outcomeQuotaPrepared:
+		if errors.Is(outcome.value.Err, controller.ErrQuotaMoveBusy) {
+			s.deferQuotaMove(id, p)
+			return
+		}
 		kept = s.handlePrepared(id, epoch, p, outcome.value)
 	case outcomeSubmitted:
+		if errors.Is(outcome.value.Err, controller.ErrQuotaMoveBusy) {
+			s.deferQuotaMove(id, p)
+			return
+		}
 		if outcome.value.Err == nil {
 			delete(s.retryAfter, id)
 			view := p.view
@@ -1216,6 +1225,15 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 			s.publish(id, p.view, false)
 		}
 	}
+}
+
+// A worker update can settle the work without changing the assessment.
+// The tick also covers completion racing preparation or admission.
+func (s *continuationService) deferQuotaMove(id string, p *pending) {
+	s.retryAfter[id] = quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
+	slog.Info("quota Move deferred until active work finishes", "session_id", id)
+	// Submission may have outlived the turn that triggered it.
+	s.publish(id, s.latest[id], false)
 }
 
 // handlePrepared acts on what the quota resolver planned for a session and
@@ -1273,12 +1291,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 		}
 	}
 	releaseMoveReservation(result.Value)
-	if errors.Is(result.Err, errQuotaMoveBusy) {
-		// A worker update can settle the work without changing the assessment.
-		// The tick also covers a completion racing this preparation.
-		s.retryAfter[id] = quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
-		slog.Info("quota Move deferred until active work finishes", "session_id", id)
-	} else if result.Err == nil && owner.modeChanged(p.answerOnly) {
+	if result.Err == nil && owner.modeChanged(p.answerOnly) {
 		s.recheckAfterClaimChange(id, p)
 	} else {
 		slog.Warn("quota recovery could not be scheduled", "session_id", id, "result", describePlanResult(result))

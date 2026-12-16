@@ -687,7 +687,11 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 			if operation.QuotaStopReason != nil {
 				check := operational
 				check.QueuedPrompts = nil
-				if !check.SafeToMove(sourceHarness, QuotaMovePurpose(c.State.Subagents.ContainsKey(id))) {
+				purpose := QuotaMovePurpose(c.State.Subagents.ContainsKey(id))
+				if purpose == core.MovePurposeQuotaRetry && check.Facts().QuotaMoveWorkInFlight() {
+					return ErrQuotaMoveBusy
+				}
+				if !check.SafeToMove(sourceHarness, purpose) {
 					return errors.New("automatic quota Move aborted because the session is working")
 				}
 			} else if !operation.AcknowledgeInterruption {

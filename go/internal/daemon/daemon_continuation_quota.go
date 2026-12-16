@@ -932,6 +932,9 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 				reservation.Commit(&session)
 			}
 			return nil, nil
+		case moveErr == nil && result.Outcome == controller.QuotaMoveDeferred:
+			reservation.Release()
+			return nil, controller.ErrQuotaMoveBusy
 		case moveErr == nil && result.Outcome == "interrupted":
 			reservation.Release()
 			slog.Info("quota Move source stop is awaiting recovery", "session_id", id, "reference", reference)
@@ -1225,7 +1228,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 			}, nil
 		}
 		reservation.Release()
-		if errors.Is(err, errQuotaMoveBusy) {
+		if errors.Is(err, controller.ErrQuotaMoveBusy) {
 			// The source blocks every destination. Leave the assessment unanswered.
 			return nil, err
 		}
