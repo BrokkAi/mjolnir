@@ -658,7 +658,7 @@ func QuotaMoveFingerprint(sessionID string, base string, operational *core.Relay
 	if operational.RelayProtocolVersion != nil {
 		protocol = *operational.RelayProtocolVersion
 	}
-	if err := EnsureWorkerSupportsInPlaceMove(sessionID, protocol, true); err != nil {
+	if err := EnsureWorkerSupportsInPlaceMove(sessionID, protocol, core.MovePurposeQuotaRetry); err != nil {
 		return "", core.RefusalPrecondition(err.Error()).WithCode(QuotaMoveSafetyRefusal)
 	}
 	if !core.QuotaRecoveryIsCurrent(operational) {

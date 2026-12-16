@@ -113,18 +113,22 @@ func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID 
 
 func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		registry, err := NewTerminalRegistry()
+		worker, receiver := newRuntimeEventChannel(16)
+		bridge := worker.forBridge()
+		registry, err := NewTerminalRegistry(worker)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reportsQueue := newRuntimeEventQueue(16)
-		reports := reportsQueue.rx
+		reports := receiver.receiver()
 		for index := range 4 {
 			registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
 		}
 
+		if !bridge.retireIfDrained() {
+			t.Fatal("idle bridge failed to retire")
+		}
 		started := time.Now()
-		registry.Shutdown(context.Background(), RuntimeEventSenderFrom(reportsQueue))
+		registry.Shutdown(context.Background())
 		elapsed := time.Since(started)
 
 		if elapsed >= terminalReapTimeout*2 {

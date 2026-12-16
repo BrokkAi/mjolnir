@@ -33,12 +33,31 @@ func DeferredEnvironmentChangeNotice(change string) string {
 }
 
 // Validate that a worker supports the requested in-place Move.
-func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, isAutomaticQuota bool) error {
-	if isAutomaticQuota && workerProtocol < core.RelayIdleMoveProtocol {
+func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, idleFor core.MovePurpose) error {
+	if idleFor == core.MovePurposeQuotaRetry && workerProtocol < core.RelayIdleMoveProtocol {
 		return errors.New(PreReleaseWorkerQuotaNotice(sessionID))
 	}
 	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {
 		return errors.New(PreReleaseWorkerManualRefusal(sessionID))
 	}
+	if idleFor != "" && workerProtocol < core.RelayIdleMoveProtocol {
+		return errors.New("this worker cannot check for new work during Move. Prepare Move again and confirm interruption")
+	}
 	return nil
+}
+
+// CheckMoveActivity binds the interruption warning to the same worker
+// capability and activity checks at preparation and acceptance. Older
+// in-place workers may interrupt work that starts during staging.
+func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOperationalState, harness core.HarnessKind, quota bool) core.MovePurpose {
+	purpose := core.MovePurposeManual
+	if quota && preparation.InPlace && !preparation.CrossHarness {
+		purpose = core.MovePurposeQuotaRetry
+	}
+	if preparation.InPlace && purpose == core.MovePurposeManual &&
+		(state.RelayProtocolVersion == nil || *state.RelayProtocolVersion < core.RelayIdleMoveProtocol) {
+		preparation.Active = true
+	}
+	preparation.Active = preparation.Active || !state.SafeToMove(harness, purpose)
+	return purpose
 }

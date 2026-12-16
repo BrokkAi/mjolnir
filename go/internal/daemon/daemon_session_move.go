@@ -421,12 +421,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			}
 		}
 		operational := snapshot.Operational.Get()
-		purpose := core.MovePurposeManual
-		if quota != nil && preparation.InPlace && !preparation.CrossHarness {
-			purpose = core.MovePurposeQuotaRetry
-		}
-		preparation.Active = preparation.Active || !operational.SafeToMove(facts.harness, purpose)
-		if quota != nil && purpose != core.MovePurposeManual {
+		if controller.CheckMoveActivity(&preparation, operational, facts.harness, quota != nil) == core.MovePurposeQuotaRetry {
 			if preparation.SourceProfileID != quota.ProfileID ||
 				!equalOptionalString(operational.Continuation.UserCommandID, quota.UserCommandID) ||
 				!equalOptionalString(operational.Continuation.CompletedCommandID, quota.CompletedCommandID) {

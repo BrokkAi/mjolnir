@@ -176,6 +176,9 @@ type terminalEntry struct {
 // Rust clones share the registry; in Go the ACP handlers and connection
 // teardown hold the same *TerminalRegistry.
 type TerminalRegistry struct {
+	// Supervisors report exits and teardown failures for the worker even
+	// after the bridge has stopped accepting new work.
+	reports   *RuntimeEventSender
 	mu        sync.Mutex
 	terminals map[string]*terminalEntry
 	// connection is random per registry. The session transcript outlives
@@ -188,12 +191,13 @@ type TerminalRegistry struct {
 
 // NewTerminalRegistry is an empty registry with a fresh random connection
 // id.
-func NewTerminalRegistry() (*TerminalRegistry, error) {
+func NewTerminalRegistry(reports *RuntimeEventSender) (*TerminalRegistry, error) {
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, fmt.Errorf("generate terminal connection id: %w", err)
 	}
 	return &TerminalRegistry{
+		reports:    reports,
 		terminals:  map[string]*terminalEntry{},
 		connection: core.LowerHex(random[:]),
 	}, nil
@@ -201,8 +205,8 @@ func NewTerminalRegistry() (*TerminalRegistry, error) {
 
 // Create spawns spawn in its own process group and registers it under a
 // fresh terminal id.
-func (r *TerminalRegistry) Create(spawn TerminalSpawn, events *RuntimeEventSender) (string, error) {
-	return r.createWithID(r.allocateID(), spawn, events)
+func (r *TerminalRegistry) Create(spawn TerminalSpawn) (string, error) {
+	return r.createWithID(r.allocateID(), spawn)
 }
 
 func (r *TerminalRegistry) connectionID() string { return r.connection }
@@ -225,7 +229,7 @@ func (r *TerminalRegistry) allocateID() string {
 
 // createWithID spawns and registers under terminalID, which the caller
 // registered with its relay owner before spawn.
-func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn, events *RuntimeEventSender) (string, error) {
+func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn) (string, error) {
 	line := ShellLine(spawn.Command, spawn.Args)
 	child, stdout, stderr, err := spawnTerminalShell(line, &spawn)
 	if err != nil {
@@ -234,7 +238,7 @@ func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn, 
 	buffer := newSharedTerminalBuffer(spawn.OutputByteLimit)
 	exit := async.NewWatchCell[*TerminalExit](nil)
 	supervisor := core.Spawn(func() struct{} {
-		superviseTerminal(terminalID, child, stdout, stderr, buffer, exit, events)
+		superviseTerminal(terminalID, child, stdout, stderr, buffer, exit, r.reports)
 		return struct{}{}
 	})
 	r.mu.Lock()
@@ -328,8 +332,8 @@ func (r *TerminalRegistry) Release(terminalID string) (*core.JoinHandle[struct{}
 // Every group is killed before any supervisor is awaited, and the
 // supervisors are then reaped concurrently under one deadline, so teardown
 // costs one reap timeout rather than one per terminal. ctx bounds only the
-// delivery of the failure reports on events.
-func (r *TerminalRegistry) Shutdown(ctx context.Context, events *RuntimeEventSender) {
+// delivery of failure reports.
+func (r *TerminalRegistry) Shutdown(ctx context.Context) {
 	r.mu.Lock()
 	entries := r.terminals
 	r.terminals = map[string]*terminalEntry{}
@@ -372,7 +376,7 @@ collect:
 			"client terminal %s did not finish within %s of being killed", terminalID, terminalReapTimeout))
 	}
 	for _, message := range failures {
-		terminalReportEventWithin(ctx, events, core.RuntimeEventWarning{Message: message})
+		terminalReportEventWithin(ctx, r.reports, core.RuntimeEventWarning{Message: message})
 	}
 }
 

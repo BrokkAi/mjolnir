@@ -77,8 +77,9 @@ func TestOldBridgeRetirementPreservesReplacementTerminalAdmission(t *testing.T) 
 	} {
 		temp := t.TempDir()
 		cell := NewRelayCell(rtMust(openRelay(t, temp, session, "test")))
-		old := rtMust(NewTerminalRegistry())
-		replacement := rtMust(NewTerminalRegistry())
+		reports, _ := newRuntimeEventChannel(1)
+		old := rtMust(NewTerminalRegistry(reports))
+		replacement := rtMust(NewTerminalRegistry(reports))
 		oldID := old.allocateID()
 		replacementID := replacement.allocateID()
 		terminal := func(id string) core.ActiveAgentTerminal {

@@ -591,15 +591,8 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				}
 				checked.SourceUnavailable = !held || !snapshot.Operational.Get().NativeSessionIsReady()
 				checked.Active = active || checked.SourceUnavailable
-				if !checked.Active && held {
-					operational := snapshot.Operational.Get()
-					purpose := core.MovePurposeManual
-					if quotaMove != nil && checked.InPlace && !checked.CrossHarness {
-						purpose = core.MovePurposeQuotaRetry
-					}
-					checked.Active = !operational.SafeToMove(sourceHarness, purpose)
-				}
 				if held {
+					CheckMoveActivity(&checked, snapshot.Operational.Get(), sourceHarness, quotaMove != nil)
 					err := func() error {
 						timing := newMovePhaseTimer(id, "preflight destination configuration")
 						defer timing.Drop()

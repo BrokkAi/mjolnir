@@ -328,7 +328,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	// needs no staged reload, so the gate waits until the hold
 	// shows a reload still has to be sent (below).
 	if !operation.InPlaceState.IsFenced() && !operation.InPlaceState.HandoffComplete() {
-		if err := EnsureWorkerSupportsInPlaceMove(id, protocolVersion, operation.QuotaStopReason != nil); err != nil {
+		if err := EnsureWorkerSupportsInPlaceMove(id, protocolVersion, idleMovePurpose(operation)); err != nil {
 			return err
 		}
 	}
@@ -673,7 +673,7 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
 			// Already-started legacy holds settle above.
-			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, operation.QuotaStopReason != nil); err != nil {
+			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, idleMovePurpose(operation)); err != nil {
 				return err
 			}
 			sourceHarness := state.destProfile.Kind
@@ -942,10 +942,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	}
 	reload := core.RelayRequestRestartHarnessInPlace{
 		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
-		LaunchConfig: launchConfig, CandidateID: &candidate,
-	}
-	if state.protocolVersion >= core.RelayIdleMoveProtocol {
-		reload.IdleFor = idleMovePurpose(operation)
+		LaunchConfig: launchConfig, CandidateID: &candidate, IdleFor: idleMovePurpose(operation),
 	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,

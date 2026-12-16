@@ -173,7 +173,7 @@ func moveSessionIsolateDispatch(t *testing.T) bool {
 	}
 	runIsolatedChild(t, moveSessionChild(t).
 		Env(marker, "1").
-		Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+		Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayIdleMoveProtocol), 10)))
 	return false
 }
 
@@ -1140,8 +1140,9 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 	selection := controller.InPlaceOperation(ctl, controller.InPlaceDestinationProfile).Selection
 	manual, err := state.PrepareMoveSession(ctx, selection)
 	moveSessionMust(t, err)
-	if manual.Active {
-		t.Fatal("an idle goal alone does not require interruption")
+	race := os.Getenv("MJ_QUOTA_ACTIVE_RACE")
+	if manual.Active != (race == "old-worker") {
+		t.Fatalf("only an older worker requires an interruption warning for an idle goal: %s, active %t", race, manual.Active)
 	}
 	if !manual.InPlace {
 		t.Fatal("the Move is not in place")
@@ -1152,7 +1153,6 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 	if manual.StopsSubagents {
 		t.Fatal("the Move stops sub-agents")
 	}
-	race := os.Getenv("MJ_QUOTA_ACTIVE_RACE")
 	quota := core.QuotaRecovery{
 		UserCommandID:      "quota-user-turn",
 		CompletedCommandID: "quota-user-turn",

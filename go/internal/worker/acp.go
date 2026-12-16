@@ -1590,7 +1590,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	}()
 	transport := NewByteStreams(stdin, skipStdoutPreamble(stdout))
 
-	terminals, err := NewTerminalRegistry()
+	terminals, err := NewTerminalRegistry(events)
 	if err != nil {
 		stdin.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		return nil, err
@@ -1744,7 +1744,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	reporting := context.WithoutCancel(ctx)
 	// The bridge lifetime owner also covers cancellation of drive before its
 	// ordinary shutdown path; no terminal from this connection may outlive it.
-	terminals.Shutdown(reporting, events)
+	terminals.Shutdown(reporting)
 	// Nor may its guardian reviewer: the next bridge prepares the same staged
 	// home (OpenCode's login database included) only after this one is gone.
 	if guardian != nil {
