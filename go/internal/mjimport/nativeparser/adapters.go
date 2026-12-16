@@ -482,6 +482,24 @@ func jsonFileIDDefinitive(path string) (string, bool, bool) {
 	return stem, ok, true
 }
 
+// HistoryIdentity returns an empty ID for an inconclusive read. A positive
+// Codex child marker in the ID record saves parsing the entire rollout.
+// Other sources can still identify a child during the full parse.
+func HistoryIdentity(adapter Adapter, key string) (id string, subagent bool) {
+	if _, ok := adapter.(*Codex); ok {
+		id, child, definitive := codexRolloutIdentity(key)
+		if !definitive {
+			return "", false
+		}
+		return id, child
+	}
+	id, ok, definitive := NativeIDDefinitive(adapter, key)
+	if !ok || !definitive {
+		return "", false
+	}
+	return id, false
+}
+
 // NativeIDDefinitive reports whether an adapter's result survived source reads.
 func NativeIDDefinitive(adapter Adapter, key string) (string, bool, bool) {
 	if a, ok := adapter.(interface {
