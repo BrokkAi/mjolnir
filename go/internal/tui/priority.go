@@ -350,10 +350,8 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
 		} else if candidate.workComplete != nil {
 			rec = uint64(max(candidate.workComplete.IdleSinceMs, 0))
-		} else if d.candidateIsElicitation(candidate) {
-			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
 		} else {
-			rec = d.notificationRecency(candidate.id, d.notificationSession(candidate.id), candidate.published)
+			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
 		}
 		if newest == nil || cmp.Or(cmp.Compare(previewTier(candidate), previewTier(newest)), cmp.Compare(newestRec, rec), cmp.Compare(d.candidateDecisionKind(candidate), d.candidateDecisionKind(newest)), strings.Compare(key, newestKey)) < 0 {
 			newest, newestRec, newestKey = candidate, rec, key
@@ -369,8 +367,8 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 		return l10n.T("Agent has finished its work"), int64(newestRec), true
 	}
 	entry := NotificationEntry{sessionID: newest.id, level: newest.level, published: newest.published}
-	if !d.candidateIsElicitation(newest) {
-		title = strings.SplitN(d.selectedNotificationText(&entry), "\n", 2)[0]
+	if nativeInput(newest.published) {
+		title = strings.SplitN(newest.published.Form.Message, "\n", 2)[0]
 		if title == "" {
 			title = d.notificationSession(newest.id).ListedTitle()
 		}
@@ -682,7 +680,7 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 			return !d.entryIsDecision(&entry)
 		})
 		for index := range entries {
-			if d.entryIsElicitation(&entries[index]) {
+			if d.entryIsElicitation(&entries[index]) || nativeInput(entries[index].published) {
 				entries[index].recency = d.elicitationRecency(entries[index].sessionID, nil, entries[index].published)
 			}
 		}
@@ -978,7 +976,7 @@ func (d *DashboardState) entryDecisionKind(e *NotificationEntry) int {
 	if d.entryIsElicitation(e) {
 		return 1
 	}
-	if d.entryIsGlideQuestion(e) {
+	if nativeInput(e.published) {
 		return 2
 	}
 	return 3

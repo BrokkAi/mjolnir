@@ -106,13 +106,12 @@ function UpdateButton() {
 function useDecisionCount(): number {
   const rows = useSessionStore(state => state.sessionsById);
   const cards = useSessionStore(state => state.decisionCards);
-  const accepted = useSessionStore(state => state.acceptedDismissals);
   const acceptedWork = useSessionStore(state => state.acceptedWorkCompleteDismissals);
   return useMemo(() => {
     const all = Object.values(rows);
     const byId = new Map(all.map(row => [row.id, row]));
-    return flattenDecisionGroups(decisionSessionGroups(visibleDecisionCards(cards, byId), byId, all.filter(hasLiveElicitation), accepted, acceptedWork)).length;
-  }, [rows, cards, accepted, acceptedWork]);
+    return flattenDecisionGroups(decisionSessionGroups(visibleDecisionCards(cards, byId), byId, all.filter(hasLiveElicitation), acceptedWork)).length;
+  }, [rows, cards, acceptedWork]);
 }
 
 export function TitleBar() {
