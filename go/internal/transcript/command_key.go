@@ -8,32 +8,54 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// CommandPatternKey reports the first literal executable visible in a saved
-// preview. Wrappers keep their own names and arguments stay uninterpreted.
-func CommandPatternKey(source string) (string, bool) {
-	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
-	if strings.HasSuffix(source, "…") {
-		// The preview may end inside a quoted argument. Only accept a
-		// command word whose entire source span was actually recorded.
-		syntax.RecoverErrors(len(source))(parser)
+// CommandParser reuses the shell parser within a single history query.
+type CommandParser struct {
+	parser *syntax.Parser
+}
+
+// CommandPatternKey stops at the first complete command name. Later argv
+// entries in retained previews need not be valid shell syntax.
+func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
+	if p.parser == nil {
+		p.parser = syntax.NewParser(syntax.Variant(syntax.LangBash))
 	}
-	file, _ := parser.Parse(strings.NewReader(source), "")
-	if len(file.Stmts) == 0 {
-		return "", false
-	}
-	stmt := file.Stmts[0]
-	for {
-		binary, ok := stmt.Cmd.(*syntax.BinaryCmd)
-		if !ok {
+	// OneLine separates words with spaces, including inside quoted paths.
+	// Let the shell grammar decide when a prefix contains a complete call.
+	for end := 0; end <= len(source); end++ {
+		if end < len(source) && source[end] != ' ' {
+			continue
+		}
+		// Include the separator so the parser can distinguish an escaped
+		// space inside a path from the space after the executable.
+		file, err := p.parser.Parse(strings.NewReader(source[:min(end+1, len(source))]), "")
+		if len(file.Stmts) == 0 {
+			if err != nil && !syntax.IsIncomplete(err) {
+				break
+			}
+			continue
+		}
+		stmt := file.Stmts[0]
+		for {
+			binary, ok := stmt.Cmd.(*syntax.BinaryCmd)
+			if !ok {
+				break
+			}
+			stmt = binary.X
+		}
+		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			if int(call.Args[0].End().Offset()) > end {
+				continue
+			}
+			return executableWord(call.Args[0], source)
+		}
+		if stmt.Semicolon.IsValid() || len(file.Stmts) > 1 {
 			break
 		}
-		stmt = binary.X
 	}
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) == 0 {
-		return "", false
-	}
-	word := call.Args[0]
+	return "", false
+}
+
+func executableWord(word *syntax.Word, source string) (string, bool) {
 	raw := wordText(word, source)
 	if raw == "" || isDynamicWord(word) {
 		return "", false
@@ -51,13 +73,14 @@ func CommandPatternKey(source string) (string, bool) {
 		return "", false
 	}
 	base := executableBasename(name)
+	// Bare names and POSIX paths carry no evidence of a Windows target.
+	if core.IsWindowsAbsolute(name) {
+		base, _ = core.ProjectFileName(name)
+		base = launcherName(strings.ToLower(base))
+	}
 	// OneLine collapses whitespace even inside quotes.
 	if strings.ContainsFunc(base, unicode.IsSpace) {
 		return "", false
-	}
-	// Bare names and POSIX paths carry no evidence of a Windows target.
-	if core.IsWindowsAbsolute(name) {
-		base = launcherName(strings.ToLower(base))
 	}
 	return base, base != ""
 }

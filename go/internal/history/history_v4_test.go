@@ -214,12 +214,23 @@ func BenchmarkHistoryV4Queries(b *testing.B) {
 	for _, tc := range []struct{ name, tool, args string }{
 		{"sessions", "list_sessions", "{}"},
 		{"sparse", "list_actions", `{"tool":"Read"}`},
+		{"unique_previews", "summarize_actions", `{"group_by":"command","limit":1}`},
 		{"command", "summarize_actions", `{"group_by":"command","samples":2}`},
 		{"tool", "summarize_actions", `{"group_by":"tool","samples":2}`},
 		{"error", "summarize_actions", `{"group_by":"error","samples":1}`},
 		{"long", "read_session", `{"session_id":"s1","role":"dialogue"}`},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
+			if tc.name == "unique_previews" {
+				if _, err := db.Exec("UPDATE history_actions SET command_preview = 'git show ' || action_key"); err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() {
+					if _, err := db.Exec("UPDATE history_actions SET command_preview = 'git status'"); err != nil {
+						b.Fatal(err)
+					}
+				})
+			}
 			q, err := core.DecodeHistoryQuery([]byte(fmt.Sprintf(`{"tool":%q,"arguments":%s}`, tc.tool, tc.args)))
 			if err != nil {
 				b.Fatal(err)

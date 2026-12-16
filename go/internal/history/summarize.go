@@ -37,7 +37,7 @@ type groupKey struct {
 	hasExit                    bool
 }
 
-func (a actionRow) group(by string, commands map[string]string) groupKey {
+func (a actionRow) group(by string, parser *transcript.CommandParser) groupKey {
 	switch by {
 	case "session":
 		return groupKey{kind: by, key: a.session}
@@ -45,15 +45,7 @@ func (a actionRow) group(by string, commands map[string]string) groupKey {
 		// Previews also contain file paths and search patterns.
 		switch strings.ToLower(a.name) {
 		case "bash", "sh", "shell", "command", "run_command", "exec_command", "shell_command", "exec", "terminal", "execute":
-			if a.preview == "" {
-				break
-			}
-			key, seen := commands[a.preview]
-			if !seen {
-				key, _ = transcript.CommandPatternKey(a.preview)
-				commands[a.preview] = key
-			}
-			if key != "" {
+			if key, ok := parser.CommandPatternKey(a.preview); ok {
 				return groupKey{kind: by, key: key}
 			}
 		}
@@ -163,7 +155,7 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 	}
 	defer rows.Close()
 	var total metrics
-	commands := map[string]string{}
+	var parser transcript.CommandParser
 	groups := map[groupKey]*actionGroup{}
 	var winners []*actionGroup
 	for rows.Next() {
@@ -171,7 +163,7 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 		if err := rows.Scan(&a.Key, &a.session, &a.name, &a.bad, &a.Duration, &a.preview, &a.exit, &a.signal, &a.snippet); err != nil {
 			return nil, err
 		}
-		k := a.group(by, commands)
+		k := a.group(by, &parser)
 		g := groups[k]
 		if g == nil {
 			g = &actionGroup{id: k, label: k.display()}

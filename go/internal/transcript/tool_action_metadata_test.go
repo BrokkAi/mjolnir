@@ -293,6 +293,12 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 }
 
 func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
+	var parser CommandParser
+	argv := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["git","log","--grep=don't"]}`)})
+	if argv == nil {
+		t.Fatal("missing command preview")
+	}
+
 	preview := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["/my tools/git","-C","my repo","status"]}`)})
 	operator := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["./build&debug","status"]}`)})
 	dsh := ToolCommandPreview(&unstable.ToolCall{Title: "run_command", RawInput: json.RawMessage(`{"command":"/my tools/cargo","args":["test","unretained"]}`)})
@@ -305,6 +311,17 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	for source, want := range map[string]string{
 		OneLine("git commit -m '"+strings.Repeat("x", 300)+"'", 256): "git",
 		`LANG="$locale" git status`:                                  "git",
+		`/my\ tools/git status`:                                      "git",
+		`"/my tools/git" status`:                                     "git",
+		"git|head":                                                   "git",
+		"LANG=C >log":                                                "",
+		"X=1; git status":                                            "",
+		`git log --grep=don't`:                                       "git",
+		*argv:                                                        "git",
+		"git foo (bar)":                                              "git",
+		`C:/tools\GIT.EXE status`:                                    "git",
+		`C:\tools/git.exe status`:                                    "git",
+		`FOO="word space" >"file name" git log`:                      "git",
 		*dsh:                                                         "cargo",
 		">/tmp/build.log make":                                       "make",
 		"LANG=C 2>log git status | cat":                              "git",
@@ -337,7 +354,7 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 		"git…":                                                       "",
 		"git status…":                                                "git",
 	} {
-		if got, ok := CommandPatternKey(source); ok != (want != "") || got != want {
+		if got, ok := parser.CommandPatternKey(source); ok != (want != "") || got != want {
 			t.Errorf("%q: got %q, %t, want %q", source, got, ok, want)
 		}
 	}
