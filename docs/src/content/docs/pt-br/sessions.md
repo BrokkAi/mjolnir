@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "2140ff9eafd1"
+sourceHash: "f3e9a4046a05"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -13,11 +13,12 @@ Cada linha de sessão no terminal começa com um símbolo de status fixo. Os sí
 | Símbolo | Status |
 | --- | --- |
 | `◐` | Trabalhando, incluindo revisões e comandos em segundo plano |
-| `!` | Esperando sua resposta ou uma decisão de revisão |
+| `?` | Decisão, solicitação de permissão ou formulário pendente |
+| `!` | Atualização importante, incluindo uma possível pergunta na resposta |
 | `✓` | Ociosa com atividade não lida, ou uma revisão limpa concluída |
 | `○` | Ociosa sem atividade não lida, incluindo um subagente em repouso (a linha dele mostra "Em repouso") |
 | `·` | Atividade ainda indisponível |
-| `?` | Desconectada ou inacessível |
+| `×` | Desconectada ou inacessível |
 | `×` | Falhou ou foi perdida |
 | `↑` | Iniciando |
 | `↻` | Sendo retomada |
@@ -31,7 +32,7 @@ Uma falha tem precedência sobre um worker inacessível, que tem precedência so
 
 Com o conjunto de símbolos ASCII (**Configurações → Avançado → Símbolos**, ou
 automaticamente em um terminal sem UTF-8), os mesmos estados são mostrados como
-`*` trabalhando, `!` esperando, `+` não lida, `-` ociosa, `.` desconhecido, `?`
+`*` trabalhando, `?` esperando, `!` importante, `+` não lida, `-` ociosa, `.` desconhecido, `x`
 inacessível, `x` falhou, `^` iniciando, `~` sendo retomada, `<>` sendo movida,
 `#` salvando um ponto de controle, `v` sendo suspensa, `=` suspensa e `X` sendo
 destruída.
@@ -40,12 +41,13 @@ Para os controles e a entrega de notificações, consulte [Notificações](/pt-b
 
 ## Precisa de atenção
 
-Uma sessão precisa de atenção quando está esperando por você em vez de trabalhar. Há quatro motivos, do mais urgente para o menos urgente:
+Uma sessão precisa de atenção quando está esperando por você em vez de trabalhar. Há cinco motivos, do mais urgente para o menos urgente:
 
 1. `×` **Com falha**: a sessão, a última parada ou movimentação dela ou a revisão dela falhou.
-2. `?` **Inacessível**: não é possível alcançar o worker, portanto nada do que é mostrado sobre a sessão está atualizado.
-3. `!` **Aguarda resposta**: o agente fez uma pergunta, ou uma revisão produziu achados a responder.
-4. `✓` **Não lida**: o turno terminou e ninguém leu o que ele disse.
+2. `×` **Inacessível**: não é possível alcançar o worker, portanto nada do que é mostrado sobre a sessão está atualizado.
+3. `?` **Aguarda resposta** indica uma solicitação explícita em Decisões.
+4. `!` **Importante** desaparece ao abrir Atividade.
+5. `✓` **Não lida**: o turno terminou e ninguém leu o que ele disse.
 
 Uma sessão que está trabalhando, iniciando, sendo suspensa ou que já foi lida não precisa de atenção.
 
@@ -53,7 +55,7 @@ Cada aba de espaço de trabalho traz o símbolo mais urgente entre as próprias 
 
 `prefix+o` abre a próxima sessão que precisa de você, nessa ordem, e troca de espaço de trabalho quando a próxima está em outra aba. `prefix+a` marca todas as sessões como lidas, o que limpa apenas o motivo `✓`; perguntas, falhas e sessões inacessíveis continuam sinalizadas. Consulte [Sessões que precisam de você](/pt-br/terminal-surface/#sessões-que-precisam-de-você).
 
-Uma sessão parada cuja falha precisa de você permanece em Sessões até que você a retome, dispense a notificação ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a notificação** e **Destruir a sessão**.
+Uma sessão parada cuja falha precisa de você permanece em Sessões até que você a retome, dispense a falha ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a falha** e **Destruir a sessão**.
 
 ## Criar uma sessão
 
@@ -163,7 +165,7 @@ cópia com os oito primeiros caracteres do ID.
 Clicar com o botão direito em uma linha de sessão no terminal abre um pequeno
 menu no ponteiro, para a sessão dessa linha e sem mover a seleção:
 
-- **Dispensar a notificação**, esmaecido enquanto a sessão não tem nada a dispensar.
+- **Dispensar a falha** só aparece se você puder dispensar uma falha.
 - **Copiar o ID da sessão**, a mesma cópia descrita acima.
 - **Nova sessão com estas configurações** inicia na hora uma nova sessão de
   nível superior, sem caixa de diálogo, usando o perfil, o ambiente de execução,
@@ -176,13 +178,6 @@ menu no ponteiro, para a sessão dessa linha e sem mover a seleção:
   não puder mais ser usado, a nova sessão usa outro, e o rodapé informa isso. Se
   o ambiente de execução ou o projeto não puder mais ser usado, o assistente de
   nova sessão é aberto em vez disso.
-
-Clicar com o botão direito em uma aba de espaço de trabalho abre **Limpar as
-notificações** no ponteiro. Essa ação dispensa todas as notificações que podem
-ser dispensadas nesse espaço de trabalho, incluindo as sessões de subagentes; o
-item fica desativado quando não há nada a dispensar. Erros e formulários não
-têm nada a dispensar e continuam sinalizados, e a barra de avisos informa
-qualquer dispensa que o daemon recuse.
 
 ## Desconectar e reconectar
 

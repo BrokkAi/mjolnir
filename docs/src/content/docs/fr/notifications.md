@@ -1,10 +1,22 @@
 ---
 title: Priorité et cartes de décision
 description: Trier les cartes de décision et les notifications dans Priorité, avec Web Push et la prise en charge de l'absence.
-sourceHash: "01f06d609a98"
+sourceHash: "ec910180715e"
 ---
 
-Mjolnir réunit les décisions et les sessions qui demandent votre attention dans **Priorité**, dans le tableau de bord du terminal et dans l'[interface web](/fr/web-viewer/). **Activité** est un flux chronologique défilant, du plus récent au plus ancien, de cartes de décision, de notifications, de formulaires, de mises à jour importantes et d'échecs, tous entièrement dépliés ; à égalité, les cartes de décision passent avant les notifications. **Décisions** affiche les cartes de décision ouvertes, entièrement dépliées et regroupées par session, avec des flèches Précédent et Suivant pour passer de l'une à l'autre. Les questions en prose sans rapport restent visibles à côté des cartes ouvertes.
+**Priorité → Activité** affiche jusqu’à 1 000 événements dans l’ordre où le démon les reçoit. Les nouveaux apparaissent en bas et remplacent les plus anciens quand la liste est pleine.
+
+Activité enregistre ce que publie le démon. Si une demande s’ouvre et se ferme pendant que le démon est déconnecté du processus de travail et qu’il ne la voit jamais, elle ne figurera pas dans Activité après la reconnexion.
+
+Le terminal, l’application de bureau, l’[interface web](/fr/web-viewer/) et le téléphone partagent le compteur. Ouvrir Activité marque les événements jusqu’au dernier affiché comme vus sur tous les appareils. Les réponses importantes restent visibles même après un redémarrage. Ouvrir une conversation efface uniquement sa marque de messages non lus.
+
+Les questions, les demandes de saisie, les travaux terminés et les échecs restent dans Activité quand leurs commandes disparaissent. Répondre à une carte de décision ajoute une entrée avec le titre, votre choix et votre note éventuelle. Fermer une carte ajoute aussi une entrée.
+
+**Décisions** regroupe les cartes ouvertes, les demandes et les travaux terminés par session. Le signe `?` indique une demande explicite, y compris celle d’un sous-agent. Les réponses qui ressemblent à des questions portent un `!` jusqu’à la consultation d’Activité. L’écran d’absence affiche les sessions de Décisions qui attendent votre réponse.
+
+Ouvrir la session depuis un avis de fin de travail efface uniquement cet avis. L’événement reste dans Activité.
+
+Couper les notifications d’une session retire ses mises à jour. Seules les nouvelles apparaissent après la réactivation. Les points de contrôle de relecture restent visibles.
 
 ## Cartes de décision
 
@@ -16,9 +28,9 @@ Lors d’un point d’étape, **Demander (maintenir la pause)** envoie votre ré
 
 ## Priorité dans le terminal et l'interface web
 
-Priorité est épinglée en haut de la liste Sessions du terminal, avec un nombre d'éléments en attente. Sa vue en pleine hauteur vous permet de faire défiler le flux Activité ou Décisions, de répondre en ligne ou d'aller à la session. Dans le terminal, `Alt+a` change d'onglet et `Alt+[` / `Alt+]` passent d'une décision à l'autre. La navigation de l'interface web ouvre **Priorité** à `/#priority` ; `/#notifications` et `/#notifications/<id>` restent des alias transparents pour les favoris et les URL de Web Push. Les formulaires restent en attente jusqu'à ce qu'on y réponde ; les notifications qui le permettent peuvent être fermées. Les accusés de lecture des clients sont distincts.
+Priorité est épinglée en haut de la liste Sessions du terminal. Cliquez sur le compteur pour ouvrir **Activité** et le remettre à zéro ou sur l’aperçu des décisions pour ouvrir **Décisions**. Sa vue en pleine hauteur vous permet de faire défiler le flux Activité ou Décisions, de répondre en ligne ou d'aller à la session. Dans le terminal, `Alt+a` change d'onglet et `Alt+[` / `Alt+]` parcourent les événements de l’onglet actuel. La navigation de l'interface web ouvre **Priorité** à `/#priority` ; `/#notifications` et `/#notifications/<id>` restent des alias transparents pour les favoris et les URL de Web Push. Utilisez **Fermer l’échec** pour retirer un échec sans répondre à une demande en attente.
 
-Le parcours d'attention `prefix+o` sélectionne d'abord les échecs, puis les sessions injoignables, les sessions qui attendent une saisie et les réponses non lues, dans tous les espaces de travail. **Paramètres → Avancé → Ordre des sessions → Priorité** est une disposition distincte de la liste des sessions.
+Le parcours d'attention `prefix+o` sélectionne d'abord les échecs, puis les sessions injoignables, les sessions qui attendent une saisie, les mises à jour importantes et les réponses non lues, dans tous les espaces de travail. **Paramètres → Avancé → Ordre des sessions → Priorité** est une disposition distincte de la liste des sessions.
 
 ## Alertes du terminal
 
@@ -54,7 +66,7 @@ Une notification push ouvre la session correspondante dans l'interface web. Si l
 
 ## Suppression, confidentialité et dépannage
 
-`[notify]` contrôle les alertes du client de terminal. Il n'active ni ne désactive Web Push. L'activation de Web Push et l'autorisation du navigateur sont propres à chaque appareil. `mj new --ignore-notifications` (aussi disponible sous la forme **Démarrer avec les notifications ignorées** lors de la création d'une session) supprime les notifications de cette session ; il ne suspend pas la session et ne l'empêche pas de demander une saisie. L'interface web et le terminal vous permettent aussi de fermer une notification particulière ou de marquer comme lues les réponses terminées. Les fermetures sont synchronisées par le démon ; les accusés de lecture sont propres à chaque client. Ni l'un ni l'autre n'équivaut à couper toutes les notifications futures.
+`[notify]` contrôle les alertes du client de terminal. Il n'active ni ne désactive Web Push. L'activation de Web Push et l'autorisation du navigateur sont propres à chaque appareil. `mj new --ignore-notifications` (aussi disponible sous la forme **Démarrer avec les notifications ignorées** lors de la création d'une session) supprime les notifications de cette session ; il ne suspend pas la session et ne l'empêche pas de demander une saisie.
 
 Le démon crée et stocke sa clé privée de signature VAPID dans son répertoire de données local. Il stocke l'endpoint Web Push et les clés de chiffrement de chaque navigateur dans sa base de données locale afin de pouvoir distribuer des messages push chiffrés. La charge utile chiffrée contient un titre, un court corps de message, un lien vers la session dans l'interface web et des identifiants servant à mettre à jour la notification correspondante. Le service push du navigateur voit l'endpoint de destination et les métadonnées de distribution ; la charge utile Web Push est chiffrée pour l'abonnement du navigateur. Traitez la base de données du démon et l'abonnement du navigateur comme sensibles. L'ensemble des périmètres de confiance et des flux de données est décrit dans [Sécurité](/fr/security/).
 

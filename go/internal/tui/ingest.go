@@ -689,16 +689,6 @@ type SessionFilesystem struct {
 	Filesystem *core.FilesystemView
 }
 
-// NotificationDismissalResult is one entry of a "Clear notifications"
-// result: the session, the dismissal submitted for it, and the ordinal the
-// daemon accepted it at or why it failed.
-type NotificationDismissalResult struct {
-	SessionID string
-	Target    core.NotificationDismissal
-	Ordinal   uint64
-	Err       error
-}
-
 // sessionDetailEntry is session_details.entry(id).or_default().
 func (d *DashboardState) sessionDetailEntry(sessionID string) *SessionDetail {
 	details := d.sessionDetails.Mut()
@@ -1548,30 +1538,19 @@ func (d *DashboardState) beginDismissNotification() DashboardAction {
 	return DashboardActionNone{}
 }
 
-// beginDismissNotificationFor starts the dismissal of one session's current
-// notification, unless one is already being submitted for it.
-func (d *DashboardState) beginDismissNotificationFor(sessionID string) (DashboardAction, bool) {
-	if d.notificationDismissalPending(sessionID) {
-		return nil, false
-	}
-	target, ok := d.submitNotificationDismissal(sessionID)
-	if !ok {
-		return nil, false
-	}
-	return DashboardActionDismissNotification{SessionID: sessionID, Target: target}, true
+func (d *DashboardState) failureTarget(sessionID string) (core.NotificationDismissalFailure, bool) {
+	target, _ := d.notificationDismissalTarget(sessionID)
+	failure, ok := target.(core.NotificationDismissalFailure)
+	return failure, ok
 }
 
-// submitNotificationDismissal marks the session's current notification as
-// being dismissed and returns its target, or false when it has nothing to
-// dismiss. Every dismissal starts here, so its result is matched against
-// this mark.
-func (d *DashboardState) submitNotificationDismissal(sessionID string) (core.NotificationDismissal, bool) {
-	target, ok := d.notificationDismissalTarget(sessionID)
-	if !ok {
+func (d *DashboardState) beginDismissNotificationFor(sessionID string) (DashboardAction, bool) {
+	target, ok := d.failureTarget(sessionID)
+	if !ok || d.notificationDismissalPending(sessionID) {
 		return nil, false
 	}
 	d.submitNotificationTarget(sessionID, target)
-	return target, true
+	return DashboardActionDismissNotification{SessionID: sessionID, Target: target}, true
 }
 
 func (d *DashboardState) submitNotificationTarget(sessionID string, target core.NotificationDismissal) {
@@ -1592,37 +1571,6 @@ func (d *DashboardState) NotificationDismissalFinished(sessionID string, target 
 		d.SetNotice(l10n.T("Notification dismissed."))
 	default:
 		d.SetNotice(l10n.F("Could not dismiss notification: %s", applied.Error()))
-	}
-}
-
-// NotificationsDismissed takes the results of one "Clear notifications":
-// each applied as a single dismissal is, then one notice, so a later
-// success cannot hide an earlier failure.
-func (d *DashboardState) NotificationsDismissed(results []NotificationDismissalResult) {
-	cleared := 0
-	failures := []string{}
-	for _, result := range results {
-		applied, ok := d.applyNotificationDismissal(result.SessionID, result.Target, result.Ordinal, result.Err)
-		switch {
-		case !ok:
-		case applied == nil:
-			cleared++
-		default:
-			failures = append(failures, applied.Error())
-		}
-	}
-	switch {
-	case len(failures) == 0 && cleared == 0:
-	case len(failures) == 0:
-		d.SetNotice(l10n.Count(cleared, "Cleared %d notification.", "Cleared %d notifications.", cleared))
-	case cleared == 0:
-		d.SetNotice(l10n.Count(len(failures),
-			"Could not dismiss %d notification: %s",
-			"Could not dismiss %d notifications: %s", len(failures), failures[0]))
-	default:
-		d.SetNotice(l10n.Count(cleared,
-			"Cleared %d notification; could not dismiss %d: %s",
-			"Cleared %d notifications; could not dismiss %d: %s", cleared, len(failures), failures[0]))
 	}
 }
 

@@ -12,11 +12,11 @@ import {
   PauseCircle, Pencil, Play, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, Upload,
 } from 'lucide-react';
 import { apiFetch } from '@/api/client';
-import type { ControllerAction, NotificationDismissal, SessionRow } from '@/api/types';
+import type { ControllerAction, SessionRow } from '@/api/types';
 import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
-import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
+import { failureDismissalTarget, notificationsIgnored } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSessionRow, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -83,15 +83,6 @@ interface MenuItem {
 }
 
 /**
- * What dismissing the session's notification would clear: its notification
- * card's own dismissal, or the plain notification's. The web viewer's
- * Activity feed no longer offers this; the desktop's session menu still does.
- */
-function dismissalTarget(row: SessionRow): NotificationDismissal | null {
-  return row.notification_card ? row.notification_card.dismissal : (row.notification_dismissal ?? null);
-}
-
-/**
  * What the menu offers for this session now, in groups. Every gate is a
  * capability, verdict or field the daemon sent; the client never derives one.
  */
@@ -111,7 +102,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
     useLifecycleModal.getState().openModal({ kind, sessionId: id });
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
   const row = from === 'row';
-  const dismissal = dismissalTarget(session);
+  const dismissal = failureDismissalTarget(session);
   const ignored = notificationsIgnored(session);
 
   const groups: (MenuItem | false | null | undefined)[][] = [
@@ -141,7 +132,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },
-      dismissal && { id: 'dismiss', label: t('Dismiss notification'), icon: <CheckCheck size={14} />, run: () => run({ action: 'dismiss-notification', session_id: id, target: dismissal }, reason => tf('Could not dismiss the notification: %s', reason)) },
+      dismissal && { id: 'dismiss', label: t('Dismiss failure'), icon: <CheckCheck size={14} />, run: () => run({ action: 'dismiss-notification', session_id: id, target: dismissal }, reason => tf('Could not dismiss the notification: %s', reason)) },
       session.work_complete_ignored && {
         id: 'show-work-complete', label: t('Show work completions in Decisions'), icon: <Bell size={14} />,
         run: () => run({ action: 'set-session-notifications-ignored', session_id: id, work_complete_only: true, ignored: false }, reason => tf('Could not change notifications: %s', reason)),

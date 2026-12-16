@@ -941,48 +941,19 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		dashboard.HandleKey(altKey('['))
 	}
 	notificationsSkipTo(t, dashboard, "q1")
-	dismissal, ok := dashboard.notificationAction(CommandIdNotificationClear).(DashboardActionDismissNotification)
-	if !ok {
-		t.Fatal("dismissal action")
+	for _, id := range []string{"q1", "i1"} {
+		notificationsSkipTo(t, dashboard, id)
+		requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
 	}
-	if dismissal.SessionID != "q1" {
-		t.Fatalf("dismissed %q", dismissal.SessionID)
+	if len(dashboard.priorityDeck()) != 3 {
+		t.Fatal("ordinary Activity entries must remain visible")
 	}
-	if level := dashboard.AttentionLevel("q1"); level != AttentionLevelIdle {
-		t.Fatalf("q1 attention %v", level)
-	}
-	if front(dashboard) != "q2" {
-		t.Fatal("q2 leads after the dismissal")
-	}
-	dashboard.NotificationDismissalFinished(dismissal.SessionID, dismissal.Target, 0, errors.New("Worker disconnected"))
-	if !slices.ContainsFunc(dashboard.priorityDeck(), func(entry NotificationEntry) bool { return entry.sessionID == "q1" }) {
-		t.Fatal("a failed dismissal restores the card")
-	}
-	if dashboard.notifications.errors["q1"] != "Worker disconnected" {
-		t.Fatalf("error %q", dashboard.notifications.errors["q1"])
-	}
-	if level := dashboard.AttentionLevel("q1"); level != AttentionLevelWaiting {
-		t.Fatalf("q1 attention %v", level)
-	}
-	notificationsSkipTo(t, dashboard, "i1")
-	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionDismissNotification{
-		SessionID: "i1",
-		Target:    core.NotificationDismissalReadThrough{Value: 5},
-	})
-	allWaiting := func() bool {
-		return !slices.ContainsFunc(dashboard.priorityDeck(), func(entry NotificationEntry) bool {
-			return entry.level != AttentionLevelWaiting
-		})
-	}
-	if len(dashboard.priorityDeck()) != 2 || !allWaiting() {
-		t.Fatal("only the two questions remain")
-	}
-	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelIdle {
-		t.Fatalf("i1 attention %v", level)
-	}
-	dashboard.NotificationDismissalFinished("i1", core.NotificationDismissalReadThrough{Value: 5}, 5, nil)
-	if level := dashboard.AttentionLevel("i1"); level != AttentionLevelImportant {
-		t.Fatalf("conversation acknowledgement changed Important: %v", level)
+	// A failure of a dismissal already in flight during upgrade restores the entry.
+	target, _ := dashboard.notificationDismissalTarget("q1")
+	dashboard.submitNotificationTarget("q1", target)
+	dashboard.NotificationDismissalFinished("q1", target, 0, errors.New("Worker disconnected"))
+	if dashboard.notifications.errors["q1"] != "Worker disconnected" || dashboard.AttentionLevel("q1") != AttentionLevelWaiting {
+		t.Fatal("legacy dismissal error lost")
 	}
 	// An update after the press may replace the card or just its target.
 	// Release always carries the pressed identity, never a recomputed top.

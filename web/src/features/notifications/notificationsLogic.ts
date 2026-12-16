@@ -4,7 +4,7 @@
 import type {
   ActivityResponseContent,
   DecisionCard,
-  NotificationDismissal,
+  FailureIdentity,
   NotificationMessageSelector,
   NotificationStackEntry,
   SessionAttention,
@@ -23,11 +23,6 @@ export interface InboxItem {
   timestamp: number;
 }
 
-export interface AcceptedDismissal {
-  target: string;
-  card: boolean;
-}
-
 function isFailedAttention(attention: SessionAttention | undefined): boolean {
   return attention === 'failed' || attention === 'unreachable';
 }
@@ -37,33 +32,13 @@ export function isFailedSession(row: SessionRow): boolean {
   return isFailedAttention(row.attention);
 }
 
-/**
- * The dismissal the daemon currently publishes. A card owns its own dismissal;
- * a failed session without a card falls back to the row's dismissal.
- */
-export function publishedDismissal(row: SessionRow): NotificationDismissal | null {
-  if (row.notification_card) return row.notification_card.dismissal;
-  if (!isFailedSession(row)) return null;
-  return row.notification_dismissal ?? null;
+export function failureDismissalTarget(row: SessionRow): { failure: FailureIdentity } | null {
+  const target = row.notification_dismissal;
+  return target && 'failure' in target ? { failure: target.failure } : null;
 }
 
-/** The target a Dismiss button would send right now. */
-export function dismissalTarget(row: SessionRow): NotificationDismissal | null {
-  return row.notification_card
-    ? row.notification_card.dismissal
-    : row.notification_dismissal ?? null;
-}
-
-export function acceptedMatches(
-  row: SessionRow,
-  accepted: Record<string, AcceptedDismissal>,
-): boolean {
-  const seen = accepted[row.id];
-  if (!seen) return false;
-  return (
-    seen.card === Boolean(row.notification_card) &&
-    seen.target === JSON.stringify(publishedDismissal(row))
-  );
+export function acceptedMatches(row: SessionRow, accepted: Record<string, string>): boolean {
+  return isFailedSession(row) && accepted[row.id] === JSON.stringify(failureDismissalTarget(row));
 }
 
 /** Whether this session's notifications are muted on the server. */
@@ -142,14 +117,14 @@ export function badgeTone(badge: InboxBadge): string {
 }
 
 /** Sessions needing attention, excluding ignored and dismissed notifications. */
-export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, AcceptedDismissal> = {}): InboxItem[] {
+export function inboxItems(rows: Iterable<SessionRow>, accepted: Record<string, string> = {}): InboxItem[] {
   const items: InboxItem[] = [];
   for (const row of rows) {
     if (notificationsIgnored(row)) continue;
     const card = row.notification_card;
     // Waiting can be inherited. Only the form's published owner has an item.
     if (!card && !isFailedSession(row)) continue;
-    if (acceptedMatches(row, accepted)) continue;
+    if (!card && acceptedMatches(row, accepted)) continue;
     items.push({
       row,
       badge: inboxBadge(row),
@@ -294,20 +269,14 @@ export function projectActivity(
   return result;
 }
 
-/** A failure alongside a card is a distinct event, not part of its dismissal. */
-export function isSeparateCardFailure(entry: ActivityEntry): boolean {
-  return entry.kind === 'notification' && entry.part === 'fallback' &&
-    Boolean(entry.item.row.notification_card) && isFailedSession(entry.item.row);
-}
-
 /** Whether an accepted dismissal covers this event. */
-export function isAcceptedActivity(entry: ActivityEntry, accepted: Record<string, AcceptedDismissal>, acceptedWork: Record<string, string> = {}): boolean {
+export function isAcceptedActivity(entry: ActivityEntry, accepted: Record<string, string>, acceptedWork: Record<string, string> = {}): boolean {
   if (entry.kind === 'work_complete') return acceptedWork[entry.sessionId] === entry.row.verdict?.work_complete?.episode_id;
-  if (entry.kind !== 'notification' || isSeparateCardFailure(entry)) return false;
+  if (entry.kind !== 'notification' || entry.part !== 'fallback') return false;
   return acceptedMatches(entry.item.row, accepted);
 }
 
-export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, AcceptedDismissal>, acceptedWork: Record<string, string> = {}): ActivityEntry[] {
+export function filterAcceptedActivity(entries: readonly ActivityEntry[], accepted: Record<string, string>, acceptedWork: Record<string, string> = {}): ActivityEntry[] {
   return entries.filter(entry => !isAcceptedActivity(entry, accepted, acceptedWork));
 }
 
@@ -315,7 +284,7 @@ export function filterAcceptedActivity(entries: readonly ActivityEntry[], accept
 export function actionablePriorityEntries(
   rows: Iterable<SessionRow>,
   cards: readonly DecisionCard[],
-  accepted: Record<string, AcceptedDismissal>,
+  accepted: Record<string, string>,
   acceptedWork: Record<string, string> = {},
 ): ActivityEntry[] {
   return filterAcceptedActivity(projectActivity(rows, cards, []), accepted, acceptedWork)

@@ -2730,13 +2730,19 @@
         "desktop/electron/main.ts",
         "web/src/components/shell/ToastContainer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx",
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Dismiss error": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Dismiss failure": {
+      "in": [
+        "desktop/electron/main.ts",
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Dismiss launch failure": {
@@ -2747,11 +2753,6 @@
     "Dismiss notice": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
-      ]
-    },
-    "Dismiss notification": {
-      "in": [
-        "desktop/src/app/SessionMenu.tsx"
       ]
     },
     "Dismiss notification prompt": {

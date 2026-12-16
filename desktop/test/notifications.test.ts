@@ -23,7 +23,7 @@ class FakeNotification extends EventEmitter {
   close() { this.closed = true; this.emit('close', { reason: 'applicationHidden' }); }
 }
 
-const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', muteSession: 'Mute', reply: 'Reply' });
+const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', dismissFailure: 'Dismiss failure', muteSession: 'Mute', reply: 'Reply' });
 const offer: NotificationOffer = {
   context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, incarnation: 'turn-1', target: { kind: 'priority', tab: 'decisions', decisionId: 'd1' }, category: 'decision',
   title: 'Title', body: 'Body', silent: true, sessionId: 's1', canMute: true,
@@ -74,16 +74,17 @@ test('replacement invalidates old events while preserving the creation connectio
 test('separates connections and maps only offered actions', async () => {
   const { manager, actions } = await setup('linux');
   manager.offer({ ...offer, context: { connectionId: 'daemon-b', epoch: 'epoch-b' }, decision: { decisionId: 'd1', canReply: true, canDismiss: false } });
-  manager.offer({ ...offer, decision: undefined, dismissal: { target: { read_through: 42 }, card: true }, category: 'ready' });
+  manager.offer({ ...offer, decision: undefined, failure: { generation: 42, state: 'error' }, category: 'ready' });
   const [other, session] = FakeNotification.instances;
   assert.notEqual(other.options.id, session.options.id);
   assert.equal(other.options.hasReply, false);
   assert.deepEqual(other.options.actions, [{ type: 'button', text: 'Mute' }]);
   assert.equal(session.options.groupTitle, 'Ready');
+  assert.deepEqual(session.options.actions, [{ type: 'button', text: 'Dismiss failure' }, { type: 'button', text: 'Mute' }]);
   session.emit('action', { actionIndex: 0 });
   session.emit('action', { actionIndex: 100 });
   other.emit('action', { actionIndex: 0 });
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'dismiss-session', sessionId: 's1', dismissal: { target: { read_through: 42 }, card: true } }], [{ connectionId: 'daemon-b', epoch: 'epoch-b' }, 'turn-1', { kind: 'mute', sessionId: 's1' }]]);
+  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'dismiss-failure', sessionId: 's1', failure: { generation: 42, state: 'error' } }], [{ connectionId: 'daemon-b', epoch: 'epoch-b' }, 'turn-1', { kind: 'mute', sessionId: 's1' }]]);
   manager.clearConnection('daemon-a');
   assert.equal(other.closed, false);
   manager.dispose();
@@ -127,14 +128,13 @@ test('reply carries the offered epoch and incarnation, and dispatch is one-shot'
   assert.deepEqual(opened, [['daemon-a', offer.target]]);
 });
 
-test('session dismissal retains the identity offered when the toast was created', async () => {
+test('failure dismissal retains the identity offered when the toast was created', async () => {
   const { manager, actions } = await setup();
-  const dismissal = { target: { read_through: 42 }, card: true };
-  manager.offer({ ...offer, decision: undefined, dismissal });
-  dismissal.target.read_through = 99;
-  dismissal.card = false;
+  const failure = { generation: 42, state: 'error' };
+  manager.offer({ ...offer, decision: undefined, failure });
+  failure.generation = 99;
   FakeNotification.instances[0].emit('action', { actionIndex: 0 });
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'dismiss-session', sessionId: 's1', dismissal: { target: { read_through: 42 }, card: true } }]]);
+  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'dismiss-failure', sessionId: 's1', failure: { generation: 42, state: 'error' } }]]);
 });
 
 test('resolved notices retire only for the daemon whose attention changed', async () => {

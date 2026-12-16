@@ -136,16 +136,8 @@ describe('Notifications inbox', () => {
     expect(entries.map(entry => entry.completed_ordinal)).toEqual([1, 2, 3, 4]);
   });
 
-  it('dismisses the notification identity it showed and removes it optimistically', async () => {
-    hydrate([
-      liveRow('s1', {
-        title: 'Needs a decision',
-        attention: 'needs_input',
-        notification_card: card({
-          dismissal: { question: { turn_id: 'turn-9', completed_ordinal: 7 } },
-        }),
-      }),
-    ]);
+  it('dismisses a failure until the session changes or the daemon restarts', async () => {
+    hydrate([liveRow('s1', { attention: 'failed', notification_dismissal: { failure: { generation: 1, state: 'error' } } })]);
     const original = useSessionStore.getState().sessionsById.s1;
     useSessionStore.getState().applySnapshot(snapshot([original], { sequence: 1 }));
     const fetchMock = mockFetch({
@@ -155,12 +147,12 @@ describe('Notifications inbox', () => {
     const view = render(<NotificationsView />);
 
     const item = screen.getByTestId('notification-s1');
-    fireEvent.click(within(item).getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(within(item).getByRole('button', { name: 'Dismiss failure' }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toEqual({
       action: 'dismiss-notification',
       session_id: 's1',
-      target: { question: { turn_id: 'turn-9', completed_ordinal: 7 } },
+      target: original.notification_dismissal,
     });
     await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
     view.unmount();
@@ -170,17 +162,12 @@ describe('Notifications inbox', () => {
     back.unmount();
     const restarted = { ...snapshot([original], { sequence: 1 }), cursor: cursor(1, 'new-incarnation') };
     act(() => useSessionStore.getState().applySnapshot(restarted));
-    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
-    const fresh = liveRow('s1', { attention: 'needs_input', notification_card: card({ dismissal: { question: { turn_id: 'new', completed_ordinal: 8 } } }) });
-    act(() => useSessionStore.getState().applySnapshot(snapshot([fresh], { sequence: 2 })));
-    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
-    act(() => useSessionStore.getState().applySnapshot(snapshot([original], { sequence: 3 })));
-    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
+    expect(getPriorityActivityEntries()).toHaveLength(1);
     stop();
   });
 
   it('does not accept a dismissal response from a previous identity', async () => {
-    const row = liveRow('s1', { attention: 'needs_input', notification_card: card() });
+    const row = liveRow('s1', { attention: 'failed', notification_dismissal: { failure: { generation: 1, state: 'error' } } });
     hydrate([row]);
     let respond!: (value: Response) => void;
     mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => { respond = resolve; }) });
@@ -188,14 +175,14 @@ describe('Notifications inbox', () => {
     hydrate([row]);
     respond(new Response(null, { status: 202 }));
     await pending;
-    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['completion:s1:4']);
+    expect(getPriorityActivityEntries()).toHaveLength(1);
   });
 
   it('keeps a dismissal only for the identity accepted by the server', () => {
-    const row = liveRow('s1', { attention: 'needs_input', notification_card: card() });
-    const accepted = { s1: { card: true, target: JSON.stringify(row.notification_card!.dismissal) } };
+    const row = liveRow('s1', { attention: 'failed', notification_dismissal: { failure: { generation: 1, state: 'error' } } });
+    const accepted = { s1: JSON.stringify(row.notification_dismissal) };
     expect(inboxItems([row], accepted)).toHaveLength(0);
-    const changed = { ...row, notification_card: card({ dismissal: { question: { turn_id: 'new', completed_ordinal: 8 } } }) };
+    const changed = liveRow('s1', { attention: 'failed', notification_dismissal: { failure: { generation: 2, state: 'error' } } });
     expect(inboxItems([changed], accepted)).toHaveLength(1);
     expect(inboxItems([{ ...row, notification_card: null, attention: 'failed', notification_dismissal: null }], accepted)).toHaveLength(1);
   });
@@ -226,7 +213,7 @@ describe('Notifications inbox', () => {
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     useUiStore.setState({ priorityTab: 'activity' });
     render(<NotificationsView />);
-    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Mute' })[0]);
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toEqual({ action: 'set-session-notifications-ignored', session_id: 's1', ignored: true });
     act(() => {
@@ -348,7 +335,7 @@ describe('Notifications inbox', () => {
     stop();
   });
 
-  it('keeps the Decisions link when dismissing the only Activity card leaves a live decision', async () => {
+  it('keeps the Decisions tab and offers no dismissal for a live request', async () => {
     hydrate([
       liveRow('s1', {
         title: 'Asker',
@@ -362,10 +349,10 @@ describe('Notifications inbox', () => {
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<NotificationsView />);
 
-    fireEvent.click(within(screen.getAllByTestId('notification-s1').at(-1)!).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
+    for (const item of screen.getAllByTestId('notification-s1')) {
+      expect(within(item).queryByRole('button', { name: /^Dismiss/ })).not.toBeInTheDocument();
+    }
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
-    expect(within(screen.getByRole('tabpanel', { name: 'Activity' })).getByRole('button', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
 
   it('preserves a newer server unmute when the stream advances before the Mute response resolves or on a cardless summary row', async () => {
@@ -484,7 +471,7 @@ describe('Notifications inbox', () => {
     stop();
   });
 
-  it('keeps a dismissed elicitation in Decisions alongside other Activity items', async () => {
+  it('keeps an elicitation in Decisions alongside other Activity items', async () => {
     hydrate([
       liveRow('s1', {
         title: 'Asker',
@@ -505,8 +492,9 @@ describe('Notifications inbox', () => {
 
     expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
-    fireEvent.click(within(screen.getAllByTestId('notification-s1').at(-1)!).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.queryAllByTestId('notification-s1')).toHaveLength(0));
+    for (const item of screen.getAllByTestId('notification-s1')) {
+      expect(within(item).queryByRole('button', { name: /^Dismiss/ })).not.toBeInTheDocument();
+    }
     expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Activity (0)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();

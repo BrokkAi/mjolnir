@@ -711,10 +711,6 @@ type DashboardActionDismissNotification struct {
 	Target      core.NotificationDismissal
 }
 
-type DashboardActionDismissNotifications struct {
-	Dismissals []wiretypes.DaemonPair[string, core.NotificationDismissal]
-}
-
 // DashboardActionSetSessionNotificationsIgnored toggles whether the session
 // raises bell, desktop, and push notifications.
 type DashboardActionSetSessionNotificationsIgnored struct {
@@ -1007,7 +1003,6 @@ func (DashboardActionCopyNativeSessionId) isDashboardAction()            {}
 func (DashboardActionCopySessionId) isDashboardAction()                  {}
 func (DashboardActionMarkAllRead) isDashboardAction()                    {}
 func (DashboardActionDismissNotification) isDashboardAction()            {}
-func (DashboardActionDismissNotifications) isDashboardAction()           {}
 func (DashboardActionSetSessionNotificationsIgnored) isDashboardAction() {}
 func (DashboardActionProbeQuotaProfile) isDashboardAction()              {}
 func (DashboardActionSetQuotaPreferredProfile) isDashboardAction()       {}

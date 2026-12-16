@@ -159,20 +159,12 @@ func presentationAttention(dashboard *DashboardState, sessionID string) Attentio
 	return servedPresentationAttention(dashboard, sessionID)
 }
 
-// servedPresentationAttention is the daemon's served severity with
-// dismissals and receipts applied, before Decision Cards.
+// A failure acknowledgement in flight cannot suppress another kind of
+// attention that the daemon has since published for the same session.
 func servedPresentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
 	served, ok := dashboard.servedAttention.Get().Get(sessionID)
 	if !ok {
 		served = core.SessionAttentionUnknown
-	}
-	// The session row, workspace badges, host notifications and notification
-	// cards all read this projection. Locally accepted dismissals take effect
-	// here before the daemon's next served-attention publication arrives.
-	if (served == core.SessionAttentionNeedsInput || served == core.SessionAttentionImportant) &&
-		dashboard.notificationDismissalPending(sessionID) &&
-		(served != core.SessionAttentionNeedsInput || !dashboard.hasOpenDecisionSession(sessionID)) {
-		return AttentionLevelIdle
 	}
 	switch served {
 	case core.SessionAttentionNeedsInput:

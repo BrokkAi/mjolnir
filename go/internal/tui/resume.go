@@ -1348,7 +1348,7 @@ func buildResumeRows(config *core.Config, state *core.StateState, dialog *resume
 		}
 		if id, ok := row.sessionID(); ok {
 			if record := state.Sessions.GetShared(id); record != nil && record.LastError != nil {
-				row.details += " · " + *record.LastError + " · " + l10n.T("d: dismiss notification")
+				row.details += " · " + *record.LastError
 			}
 		}
 		rows = append(rows, row)
@@ -3290,8 +3290,8 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if selected != nil {
 		text := selected.details
 		if id, ok := selected.sessionID(); ok {
-			if _, dismissible := dashboard.notificationDismissalTarget(id); dismissible {
-				text = l10n.T("d: dismiss notification") + " · " + selected.details
+			if _, dismissible := dashboard.failureTarget(id); dismissible {
+				text = l10n.T("d: dismiss failure") + " · " + selected.details
 			}
 		}
 		footer = append(footer, chat.StyledLine(

@@ -1647,10 +1647,10 @@ func TestRightClickOnASessionRowOpensItsContextMenu(t *testing.T) {
 	}
 	lines := drawn(dashboard, 120, 40)
 	var rows []int
-	for _, label := range []string{"Dismiss notification", "Copy session ID", "New session with these settings"} {
+	for _, label := range []string{"Copy session ID", "New session with these settings"} {
 		rows = append(rows, point(lines, label).Y)
 	}
-	if !slices.IsSorted(rows) || rows[0] == rows[1] || rows[1] == rows[2] {
+	if !slices.IsSorted(rows) || rows[0] == rows[1] || anyLineContains(lines, "Dismiss failure") {
 		t.Fatalf("%v", rows)
 	}
 	if index, ok := dashboard.selectedVisibleIndex(); ok != hadSelection || index != selected {
@@ -1684,7 +1684,7 @@ func TestRowMenuOpensServedHolderWithoutChildDetailsAndRechecksOnActivation(t *t
 	if !anyLineContains(lines, "Open sub-agent question") {
 		t.Fatalf("%#v", lines)
 	}
-	if anyLineContains(lines, "Dismiss notification") {
+	if anyLineContains(lines, "Dismiss failure") {
 		t.Fatalf("%#v", lines)
 	}
 	dashboard.SetFormHolders(core.NewSnapshotMap[string, string]())
@@ -1709,7 +1709,7 @@ func TestRowMenuOpensServedHolderWithoutChildDetailsAndRechecksOnActivation(t *t
 	}
 	dashboard.beginSessionRowMenu(parent, uv.Pos(1, 1))
 	lines = drawn(dashboard, 120, 40)
-	if !anyLineContains(lines, "Dismiss notification") {
+	if anyLineContains(lines, "Dismiss failure") {
 		t.Fatalf("%#v", lines)
 	}
 }

@@ -4865,9 +4865,17 @@ func TestServedDecisionAttentionDoesNotCreateNotification(t *testing.T) {
 			t.Fatal("served decision attention created a duplicate notification")
 		}
 	}
-	d.submitNotificationTarget("d1", core.NotificationDismissalStack{})
+	d.submitNotificationTarget("d1", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}})
 	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelWaiting {
 		t.Fatalf("pending dismissal masked open decision: %v", got)
+	}
+	d.SetDecisionCards(nil)
+	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelWaiting {
+		t.Fatalf("pending failure dismissal masked a request: %v", got)
+	}
+	serveAttention(d, []string{"d1"}, core.SessionAttentionImportant)
+	if got := servedPresentationAttention(d, "d1"); got != AttentionLevelImportant {
+		t.Fatalf("pending failure dismissal masked a reply: %v", got)
 	}
 }
 
@@ -5029,20 +5037,15 @@ func TestGlideQuestionDismissControls(t *testing.T) {
 	d.focus = FocusNotifications
 	d.focusPriorityCard(priorityCardKey{sessionID: "q1"})
 	lines := drawn(d, 140, 90)
-	for _, cmd := range []CommandId{CommandIdNotificationOpen, CommandIdNotificationClear} {
-		control := SurfaceControlNotification{Command: cmd, SessionID: "q1"}
-		if _, ok := d.surfaceForm.ControlArea(control); !ok {
-			t.Fatalf("missing %v: %s", cmd, strings.Join(lines, "\n"))
+	if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "q1"}); !ok {
+		t.Fatalf("missing Open: %s", strings.Join(lines, "\n"))
+	}
+	for _, cmd := range []CommandId{CommandIdNotificationSuspend, CommandIdNotificationClear} {
+		if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: cmd, SessionID: "q1"}); ok {
+			t.Fatalf("question offered %v", cmd)
 		}
 	}
-	if _, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationSuspend, SessionID: "q1"}); ok {
-		t.Fatal("question offered suspend")
-	}
-	control := SurfaceControlNotification{Command: CommandIdNotificationClear, SessionID: "q1"}
-	area, _ := d.surfaceForm.ControlArea(control)
-	if action, ok := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)).(DashboardActionDismissNotification); !ok || action.SessionID != "q1" || action.Target != target {
-		t.Fatalf("dismiss = %#v", action)
-	}
+	requireDashboardAction(t, d.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
 }
 
 func TestDecisionKindsAndWorkCompleteSuppression(t *testing.T) {

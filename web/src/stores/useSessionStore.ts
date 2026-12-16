@@ -46,7 +46,7 @@ import {
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
-import { acceptedMatches, dismissalTarget, publishedDismissal, type AcceptedDismissal } from '../features/notifications/notificationsLogic';
+import { acceptedMatches, failureDismissalTarget } from '../features/notifications/notificationsLogic';
 import {
   clearAllElicitationDrafts,
   hasElicitationDrafts,
@@ -81,7 +81,7 @@ interface SessionState {
   decisionCards: DecisionCard[];
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
-  acceptedDismissals: Record<string, AcceptedDismissal>;
+  acceptedDismissals: Record<string, string>;
   acceptedWorkCompleteDismissals: Record<string, string>;
   dismissWorkComplete: (row: SessionRow) => Promise<void>;
   details: Record<string, SessionDetail>;
@@ -127,7 +127,7 @@ interface SessionState {
 
 let decisionCardBatch: { mode: 'replace' | 'patch'; entries: Map<string, DecisionCard | null> } | null = null;
 
-function pruneAcceptedDismissals(accepted: Record<string, AcceptedDismissal>, rows: Record<string, SessionRow>): Record<string, AcceptedDismissal> {
+function pruneAcceptedDismissals(accepted: Record<string, string>, rows: Record<string, SessionRow>): Record<string, string> {
   const entries = Object.entries(accepted);
   const kept = entries.filter(([id, seen]) => rows[id] && acceptedMatches(rows[id], { [id]: seen }));
   return kept.length === entries.length ? accepted : Object.fromEntries(kept);
@@ -416,15 +416,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   conversationVersions: {},
 
   dismissNotification: async row => {
-    const target = dismissalTarget(row);
+    const target = failureDismissalTarget(row);
     if (!target) throw new Error(t('This notification cannot be dismissed.'));
     const generation = bootGeneration;
     const incarnation = get().snapshotIncarnation;
     await get().dispatchAction({ action: 'dismiss-notification', session_id: row.id, target });
-    const entry: AcceptedDismissal = {
-      target: JSON.stringify(publishedDismissal(row)),
-      card: Boolean(row.notification_card),
-    };
+    const entry = JSON.stringify(target);
     set(state => {
       const latest = state.sessionsById[row.id];
       if (generation !== bootGeneration || incarnation !== state.snapshotIncarnation || !latest || !acceptedMatches(latest, { [row.id]: entry })) return state;

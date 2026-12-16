@@ -215,13 +215,13 @@ func (d *DashboardState) stoppedFailureGuidance(sessionID string) string {
 	keys := d.keyLabels(CommandIdSessionActions)
 	switch {
 	case resumes && len(keys) > 0:
-		return l10n.F("In Sessions, %s resumes it; %s opens its actions: Dismiss notification or Destroy session.", enter[0], keys[0])
+		return l10n.F("In Sessions, %s resumes it; %s opens its actions: Dismiss failure or Destroy session.", enter[0], keys[0])
 	case resumes:
-		return l10n.F("In Sessions, %s resumes it; its actions menu has: Dismiss notification or Destroy session.", enter[0])
+		return l10n.F("In Sessions, %s resumes it; its actions menu has: Dismiss failure or Destroy session.", enter[0])
 	case len(keys) > 0:
-		return l10n.F("In Sessions, %s opens its actions: Dismiss notification or Destroy session.", keys[0])
+		return l10n.F("In Sessions, %s opens its actions: Dismiss failure or Destroy session.", keys[0])
 	default:
-		return l10n.T("In Sessions, its actions menu has: Dismiss notification or Destroy session.")
+		return l10n.T("In Sessions, its actions menu has: Dismiss failure or Destroy session.")
 	}
 }
 

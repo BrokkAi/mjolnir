@@ -512,10 +512,6 @@ func (d *DashboardState) entryIsElicitation(entry *NotificationEntry) bool {
 	})
 }
 
-func (d *DashboardState) entryIsGlideQuestion(entry *NotificationEntry) bool {
-	return entry.event.kind != priorityEventCompletion && entry.level == AttentionLevelWaiting && !d.entryIsDecision(entry)
-}
-
 func nativeInput(card *wiretypes.NotificationCard) bool {
 	return card != nil && card.Badge == core.NotificationKindNeedsInput && card.Form != nil && card.Form.IsNative()
 }
@@ -2122,7 +2118,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	case command == CommandIdNotificationClear:
 		target := card.Target
-		if target == nil || d.notificationTargetPending(card.SessionID, target) {
+		if _, work := target.(core.NotificationDismissalWorkComplete); !work || d.notificationTargetPending(card.SessionID, target) {
 			return DashboardActionNone{}
 		}
 		d.submitNotificationTarget(card.SessionID, target)

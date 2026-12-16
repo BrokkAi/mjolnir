@@ -150,21 +150,6 @@ type dashboardIoUpdateNotificationDismissed struct {
 	err       error
 }
 
-// dashboardIoUpdateNotificationsDismissed is every result of one workspace
-// "Clear notifications".
-type dashboardIoUpdateNotificationsDismissed struct {
-	results []notificationDismissalResult
-}
-
-// notificationDismissalResult is one entry of NotificationsDismissed: Rust's
-// `(String, NotificationDismissal, Result<u64, String>)`.
-type notificationDismissalResult struct {
-	sessionID string
-	target    core.NotificationDismissal
-	ordinal   uint64
-	err       error
-}
-
 // dashboardIoUpdateTranscriptTailSeed is a bounded tail of a resumed
 // session's stored transcript, loaded off the event loop so the
 // conversation is not blank while the poller catches up.
@@ -748,7 +733,6 @@ func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateMaterializedSessionProjection) isDashboardIoUpdate() {}
 func (dashboardIoUpdateNotificationDismissed) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateNotificationsDismissed) isDashboardIoUpdate()        {}
 func (dashboardIoUpdateTranscriptTailSeed) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateNotificationMessageRead) isDashboardIoUpdate()       {}
 func (dashboardIoUpdateStoredSessionSummary) isDashboardIoUpdate()          {}
@@ -1274,17 +1258,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.finishMaterializedProjection(update.sessionID, update.detail, update.err)
 	case dashboardIoUpdateNotificationDismissed:
 		c.dashboard.NotificationDismissalFinished(update.sessionID, update.target, update.ordinal, update.err)
-	case dashboardIoUpdateNotificationsDismissed:
-		results := make([]tui.NotificationDismissalResult, 0, len(update.results))
-		for _, result := range update.results {
-			results = append(results, tui.NotificationDismissalResult{
-				SessionID: result.sessionID,
-				Target:    result.target,
-				Ordinal:   result.ordinal,
-				Err:       result.err,
-			})
-		}
-		c.dashboard.NotificationsDismissed(results)
 	case dashboardIoUpdateTranscriptTailSeed:
 		var viewedThroughEventOrdinal uint64
 		if session := c.controller.State.Sessions.GetShared(update.materialized.SessionID); session != nil {

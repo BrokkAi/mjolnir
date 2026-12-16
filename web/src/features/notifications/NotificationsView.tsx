@@ -27,7 +27,6 @@ import {
   relativeTime,
   flattenDecisionGroups,
   hasLiveElicitation,
-  isSeparateCardFailure,
   openRouteFor,
   visibleDecisionCards,
 } from './notificationsLogic';
@@ -296,14 +295,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const trackedActivity = useTrackedActivity();
-  const { entries, lastNotification } = useMemo(() => {
-    const entries = trackedActivity ?? getPriorityActivityEntries();
-    const lastNotification = new Map<string, string>();
-    for (const entry of entries) {
-      if (entry.kind === 'notification' && !isSeparateCardFailure(entry)) lastNotification.set(entry.sessionId, entry.id);
-    }
-    return { entries, lastNotification };
-  }, [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
+  const entries = useMemo(() => trackedActivity ?? getPriorityActivityEntries(),
+    [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
     () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedWork, skipped),
@@ -723,7 +716,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     );
                   }
                   const { item } = entry;
-                  const showDismiss = lastNotification.get(entry.sessionId) === entry.id;
                   return (
                     <li key={entry.id} role="listitem" className="min-w-0" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
                       <NotificationItem
@@ -731,7 +723,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                         part={entry.part}
                         completion={entry.completion}
                         showHeader={showHeader}
-                        showDismiss={showDismiss}
                         workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
                         now={now}
                         onDismiss={onDismiss}

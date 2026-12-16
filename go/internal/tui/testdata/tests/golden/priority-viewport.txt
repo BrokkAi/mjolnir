@@ -71,7 +71,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │                                      ▐│┃ Which approach should we take?                                              ▐
 │hel ──────────────────────────────────▐│┃ The question stays here until you answer or clear it.                       ▐
 │  ? Decider d1                      ⋯ ▐│┃ Quick reply:                                                          Send  ▐
-│  Question  podman [1]  codex-1       ▐│┃  Go to Session   Dismiss                                                    ▐
+│  Question  podman [1]  codex-1       ▐│┃  Go to Session                                                              ▐
 │  │ No messages yet                   ▐│                                                                              ▐
 │  │                                   ▐││ Decider d1  DECISION  default · 5m ago                                      ▐
 │                                      ▐││ Which storage backend should the cache use?                                 │
@@ -307,7 +307,7 @@ Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u w
 │  Question  podman [2]  codex-1       ││┃ Which approach should we take?                          │
 │  │ No messages yet                   ││┃ The question stays here until you answer or clear it.   │
 │  │                                   ││┃ Quick reply:                                      Send  │
-│                                      ││┃  Go to Session   Dismiss                                │
+│                                      ││┃  Go to Session                                          │
 │  ? Older question                  ⋯ ││                                                          │
 │  Question  podman [3]  codex-1       ││                                                          │
 │  │ No messages yet                   ││                                                          │
@@ -348,7 +348,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view │ ctrl+b then
 │  Question  podman [3]  codex-1       ││┃ the pane. A long activity message wraps across the      │
 │  │ No messages yet                   ││┃ pane. A long activity message wraps across the pane.    │
 │  │                                   ││┃ Quick reply:                                      Send  │
-│                                      ││┃  Go to Session   Dismiss                                │
+│                                      ││┃  Go to Session                                          │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
@@ -419,7 +419,7 @@ Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?
 │                                      ││┃ Which approach should we take?                          │
 │  ? Older question                  ⋯ ││┃ The question stays here until you answer or clear it.   │
 │  Question  podman [3]  codex-1       ││┃ Quick reply:                                      Send  │
-│  │ No messages yet                   ││┃  Go to Session   Dismiss                                │
+│  │ No messages yet                   ││┃  Go to Session                                          │
 │  │                                   ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │

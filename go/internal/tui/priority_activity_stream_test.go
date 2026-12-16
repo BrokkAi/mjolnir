@@ -976,9 +976,10 @@ func TestActivityFailureKeepsPositionDuringUnrelatedDismissal(t *testing.T) {
 	failure := deck[0].key()
 	cards.Insert("q1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
 	d.SetNotificationCards(&cards)
-	if _, ok := d.beginDismissNotificationFor(id); !ok {
-		t.Fatal("could not submit read-through dismissal")
+	if _, ok := d.beginDismissNotificationFor(id); ok {
+		t.Fatal("offered a read-through dismissal")
 	}
+	d.submitNotificationTarget(id, read)
 	deck = d.priorityEntries(PriorityTabActivity)
 	if len(deck) != 2 || deck[0].key() != failure || deck[1].sessionID != "q1" {
 		t.Fatalf("read-through dismissal changed FIFO position: %+v", deck)

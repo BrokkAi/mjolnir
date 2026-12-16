@@ -1734,7 +1734,7 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Could not dismiss 1 notification: permission denied
+Could not dismiss notification: permission denied
 
 === short priority form keeps the dashboard usable (120x21) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮

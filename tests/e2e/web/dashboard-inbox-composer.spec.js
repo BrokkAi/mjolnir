@@ -62,7 +62,7 @@ test.beforeEach(() => {
   server.log.length = 0;
 });
 
-test('Activity orders notifications, expands the full message, offers Open, Dismiss and Mute and toggles AFK', async ({ browser }) => {
+test('Activity orders notifications, expands the full message, offers Open and Mute and toggles AFK', async ({ browser }) => {
   server.setSnapshot(
     snapshot({
       sessions: [
@@ -102,12 +102,12 @@ test('Activity orders notifications, expands the full message, offers Open, Dism
     expect(server.requests('GET', '/api/v1/sessions/n1/notification-message')[0].query.message_id).toBe('msg-n1');
 
     // An Activity card is one session's notification: it offers a way into
-    // the conversation, and Dismiss and Mute for the notification itself. None
+    // the conversation, and Mute for the notification itself. None
     // of them acts until it is pressed.
     for (const card of [cards.nth(0), cards.nth(1)]) {
       await card.getByText('Actions', { exact: true }).click();
       await expect(card.getByRole('button', { name: 'Open conversation' })).toBeVisible();
-      await expect(card.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+      await expect(card.getByRole('button', { name: /^Dismiss/ })).toHaveCount(0);
       await expect(card.getByRole('button', { name: /^(Mute|Unmute)$/ })).toBeVisible();
     }
     expect(postedActions(server).filter(body => body.action === 'dismiss-notification')).toHaveLength(0);
@@ -529,6 +529,56 @@ test('Work Complete stays in Decisions until Open Session dismisses the chosen e
     await expect.poll(() => postedActions(server).filter(body => body.action === 'dismiss-notification')).toEqual([
       { action: 'dismiss-notification', session_id: 's1', target: { work_complete: { episode_id: 'done-s1' } } },
     ]);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+test('Activity renders every request in FIFO order and dismisses only the failure', async ({ browser }) => {
+  const first = { kind: 'form', session_id: 'inbox', holder: 'inbox', request_id: 'a', form_message: 'First request', created_at_ms: NOW - 300, seq: 1 };
+  const second = { ...first, request_id: 'b', form_message: 'Second request', created_at_ms: NOW - 100, seq: 3 };
+  const failure = { generation: 7, state: 'error' };
+  const completion = { completed_ordinal: 5, completed_at_ms: NOW - 200, kind: 'important', message: 'none' };
+  const feed = {
+    incarnation: 'test-feed', revision: 1, read_through_seq: 0, high_water_seq: 4,
+    entries: [
+      first,
+      { kind: 'completion', session_id: 'other', created_at_ms: NOW - 200, seq: 2, completion },
+      second,
+      { kind: 'failure', session_id: 'inbox', created_at_ms: NOW, seq: 4, failure_gen: 7, failure_attention: 'failed' },
+    ],
+  };
+  server.setSnapshot(snapshot({
+    sessions: [
+      attentionSession('inbox', 'needs_input', {
+        attention: 'failed', activity: 'Worker failed', notification_dismissal: { failure },
+        notification_card: { badge: 'needs_input', entries: [], holder: 'inbox', dismissal: { read_through: 1 },
+          form: { source: 'elicitation', request_id: 'b', raised_at_ms: second.created_at_ms, message: second.form_message } },
+      }),
+      liveSession('other', { notification_card: null }),
+    ],
+    meta: { activity_feed: feed, decision_cards: [] },
+  }));
+  server.handle('POST', '/api/v1/activity/read', () => ({ json: { read_through_seq: 4, high_water_seq: 4 } }));
+  server.handle('GET', '/api/v1/sessions/other/notification-message', () => ({ json: { session_id: 'other', text: 'Retained reply' } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    const cards = page.locator('article[data-testid^="notification-"]');
+    await expect(cards).toHaveCount(4);
+    await expect(cards.nth(0)).toContainText(first.form_message);
+    await expect(cards.nth(1)).toContainText('Retained reply');
+    await expect(cards.nth(2)).toContainText(second.form_message);
+    await expect(cards.nth(3)).toContainText('Worker failed');
+    await expect.poll(() => server.requests('POST', '/api/v1/activity/read').map(r => r.body))
+      .toEqual([{ through_seq: 4, incarnation: 'test-feed' }]);
+    await cards.nth(3).getByText('Actions', { exact: true }).click();
+    await cards.nth(3).getByRole('button', { name: 'Dismiss failure' }).click();
+    await expect(cards).toHaveCount(3);
+    expect(postedActions(server).filter(body => body.action === 'dismiss-notification'))
+      .toEqual([{ action: 'dismiss-notification', session_id: 'inbox', target: { failure } }]);
+    await expect(cards.nth(0)).toContainText(first.form_message);
+    await expect(cards.nth(2)).toContainText(second.form_message);
     await guards.assertClean();
   } finally {
     await context.close();

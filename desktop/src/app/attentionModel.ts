@@ -1,3 +1,5 @@
+import type { FailureIdentity } from '../../../web/src/api/types.ts';
+
 /** A missing baseline is the first snapshot, not a set of new alerts. */
 export interface AttentionBaseline {
   incarnation: string;
@@ -46,21 +48,9 @@ export function decisionAttentionIdentity(card: {
   return JSON.stringify(decisionOfferControls(card));
 }
 
-/** Compare both the full dismissal identity and the surface that owns it. */
-export function matchesOfferedDismissal(
-  current: { target: unknown; card: boolean } | null,
-  offered: { target: unknown; card: boolean },
-): boolean {
-  return current !== null && current.card === offered.card &&
-    JSON.stringify(current.target) === JSON.stringify(offered.target);
-}
-
-export function sessionDismissalIsCurrent(
-  alertVisible: boolean,
-  current: { target: unknown; card: boolean } | null,
-  offered: { target: unknown; card: boolean },
-): boolean {
-  return alertVisible && matchesOfferedDismissal(current, offered);
+export function failureIsCurrent(current: FailureIdentity, offered: FailureIdentity): boolean {
+  return current.generation === offered.generation && current.state === offered.state &&
+    current.last_error === offered.last_error;
 }
 
 export function muteDisposition(alreadyMuted: boolean, alertVisible: boolean): 'done' | 'mute' | 'stale' {
