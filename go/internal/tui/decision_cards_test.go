@@ -833,38 +833,68 @@ func TestSessionDecisionPinnedDraftWithWrappedButtons(t *testing.T) {
 	card := decisionFixtureCard("review", session.ID)
 	card.Kind = core.DecisionCardKindReviewCheckin
 	d.SetDecisionCards([]core.DecisionCard{card})
-	draw := func(height int) []string {
-		buffer, _ := combinedDraw(16, height, func(frame *chat.Frame) {
+	draw := func(width, height int) []string {
+		buffer, _ := combinedDraw(width, height, func(frame *chat.Frame) {
 			d.beginSurfaceFrame()
-			d.drawSessionDecisions(frame, uv.Rect(0, 0, 16, height))
+			d.drawSessionDecisions(frame, uv.Rect(0, 0, width, height))
 			d.endSurfaceFrame()
 		})
 		return bufferLines(buffer)
 	}
 	d.focus = FocusSessionDecisions
-	draw(30)
+	draw(16, 30)
 	d.HandleKey(altKey('2'))
 	typeDecisionText(d, "note")
-	lines := draw(30)
+	lines := draw(16, 30)
 	if !anyLineContains(lines, "note") || !anyLineContains(lines, "Ask") || !anyLineContains(lines, "Steer") {
 		t.Fatalf("expected wrapped actions below the pinned draft: %v", lines)
 	}
 
 	// At minimum height the card has one scrolling row. The last line
 	// of Confirm must still be clickable without covering the editor.
-	at := point(draw(6), "note")
+	at := point(draw(16, 6), "note")
 	d.HandleKey(key(tea.KeyPgDown))
-	if point(draw(6), "note") != at || d.inlineDecisions.top != 1 {
+	if point(draw(16, 6), "note") != at || d.inlineDecisions.top != 1 {
 		t.Fatal("Page Down should advance the body by one row and keep the draft fixed")
+	}
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyPgDown, IsRepeat: true})
+	if d.inlineDecisions.top != 2 {
+		t.Fatal("holding Page Down stopped scrolling while editing")
+	}
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyPgUp, IsRepeat: true})
+	if d.inlineDecisions.top != 1 {
+		t.Fatal("repeated Page Up did not scroll while editing")
 	}
 	d.HandleKey(key(tea.KeyEscape))
 	d.HandleKey(key(tea.KeyEnd))
-	lines = draw(6)
+	lines = draw(16, 6)
 	componentEventsClick(d, point(lines, "note"))
-	lines = draw(6)
+	lines = draw(16, 6)
 	answer, ok := componentEventsClick(d, point(lines, "option")).(DashboardActionRespondDecision)
 	if !ok || answer.OptionID != "redis" || answer.Note != "note" {
 		t.Fatalf("clipped confirmation with visible draft sent %#v, rows %v", answer, lines)
+	}
+
+	// On an ordinary card the primary actions fit together. Confirm and
+	// Dismiss wrap, but selecting an option must not displace Ask or Steer.
+	ordinary := decisionFixtureCard("ordinary", session.ID)
+	d.SetDecisionCards([]core.DecisionCard{card, ordinary})
+	d.HandleKey(key(tea.KeyEscape))
+	d.HandleKey(key(tea.KeyRight))
+	draw(26, 10)
+	typeDecisionText(d, "why")
+	d.HandleKey(altKey('1'))
+	lines = draw(26, 10)
+	if !anyLineContains(lines, "Ask   Steer") || !anyLineContains(lines, "why") {
+		t.Fatalf("overflow displaced reply actions: %v", lines)
+	}
+	if _, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion); !ok {
+		t.Fatal("could not ask on the second card")
+	}
+	d.HandleKey(key(tea.KeyLeft))
+	draw(26, 10)
+	if d.inlineDecisions.active != ordinary.DecisionID || d.Focus() != FocusDecisionReply {
+		t.Fatal("cursor key switched cards while Ask was pending")
 	}
 }
 

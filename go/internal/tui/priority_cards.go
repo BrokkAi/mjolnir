@@ -877,21 +877,24 @@ type inlineDecisionPane struct {
 	top, rows, height int
 }
 
-// Pin the status, draft and actions below the scrolling card. Leave at
-// least one row for reading. If the buttons wrap too far, scroll them
-// with the card and keep just the editor fixed.
+// Keep a reading row above the editor and as many complete buttons as
+// fit. Leave overflow actions in the scrolling body. A wrapped button
+// has one hitbox, so it must stay entirely in one region.
 func (s *priorityStream) pinDecisionReply(reply, height int) []streamRow {
-	start := reply - 1 // status
-	if len(s.rows)-start >= height {
-		start = reply
+	end := min(len(s.rows), reply+height-1)
+	if end < len(s.rows) {
+		for s.rows[end].buttonContinuation {
+			end--
+		}
+		footer := slices.Clone(s.rows[reply:end])
+		s.rows = slices.Delete(s.rows, reply, end)
+		return footer
 	}
-	if len(s.rows)-start >= height {
-		editor := s.rows[reply]
-		s.rows = slices.Delete(s.rows, reply, reply+1)
-		return []streamRow{editor}
+	if end-reply < height-1 {
+		reply-- // room for the status above the editor
 	}
-	footer := s.rows[start:]
-	s.rows = s.rows[:start]
+	footer := s.rows[reply:]
+	s.rows = s.rows[:reply]
 	return footer
 }
 

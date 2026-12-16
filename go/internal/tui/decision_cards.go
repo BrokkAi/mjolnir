@@ -1047,17 +1047,23 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	if editable && pressed.modifiers&^tea.ModShift == 0 && unicode.IsPrint(pressed.code) {
 		d.focus = FocusDecisionReply
 	}
-	vertical := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown
-	if editable && d.focus == FocusDecisionReply && !vertical {
-		reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
-		action := d.editQuickReply(reply, key)
-		if action != nil {
-			return action
+	// The pane owns scrolling and submission in both focus modes.
+	// Cursor keys belong to the editor even while delivery locks it.
+	scroll := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown ||
+		pressed.code == tea.KeyPgUp || pressed.code == tea.KeyPgDown
+	if d.focus == FocusDecisionReply && !scroll && pressed.code != tea.KeyEnter {
+		if editable {
+			reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
+			if action := d.editQuickReply(reply, key); action != nil {
+				return action
+			}
 		}
-		// The editor applies repeats but reports them as unconsumed.
-		if key.IsRepeat {
+		// Leave dashboard accelerators available, but never interpret
+		// typing into a locked field as a dashboard command.
+		if pressed.modifiers&^tea.ModShift == 0 || key.IsRepeat {
 			return DashboardActionNone{}
 		}
+		return nil
 	}
 	if pressed.modifiers != 0 {
 		return nil

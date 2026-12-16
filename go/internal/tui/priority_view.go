@@ -94,11 +94,12 @@ type streamRow struct {
 	// can be selected and copied. A line that wraps takes several rows: the
 	// first carries the text and the rest are continuation rows, so a copy
 	// joins what wrapping split.
-	text           string
-	continuation   bool
-	selectable     *chat.SelectableText
-	selectionWidth int
-	textHash       uint64
+	text               string
+	continuation       bool
+	selectable         *chat.SelectableText
+	selectionWidth     int
+	textHash           uint64
+	buttonContinuation bool // part of the same wrapped hitbox as the previous row
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
@@ -285,14 +286,15 @@ func (c *streamContext) addButtonRows(stream *priorityStream, index int, entry *
 		padding := min(1, (c.width-1)/2)
 		lines := chat.WrapStyledLine(chat.RawLine(b.label), c.width-2*padding, 0)
 		for i, line := range lines {
-			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+			paint := func(frame *chat.Frame, row uv.Rectangle) {
 				visible := uv.Rect(row.Min.X, row.Min.Y-i, row.Dx(), len(lines)).Intersect(c.viewport)
 				if row.Min.Y == visible.Min.Y {
 					c.registerControl(b.control, entry, visible, b.enabled)
 				}
 				label := strings.Repeat(" ", padding) + line.String()
 				frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(b.style()), row)
-			})
+			}
+			stream.appendRow(streamRow{card: index, buttonContinuation: i > 0, paint: paint})
 		}
 	}
 }
