@@ -25,6 +25,8 @@ To see it working: on a Windows computer with Git for Windows and a harness on P
 
 ## Surprises & Discoveries
 
+- Observation (2026-12-16): profile discovery stayed refused on Windows after local sessions landed: `core.LocalProfileProbes` was false there and `worker_runtime_windows.go` stubbed `DiscoverProfileConfig` with "profile discovery requires a Unix worker host", so profile/model probing failed with "this machine runs no local Mjolnir worker" and a session with an explicit model or effort could not start. The worker runtime already shares the launch, managed-install and supervision code on Windows, so the Unix build tag and stub are gone, `LocalProfileProbes` is removed, and `cmd/mj`'s local Windows end-to-end test now calls profile discovery over the daemon API.
+
 - Observation: the strict host-path rule for local bare roots broke about 50 Windows tests whose fixtures used POSIX roots such as `/workers/x`, which the old target-path check accepted on Windows. Roots the store or cleanup validates now come from `core.LocalPathFixture`; tests whose subject is a Unix local bare session (Move, resume, managed clones, the launch record, the POSIX launch and cleanup scripts, the managed-harness upgrade preflight, the phone preflight golden, raw import) skip on Windows under #1291 and belong to Milestone 5.
   Evidence: Windows runs 48708917435 and 48716392511.
 

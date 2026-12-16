@@ -1,11 +1,4 @@
 // Port of the tests in mj-worker/src/worker_runtime/discovery.rs.
-//
-// Unix only: a Windows worker does not discover profiles. Its
-// DiscoverProfileConfig refuses (worker_runtime_windows.go), and the
-// controller probes a profile through a Unix worker (#1232); discovery also
-// runs the managed Node.js and harness installs, which Windows lacks (#1792).
-
-//go:build unix
 
 package worker
 
@@ -16,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +20,9 @@ import (
 )
 
 func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows launches managed entrypoints directly and writes no shell launchers")
+	}
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o777); err != nil {
@@ -110,7 +107,7 @@ func TestDiscoveryReportsBridgeStartupCauseWithoutRawStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch := discoveryLaunchSpec(core.HarnessKindKimi, core.ExecutionPolicyConfiguredApprovals,
-		"python3", []string{script}, map[string]string{}, root)
+		core.TestPython(), []string{script}, map[string]string{}, root)
 	_, err := discoveryProbe(context.Background(), launch, nil)
 	if err == nil {
 		t.Fatal("discovery of a bridge that exits at startup succeeded")
@@ -176,7 +173,7 @@ func TestDiscoveryReadsModelSpecificEffortsWithoutSendingAPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch := discoveryLaunchSpec(core.HarnessKindKimi, core.ExecutionPolicyConfiguredApprovals,
-		"python3", []string{script}, map[string]string{}, root)
+		core.TestPython(), []string{script}, map[string]string{}, root)
 	ctx := context.Background()
 	defaults, err := discoveryProbe(ctx, launch.Clone(), nil)
 	if err != nil {
