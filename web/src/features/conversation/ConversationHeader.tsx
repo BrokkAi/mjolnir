@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
+  Bell,
   BellOff,
   ChevronLeft,
   Copy,
@@ -247,6 +248,15 @@ export function ConversationHeader({
         ),
     },
     {
+      id: 'show-work-complete',
+      label: t('Show work completions in Decisions'),
+      icon: <Bell className="size-4" />,
+      onSelect: () => runAction(
+        { action: 'set-session-notifications-ignored', session_id: sessionId, work_complete_only: true, ignored: false },
+        detail => tf('Could not update notifications: %s', detail),
+      ),
+    },
+    {
       id: 'rename',
       label: t('Rename'),
       icon: <Pencil className="size-4" />,
@@ -310,6 +320,8 @@ export function ConversationHeader({
         );
       case 'rename':
         return Boolean(capabilities.rename);
+      case 'show-work-complete':
+        return session.state !== 'launching' && session.work_complete_ignored === true;
       case 'notifications-ignored':
         return session.state !== 'launching';
       case 'workspace':

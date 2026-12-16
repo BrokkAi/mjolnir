@@ -146,8 +146,8 @@ func (b *dashboardRecorder) SetSessionTitle(ctx context.Context, sessionID, titl
 	return title + "!", nil
 }
 
-func (b *dashboardRecorder) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, ignored bool) error {
-	b.note("set_session_notifications_ignored(%s,%v)", sessionID, ignored)
+func (b *dashboardRecorder) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, change core.NotificationIgnoreChange) error {
+	b.note("set_session_notifications_ignored(%s,%v)", sessionID, change.Ignored)
 	return nil
 }
 

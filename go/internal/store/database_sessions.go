@@ -3355,20 +3355,24 @@ func setSessionArchivedTo(path string, sessionID string, archived bool) error {
 // SetSessionNotificationsIgnored changes only whether this session raises
 // notifications. Ignoring is a display choice, so it has its own writer and
 // never rewrites lifecycle, checkpoint, or title columns another task owns.
-func SetSessionNotificationsIgnored(sessionID string, ignored bool) error {
+func SetSessionNotificationsIgnored(sessionID string, change core.NotificationIgnoreChange) error {
 	_, err := submitDatabaseWrite("set_session_notifications_ignored", func(*Connection) (unitResult, error) {
-		return unitResult{}, setSessionNotificationsIgnoredTo(DatabasePath(), sessionID, ignored)
+		return unitResult{}, setSessionNotificationsIgnoredTo(DatabasePath(), sessionID, change)
 	})
 	return err
 }
 
-func setSessionNotificationsIgnoredTo(path string, sessionID string, ignored bool) error {
+func setSessionNotificationsIgnoredTo(path string, sessionID string, change core.NotificationIgnoreChange) error {
 	connection, err := open(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	return updateOneSession(connection, sessionID, "UPDATE sessions SET notifications_ignored = ?2 WHERE session_id = ?1", sessionID, ignored)
+	query := "UPDATE sessions SET notifications_ignored = ?2 WHERE session_id = ?1"
+	if change.WorkCompleteOnly {
+		query = "UPDATE sessions SET work_complete_ignored = ?2 WHERE session_id = ?1"
+	}
+	return updateOneSession(connection, sessionID, query, sessionID, change.Ignored)
 }
 
 // NativeConversationKey is a native conversation: Rust's `(HarnessKind,

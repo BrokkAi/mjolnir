@@ -1591,14 +1591,19 @@ func (c *Controller) RenameSession(sessionID string, title string) (string, erro
 // Change only whether the session raises notifications. Archiving-style
 // display preference: the durable write and the in-memory record move
 // together, and nothing else about the session is rewritten.
-func (c *Controller) SetSessionNotificationsIgnored(sessionID string, ignored bool) error {
+func (c *Controller) SetSessionNotificationsIgnored(sessionID string, change core.NotificationIgnoreChange) error {
 	if !c.State.Sessions.ContainsKey(sessionID) {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
-	if err := store.SetSessionNotificationsIgnored(sessionID, ignored); err != nil {
+	if err := store.SetSessionNotificationsIgnored(sessionID, change); err != nil {
 		return err
 	}
-	c.State.Sessions.GetMut(sessionID).NotificationsIgnored = ignored
+	session := c.State.Sessions.GetMut(sessionID)
+	if change.WorkCompleteOnly {
+		session.WorkCompleteIgnored = change.Ignored
+	} else {
+		session.NotificationsIgnored = change.Ignored
+	}
 	return nil
 }
 

@@ -219,7 +219,14 @@ func TestIgnoringNotificationsPersistsAndReachesThePublishedProjection(t *testin
 		t.Fatal(err)
 	}
 	api := startTestDashboardHTTPAPI(t, state)
-	if err := api.HTTP.SetSessionNotificationsIgnored(ctx, "session-1", true); err != nil {
+	if err := api.HTTP.SetSessionNotificationsIgnored(ctx, "session-1", core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	row := feedMustChanges(t, state, nil, false).Projection.Records.GetShared("session-1")
+	if row == nil || row.NotificationsIgnored || !row.WorkCompleteIgnored {
+		t.Fatalf("work-only ignore changed the wrong preference: %+v", row)
+	}
+	if err := api.HTTP.SetSessionNotificationsIgnored(ctx, "session-1", core.NotificationIgnoreChange{Ignored: true}); err != nil {
 		t.Fatalf("ignore notifications: %v", err)
 	}
 	fresh := feedMustChanges(t, state, nil, false)
@@ -234,10 +241,17 @@ func TestIgnoringNotificationsPersistsAndReachesThePublishedProjection(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if durable := stored.Sessions.GetShared("session-1"); durable == nil || !durable.NotificationsIgnored {
+	if durable := stored.Sessions.GetShared("session-1"); durable == nil || !durable.NotificationsIgnored || !durable.WorkCompleteIgnored {
 		t.Fatal("the flag is durable")
 	}
-	if err := api.HTTP.SetSessionNotificationsIgnored(ctx, "missing", true); err == nil {
+	if err := api.HTTP.SetSessionNotificationsIgnored(ctx, "session-1", core.NotificationIgnoreChange{WorkCompleteOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	row = feedMustChanges(t, state, nil, false).Projection.Records.GetShared("session-1")
+	if row == nil || !row.NotificationsIgnored || row.WorkCompleteIgnored {
+		t.Fatalf("restoring work completions changed the wrong preference: %+v", row)
+	}
+	if err := api.HTTP.SetSessionNotificationsIgnored(ctx, "missing", core.NotificationIgnoreChange{Ignored: true}); err == nil {
 		t.Fatal("muting a session that does not exist must fail")
 	}
 	api.Stop(t)

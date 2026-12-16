@@ -77,6 +77,7 @@ const (
 	CommandIdDismissNotification
 	CommandIdOpenWaitingQuestion
 	CommandIdIgnoreNotifications
+	CommandIdShowWorkComplete
 	CommandIdContainerSettings
 	CommandIdMoveSession
 	CommandIdCopySessionId
@@ -175,6 +176,7 @@ var commandIdNames = [...]string{
 	"DismissNotification",
 	"OpenWaitingQuestion",
 	"IgnoreNotifications",
+	"ShowWorkComplete",
 	"ContainerSettings",
 	"MoveSession",
 	"CopySessionId",
@@ -886,18 +888,20 @@ func commandTable() []CommandSpec {
 			available:   notificationSkipAvailable,
 		},
 		{
-			// Retired from the Priority chrome: Activity is a feed, not an
-			// inbox to triage. The id stays so `[keys]` configs naming it
-			// still decode.
 			id:          CommandIdNotificationIgnoreSession,
-			label:       "Ignore Session",
-			description: "Retired: was to ignore all notifications from a session.",
+			label:       "Ignore",
+			description: "Hide work completions for this session in Decisions.",
 			scope:       ScopeNotifications,
 			paneKeys:    nil,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   retiredPaneCommand,
+			available: func(d *DashboardState) Availability {
+				if entry := d.activeNotification(); d.PriorityTab() == PriorityTabDecisions && entry != nil && entry.workComplete != nil && entry.workComplete.CanIgnore {
+					return AvailabilityReady{}
+				}
+				return AvailabilityHidden{}
+			},
 		},
 		{
 			id:          CommandIdNotificationScrollUp,
@@ -1458,6 +1462,20 @@ func commandTable() []CommandSpec {
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available:   ignoreNotificationsAvailable,
+		},
+		{
+			id:          CommandIdShowWorkComplete,
+			label:       "Show work completions in Decisions",
+			description: "Stop ignoring work completions for this session in Decisions.",
+			scope:       ScopeSession,
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			available: func(d *DashboardState) Availability {
+				if session := d.commandSession(); session != nil && session.WorkCompleteIgnored {
+					return AvailabilityReady{}
+				}
+				return AvailabilityHidden{}
+			},
 		},
 		{
 			id:          CommandIdInterruptTurn,
@@ -2380,7 +2398,13 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		if session == nil {
 			return DashboardActionNone{}
 		}
-		return DashboardActionSetSessionNotificationsIgnored{SessionID: session.ID, Ignored: !session.NotificationsIgnored}
+		return DashboardActionSetSessionNotificationsIgnored{SessionID: session.ID, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: !session.NotificationsIgnored}}
+	case CommandIdShowWorkComplete:
+		session := d.commandSession()
+		if session == nil || !session.WorkCompleteIgnored {
+			return DashboardActionNone{}
+		}
+		return DashboardActionSetSessionNotificationsIgnored{SessionID: session.ID, NotificationIgnoreChange: core.NotificationIgnoreChange{WorkCompleteOnly: true}}
 	case CommandIdInterruptTurn:
 		switch availability := interruptAvailable(d).(type) {
 		case AvailabilityReady:

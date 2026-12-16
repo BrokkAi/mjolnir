@@ -312,13 +312,13 @@ func (r *RuntimeState) SetSessionTitle(ctx context.Context, sessionID string, ti
 }
 
 // Rust: `DashboardBackend::set_session_notifications_ignored`.
-func (r *RuntimeState) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, ignored bool) error {
+func (r *RuntimeState) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, change core.NotificationIgnoreChange) error {
 	_, err := blocking(ctx, func() (struct{}, error) {
 		controllerArg, err := controller.ControllerLoad()
 		if err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, controllerArg.SetSessionNotificationsIgnored(sessionID, ignored)
+		return struct{}{}, controllerArg.SetSessionNotificationsIgnored(sessionID, change)
 	})
 	if err != nil {
 		return err

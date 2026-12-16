@@ -141,6 +141,10 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
         },
       },
       dismissal && { id: 'dismiss', label: t('Dismiss notification'), icon: <CheckCheck size={14} />, run: () => run({ action: 'dismiss-notification', session_id: id, target: dismissal }, reason => tf('Could not dismiss the notification: %s', reason)) },
+      session.work_complete_ignored && {
+        id: 'show-work-complete', label: t('Show work completions in Decisions'), icon: <Bell size={14} />,
+        run: () => run({ action: 'set-session-notifications-ignored', session_id: id, work_complete_only: true, ignored: false }, reason => tf('Could not change notifications: %s', reason)),
+      },
       // A summary row does not say whether the session is ignored, so it offers neither direction.
       session.detail !== false && {
         id: 'ignore',

@@ -332,7 +332,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		_, err := services.daemonRuntime.dismissNotification(ctx, action.SessionID, action.Target)
 		return err
 	case server.ControllerActionSetSessionNotificationsIgnored:
-		return controllerArg.SetSessionNotificationsIgnored(action.SessionID, action.Ignored)
+		return controllerArg.SetSessionNotificationsIgnored(action.SessionID, action.NotificationIgnoreChange)
 	case server.ControllerActionTurnControl:
 		if !server.IsTurnControlCommand(action.Command) {
 			return errors.New("unsupported turn-control command")

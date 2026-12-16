@@ -168,6 +168,7 @@ export interface ViewerSessionCapabilities {
 }
 
 export interface WorkCompleteNotice {
+  can_ignore?: boolean;
   episode_id: string;
   completed_ordinal: number;
   completed_at_ms: number;
@@ -611,6 +612,7 @@ export interface ViewerSession {
   notification_card: NotificationCard | null;
   form_holder?: string;
   notifications_ignored?: boolean;
+  work_complete_ignored?: boolean;
   oracle_choice?: SubagentChoice;
   review_trigger: ReviewTrigger;
   review_count: number;
@@ -704,6 +706,7 @@ export type SummaryField =
   | 'notification_card'
   | 'form_holder'
   | 'notifications_ignored'
+  | 'work_complete_ignored'
   | 'unread_frontier'
   | 'id'
   | 'workspace_id'
@@ -2014,7 +2017,7 @@ export type ControllerAction =
   | { action: 'push-unsubscribe'; endpoint: string }
   | { action: 'push-test'; endpoint: string }
   | { action: 'dismiss-notification'; session_id: string; target: NotificationDismissal }
-  | { action: 'set-session-notifications-ignored'; session_id: string; ignored: boolean }
+  | { action: 'set-session-notifications-ignored'; work_complete_only?: boolean; session_id: string; ignored: boolean }
   | { action: 'record-operator-activity' }
   | { action: 'set-operator-away'; away: boolean }
   | { action: 'turn-control'; session_id: string; command: RelayCommand }

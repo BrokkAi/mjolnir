@@ -236,25 +236,31 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
     }
     if (session.state !== 'launching') {
       const ignored = notificationsIgnored(session);
+      const setIgnored = async (workCompleteOnly: boolean) => {
+        setPending('notifications_ignored');
+        try {
+          await dispatchAction({
+            action: 'set-session-notifications-ignored',
+            session_id: session.id,
+            ...(workCompleteOnly ? { work_complete_only: true, ignored: false } : { ignored: !ignored }),
+          });
+        } catch (error) {
+          useUiStore
+            .getState()
+            .pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
+        } finally {
+          setPending(null);
+        }
+      };
       list.push({
         id: 'notifications_ignored',
         label: ignored ? t('Unmute') : t('Mute'),
-        run: async () => {
-          setPending('notifications_ignored');
-          try {
-            await dispatchAction({
-              action: 'set-session-notifications-ignored',
-              session_id: session.id,
-              ignored: !ignored,
-            });
-          } catch (error) {
-            useUiStore
-              .getState()
-              .pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
-          } finally {
-            setPending(null);
-          }
-        },
+        run: () => setIgnored(false),
+      });
+      if (session.work_complete_ignored) list.push({
+        id: 'show-work-complete',
+        label: t('Show work completions in Decisions'),
+        run: () => setIgnored(true),
       });
     }
     if (can.rename === true) {
@@ -333,7 +339,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.state, session.title, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.workspace_id, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {

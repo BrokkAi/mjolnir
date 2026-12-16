@@ -17,7 +17,7 @@ func TestWorkCompleteStampEligibility(t *testing.T) {
 	projection.Verdicts.Insert("s", wiretypes.SessionVerdict{SubtreeIdle: true})
 	notices := map[string]core.WorkCompleteNotice{"s": {EpisodeID: "episode"}}
 	stampWorkComplete(&projection, notices)
-	if got := verdictOf(t, &projection, "s").WorkComplete; got == nil || got.EpisodeID != "episode" {
+	if got := verdictOf(t, &projection, "s").WorkComplete; got == nil || !got.CanIgnore || got.EpisodeID != "episode" {
 		t.Fatalf("notice = %+v", got)
 	}
 	projection.Metadata.SessionAttention.Insert("s", core.SessionAttentionNeedsInput)

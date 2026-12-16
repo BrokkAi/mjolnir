@@ -88,6 +88,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		`{"action":"push-unsubscribe","endpoint":"https://push.example/1"}`,
 		`{"action":"push-test","endpoint":"https://push.example/1"}`,
 		`{"action":"set-session-notifications-ignored","session_id":"s","ignored":true}`,
+		`{"action":"set-session-notifications-ignored","session_id":"s","ignored":true,"work_complete_only":true}`,
 		`{"action":"record-operator-activity"}`,
 		`{"action":"set-operator-away","away":true}`,
 		`{"action":"new","create_managed_worktree":null,"subagents":null,"workspace_id":"","profile_id":"codex","bundle_id":"b","target_id":"t","title":null,"project_directory":null}`,

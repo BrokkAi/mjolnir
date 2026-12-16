@@ -718,7 +718,7 @@ type DashboardActionDismissNotifications struct {
 // raises bell, desktop, and push notifications.
 type DashboardActionSetSessionNotificationsIgnored struct {
 	SessionID string
-	Ignored   bool
+	core.NotificationIgnoreChange
 }
 
 // DashboardActionProbeQuotaProfile probes one profile's quota now, even a

@@ -751,7 +751,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnDashboardRename(action.SessionID, sessionName, action.Title, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSetSessionNotificationsIgnored:
 		sessionName := c.sessionNoticeName(action.SessionID)
-		spawnDashboardNotificationsIgnored(action.SessionID, sessionName, action.Ignored, c.dashboardIoTx, c.criticalOperations)
+		spawnDashboardNotificationsIgnored(action.SessionID, sessionName, action.NotificationIgnoreChange, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionProbeQuotaProfile:

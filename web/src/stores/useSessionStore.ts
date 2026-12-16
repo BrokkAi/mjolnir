@@ -924,8 +924,9 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
     pending_elicitation_ids: _ids,
     ...fields
   } = summary;
-  // `notifications_ignored` is `omitempty` on the wire, so absence means false.
-  return { ...held, ...fields, notifications_ignored: summary.notifications_ignored === true } as SessionRow;
+  // Both preferences are omitted when false, even after a true detail row.
+  return { ...held, ...fields, notifications_ignored: summary.notifications_ignored === true,
+    work_complete_ignored: summary.work_complete_ignored === true } as SessionRow;
 }
 
 function describe(error: unknown): string {
@@ -981,7 +982,7 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
     const row = rows[card.session_id];
     if (countsDecisionCard(card, row)) counted.add(row.id);
   }
-  for (const row of Object.values(rows)) if (visibleWorkComplete(row, counted.has(row.id) && cards.some(card => card.session_id === row.id && countsDecisionCard(card, row)), state.acceptedWorkCompleteDismissals)) counted.add(row.id);
+  for (const row of Object.values(rows)) if (visibleWorkComplete(row, 'decisions', counted.has(row.id) && cards.some(card => card.session_id === row.id && countsDecisionCard(card, row)), state.acceptedWorkCompleteDismissals)) counted.add(row.id);
   return { attentionRowIds, elicitationRowIds, attentionCount: counted.size + (failures?.length ?? 0) };
 }
 
