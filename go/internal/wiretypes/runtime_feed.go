@@ -168,9 +168,18 @@ type SessionVerdict struct {
 	// live descendant or subagent background hold prevents SubtreeIdle, even
 	// when WorkingDescendants is 0 (for example a disconnected descendant or
 	// one holding a user shell). Used when wait refreshes a lagging own verdict.
-	DescendantsIdleBlocked bool                     `json:"-"`
-	WorkComplete           *core.WorkCompleteNotice `json:"work_complete,omitempty"`
-	Working                bool                     `json:"working"`
+	DescendantsIdleBlocked bool `json:"-"`
+	// DescendantsBusy is daemon-internal state: a live descendant is busy or
+	// a subagent background hold is open. A descendant that is only
+	// unreachable or in transition does not set it, so attention can tell a
+	// busy subtree from one whose state is merely unknown.
+	DescendantsBusy bool `json:"-"`
+	// DescendantsDisconnected is whether a live descendant, a sub-agent or a
+	// native agent, is disconnected. The session says so in its status
+	// instead of working.
+	DescendantsDisconnected bool                     `json:"descendants_disconnected,omitempty"`
+	WorkComplete            *core.WorkCompleteNotice `json:"work_complete,omitempty"`
+	Working                 bool                     `json:"working"`
 	// ReviewWorking defaults to false and is omitted when false.
 	ReviewWorking     bool         `json:"review_working,omitempty"`
 	ActiveWork        bool         `json:"active_work"`

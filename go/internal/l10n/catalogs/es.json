@@ -3561,6 +3561,7 @@
       "one": "La suspensión detuvo al subagente %s",
       "other": "La suspensión detuvo a los subagentes %s"
     },
+    "Sub-agent disconnected": "Subagente desconectado",
     "Sub-agent policy": "Política de subagentes",
     "Sub-agent question": "Pregunta del subagente",
     "Sub-agents": "Subagentes",
