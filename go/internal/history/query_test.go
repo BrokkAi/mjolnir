@@ -750,7 +750,11 @@ func TestHistoryBridgeIdentitySurvivesPartialWrite(t *testing.T) {
 	}
 	write(file, `{"messages":[{`)
 	write(filepath.Join(root, "other.json"), `{"id":"healthy","messages":[{"role":"user","content":"new message"}]}`)
-	if err := poll(); err == nil || !strings.Contains(err.Error(), file) {
+	damaged, err := nativeparser.CanonicalizeAsRecorded(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poll(); err == nil || !strings.Contains(err.Error(), damaged) {
 		t.Fatalf("damaged file: %v", err)
 	}
 	var n int

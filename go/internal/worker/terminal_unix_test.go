@@ -13,11 +13,11 @@ import (
 
 func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	skipOnWindows(t, windowsLacksClientTerminals)
-	registry, err := NewTerminalRegistry()
+	reports, _ := newRuntimeEventChannel(16)
+	registry, err := NewTerminalRegistry(reports)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventsQueue := newRuntimeEventQueue(16)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +27,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 		Env:             [][2]string{{"SESSION_SETTING", "explicit"}},
 		Cwd:             cwd,
 		OutputByteLimit: 4096,
-	}, RuntimeEventSenderFrom(eventsQueue))
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	if !ok || snapshot.Output != "unset|unset|explicit" {
 		t.Fatalf("output = %q", snapshot.Output)
 	}
-	registry.Shutdown(context.Background(), RuntimeEventSenderFrom(eventsQueue))
+	registry.Shutdown(context.Background())
 }
 
 // A harness restart or worker replacement opens a new ACP connection with a
@@ -56,7 +56,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 // Hard-won: 69fc70a7: terminal IDs were reused across Kimi connection restarts.
 func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 	skipOnWindows(t, windowsLacksClientTerminals)
-	eventsQueue := newRuntimeEventQueue(16)
+	reports, _ := newRuntimeEventChannel(16)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -64,16 +64,16 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 	spawn := func() TerminalSpawn {
 		return TerminalSpawn{Command: "true", Cwd: cwd, OutputByteLimit: 1024}
 	}
-	beforeRestart, err := NewTerminalRegistry()
+	beforeRestart, err := NewTerminalRegistry(reports)
 	if err != nil {
 		t.Fatal(err)
 	}
-	afterRestart, err := NewTerminalRegistry()
+	afterRestart, err := NewTerminalRegistry(reports)
 	if err != nil {
 		t.Fatal(err)
 	}
 	create := func(registry *TerminalRegistry) string {
-		id, err := registry.Create(spawn(), RuntimeEventSenderFrom(eventsQueue))
+		id, err := registry.Create(spawn())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,6 +86,6 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 	if first == second || first == restarted || second == restarted {
 		t.Fatalf("ids repeat: %s %s %s", first, second, restarted)
 	}
-	beforeRestart.Shutdown(context.Background(), RuntimeEventSenderFrom(eventsQueue))
-	afterRestart.Shutdown(context.Background(), RuntimeEventSenderFrom(eventsQueue))
+	beforeRestart.Shutdown(context.Background())
+	afterRestart.Shutdown(context.Background())
 }

@@ -329,6 +329,9 @@ func quiescePrecheck(relay *DurableRelay, request core.RelayRequest, preparation
 	if !complete {
 		if message, refused := relay.closeCutRefusal(quiesce.BarrierCommandID, &quiesce.Expected); refused {
 			refusal = &message
+		} else if quiesce.IdleFor != "" && !relay.safeToMove(relay.idleHarness(), quiesce.IdleFor, &quiesce.BarrierCommandID, preparation) {
+			message := "session became busy before Move"
+			refusal = &message
 		} else if quiesce.IdleSuspend {
 			// Some work (e.g. a foreground terminal job) does not move
 			// the journal cursor. Recheck it while holding the relay writer.
@@ -6090,6 +6093,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan ReloadResolution, 1)
 	reload := CommandRequestReloadLaunchConfig{
+		IdleFor: request.IdleFor,
 		// The coordinator reconciles the service at committed reload
 		// admission.
 		UtilMCPSocket: nil,
@@ -6121,6 +6125,9 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
 	}
 	if !resolutionOK || resolution.Kind != ReloadResolutionStarted {
+		if resolutionOK && resolution.Kind == ReloadResolutionBusy {
+			return answer(core.RelayError(core.RelayErrorCodeInvalidState, resolution.Message, true, nil))
+		}
 		// The reload has ended; its acknowledgement discarded a transition
 		// the coordinator did not claim.
 		message := "ACP runtime stopped before completing in-place harness restart"

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -80,6 +81,37 @@ func TestRefusedQuotaSchedulingWaitsForBackoffOrANewAssessment(t *testing.T) {
 		submit := continuationSubmit(t, request, "admitted schedule")
 		submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end scheduling probe"}})
 		continuationFinish(t, remote, cancel, task)
+	})
+}
+
+func TestQuotaMoveBacksOffWhenOnlyTheWorkerSeesWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remote := continuationRemote(t)
+		var calls atomic.Int64
+		env := continuationEnvironment(remote)
+		env.quota = func(context.Context, string, client.ManagedSessionView, bool) (plan, error) {
+			calls.Add(1)
+			return nil, controller.ErrQuotaMoveBusy
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		_, task := spawnIn(env, *remote.Updates, ctx)
+		defer continuationFinish(t, remote, cancel, task)
+		view := continuationTestView("one", true)
+		continuationQuotaAssessed(&view)
+		if err := remote.Publisher.Publish(ctx, "one", view); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(29 * time.Second)
+		synctest.Wait()
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("expected one immediate recheck, got %d attempts", got)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if got := calls.Load(); got != 3 {
+			t.Fatalf("expected a retry after backoff, got %d attempts", got)
+		}
 	})
 }
 

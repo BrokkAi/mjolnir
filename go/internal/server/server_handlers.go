@@ -1205,11 +1205,12 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 		Reset:           reset,
 	}
 	// The conversation is projected once for every viewer, in English; a line
-	// the daemon recorded with its words is worded for this request's reader.
+	// the daemon recorded with its words and a tool row's generated label are
+	// worded for this request's reader.
 	reader := requestLocalizer(ctx)
 	for _, entry := range transcript.Entries {
 		if reset || query.AfterSeq == nil || entry.UpdatedSeq > *query.AfterSeq {
-			if entry.Words != nil {
+			if entry.Words != nil || entry.Role == "tool" {
 				worded := entry.WordedIn(reader)
 				entry = &worded
 			}

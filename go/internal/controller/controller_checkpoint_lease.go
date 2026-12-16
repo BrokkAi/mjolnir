@@ -234,17 +234,6 @@ func controllerRelayLeaseRelease(self controllerRelayLease) {
 	}
 }
 
-// Whether a checkpoint keeps its exclusive connection after latching.
-type latchExclusivity int
-
-const (
-	// Close seals the relay at the exact latched cursor, so nothing else may
-	// reach the relay between the barrier and its Close command.
-	latchExclusivityInterrupt latchExclusivity = iota
-	// A quota Move preserves the active goal but defers for all new work.
-	latchExclusivityQuota
-)
-
 // Whether a latched checkpoint must export a fresh archive.
 type checkpointExportPolicy int
 

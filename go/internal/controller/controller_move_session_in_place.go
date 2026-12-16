@@ -19,12 +19,12 @@ func PreReleaseWorkerManualRefusal(sessionID string) string {
 		"(Run `mj restart --session %s` or choose Restart agent in the UI.)", sessionID)
 }
 
-// Notice for automatic quota Move when the worker predates Relay Protocol 93.
+// Unattended reloads need a worker that checks for work at bridge retirement.
 func PreReleaseWorkerQuotaNotice(sessionID string) string {
 	return fmt.Sprintf("automatic quota Move skipped for %s: this session's worker predates "+
-		"credential-preserving in-place Move (relay protocol %d required). "+
+		"the final activity check for in-place Move (relay protocol %d required). "+
 		"Waiting for quota reset, or run `mj restart --session %s` first.",
-		sessionID, core.RelayRetiredLoginAndContinuityProtocol, sessionID)
+		sessionID, core.RelayIdleMoveProtocol, sessionID)
 }
 
 // Format a deferred environment change notice for a same-target Move.
@@ -32,13 +32,32 @@ func DeferredEnvironmentChangeNotice(change string) string {
 	return fmt.Sprintf("%s takes effect when this session's environment is next recreated", change)
 }
 
-// Validate that a worker supports Slice 5A in-place moves.
-func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, isAutomaticQuota bool) error {
-	if workerProtocol >= core.RelayRetiredLoginAndContinuityProtocol {
-		return nil
-	}
-	if isAutomaticQuota {
+// Validate that a worker supports the requested in-place Move.
+func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, idleFor core.MovePurpose) error {
+	if idleFor == core.MovePurposeQuotaRetry && workerProtocol < core.RelayIdleMoveProtocol {
 		return errors.New(PreReleaseWorkerQuotaNotice(sessionID))
 	}
-	return errors.New(PreReleaseWorkerManualRefusal(sessionID))
+	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {
+		return errors.New(PreReleaseWorkerManualRefusal(sessionID))
+	}
+	if idleFor != "" && workerProtocol < core.RelayIdleMoveProtocol {
+		return errors.New("this worker cannot check for new work during Move. Prepare Move again and confirm interruption")
+	}
+	return nil
+}
+
+// CheckMoveActivity binds the interruption warning to the same worker
+// capability and activity checks at preparation and acceptance. Older
+// in-place workers may interrupt work that starts during staging.
+func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOperationalState, harness core.HarnessKind, quota bool) core.MovePurpose {
+	purpose := core.MovePurposeManual
+	if quota && preparation.InPlace && !preparation.CrossHarness {
+		purpose = core.MovePurposeQuotaRetry
+	}
+	if preparation.InPlace && purpose == core.MovePurposeManual &&
+		(state.RelayProtocolVersion == nil || *state.RelayProtocolVersion < core.RelayIdleMoveProtocol) {
+		preparation.Active = true
+	}
+	preparation.Active = preparation.Active || !state.SafeToMove(harness, purpose)
+	return purpose
 }

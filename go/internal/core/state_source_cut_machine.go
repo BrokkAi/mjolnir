@@ -104,7 +104,7 @@ func PostStopError(
 	suspendPending bool,
 	upgradeFailure bool,
 	deferred bool,
-	quotaUnrequested bool,
+	moveUnrequested bool,
 	mode PostStopWorkerMode,
 ) PostStopErrorDecision {
 	if shutdownOrCancelled || suspendPending {
@@ -116,7 +116,7 @@ func PostStopError(
 	case PostStopWorkerModeProbeFailed:
 		return PostStopErrorDecisionProbeFailed
 	case PostStopWorkerModeAbsent, PostStopWorkerModeCheckpointOnly:
-		if upgradeFailure || deferred || quotaUnrequested {
+		if upgradeFailure || deferred || moveUnrequested {
 			return PostStopErrorDecisionRestartRefusedOriginDelta
 		}
 		return PostStopErrorDecisionAlreadyStopped
@@ -131,13 +131,14 @@ func PostStopError(
 
 // SourceCutMachineRequiredProtocol selects the strongest worker capability needed by
 // this cut; false when none is.
-func SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, idleSuspend, skipCheckoutHolders bool) (uint32, bool) {
+func SourceCutMachineRequiredProtocol(idleMove, mirrorSuspend, idleSuspend, skipCheckoutHolders bool) (uint32, bool) {
+	if idleMove {
+		return RelayIdleMoveProtocol, true
+	}
 	if idleSuspend || skipCheckoutHolders {
 		return RelaySkipCheckoutHoldersProtocol, true
 	}
-	if quotaMove {
-		return RelayCutCheckedQuiesceProtocol, true
-	} else if mirrorSuspend {
+	if mirrorSuspend {
 		return RelayManagedWorktreeSyncProtocol, true
 	}
 	return 0, false

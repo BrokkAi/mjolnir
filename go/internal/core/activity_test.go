@@ -12,6 +12,7 @@ package core
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -751,10 +752,14 @@ func TestDurableGoalIntentAllowsReplacementWithoutDiscardingActualWork(t *testin
 	if !DriverPresent(&goal) || HasWorkInFlight(&goal) || !IsQuiet(&goal) {
 		t.Fatal("goal intent")
 	}
+	move := func(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
+		ctx := NewMoveIdleContext(harness, purpose)
+		return IdleFor(facts, &ctx, EpochMillis()).IsIdle()
+	}
 	for _, harness := range []HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi} {
 		if !SafeToReplace(&goal, harness) ||
-			!SafeToMove(&goal, harness, MovePurposeManual) ||
-			!SafeToMove(&goal, harness, MovePurposeQuotaRetry) {
+			!move(&goal, harness, MovePurposeManual) ||
+			!move(&goal, harness, MovePurposeQuotaRetry) {
 			t.Fatalf("%v: goal intent blocks replacement", harness)
 		}
 		if wait := RoutineCheckpointWait(&goal, harness); wait != nil {
@@ -780,7 +785,7 @@ func TestDurableGoalIntentAllowsReplacementWithoutDiscardingActualWork(t *testin
 		addWork(&busy)
 		if !HasWorkInFlight(&busy) ||
 			SafeToReplace(&busy, HarnessKindCodex) ||
-			SafeToMove(&busy, HarnessKindCodex, MovePurposeQuotaRetry) ||
+			move(&busy, HarnessKindCodex, MovePurposeQuotaRetry) ||
 			RoutineCheckpointWait(&busy, HarnessKindCodex) == nil {
 			t.Fatalf("%+v", busy)
 		}
@@ -794,9 +799,9 @@ func TestDurableGoalIntentAllowsReplacementWithoutDiscardingActualWork(t *testin
 	queued.QueuedCommands = 1
 	if !HasWorkInFlight(&queued) ||
 		SafeToReplace(&queued, HarnessKindCodex) ||
-		SafeToMove(&queued, HarnessKindCodex, MovePurposeManual) ||
+		!move(&queued, HarnessKindCodex, MovePurposeManual) ||
 		RoutineCheckpointWait(&queued, HarnessKindCodex) == nil ||
-		SafeToMove(&queued, HarnessKindCodex, MovePurposeQuotaRetry) {
+		!move(&queued, HarnessKindCodex, MovePurposeQuotaRetry) {
 		t.Fatal("queued")
 	}
 	closed := goal
@@ -812,101 +817,91 @@ func TestDurableGoalIntentAllowsReplacementWithoutDiscardingActualWork(t *testin
 	}
 }
 
-func TestChildQuotaMoveToleratesHarnessBackgroundButTopLevelMoveDoesNot(t *testing.T) {
+func TestQuotaMoveKeepsForegroundAndProviderBlockers(t *testing.T) {
 	now := EpochMillis()
+	id := "command"
 	for _, row := range []struct {
 		name    string
 		harness HarnessKind
-		change  func(*ActivityFacts)
+		change  func(*RelayOperationalState)
 	}{
-		{"background command", HarnessKindClaude, func(f *ActivityFacts) { f.BackgroundCommands = 1 }},
-		{"hosted agent terminal", HarnessKindClaude, func(f *ActivityFacts) { f.ActiveAgentTerminals = 1 }},
-		{"Antigravity task", HarnessKindAntigravity, func(f *ActivityFacts) { f.AntigravityTaskStartedAtMs = agentI64(now - 1) }},
-		{"imminent task notification", HarnessKindClaude, func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now) }},
-		{"Kimi inventory unknown", HarnessKindKimi, func(f *ActivityFacts) { f.BackgroundWorkKnown = nil }},
-		{"Kimi inventory unsynchronized", HarnessKindKimi, func(f *ActivityFacts) { f.BackgroundWorkKnown = agentBool(false) }},
-		{"Antigravity inventory unsynchronized", HarnessKindAntigravity, func(f *ActivityFacts) { f.BackgroundWorkKnown = agentBool(false) }},
+		{"background command", HarnessKindClaude, func(s *RelayOperationalState) { s.BackgroundCommands = []BackgroundCommand{{ID: id}} }},
+		{"hosted agent terminal", HarnessKindClaude, func(s *RelayOperationalState) { s.ActiveAgentTerminals = []ActiveAgentTerminal{{}} }},
+		{"Antigravity task", HarnessKindAntigravity, func(s *RelayOperationalState) {
+			s.BackgroundCommands = []BackgroundCommand{BackgroundCommandAntigravity(id, now-1, "task")}
+			s.BackgroundNeeded = agentBool(false)
+		}},
+		{"imminent task notification", HarnessKindClaude, func(s *RelayOperationalState) { s.TaskSettledAtMs = &now }},
+		{"Kimi inventory unknown", HarnessKindKimi, func(s *RelayOperationalState) { s.BackgroundWorkKnown = nil }},
+		{"Kimi inventory unsynchronized", HarnessKindKimi, func(s *RelayOperationalState) { s.BackgroundWorkKnown = agentBool(false) }},
+		{"Antigravity inventory unsynchronized", HarnessKindAntigravity, func(s *RelayOperationalState) { s.BackgroundWorkKnown = agentBool(false) }},
+		{"user shell", HarnessKindClaude, func(s *RelayOperationalState) { s.ActiveUserShells = []ActiveUserShell{{}} }},
+		{"running execution", HarnessKindClaude, func(s *RelayOperationalState) { s.Execution = RelayExecutionStateRunning }},
+		{"closing execution", HarnessKindClaude, func(s *RelayOperationalState) { s.Execution = RelayExecutionStateClosing }},
+		{"closed execution", HarnessKindClaude, func(s *RelayOperationalState) { s.Execution = RelayExecutionStateClosed }},
+		{"active prompt", HarnessKindClaude, func(s *RelayOperationalState) { s.ActivePrompt = &ActiveRelayPrompt{StartedAtMs: now} }},
+		{"active harness turn", HarnessKindClaude, func(s *RelayOperationalState) { s.HarnessTurn = &HarnessTurn{StartedAtMs: now} }},
+		{"tool in flight", HarnessKindClaude, func(s *RelayOperationalState) { s.ToolsInFlight = []InFlightToolCall{activityTool("bash", now)} }},
+		{"running goal", HarnessKindClaude, func(s *RelayOperationalState) { s.Goal.Execution.Status = "running" }},
+		{"goal pending resume", HarnessKindClaude, func(s *RelayOperationalState) { s.Goal.PendingResume = &id }},
+		{"goal decision", HarnessKindClaude, func(s *RelayOperationalState) { s.Goal.Decision = &GoalDecision{} }},
+		{"foreign checkpoint barrier", HarnessKindClaude, func(s *RelayOperationalState) { s.CheckpointBarrier = &id }},
+		{"checkpoint-only worker", HarnessKindClaude, func(s *RelayOperationalState) { s.CheckpointOnly = true }},
+		{"ACP not ready", HarnessKindClaude, func(s *RelayOperationalState) { s.ACPReady = agentBool(false) }},
+		{"capacity retry", HarnessKindClaude, func(s *RelayOperationalState) { s.CapacityRetry = &CapacityRetry{} }},
+		{"Codex goal state unsynchronized", HarnessKindCodex, func(s *RelayOperationalState) { s.Goal.Known = false }},
+		{"failed harness preparation", HarnessKindClaude, func(s *RelayOperationalState) {
+			s.HarnessPreparation = HarnessPreparationFailed{Step: "start", Error: "failed", AtMs: now}
+		}},
+		{"held steering", HarnessKindClaude, func(s *RelayOperationalState) { s.Steering = &SteeringOperation{Status: SteeringStatusUnconfirmed} }},
+		{"steering settling", HarnessKindClaude, func(s *RelayOperationalState) { s.Steering = &SteeringOperation{Status: SteeringStatusPending} }},
+		{"review open", HarnessKindClaude, func(s *RelayOperationalState) { s.ReviewOpen = true }},
 	} {
-		facts := activityFacts(func(f *ActivityFacts) {
-			f.GoalSynchronized = true
-			f.BackgroundWorkKnown = agentBool(true)
-			f.AcpReady = agentBool(true)
-		})
-		row.change(&facts)
-		if !SafeToMove(&facts, row.harness, MovePurposeChildQuotaRetry) {
-			t.Errorf("%s: managed-child quota Move is blocked", row.name)
+		state := RelayOperationalState{
+			Execution:           RelayExecutionStateIdle,
+			Goal:                GoalState{Known: true, Execution: &GoalExecution{Status: "idle"}},
+			BackgroundWorkKnown: agentBool(true),
+			ACPReady:            agentBool(true),
 		}
-		if SafeToReplace(&facts, row.harness) ||
-			SafeToMove(&facts, row.harness, MovePurposeManual) ||
-			SafeToMove(&facts, row.harness, MovePurposeQuotaRetry) {
-			t.Errorf("%s: strict replacement or top-level quota Move is allowed", row.name)
-		}
-	}
-
-	legacyAntigravity := activityFacts(func(f *ActivityFacts) {
-		f.GoalSynchronized = true
-		f.BackgroundWorkKnown = nil
-	})
-	if !SafeToMove(&legacyAntigravity, HarnessKindAntigravity, MovePurposeChildQuotaRetry) {
-		t.Fatal("managed-child quota Move waits for legacy Antigravity task tracking")
-	}
-}
-
-func TestChildQuotaMoveKeepsEveryForegroundAndProviderBlocker(t *testing.T) {
-	for _, row := range []struct {
-		name    string
-		harness HarnessKind
-		change  func(*ActivityFacts)
-	}{
-		{"user shell", HarnessKindClaude, func(f *ActivityFacts) { f.ActiveUserShells = 1 }},
-		{"running execution", HarnessKindClaude, func(f *ActivityFacts) { f.Execution = RelayExecutionStateRunning }},
-		{"closing execution", HarnessKindClaude, func(f *ActivityFacts) { f.Execution = RelayExecutionStateClosing }},
-		{"closed execution", HarnessKindClaude, func(f *ActivityFacts) { f.Execution = RelayExecutionStateClosed }},
-		{"active prompt", HarnessKindClaude, func(f *ActivityFacts) { f.PromptStartedAtMs = agentI64(activityNow) }},
-		{"active harness turn", HarnessKindClaude, func(f *ActivityFacts) { f.HarnessTurnStartedAtMs = agentI64(activityNow) }},
-		{"tool in flight", HarnessKindClaude, func(f *ActivityFacts) { f.ToolsInFlight = []InFlightToolCall{activityTool("bash", activityNow)} }},
-		{"queued command", HarnessKindClaude, func(f *ActivityFacts) { f.QueuedCommands = 1 }},
-		{"running goal", HarnessKindClaude, func(f *ActivityFacts) { f.GoalRunning = true }},
-		{"goal pending resume", HarnessKindClaude, func(f *ActivityFacts) { f.GoalPendingResume = true }},
-		{"goal decision", HarnessKindClaude, func(f *ActivityFacts) { f.GoalDecision = true }},
-		{"foreign checkpoint barrier", HarnessKindClaude, func(f *ActivityFacts) { f.CheckpointBarrier = true }},
-		{"checkpoint-only worker", HarnessKindClaude, func(f *ActivityFacts) { f.CheckpointOnly = true }},
-		{"ACP not ready", HarnessKindClaude, func(f *ActivityFacts) { f.AcpReady = agentBool(false) }},
-		{"capacity retry", HarnessKindClaude, func(f *ActivityFacts) { f.CapacityRetryArmed = true }},
-		{"Codex goal state unsynchronized", HarnessKindCodex, func(f *ActivityFacts) { f.GoalSynchronized = false }},
-	} {
-		facts := activityFacts(func(f *ActivityFacts) {
-			f.GoalSynchronized = true
-			f.BackgroundWorkKnown = agentBool(true)
-			f.AcpReady = agentBool(true)
-		})
-		row.change(&facts)
-		if SafeToMove(&facts, row.harness, MovePurposeChildQuotaRetry) {
-			t.Errorf("%s: managed-child quota Move is allowed", row.name)
+		row.change(&state)
+		if state.SafeToMove(row.harness, MovePurposeQuotaRetry) {
+			t.Errorf("%s: quota Move is allowed", row.name)
 		}
 	}
 }
 
-func TestQuotaMoveRejectsFailedPreparationAndQueueHoldingSteering(t *testing.T) {
-	for _, purpose := range []MovePurpose{MovePurposeQuotaRetry, MovePurposeChildQuotaRetry} {
-		failedSnapshot := NewRelaySnapshot("failed-preparation")
-		failed := failedSnapshot.OperationalState()
-		failed.Execution = RelayExecutionStateIdle
-		failed.ACPReady = agentBool(true)
-		failed.HarnessPreparation = HarnessPreparationFailed{Step: "start", Error: "failed", AtMs: activityNow}
-		if failed.SafeToMove(HarnessKindClaude, purpose) {
-			t.Errorf("%v: failed harness preparation is movable", purpose)
-		}
-
-		steeringSnapshot := NewRelaySnapshot("held-steering")
-		steering := steeringSnapshot.OperationalState()
-		steering.Execution = RelayExecutionStateIdle
-		steering.ACPReady = agentBool(true)
-		steering.Steering = &SteeringOperation{Status: SteeringStatusPending}
-		if steering.SafeToMove(HarnessKindClaude, purpose) {
-			t.Errorf("%v: queue-holding steering is movable", purpose)
+// Hard-won: 6b67bcb646: child quota Move discarded native agents and monitors with leftover tasks.
+func TestQuotaMovePreservesNativeAndMonitorBlockersUntilTheySettle(t *testing.T) {
+	snapshot := NewRelaySnapshot("quota")
+	native := "native"
+	snapshot.NativeSessionID = &native
+	snapshot.NativeAgents = map[string]NativeAgent{"agent": {State: NativeAgentStateRunning}}
+	check := func(state RelayOperationalState, want ...string) {
+		t.Helper()
+		ctx := NewSuspendIdleContext(HarnessKindClaude)
+		for _, needed := range []*bool{nil, agentBool(false)} {
+			state.BackgroundNeeded = needed
+			reasons := state.IdleFor(&ctx, activityNow).Reasons()
+			if !slices.Equal(reasons, want) {
+				t.Errorf("suspend blockers = %q, want only %q", reasons, want)
+			}
+			if state.QuotaMoveWorkInFlight() != (len(want) != 0) {
+				t.Errorf("quota retry disagrees with suspend blockers %q", reasons)
+			}
+			for _, purpose := range []MovePurpose{MovePurposeManual, MovePurposeQuotaRetry} {
+				if state.SafeToMove(HarnessKindClaude, purpose) != (len(want) == 0) {
+					t.Errorf("Move purpose %v with blocker %q, background needed %v", purpose, want, needed)
+				}
+			}
 		}
 	}
+	check(snapshot.OperationalState(), "background work: 1 native agent(s)")
+	snapshot.NativeAgents["agent"] = NativeAgent{State: NativeAgentStateCompleted}
+	state := snapshot.OperationalState()
+	state.BackgroundCommands = []BackgroundCommand{{ID: "monitor:1"}}
+	check(state, "1 live monitor(s)")
+	state.BackgroundCommands = nil
+	check(state)
 }
 
 func TestDashboardIdleUsesMonitorAndBackgroundInventory(t *testing.T) {

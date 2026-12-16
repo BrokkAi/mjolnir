@@ -66,15 +66,25 @@ func TestQuotaMovePreflightRefusesARecordedHandback(t *testing.T) {
 	action := core.AssessmentActionRecoverQuota
 	assessment.Action = &action
 	operational.Assessment = &assessment
-	if _, err := QuotaMoveFingerprint("child", "base", &operational, true); err != nil {
-		t.Fatalf("a quota stop with no handback must fingerprint: %v", err)
+	native := "native"
+	operational.NativeSessionID = &native
+	ready := true
+	operational.ACPReady = &ready
+	operational.BackgroundCommands = []core.BackgroundCommand{{ID: "terminal:1"}}
+	if _, err := QuotaMoveFingerprint("child", "base", &operational); !errors.Is(err, ErrQuotaMoveBusy) {
+		t.Fatalf("quota stop with a running command should defer: %v", err)
+	}
+	unneeded := false
+	operational.BackgroundNeeded = &unneeded
+	if _, err := QuotaMoveFingerprint("child", "base", &operational); err != nil {
+		t.Fatalf("a quota stop with only unneeded work must fingerprint: %v", err)
 	}
 	operational.RecordedHandbacks = append(operational.RecordedHandbacks, core.SubagentHandback{
 		CommandID:    "request",
 		Message:      "Finished",
 		RecordedAtMs: 2,
 	})
-	if _, err := QuotaMoveFingerprint("child", "base", &operational, true); err == nil {
+	if _, err := QuotaMoveFingerprint("child", "base", &operational); err == nil {
 		t.Fatal("a recorded handback must refuse the quota Move")
 	}
 }

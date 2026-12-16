@@ -113,6 +113,9 @@ function installCommonRoutes(server, { transcripts = {}, extra } = {}) {
   }));
   server.handle('GET', '/api/v1/push/key', () => ({ json: { public_key: 'BE2e' } }));
   server.handle('GET', '/api/v1/push/status', () => ({ json: { subscribed: false, error: null } }));
+  server.handle('GET', '/api/v1/usage/report', () => ({
+    json: { since_ms: 0, until_ms: 1, hours: [], profiles: [], sessions: [], cost_usd_ticks: { Ok: 0 } },
+  }));
   if (extra) extra(server);
 }
 

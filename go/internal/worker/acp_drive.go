@@ -1056,7 +1056,7 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 				return "", err
 			}
 		}
-		spawnedID, err := d.terminals.createWithID(terminalID, spawn, d.events)
+		spawnedID, err := d.terminals.createWithID(terminalID, spawn)
 		if err != nil {
 			return "", err
 		}
@@ -2189,7 +2189,7 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 		planImplementationSlot, opened, agentOutputCount, lastAgentMessage, liveHistoryEnabled,
 		nativeSessionUsed, sessionOpen, grokUsage, boundary)
 	pendingElicitations.close()
-	terminals.Shutdown(context.WithoutCancel(ctx), events)
+	terminals.Shutdown(context.WithoutCancel(ctx))
 	return restart, err
 }
 

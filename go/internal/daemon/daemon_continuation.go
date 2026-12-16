@@ -130,7 +130,7 @@ func (r quotaRetry) blocked(view *client.ManagedSessionView, now time.Time) bool
 	if !equalOptions(r.revision, optionalAssessmentRevision(view)) {
 		return false
 	}
-	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().Facts().QuotaMoveWorkInFlight()
+	return r.after.After(now) || r.waitForWork && view.Snapshot != nil && view.Snapshot.Operational.Get().QuotaMoveWorkInFlight()
 }
 
 func (r quotaRetry) panickedFor(view *client.ManagedSessionView) bool {
@@ -181,18 +181,19 @@ func equalOptions[T comparable](a, b *T) bool {
 }
 
 func failedQuotaAttempt(retries map[string]quotaRetry, id string, view *client.ManagedSessionView) {
-	revision := optionalAssessmentRevision(view)
-	failures := uint32(1)
-	if previous, found := retries[id]; found && equalOptions(previous.revision, revision) {
-		// saturating_add
-		failures = previous.failures
-		if failures != ^uint32(0) {
-			failures++
-		}
+	retry := quotaRetry{revision: optionalAssessmentRevision(view)}
+	retry.backoff(retries[id])
+	retries[id] = retry
+}
+
+func (r *quotaRetry) backoff(previous quotaRetry) {
+	r.failures = 1
+	if equalOptions(previous.revision, r.revision) {
+		r.failures = min(previous.failures, ^uint32(0)-1) + 1
 	}
 	// Retain the existing 30-second retry cadence and recovery policy ceiling.
-	delay := core.BackoffDelay(30*time.Second, quotaRetryBackoffCeiling, failures)
-	retries[id] = quotaRetry{revision: revision, failures: failures, after: time.Now().Add(delay)}
+	delay := core.BackoffDelay(30*time.Second, quotaRetryBackoffCeiling, r.failures)
+	r.after = time.Now().Add(delay)
 }
 
 func panickedQuotaAttempt(retries map[string]quotaRetry, id string, evidence quotaEvidence) {
@@ -1230,10 +1231,21 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 // A worker update can settle the work without changing the assessment.
 // The tick also covers completion racing preparation or admission.
 func (s *continuationService) deferQuotaMove(id string, p *pending) {
-	s.retryAfter[id] = quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
+	retry := quotaRetry{revision: optionalAssessmentRevision(&p.view), waitForWork: true}
+	latest := s.latest[id]
+	if !retry.blocked(&latest, time.Now()) {
+		// Work may already have finished. Recheck once on the next tick.
+		// Repeated refusals without visible work (e.g. a terminal write
+		// only the worker sees) must not restage a Move on every tick.
+		retry.backoff(s.retryAfter[id])
+		if retry.failures == 1 {
+			retry.after = time.Time{}
+		}
+	}
+	s.retryAfter[id] = retry
 	slog.Info("quota Move deferred until active work finishes", "session_id", id)
 	// Submission may have outlived the turn that triggered it.
-	s.publish(id, s.latest[id], false)
+	s.publish(id, latest, false)
 }
 
 // handlePrepared acts on what the quota resolver planned for a session and

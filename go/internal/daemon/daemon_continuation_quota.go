@@ -603,7 +603,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		if operational.RelayProtocolVersion != nil {
 			protocol = *operational.RelayProtocolVersion
 		}
-		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, true); err != nil {
+		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, core.MovePurposeQuotaRetry); err != nil {
 			appendBounded(&fallback.Notice, " "+err.Error())
 			if child {
 				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))

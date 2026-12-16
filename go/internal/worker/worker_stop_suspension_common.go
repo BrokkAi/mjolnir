@@ -44,7 +44,7 @@ func (s *SuspendSignal) pollRequest() (*core.SuspendRequest, error) {
 
 // suspendRequestEqual is Rust's derived PartialEq of SuspendRequest.
 func suspendRequestEqual(a, b core.SuspendRequest) bool {
-	return a.Operation == b.Operation && a.Worker == b.Worker && a.IdleSuspend == b.IdleSuspend && a.Checkout == b.Checkout &&
+	return a.Operation == b.Operation && a.Worker == b.Worker && a.ParentFirst == b.ParentFirst && a.Checkout == b.Checkout &&
 		slices.Equal(a.ChildSessions, b.ChildSessions)
 }
 
@@ -53,6 +53,7 @@ type suspendDelivery uint8
 const (
 	hostSuspend suspendDelivery = iota
 	checkedMove
+	checkedIdleMove
 	checkedIdleSuspend
 )
 
@@ -68,6 +69,8 @@ func requestQuiescenceOnHost(root string, request core.RelayRequestRequestQuiesc
 	delivery := checkedMove
 	if request.IdleSuspend {
 		delivery = checkedIdleSuspend
+	} else if request.IdleFor != "" {
+		delivery = checkedIdleMove
 	}
 	return requestWithGate(root, request.Operation, request.Checkout, request.ChildSessions, delivery, setQuiesced)
 }
@@ -83,7 +86,11 @@ func requestWithGate(root string, operation string, checkout string, childSessio
 		Checkout:      checkout,
 		ChildSessions: childSessions,
 	}
-	if _, err := core.ValidateAcceptedScope(root, expected.Operation, expected.Checkout, expected.ChildSessions, delivery == checkedMove); err != nil {
+	// Move always requires exclusive checkout access, even when the
+	// checkpoint worker performs the final check after the parent exits.
+	exclusive := delivery == checkedMove || delivery == checkedIdleMove
+	parentFirst := delivery == checkedIdleSuspend || delivery == checkedIdleMove
+	if _, err := core.ValidateAcceptedScope(root, expected.Operation, expected.Checkout, expected.ChildSessions, exclusive); err != nil {
 		return nil, err
 	}
 	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendReceipt)
@@ -113,7 +120,7 @@ func requestWithGate(root string, operation string, checkout string, childSessio
 	}
 	if found && existing.Operation == expected.Operation && existing.Worker == identity {
 		// Fail closed rather than overwriting a conflicting same-worker request.
-		if !existing.MatchesCapture(&expected) || existing.IdleSuspend != (delivery == checkedIdleSuspend) {
+		if !existing.MatchesCapture(&expected) || existing.ParentFirst != parentFirst {
 			return nil, errors.New("persisted suspend request scope does not match accepted suspend")
 		}
 		setQuiesced(true)
@@ -121,7 +128,7 @@ func requestWithGate(root string, operation string, checkout string, childSessio
 		return &existing, nil
 	}
 	request := core.SuspendRequest{
-		IdleSuspend:   delivery == checkedIdleSuspend,
+		ParentFirst:   parentFirst,
 		Operation:     expected.Operation,
 		Worker:        identity,
 		Checkout:      expected.Checkout,
@@ -254,7 +261,7 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 		if outcome == nil {
 			capture.SkipCheckoutHolders = accepted.SkipsCheckoutHolders()
 			mode := drainLiveCheckout
-			if request.IdleSuspend && len(capture.ChildSessions) > 0 {
+			if request.ParentFirst && len(capture.ChildSessions) > 0 {
 				// The daemon cannot stop borrowers until the parent has
 				// accepted the idle cut. Leave their jobs and the outside
 				// holder check to the scoped checkpoint worker.
