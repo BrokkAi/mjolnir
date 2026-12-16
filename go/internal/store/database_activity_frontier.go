@@ -190,7 +190,9 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 			continue
 		}
 		entry := r.ActivityFeedEntry
-		entry.FormMessage = nil
+		if r.State != ActivityRetained {
+			entry.FormMessage = nil
+		}
 		data, err := json.Marshal(entry)
 		if err != nil {
 			return err

@@ -4000,6 +4000,7 @@
     },
     "Activity": {
       "in": [
+        "internal/cli/dashboard_io_spawn.go",
         "internal/tui/priority.go"
       ]
     },
@@ -6716,6 +6717,7 @@
     "Could not save read status for %s: %s": {
       "in": [
         "internal/cli/dashboard.go",
+        "internal/cli/dashboard_io_spawn.go",
         "internal/cli/dashboard_run.go"
       ]
     },

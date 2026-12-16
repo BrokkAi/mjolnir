@@ -27,11 +27,13 @@ func TestActivityFeedMigrationAndRestart(t *testing.T) {
 	}
 	after := *before
 	after.Revision++
-	after.HighWaterSeq = 1
+	after.HighWaterSeq = 2
 	after.ReadThroughSeq = 1
 	after.Cutoffs = maps.Clone(before.Cutoffs)
 	after.Cutoffs[s.ID] = 10
 	after.Rows = map[string]ActivityRow{"key": {State: ActivityRetained, ActivityFeedEntry: core.ActivityFeedEntry{Seq: 1, SessionID: s.ID, Kind: core.ActivityCompletion, Completion: &core.NotificationStackEntry{CompletedOrdinal: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "message:10"}}}}}
+	prompt := "Which project?"
+	after.Rows["pending"] = ActivityRow{State: ActivityRetained, ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: s.ID, Seq: 2, Holder: s.ID, RequestID: "a", FormMessage: &prompt}}
 	schemaTestMust(t, commitActivity(c, before, &after))
 	if err := commitActivity(c, before, &after); err == nil {
 		t.Fatal("stale update succeeded")

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -33,7 +34,7 @@ type activityPublication struct {
 func (o *activityOwner) publish(s *store.ActivityState) {
 	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
 	for _, r := range s.Rows {
-		if r.State == store.ActivityRetained && (r.Kind != core.ActivityForm || r.FormMessage != nil) {
+		if r.State == store.ActivityRetained {
 			f.Entries = append(f.Entries, r.ActivityFeedEntry)
 		}
 	}
@@ -48,7 +49,11 @@ func activityKey(e core.ActivityFeedEntry) string {
 	case core.ActivityDecision:
 		return prefix + e.DecisionID
 	case core.ActivityForm:
-		return prefix + fmt.Sprintf("%q:%t:%q", e.Holder, e.Native, e.RequestID)
+		request := e.RequestID
+		if role, inner, ok := wiretypes.ParseReviewerQuestionID(request); !e.Native && ok && role == e.Holder {
+			request = inner
+		}
+		return prefix + fmt.Sprintf("%q:%t:%q", e.Holder, e.Native, request)
 	case core.ActivityFailure:
 		return prefix
 	case core.ActivityWorkComplete:
@@ -59,14 +64,19 @@ func activityKey(e core.ActivityFeedEntry) string {
 	panic("unknown Activity kind")
 }
 
-func activityCandidates(p *wiretypes.RuntimeProjection) map[string]store.ActivityRow {
+func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.ActivityRow, []string) {
+	var keys []string
 	result := map[string]store.ActivityRow{}
 	add := func(e core.ActivityFeedEntry, muted bool) {
 		state := store.ActivityRetained
 		if muted {
 			state = store.ActivitySuppressed
 		}
-		result[activityKey(e)] = store.ActivityRow{ActivityFeedEntry: e, State: state}
+		key := activityKey(e)
+		if _, ok := result[key]; !ok {
+			keys = append(keys, key)
+		}
+		result[key] = store.ActivityRow{ActivityFeedEntry: e, State: state}
 	}
 	for _, form := range p.ActivityForms {
 		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
@@ -115,7 +125,7 @@ func activityCandidates(p *wiretypes.RuntimeProjection) map[string]store.Activit
 			add(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: id, CreatedAtMs: e.CompletedAtMs, Completion: &e}, muted)
 		}
 	}
-	return result
+	return result, keys
 }
 
 func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool {
@@ -171,7 +181,7 @@ func replacedActivity(old, current store.ActivityRow) bool {
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
-	fresh := activityCandidates(p)
+	fresh, keys := activityCandidates(p)
 	for key, r := range s.Rows {
 		if current, ok := fresh[key]; ok {
 			if replacedActivity(r, current) {
@@ -226,7 +236,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 	}
 	// Sort per-session completions by ordinal before merging by timestamp.
 	// Clamping backwards clocks keeps the final comparator transitive.
-	keys := slices.Sorted(maps.Keys(fresh))
+	keys = slices.DeleteFunc(keys, func(k string) bool { _, newEvent := fresh[k]; return !newEvent })
 	slices.SortStableFunc(keys, func(a, b string) int {
 		x, y := fresh[a], fresh[b]
 		if c := cmp.Compare(x.Kind, y.Kind); c != 0 {
@@ -238,7 +248,11 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 		if x.Completion != nil {
 			return cmp.Compare(x.Completion.CompletedOrdinal, y.Completion.CompletedOrdinal)
 		}
-		return 0
+		// Pending request order is authoritative when raise times tie.
+		if x.Kind == core.ActivityForm {
+			return 0
+		}
+		return strings.Compare(a, b)
 	})
 	times := map[string]int64{}
 	latest := map[string]int64{}

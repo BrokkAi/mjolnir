@@ -325,3 +325,16 @@ it('keeps both requests in FIFO order around a different session’s update', ()
     stop();
   }
 });
+
+it('interleaves browser launch failures without reordering the shared FIFO by timestamp', () => {
+  const feed = { incarnation: 'stream', revision: 1, read_through_seq: 0, high_water_seq: 4, entries: [1, 4].map(seq => ({
+    kind: 'completion' as const, seq, session_id: 's', created_at_ms: 10 - seq,
+    completion: { completed_ordinal: seq, kind: 'important' as const, message: 'none' as const },
+  })) };
+  const launches = [0, 2, 2, 4].map((after_activity_seq, i) => ({ id: String(i), workspace_id: 'w', after_activity_seq }));
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed, launch_failures: launches }),
+    sessionsById: { s: liveRow('s') }, decisionCards: [] });
+  expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual([
+    'launch-failure:0', 'completion:s:1', 'launch-failure:1', 'launch-failure:2', 'completion:s:4', 'launch-failure:3',
+  ]);
+});

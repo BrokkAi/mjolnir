@@ -895,6 +895,7 @@ export interface ViewerReviewConfig {
 }
 
 export interface ViewerLaunchFailure {
+  after_activity_seq?: number;
   created_at_ms?: number;
   id: string;
   workspace_id: string;

@@ -172,14 +172,14 @@ func TestActivityFeedPendingFormsAreIndependent(t *testing.T) {
 		owner.publish(&s)
 		return owner.current.Load().feed.Entries
 	}
-	a, b := attnRequest("a", "first"), attnRequest("b", "second")
+	a, b := attnRequest("9", "first"), attnRequest("10", "second")
 	entries := publish(a, b)
 	if len(entries) != 2 || *entries[0].FormMessage != "first" || *entries[1].FormMessage != "second" {
 		t.Fatalf("forms: %+v", entries)
 	}
 	advanceActivity(&s, 2)
 	entries = publish(a)
-	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].RequestID != "a" {
+	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].RequestID != "9" {
 		t.Fatalf("after answering b: %+v", entries)
 	}
 }
@@ -255,5 +255,38 @@ func TestActivityFeedSettlesLocatorAfterRead(t *testing.T) {
 	entries := o.current.Load().feed.Entries
 	if len(entries) != 1 || entries[0].Seq != 1 || entries[0].Completion.Message != (core.EntryMessageFound{Value: "earlier"}) {
 		t.Fatalf("selector after read: %+v", entries)
+	}
+}
+
+func TestActivityFeedReviewerPermissionHasOnePosition(t *testing.T) {
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	p.Records.GetMut("child").NotificationsIgnored = true
+	m := core.MaterializedSessionEmpty("child")
+	request := attnRequest("permission", "Allow?")
+	request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	m.PendingElicitations = []core.ElicitationRequest{request}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	question := wiretypes.ReviewerQuestion{Role: "child", Request: request}
+	review := attnReview("parent", core.TurnReviewPhaseRunning{Roles: []core.RoleStatus{}})
+	review.Questions = []wiretypes.ReviewerQuestion{question}
+	p.Metadata.Reviews = []wiretypes.RuntimeReviewView{review}
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func() core.ActivityFeedEntry {
+		p.ActivityForms = attnProjectStates(&p, attnRecordIDs(&p)).forms
+		reconcileActivity(&s, &p)
+		var o activityOwner
+		o.publish(&s)
+		entries := o.current.Load().feed.Entries
+		if len(entries) != 1 || entries[0].SessionID != "parent" || entries[0].Holder != "child" {
+			t.Fatalf("mirrored request: %+v", entries)
+		}
+		return entries[0]
+	}
+	direct := publish()
+	p.Transcripts.Remove("child")
+	mirrored := publish()
+	if direct.Seq != mirrored.Seq || direct.RequestID != request.ID || mirrored.RequestID != question.SessionRequest().ID {
+		t.Fatalf("route changed identity: %+v -> %+v", direct, mirrored)
 	}
 }

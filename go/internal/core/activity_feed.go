@@ -19,21 +19,20 @@ const (
 	ActivityFailure      ActivityKind = "failure"
 )
 
-// Only completions outlive their source. Retain their transcript selector,
-// never the text of a reply or an interactive request.
+// Completions keep a transcript selector. A live form carries its prompt
+// so it stays readable while the worker reconnects after a restart.
 type ActivityFeedEntry struct {
-	Seq         uint64                  `json:"seq"`
-	Kind        ActivityKind            `json:"kind"`
-	SessionID   string                  `json:"session_id"`
-	CreatedAtMs int64                   `json:"created_at_ms"`
-	DecisionID  string                  `json:"decision_id,omitempty"`
-	Completion  *NotificationStackEntry `json:"completion,omitempty"`
-	Holder      string                  `json:"holder,omitempty"`
-	RequestID   string                  `json:"request_id,omitempty"`
-	Native      bool                    `json:"native,omitempty"`
-	// Form text is hydrated from the current request, never written to SQLite.
-	FormMessage      *string          `json:"form_message,omitempty"`
-	EpisodeID        string           `json:"episode_id,omitempty"`
-	FailureGen       uint64           `json:"failure_gen,omitempty"`
-	FailureAttention SessionAttention `json:"failure_attention,omitempty"`
+	Seq              uint64                  `json:"seq"`
+	Kind             ActivityKind            `json:"kind"`
+	SessionID        string                  `json:"session_id"`
+	CreatedAtMs      int64                   `json:"created_at_ms"`
+	DecisionID       string                  `json:"decision_id,omitempty"`
+	Completion       *NotificationStackEntry `json:"completion,omitempty"`
+	Holder           string                  `json:"holder,omitempty"`
+	RequestID        string                  `json:"request_id,omitempty"`
+	Native           bool                    `json:"native,omitempty"`
+	FormMessage      *string                 `json:"form_message,omitempty"`
+	EpisodeID        string                  `json:"episode_id,omitempty"`
+	FailureGen       uint64                  `json:"failure_gen,omitempty"`
+	FailureAttention SessionAttention        `json:"failure_attention,omitempty"`
 }

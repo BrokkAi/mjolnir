@@ -425,6 +425,11 @@ func (r *RuntimeState) installBrowserProjectSource(id string, resolved resolvedP
 func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchFailure *server.ViewerLaunchFailure) {
 	withOwner(r, func(*runtimeStateOwner) struct{} {
 		r.browser.With(func(browser *browserState) {
+			if activity := r.activity.current.Load(); launchFailure != nil && activity != nil {
+				failure := *launchFailure
+				failure.AfterActivitySeq = activity.feed.HighWaterSeq
+				launchFailure = &failure
+			}
 			if browser.inputs.recordAction(id, errorArg, launchFailure) {
 				r.publishRevision()
 			}

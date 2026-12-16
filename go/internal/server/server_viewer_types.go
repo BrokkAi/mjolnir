@@ -336,7 +336,9 @@ type ViewerChildren = core.SnapshotMap[string, core.SnapshotMap[string, core.Sub
 // `mj events`; it is not the full local diagnostic file, which can hold
 // credentials.
 type ViewerLaunchFailure struct {
-	CreatedAtMs int64 `json:"created_at_ms,omitempty" serde:"default"`
+	// Browser-only launches retain their position between shared events.
+	AfterActivitySeq uint64 `json:"after_activity_seq,omitempty" serde:"default"`
+	CreatedAtMs      int64  `json:"created_at_ms,omitempty" serde:"default"`
 	// ID identifies the notice itself, so the browser can dismiss one. It is
 	// not a session id.
 	ID          string `json:"id"`

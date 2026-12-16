@@ -655,8 +655,17 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		form        wiretypes.CardForm
 	}
 	var sources []formSource
+	// A review host mirrors the child's own pending elicitations. Prefer
+	// the child's selector while connected and keep the host's as a fallback.
+	type requestKey struct{ holder, id string }
+	seenRequests := map[requestKey]bool{}
 	direct := map[string]wiretypes.CardForm{}
 	collect := func(id string, request core.ElicitationRequest, key string, personOwned bool) {
+		identity := requestKey{id, key}
+		if seenRequests[identity] {
+			return
+		}
+		seenRequests[identity] = true
 		var raised int64
 		if committed != nil {
 			if turn := committed.Turns.GetShared(id); turn != nil {
