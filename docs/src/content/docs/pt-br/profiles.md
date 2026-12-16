@@ -1,7 +1,7 @@
 ---
 title: Perfis e harness
 description: Configurar contas, credenciais, skills, ambientes de execução e relatórios de cota do Codex (incluindo o Amazon Bedrock e provedores de modelos personalizados), do Claude Code, do Kimi Code, do Grok Build, do Muse Code, do OpenCode, do DSH e do Antigravity.
-sourceHash: "eaada7c53153"
+sourceHash: "5ee54e8071e7"
 ---
 
 Um perfil conecta o Mjolnir a um harness de agente de código instalado e a uma
@@ -1232,7 +1232,7 @@ O que isso significa:
 - O comando de retomada do próprio harness, como `codex resume` ou
   `claude --resume`, não lista as sessões que o Mjolnir executa. Encontre-as e
   retome-as pelo Mjolnir: as abas **Ativas**, **Suspensas** e **Arquivadas** da
-  caixa de diálogo de sessões (`prefix+g`), `mj resume` ou `mj history search`.
+  caixa de diálogo de sessões (`prefix+g`), `mj resume` ou `mj history sessions`.
 - A aba **Importação** e o `mj import` leem os diretórios home dos seus perfis,
   então listam apenas as sessões que você executou fora do Mjolnir.
 
@@ -1350,11 +1350,11 @@ o perfil contenha uma cópia do usuário. O seu próprio diretório `skills/` n�
 alterado.
 
 A recuperação de sessões é fornecida pelo servidor MCP `mj-memory`:
-`search_history` e `read_session`. Elas consultam o índice de sessões do
+`list_sessions`, `search_history`, `read_session`, `list_actions` e `summarize_actions`. Elas consultam o índice de sessões do
 controlador nos destinos locais, de contêiner e SSH sem instalar o `sw` nem
 copiar o índice para o destino. `read_session` retorna o título, a ferramenta,
 o projeto, os horários de início e de fim e a contagem de mensagens da sessão
-com cada página. Ela lê de trás para a frente com `tail` ou `before`, filtra
+com cada página. Ela lê de trás para a frente com `tail`, filtra
 `role="dialogue"` (turnos do usuário e do assistente sem resumos de
 ferramentas; `search_history` também aceita esse filtro), percorre transcrições
 longas com `max_message_chars` e aceita `"self"` para a sessão que faz a

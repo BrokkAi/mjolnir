@@ -305,6 +305,8 @@ supplies the first 200 lines or 25 KiB of `MEMORY.md`, so keep that index short
 and link to focused documents there. The `mj-memory` MCP server provides only
 session-history and code-provenance tools.
 
+Use `list_sessions` to browse history. Use `summarize_actions` to find recurring commands and `list_actions` to inspect examples.
+
 `search_history` searches indexed top-level sessions across projects by default,
 not just the current project's persistent memory. It uses SQLite FTS5 with
 Porter stemming; use a trailing `*` for prefixes. Pass session IDs to narrow

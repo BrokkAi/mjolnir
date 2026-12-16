@@ -1,7 +1,7 @@
 ---
 title: Limites de segurança
 description: Entender as políticas de execução, as credenciais e os dados copiados, os clones Git pela rede, os diretórios e as imagens anexados e a autenticação do visualizador web.
-sourceHash: "01a3219b1c7c"
+sourceHash: "7cb338a1c5c0"
 ---
 
 O Mjolnir dá aos agentes de código a capacidade de executar comandos. Por isso,
@@ -337,7 +337,7 @@ descrito acima, para parar de enviar o texto dos turnos para ele.
 
 ## As sessões não ficam isoladas dos agentes umas das outras
 
-As ferramentas `search_history` e `read_session` do `mj-memory` expõem aos
+As ferramentas `list_sessions`, `search_history`, `read_session`, `list_actions` e `summarize_actions` do `mj-memory` expõem aos
 agentes as conversas de sessões indexadas de todos os projetos,
 independentemente do diretório de memória persistente do mesmo projeto. Os
 snapshots indexados podem estar atrasados. Inicie uma sessão com

@@ -418,8 +418,9 @@ func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
 		wantTail               bool
 	}{
 		{"modern old", `{"session_id":"s"}`, 119, false, false, false},
-		{"modern S3-only", `{"session_id":"s","role":"assistant"}`, 120, false, false, false},
-		{"modern current", `{"session_id":"s","role":"assistant"}`, core.RelayHistoryV3Protocol, true, false, false},
+		{"modern S3-only", `{"session_id":"s","role":"assistant"}`, 120, false, true, false},
+		{"modern v3", `{"session_id":"s","role":"assistant"}`, core.RelayHistoryV3Protocol, false, true, false},
+		{"modern current", `{"session_id":"s","role":"assistant"}`, core.RelayHistoryV4Protocol, true, false, false},
 		{"tail true old", `{"session_id":"s","tail":true}`, 119, false, false, true},
 		{"tail true current", `{"session_id":"s","tail":true}`, core.RelayHistoryV3Protocol, true, false, true},
 		{"tail false old", `{"session_id":"s","tail":false}`, 119, false, false, false},
@@ -467,5 +468,35 @@ func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
 				t.Fatalf("query %#v", read)
 			}
 		})
+	}
+}
+
+func TestHistoryV4MixedProtocolQueue(t *testing.T) {
+	tool, event, dialogue := "tool", "event", "dialogue"
+	for _, version := range []uint32{124, 125} {
+		e := defaultHistoryEndpoint()
+		queries := []core.HistoryQuery{
+			core.HistoryQuerySearchHistory{Query: "retry"},
+			core.HistoryQueryListSessions{}, core.HistoryQueryListActions{}, core.HistoryQuerySummarizeActions{},
+			core.HistoryQueryReadSession{SessionID: "s", Role: &dialogue},
+			core.HistoryQueryReadSession{SessionID: "s", Role: &event},
+			core.HistoryQuerySearchHistory{Query: "retry", Role: &tool},
+			core.HistoryQuerySearchHistory{Query: "retry", Role: &event},
+			core.HistoryQuerySearchHistory{Query: "retry", IncludeSelf: true},
+		}
+		replies := make(chan core.HistoryResult, len(queries))
+		for i, query := range queries {
+			id := fmt.Sprint(i)
+			e.pending[id] = &historyPending{request: core.HistoryRequest{RequestID: id, Query: query}, expires: time.Now().Add(time.Minute), reply: replies}
+		}
+		listed := e.RequestsForProtocol(version)
+		if len(listed) != 1 || listed[0].RequestID != "0" || len(replies) != len(queries)-1 {
+			t.Fatalf("protocol %d listed %v and delivered %d errors", version, listed, len(replies))
+		}
+		for range len(replies) {
+			if result := <-replies; !result.IsError || !strings.Contains(string(result.Value), "requires controller relay protocol 126") {
+				t.Fatalf("protocol %d reply %s", version, result.Value)
+			}
+		}
 	}
 }

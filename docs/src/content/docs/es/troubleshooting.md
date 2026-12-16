@@ -1,7 +1,7 @@
 ---
 title: Solución de problemas
 description: Diagnosticar la configuración de Mjolnir, la autenticación, el PATH, las teclas del terminal, los destinos, el acceso web, los puntos de control y la recuperación.
-sourceHash: "b15f778994c4"
+sourceHash: "67a74cc3b6bb"
 ---
 
 Empieza por el propio diagnóstico de Mjolnir. Sus comprobaciones comparten el
@@ -412,6 +412,8 @@ mj transcript --session <old-id>
 
 Una sesión de reemplazo también puede leer la conversación anterior con la
 herramienta `read_session` de `mj-memory`.
+
+Busca el ID de sesión con `mj history sessions`. Consulta las llamadas fallidas con `mj history actions --session <old-id> --failed`.
 
 Examina los cambios con `mj diff --session <old-id>`.
 

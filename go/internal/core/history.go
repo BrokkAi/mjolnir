@@ -44,8 +44,9 @@ type HistoryQuery interface {
 // HistoryQuerySearchHistory is the unified cross-session and scoped search.
 // Needs relay protocol RelaySearchHistoryProtocol.
 type HistoryQuerySearchHistory struct {
-	Query      string    `json:"query" serde:"default"`
-	SessionIDs *[]string `json:"session_ids" serde:"default"`
+	Query       string    `json:"query" serde:"default"`
+	IncludeSelf bool      `json:"include_self,omitempty" serde:"default"`
+	SessionIDs  *[]string `json:"session_ids" serde:"default"`
 	// SessionID is the unadvertised singular alias for blind callers;
 	// unioned with SessionIDs.
 	SessionID       *string `json:"session_id" serde:"default"`
@@ -146,6 +147,12 @@ func (HistoryQueryReadSession) isHistoryQuery()     {}
 // name it so the model can connect the answer to its call.
 func HistoryQueryToolName(query HistoryQuery) string {
 	switch query.(type) {
+	case HistoryQuerySummarizeActions:
+		return "summarize_actions"
+	case HistoryQueryListActions:
+		return "list_actions"
+	case HistoryQueryListSessions:
+		return "list_sessions"
 	case HistoryQueryQueryActions:
 		return "query_actions"
 	case HistoryQuerySearchHistory:
@@ -234,12 +241,33 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 	}
 	var err error
 	switch outer.Tool {
+	case "summarize_actions":
+		v := HistoryQuerySummarizeActions{Limit: 20}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullIDs(outer.Arguments)
+		}
+		return v, err
+	case "list_actions":
+		v := HistoryQueryListActions{Limit: 50, MaxChars: TextDefault()}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullIDs(outer.Arguments)
+		}
+		return v, err
+	case "list_sessions":
+		v := HistoryQueryListSessions{Limit: 20}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullIDs(outer.Arguments)
+		}
+		return v, err
 	case "query_actions":
 		type plain HistoryQueryQueryActions
 		v := plain{Limit: 50}
 		err = historyStrictDecode(outer.Arguments, &v, true)
 		if err == nil {
-			err = historyRejectNullSessionIDs(outer.Arguments)
+			err = historyRejectNullIDs(outer.Arguments)
 		}
 		return HistoryQueryQueryActions(v), err
 	case "search_history":
@@ -247,7 +275,7 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
 		err = historyStrictDecode(outer.Arguments, &v, true)
 		if err == nil {
-			err = historyRejectNullSessionIDs(outer.Arguments)
+			err = historyRejectNullIDs(outer.Arguments)
 		}
 		return HistoryQuerySearchHistory(v), err
 	case "search_sessions":
@@ -282,7 +310,7 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		}
 		return HistoryQueryReadSession(v), err
 	}
-	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
+	return nil, transcriptUnknownVariant(outer.Tool, "list_sessions", "list_actions", "summarize_actions", "search_history", "search_sessions", "get_session_brief",
 		"search_session", "read_session", "query_actions")
 }
 
@@ -388,16 +416,17 @@ func serdeObjectMembers(data []byte, known []string) (map[string]json.RawMessage
 	return members, nil
 }
 
-// historyRejectNullSessionIDs refuses a null element of session_ids, which
+// historyRejectNullIDs refuses a null element of session_ids, which
 // serde cannot read into a String.
-func historyRejectNullSessionIDs(arguments json.RawMessage) error {
+func historyRejectNullIDs(arguments json.RawMessage) error {
 	var members struct {
+		ActionIDs  []json.RawMessage `json:"action_ids"`
 		SessionIDs []json.RawMessage `json:"session_ids"`
 	}
 	if err := json.Unmarshal(arguments, &members); err != nil {
 		return err
 	}
-	for _, element := range members.SessionIDs {
+	for _, element := range append(members.SessionIDs, members.ActionIDs...) {
 		if string(bytes.TrimSpace(element)) == "null" {
 			return errors.New("invalid type: null, expected a string")
 		}
@@ -514,7 +543,7 @@ func (q HistoryQueryQueryActions) Validate() error {
 		return errors.New("min_duration_ms must be nonnegative")
 	}
 	if q.SessionIDs != nil && len(*q.SessionIDs) == 0 {
-		return errors.New("session_ids must not be empty")
+		return RefusalUnusablef("session_ids must not be empty")
 	}
 	var ids []string
 	if q.SessionIDs != nil {
@@ -541,9 +570,81 @@ func (q HistoryQueryReadSession) DefaultReadSlice() bool {
 }
 
 func (q HistoryQueryReadSession) Validate() error {
+	return q.validateRead(false)
+}
+
+// ValidateHistoryRequest checks decoded values for the originating worker's
+// protocol. Public API decoders check field presence before calling it.
+func ValidateHistoryRequest(query HistoryQuery, peerProtocol uint32) error {
+	err := validateHistoryRequest(query, peerProtocol)
+	if err == nil {
+		return nil
+	}
+	if _, ok := RefusalOf(err); ok {
+		return err
+	}
+	return RefusalUnusable(err.Error())
+}
+
+func validateHistoryRequest(query HistoryQuery, peerProtocol uint32) error {
+	modern := peerProtocol >= RelayHistoryV4Protocol
+	switch q := query.(type) {
+	case HistoryQuerySearchHistory:
+		if !modern {
+			if q.IncludeSelf || q.Role != nil && *q.Role == "event" {
+				return errors.New("include_self and the event role require history v4")
+			}
+			break
+		}
+		if err := validateHistoryProject(q.Project); err != nil {
+			return err
+		}
+		if err := historyValidateQuery(q.Query); err != nil {
+			return err
+		}
+		if q.SessionIDs != nil && len(*q.SessionIDs) == 0 {
+			return RefusalUnusablef("session_ids must not be empty")
+		}
+		if q.Limit < 1 || q.Limit > 50 || q.ContextMessages > 5 {
+			return RefusalUnusablef("limit must be 1–50 and context_messages 0–5")
+		}
+		if q.MaxChars < 1 || q.MaxChars > 64000 {
+			return RefusalUnusablef("max_chars must be 1–64000")
+		}
+	case HistoryQueryReadSession:
+		if q.Role != nil && *q.Role == "event" && (!modern || q.legacyReadArguments()) {
+			return errors.New("the event role requires a history v4 slice")
+		}
+		if !modern {
+			// Older workers can serialize defaults alongside slice bounds.
+			return q.validateRead(true)
+		}
+		if strings.TrimSpace(q.SessionID) == "" {
+			return RefusalUnusablef("session_id must not be blank")
+		}
+		if q.MaxChars < 1 || q.MaxChars > 64000 || q.MaxMessageChars != nil && *q.MaxMessageChars > 64000 {
+			return RefusalUnusablef("max_chars must be 1–64000 and max_message_chars 0–64000")
+		}
+	case HistoryQueryListSessions, HistoryQueryListActions, HistoryQuerySummarizeActions:
+		if !modern {
+			return errors.New("this history tool requires history v4")
+		}
+	case HistoryQueryQueryActions:
+		if modern {
+			if err := validateHistoryProject(q.Project); err != nil {
+				return err
+			}
+		}
+	case HistoryQuerySearchSessions, HistoryQuerySearchSession, HistoryQueryGetSessionBrief:
+		// Resumed transcripts still use the original wire contract.
+	}
+	return query.Validate()
+}
+
+func (q HistoryQueryReadSession) validateRead(legacyPeer bool) error {
 	slice := q.SliceBegin != nil || q.SliceEnd != nil
 	customLimit := q.limitExplicit && q.Limit != PageDefault()
-	if slice && (q.Start != 0 || q.Before != nil || customLimit) {
+	if slice && (q.Start != 0 || q.Before != nil || customLimit || !legacyPeer && q.legacyReadArguments()) {
 		return errors.New("slice cannot be combined with start, before or limit")
 	}
 	if q.Aggregate && q.Role != nil {
@@ -574,9 +675,14 @@ func (q HistoryQueryReadSession) Validate() error {
 // both ask here.
 func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 	switch query := query.(type) {
+	case HistoryQueryListSessions, HistoryQueryListActions, HistoryQuerySummarizeActions:
+		return RelayHistoryV4Protocol, HistoryQueryToolName(query)
 	case HistoryQueryQueryActions:
 		return RelayHistoryV3Protocol, "query_actions"
 	case HistoryQuerySearchHistory:
+		if query.IncludeSelf || query.Role != nil && (*query.Role == "event" || *query.Role == "tool") {
+			return RelayHistoryV4Protocol, "search_history v4"
+		}
 		if strings.TrimSpace(query.Query) == "" || query.Project != nil || query.Since != nil || query.Until != nil {
 			return RelayHistoryV3Protocol, "search_history v3"
 		}
@@ -585,6 +691,11 @@ func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 		}
 		return RelaySearchHistoryProtocol, "search_history"
 	case HistoryQueryReadSession:
+		// A v3 worker still asks for role-relative slices. A v4 worker
+		// needs canonical coordinates even with omitted slice bounds.
+		if query.Role != nil && (*query.Role == "event" || !query.legacyReadArguments() && !query.Aggregate) {
+			return RelayHistoryV4Protocol, "role-filtered read_session"
+		}
 		if query.SliceBegin != nil || query.SliceEnd != nil || query.Aggregate {
 			return RelayHistoryV3Protocol, "read_session v3"
 		}
@@ -600,10 +711,10 @@ func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 
 func historyEnsureRole(role string) error {
 	switch role {
-	case "user", "assistant", "tool", "dialogue":
+	case "user", "assistant", "tool", "event", "dialogue":
 		return nil
 	}
-	return errors.New("role must be user, assistant, tool, or dialogue")
+	return errors.New("role must be user, assistant, tool, event, or dialogue")
 }
 
 // HistoryRequest is one queued history query. Unknown members are

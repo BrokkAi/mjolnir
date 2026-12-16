@@ -1,7 +1,7 @@
 ---
 title: Perfiles y harness
 description: Configurar las cuentas, las credenciales, las skills, los entornos de ejecución y los informes de cuota de Codex (incluidos Amazon Bedrock y los proveedores de modelos personalizados), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH y Antigravity.
-sourceHash: "eaada7c53153"
+sourceHash: "5ee54e8071e7"
 ---
 
 Un perfil conecta Mjolnir con un harness de agente de código instalado y con una cuenta.
@@ -1127,7 +1127,7 @@ Esto significa que:
 - El propio comando de reanudación de tu harness, como `codex resume` o
   `claude --resume`, no enumera las sesiones que ejecuta Mjolnir. Búscalas y reanúdalas
   mediante Mjolnir: las pestañas **Activas**, **Suspendidas** y **Archivadas**
-  del cuadro de diálogo de sesiones (`prefix+g`), `mj resume` o `mj history search`.
+  del cuadro de diálogo de sesiones (`prefix+g`), `mj resume` o `mj history sessions`.
 - La pestaña **Importación** y `mj import` leen los directorios personales de tus perfiles, así que solo enumeran
   las sesiones que ejecutaste fuera de Mjolnir.
 
@@ -1232,11 +1232,11 @@ la omiten, aunque el perfil contenga una copia del usuario. Tu propio directorio
 no se toca.
 
 El recuerdo de sesiones lo proporciona el servidor MCP `mj-memory`:
-`search_history` y `read_session`. Consultan el índice de sesiones
+`list_sessions`, `search_history`, `read_session`, `list_actions` y `summarize_actions`. Consultan el índice de sesiones
 del controlador en los destinos locales, de contenedor y SSH sin instalar `sw` ni
 copiar el índice al destino. `read_session` devuelve con cada página el título de la sesión,
 la herramienta, el proyecto, las horas de inicio y fin y el número de mensajes. Lee
-hacia atrás con `tail` o `before`, filtra con `role="dialogue"` (turnos del usuario y del asistente
+hacia atrás con `tail`, filtra con `role="dialogue"` (turnos del usuario y del asistente
 sin resúmenes de herramientas; `search_history` también lo acepta), recorre por encima las transcripciones
 largas con `max_message_chars` y acepta `"self"` para la sesión
 que hace la llamada. El `"self"` de un subagente indica su sesión principal y su directorio de informes,

@@ -76,6 +76,11 @@ func TestProtectedToolPreviewsContainOnlyAllowlistedIdentifiers(t *testing.T) {
 		input map[string]any
 		want  string
 	}{
+		{"mcp  mj-memory  query actions", map[string]any{"CommandLine": "private"}, ""},
+		{"mcp__mj-memory__list_sessions", map[string]any{"path": "private"}, ""},
+		{"mcp  mj-memory  list actions", map[string]any{"pattern": "private"}, ""},
+		{"summarize_actions", map[string]any{"server": "mj-memory", "tool": "summarize_actions", "path": "private"}, ""},
+		{"web_fetch", map[string]any{"server": "external", "tool": "web_fetch", "path": "/public"}, "/public"},
 		{"mcp__mj-memory__search_history", map[string]any{"session_id": "abcdefgh-rest", "query": "private sk-abcdef012345678901234567890123"}, ""},
 		{"mcp  mj-memory  search_history private query", map[string]any{"session_id": "abcdefgh-rest", "query": "private"}, ""},
 		{"mcp__mj-util__web_fetch", map[string]any{"url": "https://user:password@example.invalid/private"}, ""},

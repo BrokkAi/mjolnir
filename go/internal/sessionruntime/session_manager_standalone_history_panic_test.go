@@ -17,13 +17,14 @@ func TestStandaloneHistoryPanicStopsRetryAndKeepsOtherRequests(t *testing.T) {
 	var panics atomic.Int32
 	var otherAborted atomic.Bool
 	session := &StandaloneSession{
+		Client:         &RelayClient{protocolVersion: core.RelayProtocolVersion},
 		Materialized:   core.MaterializedSessionEmpty("session-1"),
 		historyJobs:    async.NewJoinSet[core.HistoryResult](),
 		historyActive:  map[string]async.AbortHandle{},
 		historyFailed:  map[string]struct{}{},
 		lifetime:       lifetime,
 		cancelLifetime: cancel,
-		historyExecute: func(taskCtx context.Context, request core.HistoryRequest, _ *string) core.HistoryResult {
+		historyExecute: func(taskCtx context.Context, request core.HistoryRequest, _ *string, _ uint32) core.HistoryResult {
 			starts <- request.RequestID
 			if request.RequestID == "panicking" {
 				panics.Add(1)

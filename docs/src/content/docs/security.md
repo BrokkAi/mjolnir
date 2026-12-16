@@ -313,7 +313,7 @@ to it.
 
 ## Sessions are not isolated from each other's agents
 
-The `mj-memory` tools `search_history` and `read_session` expose indexed
+The `mj-memory` tools `list_sessions`, `search_history`, `read_session`, `list_actions` and `summarize_actions` expose indexed
 session conversations across projects to agents, independently of the
 same-project persistent memory directory. Indexed snapshots can lag. Start a
 session with `mj new --no-project-memory` to omit these tools and memory.

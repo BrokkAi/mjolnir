@@ -1176,7 +1176,7 @@ What this means:
 - Your harness's own resume command, such as `codex resume` or
   `claude --resume`, does not list sessions that Mjolnir runs. Find and resume
   them through Mjolnir instead: the **Live**, **Suspended**, and **Archived**
-  tabs of the session dialog (`prefix+g`), `mj resume`, or `mj history search`.
+  tabs of the session dialog (`prefix+g`), `mj resume`, or `mj history sessions`.
 - The **Import** tab and `mj import` read your profile homes, so they list only
   sessions you ran outside Mjolnir.
 
@@ -1281,11 +1281,11 @@ sessions omit it, even if the profile contains a user copy. Your own `skills/`
 directory is left alone.
 
 Session recall is provided by the `mj-memory` MCP server:
-`search_history` and `read_session`. They query the controller's
+`list_sessions`, `search_history`, `read_session`, `list_actions` and `summarize_actions`. They query the controller's
 session index on local, container, and SSH targets without installing `sw` or
 copying the index to the target. `read_session` returns the session's title,
 tool, project, start and end times, and message count with each page. It reads
-backward with `tail` or `before`, filters `role="dialogue"` (user and assistant
+backward with `tail`, filters `role="dialogue"` (user and assistant
 turns without tool summaries; `search_history` accepts it too), skims long
 transcripts with `max_message_chars`, and accepts `"self"` for the calling
 session. A sub-agent's `"self"` names its parent session and report directory,
