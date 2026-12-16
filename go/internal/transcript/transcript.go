@@ -760,6 +760,10 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 						argv[i] = "[redacted:credential]"
 					}
 				}
+				// Preserve an executable path containing spaces as one word.
+				if strings.ContainsAny(argv[0], " \t") {
+					argv[0] = core.PosixQuote(argv[0])
+				}
 				preview = strings.Join(argv, " ")
 			}
 			break
@@ -825,6 +829,10 @@ func transcriptASCIIWhitespace(b byte) bool {
 		return true
 	}
 	return false
+}
+
+func launcherName(basename string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 }
 
 func isShellInterpreterName(basename string) bool {
@@ -1337,34 +1345,6 @@ func summarizeInvocation(executable string, arguments []string) (string, bool) {
 	return summarizeInvocationWithLiterals(executable, literals, 0)
 }
 
-// invocationVerbIndex returns len(arguments) when no literal verb can be identified.
-func invocationVerbIndex(basename string, arguments []invocationArgument) int {
-	index := 0
-	if (basename == "cargo" || basename == "mbx") && len(arguments) > 0 &&
-		arguments[0].literal && strings.HasPrefix(arguments[0].value, "+") && len(arguments[0].value) > 1 {
-		index++
-	}
-	for index < len(arguments) && arguments[index].literal {
-		value := arguments[index].value
-		if !strings.HasPrefix(value, "-") {
-			if (basename == "make" || basename == "gmake") && strings.Contains(value, "=") {
-				index++
-				continue
-			}
-			return index
-		}
-		if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, value) {
-			return index
-		}
-		consumed, ok := knownOptionArguments(basename, nil, arguments, index)
-		if !ok {
-			break
-		}
-		index += consumed
-	}
-	return len(arguments)
-}
-
 func summarizeInvocationWithLiterals(executable string, arguments []invocationArgument, nesting int) (string, bool) {
 	executable, ok := normalizeCommandName(executable)
 	if !ok {
@@ -1382,15 +1362,44 @@ invocations:
 		}
 		words = append(words, basename)
 		// Windows launchers use the same command grammar as their Unix names.
-		basename = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
+		basename = launcherName(basename)
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
-		index := invocationVerbIndex(basename, arguments)
-		if index == len(arguments) {
-			break invocations
+		index := 0
+
+		if (basename == "cargo" || basename == "mbx") && len(arguments) > 0 &&
+			arguments[0].literal && strings.HasPrefix(arguments[0].value, "+") && len(arguments[0].value) > 1 {
+			index++
 		}
-		firstVerb := arguments[index].value
+
+		var firstVerb string
+		for {
+			if index >= len(arguments) {
+				break invocations
+			}
+			argument := arguments[index]
+			if !argument.literal {
+				break invocations
+			}
+			if (basename == "make" || basename == "gmake") && !strings.HasPrefix(argument.value, "-") && strings.Contains(argument.value, "=") {
+				index++
+				continue
+			}
+			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
+				if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, argument.value) {
+					firstVerb = argument.value
+					break
+				}
+				if consumed, ok := knownOptionArguments(basename, nil, arguments, index); ok {
+					index += consumed
+					continue
+				}
+				break invocations
+			}
+			firstVerb = argument.value
+			break
+		}
 
 		if basename == "ssh" {
 			words = append(words, firstVerb)
@@ -1629,7 +1638,7 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	}
 	if option == "--" {
 		switch basename {
-		case "nice", "timeout", "ssh", "sudo", "env", "nohup", "time", "command":
+		case "nice", "timeout", "ssh":
 			return 1, true
 		}
 		return 0, false
@@ -1723,16 +1732,6 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	attachedShortValue = attachedShortValue && len(option) > 2
 	takesValue := false
 	switch basename {
-	case "sudo":
-		takesValue = isOneOf("-u", "-g", "-C", "-p", "-h", "-D", "-R", "-T", "--user", "--group", "--chdir")
-	case "env":
-		takesValue = isOneOf("-u", "-C", "--unset", "--chdir")
-	case "time":
-		takesValue = isOneOf("-f", "-o")
-	case "aws":
-		takesValue = isOneOf("--profile", "--region")
-	case "kubectl":
-		takesValue = isOneOf("-n", "--namespace", "--context", "--kubeconfig")
 	case "git":
 		takesValue = isOneOf("-C", "-c", "--config-env", "--exec-path", "--git-dir", "--namespace",
 			"--super-prefix", "--work-tree")
@@ -1783,15 +1782,6 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	}
 	knownFlag := false
 	switch basename {
-	case "command":
-		// -v and -V inspect a name without executing it.
-		knownFlag = optionName == "-p"
-	case "sudo":
-		knownFlag = isOneOf("-n", "-E", "-H")
-	case "env":
-		knownFlag = optionName == "-i"
-	case "time":
-		knownFlag = optionName == "-p"
 	case "git":
 		knownFlag = isOneOf("-p", "--paginate", "-P", "--no-pager", "--bare", "--literal-pathspecs",
 			"--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
