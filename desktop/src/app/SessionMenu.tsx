@@ -21,6 +21,7 @@ import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSes
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
+import { openSessionResume } from './sessionNavigation';
 import { useDesktop, type SessionMenuAnchor } from './store';
 import { Button } from './ui';
 
@@ -126,7 +127,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
             },
           },
           session.lifecycle === 'suspended' && capabilities.resume && session.workspace_id
-            ? { id: 'resume', label: t('Resume…'), icon: <Play size={14} />, run: () => ui.navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: id }) }
+            ? { id: 'resume', label: t('Resume…'), icon: <Play size={14} />, run: () => openSessionResume(session) }
             : undefined,
         ]
       : [],

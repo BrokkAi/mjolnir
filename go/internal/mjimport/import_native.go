@@ -14,14 +14,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 )
 
 // cachedNativeMetadata is what one scanned native session file parsed into,
 // keyed by the file itself. One of cachedNativeMetadataClaude,
-// cachedNativeMetadataCodex, cachedNativeMetadataIndexEligible or
+// cachedNativeMetadataCodex or
 // cachedNativeMetadataMetadata.
 //
 //sumtype:decl
@@ -41,18 +41,16 @@ type cachedNativeMetadataCodex struct {
 	metadata *codexSessionMetadata
 }
 
-type cachedNativeMetadataIndexEligible bool
-
 // cachedNativeMetadataMetadata is NativeMetadata read from a file, including
 // its "no session" verdict (a nil metadata).
 type cachedNativeMetadataMetadata struct {
 	metadata *NativeMetadata
 }
 
-func (cachedNativeMetadataClaude) isCachedNativeMetadata()        {}
-func (cachedNativeMetadataCodex) isCachedNativeMetadata()         {}
-func (cachedNativeMetadataIndexEligible) isCachedNativeMetadata() {}
-func (cachedNativeMetadataMetadata) isCachedNativeMetadata()      {}
+func (cachedNativeMetadataClaude) isCachedNativeMetadata() {}
+func (cachedNativeMetadataCodex) isCachedNativeMetadata()  {}
+
+func (cachedNativeMetadataMetadata) isCachedNativeMetadata() {}
 
 type cachedNativeEntry struct {
 	modifiedAt time.Time
@@ -97,49 +95,6 @@ func (c *NativeScanCache) ParsedFiles() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.inner.parsedFiles
-}
-
-// IndexEligible reports whether index discovery lists a session file. It
-// excludes identified children, preserving parents even when their
-// entrypoint or missing working directory prevents importing.
-func (c *NativeScanCache) IndexEligible(kind core.HarnessKind, path string) (bool, error) {
-	if kind == core.HarnessKindClaude {
-		for _, component := range importPathComponents(path) {
-			if component.text == "subagents" {
-				return false, nil
-			}
-		}
-	}
-	metadata, err := os.Stat(path)
-	if err != nil {
-		return false, importIOError(err)
-	}
-	modifiedAt := metadata.ModTime()
-	sizeBytes := uint64(metadata.Size())
-	if cached, ok := c.cached(path, modifiedAt, sizeBytes); ok {
-		if eligible, ok := cached.(cachedNativeMetadataIndexEligible); ok {
-			return bool(eligible), nil
-		}
-	}
-	var eligible bool
-	switch kind {
-	case core.HarnessKindCodex:
-		summary, err := codexSessionSummaryFor(path)
-		if err != nil {
-			return false, err
-		}
-		eligible = !summary.Subagent
-	case core.HarnessKindClaude:
-		summary, err := claudeNativeSummaryFor(path)
-		if err != nil {
-			return false, err
-		}
-		eligible = !summary.Subagent
-	default:
-		return false, fmt.Errorf("%s has its own top-level source enumeration", importHarnessDebug(kind))
-	}
-	c.store(path, modifiedAt, sizeBytes, cachedNativeMetadataIndexEligible(eligible))
-	return eligible, nil
 }
 
 func (c *NativeScanCache) cached(path string, modifiedAt time.Time, sizeBytes uint64) (cachedNativeMetadata, bool) {
@@ -351,13 +306,7 @@ func NativeSessionIDFromPathDefinitive(harness core.HarnessKind, path string) (s
 	if adapter == nil {
 		return "", false, true
 	}
-	if a, ok := adapter.(interface {
-		NativeIDDefinitive(string) (string, bool, bool)
-	}); ok {
-		return a.NativeIDDefinitive(path)
-	}
-	id, ok := adapter.NativeID(path)
-	return id, ok, true
+	return nativeparser.NativeIDDefinitive(adapter, path)
 }
 
 // ReadNativeTranscript projects one native session into the canonical
@@ -577,7 +526,7 @@ type nativeCandidate struct {
 // nativeCandidateFromMetadata is the candidate a session record describes;
 // nil for a sub-agent's session or a key without a native ID. file is the
 // physical file whose metadata dates and sizes the session.
-func nativeCandidateFromMetadata(adapter sessionwikiAdapter, sourcePath string, file string, metadata NativeMetadata, issue *string) (*nativeCandidate, error) {
+func nativeCandidateFromMetadata(adapter nativeparser.Adapter, sourcePath string, file string, metadata NativeMetadata, issue *string) (*nativeCandidate, error) {
 	if metadata.ParentSessionID != nil && *metadata.ParentSessionID != "" {
 		return nil, nil
 	}
@@ -604,7 +553,7 @@ func nativeCandidateFromMetadata(adapter sessionwikiAdapter, sourcePath string, 
 	}
 	title := nativeSessionID
 	if metadata.Title != nil && strings.TrimSpace(*metadata.Title) != "" {
-		title = brokksessionwiki.Truncate(brokksessionwiki.Redact(*metadata.Title), 80)
+		title = nativeparser.Truncate(nativeparser.Redact(*metadata.Title), 80)
 	}
 	modifiedAt := info.ModTime()
 	if metadata.UpdatedAt != nil {

@@ -140,7 +140,6 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const previousEpoch = useRef(historyEpoch);
   // The first rendered row and its offset in the content, for prepend anchoring.
   const headRow = useRef<{ node: Element; top: number } | null>(null);
-  const lastObservedContentHeight = useRef(0);
   const lastMarkedSeq = useRef(0);
   /** The receipt request in flight; replaced on a session change so a stale answer is ignored. */
   const markingRef = useRef<{ seq: number } | null>(null);
@@ -276,31 +275,35 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     }
   }, [enabled, hasLoaded, contentVersion, scheduleFollow, update]);
 
-  // Observe actual DOM content growth (e.g. throttled streaming Markdown
-  // trailing commits or late media layout) so end-follow and tall-reply pause
-  // run after the text has actually painted, never only before the throttle.
+  // The end can move when delayed Markdown paints or when a pane takes
+  // space from the transcript. Only content growth signals new messages.
   useEffect(() => {
     if (!enabled || !hasLoaded || typeof ResizeObserver === 'undefined') return;
     const content = contentRef.current;
-    if (!content) return;
-    lastObservedContentHeight.current = content.getBoundingClientRect().height;
+    const scroller = scrollerRef.current;
+    if (!content || !scroller) return;
+    let contentHeight = content.getBoundingClientRect().height;
     const observer = new ResizeObserver(entries => {
-      const entry = entries[entries.length - 1];
-      const nextHeight = entry ? entry.contentRect.height : content.getBoundingClientRect().height;
-      const grew = nextHeight > lastObservedContentHeight.current + 0.5;
-      lastObservedContentHeight.current = nextHeight;
-      if (!grew || snappedSession.current !== sessionId) return;
+      if (snappedSession.current !== sessionId) return;
+      const nextHeight = entries.find(entry => entry.target === content)?.contentRect.height ?? contentHeight;
+      const grew = nextHeight > contentHeight + 0.5;
+      contentHeight = nextHeight;
+      if (!grew && !entries.some(entry => entry.target === scroller)) return;
       const current = stateRef.current;
       if (current.mode !== 'following') return;
       if (current.paused) {
-        if (!current.hasNew) update({ hasNew: true });
-      } else {
+        if (grew && !current.hasNew) update({ hasNew: true });
+      } else if (grew) {
         scheduleFollow();
+      } else {
+        // Resizing alone must not pause a reply that already fit.
+        scrollToEnd(true);
       }
     });
     observer.observe(content);
+    observer.observe(scroller);
     return () => observer.disconnect();
-  }, [enabled, hasLoaded, sessionId, scheduleFollow, update]);
+  }, [enabled, hasLoaded, sessionId, scheduleFollow, scrollToEnd, update]);
 
   // Prepend anchoring: the store reports earlier rows added above the
   // viewport. Only an increase within the same history window counts, so a

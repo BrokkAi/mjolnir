@@ -344,7 +344,7 @@ func (h KeyHint) acceptsFocus(focus Focus) bool {
 	switch focus {
 	case FocusPrompt:
 		return false
-	case FocusNotifications, FocusTranscript:
+	case FocusNotifications, FocusTranscript, FocusSessionDecisions:
 		return h.modifiers != 0
 	default:
 		return true

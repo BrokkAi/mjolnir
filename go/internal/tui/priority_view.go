@@ -193,7 +193,8 @@ func (s *priorityStream) addLine(card int, line chat.Line) {
 
 // streamContext is what laying out and drawing the stream's cards shares.
 type streamContext struct {
-	dashboard *DashboardState
+	conversation bool
+	dashboard    *DashboardState
 	// width is the text column's width.
 	width int
 	// viewport clips controls that span multiple rows.
@@ -641,10 +642,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if tabsArea.Dy() > 0 && tabsArea.Dx() > 0 {
 		stepLabel := ""
 		if dashboard.PriorityTab() == PriorityTabDecisions && len(deck) > 0 {
-			stepLabel = fmt.Sprintf("%d/%d", active+1, len(deck))
-			if len(deck) > 1 {
-				stepLabel = "‹ " + stepLabel + " ›"
-			}
+			stepLabel = cardStepLabel(active, len(deck))
 		}
 		stepWidth := chat.RawLine(stepLabel).Width()
 		chips := priorityTabChips(tabsArea.Dx(), waiting, decisions)
@@ -670,36 +668,10 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			x += width + 1
 		}
 		if stepWidth > 0 && x <= tabsArea.Max.X-1-stepWidth {
-			stepX := tabsArea.Max.X - 1 - stepWidth
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(stepLabel)).WithStyle(chat.Muted()), uv.Rect(stepX, tabsArea.Min.Y, stepWidth, 1))
-			if len(deck) > 1 {
-				for _, step := range []struct {
-					delta, at int
-					glyph     string
-					enabled   bool
-				}{
-					{-1, stepX, "‹", active > 0}, {1, stepX + stepWidth - 1, "›", active < len(deck)-1},
-				} {
-					rect := uv.Rect(step.at, tabsArea.Min.Y, 1, 1)
-					dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlStep, Index: step.delta}, chat.ControlKindButton{}, rect, step.enabled)
-					style := chat.Muted()
-					if step.enabled {
-						style = chat.Actionable().Add(chat.ModifierBold)
-					}
-					frame.RenderWidget(chat.NewParagraph(chat.RawText(step.glyph)).WithStyle(style), rect)
-				}
-			}
+			dashboard.drawCardSteps(frame, tabsArea, stepLabel, active, len(deck), "")
 		}
 	}
-	var geometry chat.ScrollbarGeometry
-	hasGeometry := false
-	if stream != nil && len(stream.rows) > streamArea.Dy() && area.Dx() > 0 && streamArea.Dy() > 0 {
-		geometry, hasGeometry = chat.NewScrollbarGeometry(uv.Rect(area.Max.X-1, streamArea.Min.Y, 1, streamArea.Dy()), len(stream.rows), top, streamArea.Dy())
-	}
-	pane.scrollbar.SetGeometry(geometry, hasGeometry)
-	if hasGeometry {
-		chat.RenderScrollbar(frame, geometry)
-	}
+	dashboard.drawCardScrollbar(frame, area, streamArea, stream, top)
 	if stream == nil {
 		if len(deck) == 0 && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
 			all, _ := dashboard.priorityCounts()
@@ -875,4 +847,54 @@ func renderWaitingChip(frame *chat.Frame, dashboard *DashboardState, transcript 
 		style = chat.Selection(true)
 	}
 	frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(style), area)
+}
+
+// Priority and the conversation decision pane are mutually exclusive.
+func (d *DashboardState) drawCardScrollbar(frame *chat.Frame, area, streamArea uv.Rectangle, stream *priorityStream, top int) {
+	var geometry chat.ScrollbarGeometry
+	hasGeometry := false
+	if stream != nil && len(stream.rows) > streamArea.Dy() && area.Dx() > 0 && streamArea.Dy() > 0 {
+		geometry, hasGeometry = chat.NewScrollbarGeometry(uv.Rect(area.Max.X-1, streamArea.Min.Y, 1, streamArea.Dy()), len(stream.rows), top, streamArea.Dy())
+	}
+	d.notifications.scrollbar.SetGeometry(geometry, hasGeometry)
+	if hasGeometry {
+		chat.RenderScrollbar(frame, geometry)
+	}
+}
+
+func cardStepLabel(active, count int) string {
+	label := fmt.Sprintf("%d/%d", active+1, count)
+	if count > 1 {
+		return "‹ " + label + " ›"
+	}
+	return label
+}
+
+// drawCardSteps puts the same step controls on the Priority tabs and the
+// conversation pane's top border. Only the latter names an inline card.
+func (d *DashboardState) drawCardSteps(frame *chat.Frame, area uv.Rectangle, label string, active, count int, inlineID string) {
+	width := cellWidth(label)
+	x := area.Max.X - 1 - width
+	if x < area.Min.X {
+		return
+	}
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()), uv.Rect(x, area.Min.Y, width, 1))
+	if count < 2 {
+		return
+	}
+	for _, step := range []struct {
+		delta, at int
+		glyph     string
+		enabled   bool
+	}{
+		{-1, x, "‹", active > 0}, {1, x + width - 1, "›", active < count-1},
+	} {
+		rect := uv.Rect(step.at, area.Min.Y, 1, 1)
+		d.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlStep, Index: step.delta, DecisionID: inlineID}, chat.ControlKindButton{}, rect, step.enabled)
+		style := chat.Muted()
+		if step.enabled {
+			style = chat.Actionable().Add(chat.ModifierBold)
+		}
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(step.glyph)).WithStyle(style), rect)
+	}
 }

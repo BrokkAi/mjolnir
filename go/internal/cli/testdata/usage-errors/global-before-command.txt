@@ -1,7 +1,5 @@
-error: the following required arguments were not provided:
-  --session <SESSION>
-  --parent <PARENT>
+error: the argument '--session <SESSION>' cannot be used with '--parent <PARENT>'
 
-Usage: mj usage --session <SESSION> --parent <PARENT>
+Usage: mj usage --session <SESSION>
 
 For more information, try '--help'.

@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = harnessScopedChoicesRevision
+const minimumCompatibleVersion int64 = historyStoreRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -5564,6 +5564,7 @@ func TestDescendantInterruptsForwardMigration(t *testing.T) {
 	schemaTestExec(t, connection, `DROP TABLE descendant_interrupts;
 DELETE FROM schema_migrations WHERE version > ?1;`, sessionKeepS3Revision)
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d", sessionKeepS3Revision))
+	schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	schemaTestExec(t, connection, `CREATE TRIGGER fail_interrupt_migration BEFORE INSERT ON schema_migrations
 BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 	if err := migrateSchema(connection, nil); err == nil {
@@ -5572,12 +5573,12 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 	if got := schemaTestInt(t, connection, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='descendant_interrupts'`); got != 0 {
 		t.Fatalf("table survived rollback: %d", got)
 	}
-	schemaTestExpectState(t, schemaTestState(t, connection), sessionKeepS3Revision, minimumCompatibleVersion)
+	schemaTestExpectState(t, schemaTestState(t, connection), sessionKeepS3Revision, harnessScopedChoicesRevision)
 	schemaTestExec(t, connection, "DROP TRIGGER fail_interrupt_migration")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	schemaTestMust(t, state.ensureSupportedBy(sessionKeepS3Revision))
+	schemaTestIncompatible(t, state.ensureSupportedBy(sessionKeepS3Revision), minimumCompatibleVersion)
 	parent := session("interrupt-parent", "project")
 	child := session("interrupt-child", "project")
 	schemaTestMust(t, SaveSessionTo(path, &parent))
@@ -5621,6 +5622,7 @@ DROP INDEX startup_steps_session_sequence;
 CREATE INDEX startup_steps_session_sequence ON startup_steps(session_id, sequence);
 DELETE FROM schema_migrations WHERE version > ?1;`, harnessScopedChoicesRevision)
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d", harnessScopedChoicesRevision))
+	schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	// Abort after the index replacement to prove DDL and the ledger roll back together.
 	schemaTestExec(t, connection, `CREATE TRIGGER fail_metadata_index_migration BEFORE INSERT ON schema_migrations
 BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
@@ -5634,12 +5636,12 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 	if got := columns(); got != "session_id,sequence" {
 		t.Fatalf("index after rollback = %q", got)
 	}
-	schemaTestExpectState(t, schemaTestState(t, connection), harnessScopedChoicesRevision, minimumCompatibleVersion)
+	schemaTestExpectState(t, schemaTestState(t, connection), harnessScopedChoicesRevision, harnessScopedChoicesRevision)
 	schemaTestExec(t, connection, "DROP TRIGGER fail_metadata_index_migration")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	schemaTestMust(t, state.ensureSupportedBy(harnessScopedChoicesRevision))
+	schemaTestIncompatible(t, state.ensureSupportedBy(harnessScopedChoicesRevision), minimumCompatibleVersion)
 	if got := columns(); got != "session_id,sequence,group_id,phase" {
 		t.Fatalf("index after migration = %q", got)
 	}
@@ -5689,7 +5691,7 @@ func TestHarnessScopedChoicesForwardMigration(t *testing.T) {
 	defer c.Close()
 	state := schemaTestState(t, c)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	schemaTestIncompatible(t, state.ensureSupportedBy(acceptedCommandsRevision), harnessScopedChoicesRevision)
+	schemaTestIncompatible(t, state.ensureSupportedBy(acceptedCommandsRevision), minimumCompatibleVersion)
 	if got := schemaTestInt(t, c, `SELECT count(*) FROM session_turn_selections WHERE command_id='old' AND harness_kind IS NULL`); got != 2 {
 		t.Fatalf("legacy unknown harness rows = %d", got)
 	}
@@ -5762,6 +5764,7 @@ func TestReviewRunsForwardMigration(t *testing.T) {
  ALTER TABLE decision_cards DROP COLUMN review_id;
  DELETE FROM schema_migrations WHERE version>=?1`, reviewRunsRevision)
 	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version=%d", reviewRunsRevision-1))
+	schemaTestExec(t, conn, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	schemaTestExec(t, conn, `CREATE TRIGGER fail_run BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT,'injected'); END;`)
 	if err := migrateSchema(conn, nil); err == nil {
 		t.Fatal("migration succeeded")
@@ -5783,6 +5786,7 @@ func TestDecisionQuestionsForwardMigration(t *testing.T) {
 	schemaTestExec(t, conn, `ALTER TABLE decision_card_appends DROP COLUMN user_question;
  DELETE FROM schema_migrations WHERE version>=?1`, decisionCardQuestionsRevision)
 	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version=%d", decisionCardQuestionsRevision-1))
+	schemaTestExec(t, conn, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	schemaTestMust(t, migrateSchema(conn, nil))
 	schemaTestExpectState(t, schemaTestState(t, conn), schemaVersion, minimumCompatibleVersion)
 	if ok, err := tableHasColumn(conn, "decision_card_appends", "user_question"); err != nil || !ok {

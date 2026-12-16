@@ -472,8 +472,17 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	dashboard.paneAreas = nil
 	dashboard.notificationsArea = nil
+	dashboard.inlineDecisions.area = uv.Rectangle{}
 	defer func() {
-		if dashboard.notificationsArea == nil {
+		if dashboard.inlineDecisions.area.Empty() {
+			// A popup or short viewport can hide the pane temporarily.
+			// Keep the reader's card and scroll position across that gap.
+			dashboard.inlineDecisions.step = 0
+			if dashboard.focus == FocusSessionDecisions {
+				dashboard.focus = FocusTranscript
+			}
+		}
+		if dashboard.notificationsArea == nil && dashboard.inlineDecisions.area.Empty() {
 			dashboard.notifications.scrollbar.Clear()
 		}
 	}()
@@ -818,6 +827,11 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		renderPriority(frame, conversationArea, dashboard, chats)
 	} else {
 		paneID, paneRect, transcriptArea, promptArea := band.id, band.rect, band.transcript, band.prompt
+		// Decisions arrive independently of attachment and stored history.
+		// Live chat reserves their rows after fitting its current question.
+		if !hasFocusedChat && selectedTransition == nil {
+			transcriptArea = dashboard.drawSessionDecisions(frame, transcriptArea)
+		}
 		switch {
 		case dashboard.IsNativeAgent(selectedSessionID) && hasSelectedSession:
 			dashboard.renderNativeAgent(frame, paneID, selectedSessionID, transcriptArea, promptArea)
@@ -862,6 +876,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				}
 			}
 			active.DrawIn(frame, chat.ChatRegions{
+				DrawDecisions: dashboard.drawSessionDecisions,
 				Transcript:    transcriptArea,
 				Prompt:        promptArea,
 				Footer:        footer,

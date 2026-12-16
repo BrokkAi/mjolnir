@@ -614,6 +614,17 @@ func storeU64(target **uint64, minimum uint64) func(string) error {
 	}
 }
 
+func storeI64(target **int64) func(string) error {
+	return func(raw string) error {
+		value, err := parseRustInt(raw)
+		if err != nil {
+			return err
+		}
+		*target = &value
+		return nil
+	}
+}
+
 func storeUsize(target **int) func(string) error {
 	return func(raw string) error {
 		value, err := parseRustUint(raw, strconv.IntSize-1)

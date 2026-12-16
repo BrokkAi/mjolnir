@@ -264,7 +264,7 @@ func (d *DashboardState) ComponentHandlesMouse(mouse tea.MouseMsg) bool {
 	}
 	position := mouse.Mouse()
 	if _, dashboard := d.mode.(ModeDashboard); dashboard {
-		return d.priorityScrollbarHandlesMouse(mouse) || d.surfaceForm.CapturesPointer() ||
+		return uv.Pos(position.X, position.Y).In(d.inlineDecisions.area) || d.priorityScrollbarHandlesMouse(mouse) || d.surfaceForm.CapturesPointer() ||
 			d.surfaceForm.Contains(position.X, position.Y) ||
 			(d.workspacePaneArea != nil && uv.Pos(position.X, position.Y).In(*d.workspacePaneArea))
 	}

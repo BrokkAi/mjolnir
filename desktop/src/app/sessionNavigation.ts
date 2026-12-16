@@ -1,3 +1,4 @@
+import type { SessionRow } from '@/api/types';
 import { flushSync } from 'react-dom';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -42,6 +43,11 @@ export function canLeaveConversations(sentPane?: Pane): boolean {
     return false;
   }
   return true;
+}
+
+export function openSessionResume(session: SessionRow): void {
+  if (!session.workspace_id || !canLeaveConversations()) return;
+  useUiStore.getState().navigate({ name: 'resume', workspaceId: session.workspace_id, sessionId: session.id });
 }
 
 export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }, sentPane?: Pane): boolean {

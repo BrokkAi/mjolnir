@@ -6,6 +6,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -109,10 +110,14 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	state.ensure()
 	card := entry.decision
 	blocked := dashboard.decisionBlocked(card)
+	activity := !c.conversation && dashboard.PriorityTab() == PriorityTabActivity
+	control := func(kind decisionControlKind) SurfaceControlDecision {
+		return SurfaceControlDecision{DecisionID: card.DecisionID, Kind: kind, Conversation: c.conversation}
+	}
 
 	if !chained {
 		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-			if dashboard.PriorityTab() == PriorityTabActivity {
+			if activity {
 				drawActivityHeaderBand(frame, row)
 			}
 			palette := chat.ThemePalette()
@@ -144,7 +149,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			leftWidth := max(row.Dx()-statusWidth, 0)
 			textStyle := chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)
 			var left chat.Line
-			if dashboard.PriorityTab() == PriorityTabActivity {
+			if activity {
 				left = chat.LineFrom(
 					chat.StyledSpan(entry.title+" ", textStyle),
 					chat.StyledSpan(badge, chat.Style{}.Foreground(palette.Accent).Add(chat.ModifierBold)),
@@ -160,7 +165,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 					chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, age), textStyle))
 			}
 			area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
-			if dashboard.PriorityTab() == PriorityTabDecisions {
+			if !c.conversation && !activity {
 				dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
 			}
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
@@ -174,7 +179,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	}
 
 	body := dashboard.decisionBody(card, c.width)
-	if dashboard.PriorityTab() == PriorityTabActivity && !active {
+	if activity && !active {
 		var groups []activityPreviewGroup
 		for i := 0; i < min(len(body), 5); {
 			row := body[i]
@@ -190,7 +195,9 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
 			if body.control != nil {
 				enabled := body.control.Kind == decisionControlQA || !blocked
-				dashboard.surfaceForm.Register(*body.control, chat.ControlKindButton{}, row, enabled)
+				target := *body.control
+				target.Conversation = c.conversation
+				dashboard.surfaceForm.Register(target, chat.ControlKindButton{}, row, enabled)
 			}
 		})
 	}
@@ -198,13 +205,48 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		flight, inFlight := state.inFlight[card.DecisionID]
 		_, _, hasChoice := dashboard.selectedDecisionOption(card)
-		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice, active)
+		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice && (active || !c.conversation), active, !c.conversation)
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(text, row.Dx(), TruncatePlain), style))),
 			row,
 		)
 	})
 
+	replyRow := -1
+	if !c.conversation {
+		replyRow = c.addDecisionReply(stream, index, entry, active, blocked)
+	}
+
+	// Buttons: confirm a highlighted option, resume or open the session,
+	// dismiss, skip.
+	var buttons []streamButton
+	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
+		buttons = append(buttons, streamButton{
+			control(decisionControlConfirm),
+			l10n.F("Confirm option %d", choice+1), !blocked,
+		})
+	}
+	if card.Suspended {
+		buttons = append(buttons, streamButton{control(decisionControlResume), l10n.T("Resume"), true})
+	}
+	if !c.conversation {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
+	}
+	if !card.IsReviewCheckin() {
+		buttons = append(buttons, streamButton{control(decisionControlDismiss), l10n.T("Dismiss"), !blocked})
+	}
+	// Only the Decisions inbox defers; Activity keeps the order.
+	if !c.conversation && !activity {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+	}
+	c.addButtonRows(stream, index, entry, buttons)
+	return replyRow
+}
+
+func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entry *NotificationEntry, active, blocked bool) int {
+	dashboard := c.dashboard
+	state := &dashboard.notifications.decisions
+	card := entry.decision
 	// Check-ins put both actions below the draft. Translated button labels
 	// must never take columns from the editor or from navigation.
 	flight, inFlight := state.inFlight[card.DecisionID]
@@ -247,27 +289,6 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		c.addButtonRows(stream, index, entry, append(actions, send))
 	}
 
-	// Buttons: confirm a highlighted option, resume or open the session,
-	// dismiss, skip.
-	var buttons []streamButton
-	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
-		buttons = append(buttons, streamButton{
-			SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
-			l10n.F("Confirm option %d", choice+1), !blocked,
-		})
-	}
-	if card.Suspended {
-		buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, l10n.T("Resume"), true})
-	}
-	buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
-	if !card.IsReviewCheckin() {
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), !blocked})
-	}
-	// Only the Decisions inbox defers; Activity keeps the order.
-	if dashboard.PriorityTab() == PriorityTabDecisions {
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
-	}
-	c.addButtonRows(stream, index, entry, buttons)
 	return replyRow
 }
 
@@ -843,4 +864,70 @@ func (c *streamContext) drawNotificationReply(
 func wrappedRows(text string, width int) []chat.Line {
 	rows := chat.NewSelectableText(text, width)
 	return rows.Rows()
+}
+
+// inlineDecisionPane owns the viewport and visible card identity. The inbox and session
+// share the decision body, selection, disclosures and pending response.
+type inlineDecisionPane struct {
+	area      uv.Rectangle
+	active    string // last painted decision, independent of layout and feed order
+	step      int    // explicit previous/next request, applied on the next draw
+	top, rows int
+}
+
+func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Rectangle) uv.Rectangle {
+	id, ok := d.CurrentSessionID()
+	// The lower half must fit a border and at least one content row.
+	if !ok || available.Dy()/2 < 3 || available.Dx() < 5 {
+		return available
+	}
+	if _, open := d.decisionSessions[id]; !open || !d.state.Get().Sessions.ContainsKey(id) {
+		return available
+	}
+	var cards []*core.DecisionCard
+	all := *d.decisionCards.Get()
+	for i := range all {
+		card := &all[i]
+		if card.SessionID == id && card.Status == core.DecisionCardStatusOpen {
+			cards = append(cards, card)
+		}
+	}
+	if len(cards) == 0 {
+		return available
+	}
+	pane := &d.inlineDecisions
+	index := slices.IndexFunc(cards, func(card *core.DecisionCard) bool { return card.DecisionID == pane.active })
+	if index < 0 {
+		index = 0
+	} else {
+		index = min(max(0, index+pane.step), len(cards)-1)
+	}
+	pane.step = 0
+	card := cards[index]
+	if pane.active != card.DecisionID {
+		d.notifications.scrollbar.Clear()
+		d.notifications.decisions.qaArmed = ""
+		*pane = inlineDecisionPane{active: card.DecisionID}
+	}
+	focused := d.focus == FocusSessionDecisions
+	panel := chat.Panel(focused).WithPadding(chat.Padding{Left: 1, Right: 1})
+	ctx := streamContext{dashboard: d, conversation: true, focused: focused, width: panel.Inner(available).Dx(), now: d.now()}
+	entry := d.decisionEntry(card)
+	var stream priorityStream
+	ctx.addDecisionCard(&stream, 0, &entry, focused, false)
+	pane.rows = len(stream.rows)
+	upper, area := chat.SplitConversation(available, pane.rows+2)
+	pane.area = area
+	ctx.viewport = panel.Inner(area)
+	height := ctx.viewport.Dy()
+	pane.top = min(max(0, pane.top), pane.rows-height)
+	frame.RenderWidget(panel, area)
+	if len(cards) > 1 {
+		d.drawCardSteps(frame, area, cardStepLabel(index, len(cards)), index, len(cards), pane.active)
+	}
+	for offset, row := range stream.rows[pane.top : pane.top+height] {
+		row.paint(frame, uv.Rect(ctx.viewport.Min.X, ctx.viewport.Min.Y+offset, ctx.width, 1))
+	}
+	d.drawCardScrollbar(frame, area, ctx.viewport, &stream, pane.top)
+	return upper
 }

@@ -21,7 +21,7 @@ import (
 // selected time window once, regardless of how many historical descendants
 // its roots retain.
 const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profile,
-            COALESCE(s.category, a.category), a.kind
+            COALESCE(s.category, a.category), a.kind, s.model_identity, s.harness_kind
     FROM session_turn_usage u
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
@@ -358,6 +358,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		return core.SessionUsageReport{}, err
 	}
 	type turnRow struct {
+		identity    *string
 		member      string
 		body        string
 		selection   core.UsageSelection
@@ -374,8 +375,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		defer rows.Close()
 		for rows.Next() {
 			var row turnRow
+			var harness *string
 			if err := rows.Scan(&row.member, &row.body, &row.selection.Model, &row.selection.Effort,
-				&row.turnProfile, &row.category, &row.kind); err != nil {
+				&row.turnProfile, &row.category, &row.kind, &row.identity, &harness); err != nil {
 				return err
 			}
 			turnRows = append(turnRows, row)
@@ -433,6 +435,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		}
 		// unreported is Rust's Some(model) for a turn whose usage cannot be
 		// priced; model itself may be unknown.
+		resolve := turnModelResolver(&catalogs, row.turnProfile, row.selection.Model, row.identity)
 		unreported := false
 		var unreportedModel *string
 		usage := turn.Usage
@@ -450,10 +453,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			}
 			for _, attributedGroup := range attributed {
 				selection := attributedGroup.selection
-				if selection.Model != nil {
-					priced := catalogs.PricedModel(row.turnProfile, *selection.Model)
-					selection.Model = &priced
-				}
+				selection.Model = resolve(selection.Model)
 				cost, err := estimateModelCost(usage, selection.Model, attributedGroup.totals)
 				if err != nil {
 					return core.SessionUsageReport{}, err
@@ -518,11 +518,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			unreported, unreportedModel = true, row.selection.Model
 		}
 		if role != nil && unreported {
-			var model *string
-			if unreportedModel != nil {
-				priced := catalogs.PricedModel(row.turnProfile, *unreportedModel)
-				model = &priced
-			}
+			model := resolve(unreportedModel)
 			if model != nil {
 				roleGroup := roleGroups[*role]
 				if roleGroup == nil {

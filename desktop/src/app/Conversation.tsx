@@ -8,6 +8,7 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
+import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
 import { actionablePriorityEntries, priorityDestination } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
@@ -16,7 +17,7 @@ import { t, tf } from '@/l10n';
 import { FIND_SELECTION } from './FindBar';
 import { ATTENTION_LABEL, configValue, displayAttention, isSuspending, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
-import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority } from './sessionNavigation';
+import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority, openSessionResume } from './sessionNavigation';
 import { useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
@@ -94,7 +95,7 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
         <span className="hidden shrink-0 text-[11px] capitalize text-muted @2xl:inline">{status}</span>
         <div className="flex shrink-0 items-center gap-1">
           {resumable && (
-            <Button primary onClick={() => useUiStore.getState().navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: session.id })}>
+            <Button primary onClick={() => openSessionResume(session)}>
               <Play size={13} aria-hidden /> {t('Resume')}
             </Button>
           )}
@@ -120,6 +121,9 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
 
 export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'main' | 'split' }) {
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
+  const cards = useSessionStore(state => state.decisionCards);
+  const serverTime = useSessionStore(state => state.meta?.server_time_ms);
+  const decisions = cards.filter(card => card.session_id === sessionId && card.status === 'open');
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailError = useSessionStore(state => selectDetailError(state, sessionId));
@@ -208,16 +212,14 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
       <p>{text}</p>
     </Centered>
   );
-  if (!session) {
-    body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
-  } else if (isSummaryRow(session)) {
+  if (!detail) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
     body = (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <>
         {detailError && <ConversationErrorBanner message={detailError} onRetry={retry} />}
         {loading(t('Loading conversation…'))}
-      </div>
+      </>
     );
   } else {
     // Include a detail error even while the stream still holds a full row,
@@ -227,7 +229,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     const combinedError = combineConversationErrors(detailError, cached.error);
     const fullRowError = cached.hasLoaded ? combinedError : '';
     body = (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <>
         {cached.blocked && (
           <p role="status" className="border-b border-line bg-raised/60 px-3 py-1.5 text-[12px] text-muted">
             {cached.blocked === 'transitioning'
@@ -251,7 +253,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         ) : (
           loading(cached.loading ? t('Loading conversation…') : t('Waiting for the transcript…'))
         )}
-      </div>
+      </>
     );
   }
 
@@ -271,7 +273,19 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           <span className="truncate">{withElements(t('Sub-agent of %s'), <span className="text-fg">{parent.title}</span>)}</span>
         </button>
       )}
-      {body}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{body}</div>
+        {session && decisions.length > 0 && (
+          <section key={sessionId} aria-label={t('Decisions')} className="max-h-1/2 min-h-0 overflow-y-auto overscroll-contain">
+            <div className="mx-auto max-w-3xl space-y-3 p-3">
+              {decisions.map(card => (
+                <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()}
+                  conversation={{ resume: openSessionResume }} />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
       {detail && detail.capabilities.open ? (
         <>
           <LiveActivityBars session={detail} />

@@ -47,7 +47,7 @@ var forbiddenImports = []forbiddenImport{
 		why: "mj-setup does not depend on mj-session-runtime; share Result through internal/async",
 	},
 	{
-		from: "internal/sessionruntime", to: "internal/sessionwiki",
+		from: "internal/sessionruntime", to: "internal/history",
 		why: "sessionruntime receives history execution from daemon as a sessionruntime.HistoryExecutor, so sessionwiki edits do not rebuild sessionruntime, controller or setup",
 	},
 	{

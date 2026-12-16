@@ -21,13 +21,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -380,7 +380,7 @@ type RuntimeState struct {
 	reviewHost      reviewhost.TurnReviewHost
 	reviewerRuntime sharedReviewerRuntime
 	// Publishes checkpointed sessions into the user's SessionWiki index.
-	wiki sessionwiki.WikiIndexer
+	wiki history.WikiIndexer
 	// Power-ranking table. Loaded from disk or the compiled baseline without
 	// waiting on the network; a background task refreshes it.
 	powerRanking *accounts.PowerRankingStore

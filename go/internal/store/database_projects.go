@@ -37,9 +37,38 @@ func ReadProjectCatalog() (core.ProjectCatalogView, error) {
 }
 
 func readProjectCatalogFrom(conn Queryer) (core.ProjectCatalogView, error) {
+	return readProjectCatalog(conn, false)
+}
+
+// ProjectSessionAliases returns aliases that have not been reassigned to another project.
+func ProjectSessionAliases(conn Queryer) (map[string][]string, error) {
+	rows, err := conn.Query(`SELECT a.session_id,a.bundle_id FROM project_session_aliases a
+ JOIN session_contexts c ON c.session_id=a.session_id
+ WHERE NOT EXISTS (SELECT 1 FROM project_catalog p WHERE p.bundle_id=a.bundle_id AND p.bundle_id<>c.bundle_id)
+ AND NOT EXISTS (SELECT 1 FROM project_aliases p WHERE p.bundle_id=a.bundle_id AND p.canonical_id<>c.bundle_id)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	aliases := map[string][]string{}
+	for rows.Next() {
+		var session, bundle string
+		if err := rows.Scan(&session, &bundle); err != nil {
+			return nil, err
+		}
+		aliases[session] = append(aliases[session], bundle)
+	}
+	return aliases, rows.Err()
+}
+
+func readProjectCatalog(conn Queryer, history bool) (core.ProjectCatalogView, error) {
 	var view core.ProjectCatalogView
 	type catalogRow struct{ bundleID, json string }
-	projects, err := valuesQueryMap(conn, "SELECT bundle_id,snapshot_json FROM project_catalog WHERE hidden=0 ORDER BY bundle_id", nil,
+	projectSQL := "SELECT bundle_id,snapshot_json FROM project_catalog WHERE hidden=0 ORDER BY bundle_id"
+	if history {
+		projectSQL = "SELECT bundle_id,snapshot_json FROM project_catalog UNION ALL SELECT canonical_id,snapshot_json FROM project_aliases ORDER BY 1"
+	}
+	projects, err := valuesQueryMap(conn, projectSQL, nil,
 		func(rows *sql.Rows) (catalogRow, error) {
 			var row catalogRow
 			err := rows.Scan(&row.bundleID, &row.json)

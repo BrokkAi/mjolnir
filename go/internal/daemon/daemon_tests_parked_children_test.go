@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -107,9 +106,6 @@ func TestSuspendingAParentRemovesItsParkedSubAgentsWithoutStartingOrWarning(t *t
 		t.Fatal(err)
 	}
 	detail := filepath.Join(dataDir, "tool-details", closedID+".mjtd")
-	index, err := brokksessionwiki.Open()
-	parkedMust(t, err)
-	parkedMust(t, index.Close())
 
 	state := testRuntimeStateLoadingTheStore(t)
 	view := readyStartupView()

@@ -20,8 +20,8 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 )
 
 // watchdogTestBound bounds the waits of these tests that Rust leaves to the
@@ -52,7 +52,7 @@ func bubbleRuntimeStateLoading(t *testing.T, loaded controller.Controller, loade
 	t.Helper()
 	t.Cleanup(core.UseShutdownStateForTest(core.NewShutdownState()))
 	spawned := spawnWikiIndexer
-	spawnWikiIndexer = sessionwiki.InertWikiIndexer
+	spawnWikiIndexer = history.InertWikiIndexer
 	t.Cleanup(func() { spawnWikiIndexer = spawned })
 	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
 	if err != nil {

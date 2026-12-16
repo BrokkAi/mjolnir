@@ -14,6 +14,7 @@ func TestInternalInferenceUsageMigrationRecordsFirstCallPerSessionProfilePurpose
 	schemaTestMust(t, err)
 	schemaTestExec(t, db, fmt.Sprintf("DROP TABLE internal_inference_usage; DELETE FROM schema_migrations WHERE version>=%d; PRAGMA user_version=%d;",
 		internalInferenceUsageRevision, internalInferenceUsageRevision-1))
+	schemaTestExec(t, db, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
 	schemaTestMust(t, db.Close())
 	forgetVerifiedSchema(path)
 	db, err = open(path)

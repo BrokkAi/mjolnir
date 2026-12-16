@@ -1232,7 +1232,7 @@ O que isso significa:
 - O comando de retomada do próprio harness, como `codex resume` ou
   `claude --resume`, não lista as sessões que o Mjolnir executa. Encontre-as e
   retome-as pelo Mjolnir: as abas **Ativas**, **Suspensas** e **Arquivadas** da
-  caixa de diálogo de sessões (`prefix+g`), `mj resume` ou `sessionwiki search`.
+  caixa de diálogo de sessões (`prefix+g`), `mj resume` ou `mj history search`.
 - A aba **Importação** e o `mj import` leem os diretórios home dos seus perfis,
   então listam apenas as sessões que você executou fora do Mjolnir.
 

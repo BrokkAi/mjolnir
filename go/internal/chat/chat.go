@@ -113,6 +113,9 @@ func ReviewStatusLine(review *core.ReviewConfig, open bool) string {
 // transcript's border drawn in the focused style; a host with a single pane
 // leaves it clear.
 type ChatRegions struct {
+	// DrawDecisions reserves a pane above the current input and returns
+	// the remaining transcript rectangle.
+	DrawDecisions func(*Frame, uv.Rectangle) uv.Rectangle
 	Transcript    uv.Rectangle
 	Prompt        uv.Rectangle
 	Footer        *ChatFooter

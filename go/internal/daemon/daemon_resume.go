@@ -20,9 +20,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -111,10 +111,10 @@ func (r *RuntimeState) recordHostReplacementResumeFailure(ctx context.Context, c
 
 // One selection for both archive execution and its reclaimable preview.
 // Rust: `RuntimeState::archive_selection`.
-func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time.Time, days uint32) (sessionwiki.ArchiveSelection, error) {
-	selection, err := sessionwiki.SelectSessionsToArchiveFromState(&controllerArg.State, now, days)
+func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time.Time, days uint32) (history.ArchiveSelection, error) {
+	selection, err := history.SelectSessionsToArchiveFromState(&controllerArg.State, now, days)
 	if err != nil {
-		return sessionwiki.ArchiveSelection{}, err
+		return history.ArchiveSelection{}, err
 	}
 	selection.Ready = slices.DeleteFunc(selection.Ready, func(id string) bool {
 		return controllerArg.DeferredCleanupFailureUnchanged(id)
@@ -832,7 +832,7 @@ func (r *RuntimeState) resumeOwnedChildren(ctx context.Context, parentID string,
 }
 
 func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID string, branch controller.BranchDisposition) (startedLifecycle, error) {
-	return r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
+	return r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, destroyRequestAwaitingReceipt)
 }
 
 // Configuration removal does not prove physical loss.
@@ -932,15 +932,29 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 }
 
-// Archive every stopped session older than `older_than_days` whose
-// conversation SessionWiki holds. Answers with how many were archived.
-//
-// The whole job belongs in a background task: it runs a full index sync,
-// which walks every tool's store, and then one lifecycle per session.
-func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays uint32) (int, error) {
-	if err := r.Wiki().SyncNow(ctx, true); err != nil {
-		return 0, fmt.Errorf("sync SessionWiki before archiving stopped sessions: %w", err)
+// A pre-upgrade stopped session can have only a checkpoint. Verify
+// those archives on a background task without holding upgrade admission.
+func (r *RuntimeState) retainCheckpointHistory(ctx context.Context) {
+	stored, err := store.LoadState()
+	if err != nil {
+		slog.Error("could not load checkpoint history candidates", "error", err)
+		return
 	}
+	cancelled := func() bool { return ctx.Err() != nil || core.UpgradeIsDraining() }
+	for rec := range stored.Sessions.Values() {
+		if cancelled() {
+			return
+		}
+		if rec.State == core.SessionStateStopped && rec.Checkpoint != nil {
+			if err := controller.RetainCheckpointHistory(rec.ID, rec.Checkpoint, cancelled); err != nil && !cancelled() {
+				slog.Error("could not retain checkpoint history", "session_id", rec.ID, "error", err)
+			}
+		}
+	}
+}
+
+func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays uint32) (int, error) {
+	r.retainCheckpointHistory(ctx)
 	// A draining daemon leaves archive preparation for the next tick.
 	preparation, err := core.UpgradeActivityUnlessDraining("SessionWiki archive preparation")
 	if err != nil {
@@ -1044,10 +1058,10 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 		}
 		r.publishRevision()
 	}
-	selection, err := blocking(ctx, func() (sessionwiki.ArchiveSelection, error) {
+	selection, err := blocking(ctx, func() (history.ArchiveSelection, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return sessionwiki.ArchiveSelection{}, err
+			return history.ArchiveSelection{}, err
 		}
 		return runtimeStateArchiveSelection(&loaded, time.Now().UTC(), olderThanDays)
 	})
@@ -1066,7 +1080,7 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	archived := 0
 archiving:
 	for _, sessionID := range selection.Ready {
-		_, child := selection.BorrowedChildren[sessionID]
+		_, child := selection.Children[sessionID]
 		err := r.archiveStoppedSession(ctx, sessionID)
 		if err == nil {
 			remains, err := blocking(ctx, func() (bool, error) {
@@ -1095,10 +1109,6 @@ archiving:
 		}
 		slog.Warn("could not archive a stopped session", "session_id", sessionID, "error", errorChainText(err))
 	}
-	if archived > 0 {
-		// Flip the rows the job just emptied to archived.
-		r.Wiki().RequestSync(false)
-	}
 	return archived, nil
 }
 
@@ -1116,7 +1126,7 @@ func (r *RuntimeState) archiveStoppedSession(ctx context.Context, sessionID stri
 func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID string, kind lifecycleKind, branch controller.BranchDisposition, checkout controller.CheckoutDisposition, loss *controller.ConfirmedTargetLoss) (string, bool, error) {
 	// Automatic cleanup never destroys descendants. Each lost child must
 	// pass its own discard checks, even if host removal races this teardown.
-	r.indexBeforeDestroy(ctx, sessionID)
+
 	exists, err := blocking(ctx, func() (bool, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -1185,7 +1195,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 					slog.Debug("archive deferred until children are archived", "session_id", sessionID)
 					return daemonLifecycleResultDone{}, nil
 				}
-				protected, err := sessionwiki.ArchiveProtectsOwnedSessions(&loaded.State, sessionID)
+				protected, err := history.ArchiveProtectsOwnedSessions(&loaded.State, sessionID)
 				if err != nil {
 					return nil, err
 				}
@@ -1227,31 +1237,12 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 	return retained.path, retained.kept, nil
 }
 
-// Preserve a top-level session before destroy so its conversation remains
-// searchable afterwards. Child sessions are excluded from the index.
-//
-// Waits at most [`mj_controller::sessionwiki::DESTROY_SYNC_WAIT`] for a sync
-// pass, then indexes the sessions on their own. A destroy is never
-// refused for this: when the index cannot take the sessions, the log
-// says why and the destroy goes ahead.
-func (r *RuntimeState) indexBeforeDestroy(ctx context.Context, sessionID string) {
-	outcome := r.Wiki().IndexBeforeDestroy(ctx, sessionID, sessionwiki.DestroySyncWait)
-	switch outcome := outcome.(type) {
-	case sessionwiki.IndexedBeforeDestroyUnavailable:
-		slog.Info("destroying a session without indexing it in SessionWiki", "session_id", sessionID, "reason", outcome.Reason)
-	case sessionwiki.IndexedBeforeDestroyFailed:
-		slog.Warn("could not add a session to the history index before destroying it", "session_id", sessionID, "reason", outcome.Reason)
-	default:
-		slog.Debug("indexed a session in SessionWiki before destroying it", "session_id", sessionID)
-	}
-}
-
 // Permanently destroy a session from any state, cancelling whatever
 // lifecycle operation holds it first. Data loss is the caller's confirmed
 // decision; see [`Controller::force_destroy_session`]. The session's git
 // branch survives unless `branch` says to delete it.
 func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition) error {
-	started, err := r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, true, destroyRequestAccepted)
+	started, err := r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, destroyRequestAccepted)
 	if err != nil {
 		return err
 	}
@@ -1260,7 +1251,7 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 }
 
 func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string) error {
-	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestRecovery)
+	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
 	if err != nil {
 		return err
 	}
@@ -1268,25 +1259,22 @@ func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string)
 	return err
 }
 
-func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest) (startedLifecycle, error) {
-	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, index, request, true, nil)
+func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, request destroyRequest) (startedLifecycle, error) {
+	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, request, true, nil)
 }
 
 // Phone and web destroy accept immediately under their hold and skip helper
 // preparation. Their best-effort Windows cleanup can leave remote files when
 // the helper is missing. A caller-owned control is shared with the destroy's
 // lifecycle so the phone's user cancel and the running destroy have one owner.
-func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest, prepare bool, control *LifecycleControl) (startedLifecycle, error) {
+func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, request destroyRequest, prepare bool, control *LifecycleControl) (startedLifecycle, error) {
 	if prepare {
 		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
 			return startedLifecycle{}, err
 		}
 	}
 	requestedSessionID := sessionID
-	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {
-		V0 bool
-		V1 destroyRequest
-	}{V0: index, V1: request}, nil, control)
+	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, request, nil, control)
 }
 
 // Destroys one finished reviewer child the way a parent's suspend stops
@@ -1374,12 +1362,7 @@ func (r *RuntimeState) stopSubagentsWithLoss(ctx context.Context, children []str
 // its parent's suspend stops; its own sub-agents go the same way.
 func (r *RuntimeState) destroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, loss *controller.ConfirmedTargetLoss) error {
 	started, err := r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID,
-		// This child continues its parent's accepted teardown.
-		struct {
-			V0 bool
-			V1 destroyRequest
-		}{V0: false, V1: destroyRequestAccepted},
-		loss, nil)
+		destroyRequestAccepted, loss, nil)
 	if err != nil {
 		return err
 	}
@@ -1387,11 +1370,8 @@ func (r *RuntimeState) destroyIndexedTree(ctx context.Context, sessionID string,
 	return err
 }
 
-func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, operation struct {
-	V0 bool
-	V1 destroyRequest
-}, inheritedLoss *controller.ConfirmedTargetLoss, control *LifecycleControl) (startedLifecycle, error) {
-	index, request := operation.V0, operation.V1
+func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, request destroyRequest, inheritedLoss *controller.ConfirmedTargetLoss, control *LifecycleControl) (startedLifecycle, error) {
+
 	encodedKey, err := core.SerdeJSON([]any{kind.label(), branch == controller.BranchDispositionDelete, request == destroyRequestRecovery})
 	if err != nil {
 		return startedLifecycle{}, err
@@ -1497,9 +1477,6 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					return nil, err
 				}
 				accepted.SendReplace(&async.Result[struct{}]{})
-				if index && !retired {
-					state.indexBeforeDestroy(ctx, sessionID)
-				}
 				if err := state.stopSubagentsWithLoss(ctx, children, kind, &requestedSessionID, loss); err != nil {
 					_, settleErr := blocking(ctx, func() (struct{}, error) {
 						loaded, loadErr := controller.ControllerLoad()

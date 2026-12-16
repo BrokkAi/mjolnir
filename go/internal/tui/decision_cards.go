@@ -43,14 +43,16 @@ const (
 	decisionControlConfirm
 	decisionControlAsk
 	decisionControlResume
+	decisionControlDismiss
 )
 
 // SurfaceControlDecision is a control that belongs to one Decision Card. It
 // names the card, so a click that lands after the card changed is dropped
 // instead of acting on whichever card is displayed now.
 type SurfaceControlDecision struct {
-	DecisionID string
-	Kind       decisionControlKind
+	Conversation bool
+	DecisionID   string
+	Kind         decisionControlKind
 	// Index is the option or context item the control belongs to.
 	Index int
 }
@@ -161,6 +163,9 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 		decision, ok := card.(SkippedCardDecision)
 		return ok && prune(decision.Value)
 	})
+	if prune(d.inlineDecisions.active) {
+		d.inlineDecisions.active = ""
+	}
 	if state.qaArmed != "" && prune(state.qaArmed) {
 		state.qaArmed = ""
 	}
@@ -379,16 +384,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		}
 		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
 	case CommandIdNotificationClear:
-		// A review check-in is answered, never dismissed: dismissing it
-		// would leave the review waiting on a gate nobody opened.
-		if card.IsReviewCheckin() {
-			return DashboardActionNone{}, true
-		}
-		if card.Suspended {
-			d.SetNotice(l10n.T(decisionSuspendedHint))
-			return DashboardActionNone{}, true
-		}
-		return d.submitDecision(card, core.DecisionResponseKindDismiss, "", ""), true
+		return d.dismissDecision(card), true
 	case CommandIdNotificationIgnoreSession,
 		CommandIdNotificationRestore:
 		// Restoring a draft already happened; muting is not part of a decision.
@@ -399,6 +395,19 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		// any card, so the generic card code handles it.
 		return nil, false
 	}
+}
+
+func (d *DashboardState) dismissDecision(card *core.DecisionCard) DashboardAction {
+	// A review check-in is answered, never dismissed: dismissing it
+	// would leave the review waiting on a gate nobody opened.
+	if card.IsReviewCheckin() {
+		return DashboardActionNone{}
+	}
+	if card.Suspended {
+		d.SetNotice(l10n.T(decisionSuspendedHint))
+		return DashboardActionNone{}
+	}
+	return d.submitDecision(card, core.DecisionResponseKindDismiss, "", "")
 }
 
 func (d *DashboardState) submitDecision(
@@ -454,17 +463,27 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 
 // activateDecisionControl runs a click on one of the card's own controls.
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
-	// The control names its card, which need not be the active one: a click
-	// on any card in the stream acts on that card, and gives it the keyboard.
-	if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk) && d.priorityScrollUnseen() {
-		d.notifications.priority.current().reveal = true
-		return DashboardActionNone{}
-	}
 	card := d.decisionCard(control.DecisionID)
-	if card == nil || !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
+	if card == nil {
 		return DashboardActionNone{}
 	}
-	d.focus = FocusNotifications
+	if control.Conversation {
+		if d.inlineDecisions.area.Empty() || control.DecisionID != d.inlineDecisions.active || d.inlineDecisions.step != 0 {
+			return DashboardActionNone{}
+		}
+		if id, ok := d.CurrentSessionID(); !ok || id != card.SessionID || !d.ChatInputAvailable(id) {
+			return DashboardActionNone{}
+		}
+	} else {
+		if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
+			d.notifications.priority.current().reveal = true
+			return DashboardActionNone{}
+		}
+		if !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
+			return DashboardActionNone{}
+		}
+		d.focus = FocusNotifications
+	}
 	switch control.Kind {
 	case decisionControlOption:
 		d.toggleDecisionOption(card, control.Index)
@@ -477,8 +496,13 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		if !chosen {
 			return DashboardActionNone{}
 		}
-		note := strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
+		var note string
+		if !control.Conversation {
+			note = strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
+		}
 		return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, note)
+	case decisionControlDismiss:
+		return d.dismissDecision(card)
 	case decisionControlResume:
 		return d.BeginResumeFor(card.SessionID)
 	}
@@ -905,7 +929,7 @@ func decisionStatusText(
 	dashboard *DashboardState,
 	card *core.DecisionCard,
 	flight decisionInFlight,
-	inFlight, hasChoice, active bool,
+	inFlight, hasChoice, active, quickReply bool,
 ) (string, chat.Style) {
 	palette := chat.ThemePalette()
 	state := &dashboard.notifications.decisions
@@ -933,11 +957,65 @@ func decisionStatusText(
 		return "", chat.Muted()
 	}
 	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
-	if card.IsReviewCheckin() {
+	if quickReply && card.IsReviewCheckin() {
 		hints[0] = l10n.T("Alt+k ask · Enter steer & resume · Alt+1-9 choose")
 	}
 	if len(card.ContextQA) > 0 {
 		hints = append(hints, l10n.T("Alt+q 1-9 context"))
 	}
 	return strings.Join(hints, " · "), chat.Muted()
+}
+
+// sessionDecisionKey uses the last painted card identity, so a feed update
+// between frames cannot redirect a confirmation to its replacement.
+func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
+	pane := &d.inlineDecisions
+	id, ok := d.CurrentSessionID()
+	if !ok || pane.area.Empty() || !d.ChatInputAvailable(id) {
+		return nil
+	}
+	card := d.decisionCard(pane.active)
+	if card == nil || card.SessionID != id || pane.step != 0 {
+		// No card owns this key until the next draw. The dashboard still
+		// handles pane navigation, including Tab in the same input batch.
+		return nil
+	}
+	pressed := readPaneKey(key)
+	key.Mod = pressed.modifiers
+	key.Code = pressed.code
+	if d.handleDecisionKey(key, card) {
+		return DashboardActionNone{}
+	}
+	if key.Mod != 0 {
+		return nil
+	}
+	height := pane.area.Dy() - 2
+	switch key.Code {
+	case tea.KeyLeft:
+		pane.step = -1
+	case tea.KeyRight:
+		pane.step = 1
+	case tea.KeyUp, 'k':
+		pane.top--
+	case tea.KeyDown, 'j':
+		pane.top++
+	case tea.KeyPgUp:
+		pane.top -= height
+	case tea.KeyPgDown:
+		pane.top += height
+	case tea.KeyHome:
+		pane.top = 0
+	case tea.KeyEnd:
+		pane.top = pane.rows - height
+	case tea.KeyEnter:
+		kind := decisionControlConfirm
+		if card.Suspended {
+			kind = decisionControlResume
+		}
+		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: kind})
+	default:
+		return nil
+	}
+	pane.top = min(max(0, pane.top), pane.rows-height)
+	return DashboardActionNone{}
 }

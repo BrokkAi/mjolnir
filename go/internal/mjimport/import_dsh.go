@@ -5,6 +5,7 @@ package mjimport
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"os"
 )
 
@@ -24,7 +25,7 @@ func dshIsACPRecord(path string) bool {
 }
 
 // dshCandidates lists the dsh-acp session records in home.
-func dshCandidates(home string, adapter sessionwikiAdapter, cache *NativeScanCache) ([]nativeCandidate, error) {
+func dshCandidates(home string, adapter nativeparser.Adapter, cache *NativeScanCache) ([]nativeCandidate, error) {
 	sessions := importJoin(home, "sessions")
 	entries, err := optionalEntries(sessions)
 	if err != nil {

@@ -69,6 +69,10 @@ function installGeometry(element: HTMLElement, geometry: { scrollHeight: number;
   });
 }
 
+function resizeEntry(target: Element, height: number): ResizeObserverEntry {
+  return { target, contentRect: new DOMRect(0, 0, 0, height), borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [] };
+}
+
 function stubRect(element: HTMLElement, top: number) {
   element.getBoundingClientRect = () =>
     ({
@@ -206,7 +210,8 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.paused).toBe(true);
     geometry.scrollHeight = 1400;
     rerender(<Harness apiRef={apiRef} contentVersion="v2" />);
-    act(() => resizeCallback?.([{ contentRect: { height: 1400 } } as ResizeObserverEntry], {} as ResizeObserver));
+    const content = screen.getByTestId('conversation-content');
+    act(() => resizeCallback?.([resizeEntry(content, 1400)], {} as ResizeObserver));
     runFrames();
     expect(scroller.scrollTop).toBe(490);
     expect(apiRef.current?.hasNew).toBe(true);
@@ -370,6 +375,18 @@ describe('useConversationScroll', () => {
     runFrames();
     expect(apiRef.current?.paused).toBe(false);
 
+    // A pane takes space below an unchanged reply. Keep its end visible
+    // even though the first line is now above the viewport.
+    geometry.clientHeight = 200;
+    stubRect(row, -100);
+    act(() => resizeCallback?.([resizeEntry(scroller, 200)], {} as ResizeObserver));
+    runFrames();
+    expect(scroller.scrollTop).toBe(600);
+    expect(apiRef.current?.paused).toBe(false);
+    geometry.clientHeight = 500;
+    stubRect(row, 200);
+    act(() => resizeCallback?.([resizeEntry(scroller, 500)], {} as ResizeObserver));
+
     // Content version bumps before the 100ms Markdown throttle commits; rAF runs on the short DOM.
     rerender(<Harness apiRef={apiRef} streaming="row-1" contentVersion="v2" />);
     runFrames();
@@ -380,7 +397,7 @@ describe('useConversationScroll', () => {
     stubRect(row, -600);
     act(() => {
       resizeCallback?.(
-        [{ contentRect: { height: 2000 } } as ResizeObserverEntry],
+        [resizeEntry(screen.getByTestId('conversation-content'), 2000)],
         {} as ResizeObserver,
       );
     });
@@ -392,9 +409,11 @@ describe('useConversationScroll', () => {
     expect(scroller.scrollTop).toBe(900);
   });
 
-  it('waits for the scroller before snapping and observing growth', () => {
+  it('waits for the scroller and follows viewport changes only while attached', () => {
     const observed: Element[] = [];
+    let resizeCallback: ResizeObserverCallback;
     class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) { resizeCallback = cb; }
       observe(element: Element) {
         observed.push(element);
       }
@@ -431,12 +450,24 @@ describe('useConversationScroll', () => {
 
     rerender(<Gated mounted />);
     const scroller = screen.getByTestId('conversation-scroll');
-    installGeometry(scroller, { scrollHeight: 1000, clientHeight: 500 });
+    const geometry = { scrollHeight: 1000, clientHeight: 500 };
+    installGeometry(scroller, geometry);
     scroller.scrollTop = 0;
     runFrames();
 
     expect(scroller.scrollTop).toBe(500);
-    expect(observed).toEqual([screen.getByTestId('conversation-content')]);
+    expect(observed).toEqual([screen.getByTestId('conversation-content'), scroller]);
+
+    const resize = (height: number) => {
+      geometry.clientHeight = height;
+      act(() => resizeCallback([resizeEntry(scroller, height)], {} as ResizeObserver));
+      runFrames();
+    };
+    resize(300);
+    expect(scroller.scrollTop).toBe(700);
+    scrollTo(scroller, 100);
+    resize(250);
+    expect(scroller.scrollTop).toBe(100);
   });
 
   describe('read receipts', () => {

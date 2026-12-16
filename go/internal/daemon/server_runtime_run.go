@@ -246,11 +246,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		firstPrune := make(chan time.Time, 1)
 		firstPrune <- time.Now()
 		pruneTick := (<-chan time.Time)(firstPrune)
-		// The first index build can take many minutes on a large corpus, and
-		// nothing else would start it until the first hourly tick. Ask for it
-		// here, explicitly, rather than leaning on the interval's immediate
-		// first tick: that tick may run the archive job instead.
-		daemonRuntime.Wiki().RequestSync(true)
 		clientStateRetention := optionsSessionTTL
 		actionDone := async.NewUnbounded[phoneActionDone]()
 		actionStarted := async.NewUnbounded[phoneActionStarted]()
@@ -418,16 +413,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if pruneTick != pruneTicker.C {
 					pruneTick = pruneTicker.C
 				}
-				// The hourly full SessionWiki sync. Session closes drive
-				// bounded syncs; this one also reconciles sessions deleted
-				// outside the daemon and picks up any bounded run that
-				// failed.
-				//
-				// With `archive_after_days` set, the same tick runs the
-				// archive job instead, because that job starts with the
-				// full sync itself. It runs as a background task, and only
-				// when no earlier one is still running: a pass over a large
-				// corpus can outlast the tick.
+				// The hourly archive job runs independently of native polling.
 				archiveAfterDays := controllerArg.Config.Sessionwiki.ArchiveAfterDays
 				switch {
 				case archiveAfterDays != nil && archiveJobs.IsEmpty():
@@ -445,8 +431,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 				case archiveAfterDays != nil:
 					slog.Debug("the previous SessionWiki archive pass is still running; skipping this tick")
-				default:
-					daemonRuntime.Wiki().RequestSync(true)
 				}
 				// Only rows whose client id names a phone are considered:
 				// a terminal client's place in a conversation is not the
@@ -1043,7 +1027,7 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 	switch action := spawn.action.(type) {
 	case server.ControllerActionDestroy:
 		started, err := spawn.daemonRuntime.startDestroySessionWithPreparation(
-			ctx, action.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAccepted, false, control.lifecycle)
+			ctx, action.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestAccepted, false, control.lifecycle)
 		if err != nil {
 			return err
 		}

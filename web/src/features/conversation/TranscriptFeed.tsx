@@ -191,7 +191,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
       <div
         ref={scroll.scrollerRef}
         onScroll={scroll.onScroll}
-        className="flex-1 min-h-0 min-w-px overflow-y-auto overscroll-contain [overflow-anchor:none]"
+        className="transcript-scroll flex-1 min-h-0 min-w-px overflow-y-auto overscroll-contain [overflow-anchor:none]"
         data-testid="conversation-scroll"
       >
         <div ref={scroll.contentRef} className="mx-auto w-full max-w-3xl px-3 pb-6 pt-1 md:px-5">

@@ -22,13 +22,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -112,8 +112,8 @@ func (r *RuntimeState) shutdownRoleSync(ctx context.Context) error {
 // spawnWikiIndexer starts the SessionWiki indexer of a runtime state. Its
 // sync loop has no stop, as Rust's task ends with the process, so a test that
 // runs a runtime state in a `testing/synctest` bubble, which waits for every
-// goroutine in it, replaces this with `sessionwiki.InertWikiIndexer`.
-var spawnWikiIndexer = sessionwiki.SpawnWikiIndexer
+// goroutine in it, replaces this with `history.InertWikiIndexer`.
+var spawnWikiIndexer = history.SpawnWikiIndexer
 
 // Rust: `RuntimeState::new_with_controller_loader`.
 func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord, controllerLoader func() (controller.Controller, error)) *RuntimeState {
@@ -414,7 +414,7 @@ func (r *RuntimeState) childReview(ctx context.Context, childID string) childRev
 }
 
 // The SessionWiki indexer, for the surfaces and jobs that trigger a sync.
-func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
+func (r *RuntimeState) Wiki() *history.WikiIndexer {
 	return &r.wiki
 }
 
@@ -423,15 +423,25 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error) {
 	records := r.sessionRecords()
 	var live, active map[string]struct{}
-	var adopted map[core.NativeIdentity]struct{}
+	var scope history.NativeScope
+	if len(importable) > 0 && importable[0] != nil {
+		scope.Importable = make(map[core.NativeIdentity]bool, len(importable[0]))
+		for _, key := range importable[0] {
+			scope.Importable[core.NativeIdentityKey(key.Harness, key.NativeID)] = true
+		}
+	}
 	if tab != "" {
 		live, active = wikiSessionIDs(records)
 		if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {
 			projected := withOwner(r, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
-				return owner.projectedRecords()
+				records := owner.projectedRecords()
+				if tab == client.WikiSearchTabImport && scope.Importable == nil {
+					scope.LocalCheckoutRoots = core.LocalCheckoutRoots(&owner.controller().State, records)
+				}
+				return records
 			})
 			var err error
-			adopted, err = adoptedNativeSessions(ctx, projected)
+			scope.Adopted, err = adoptedNativeSessions(ctx, projected)
 			if err != nil {
 				return client.WikiSearchPage{}, err
 			}
@@ -439,7 +449,7 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, 
 	}
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted, importable...)
+		return history.QueryRows(ctx, query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, scope)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
@@ -465,7 +475,7 @@ func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, user
 		live[id] = struct{}{}
 	}
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
-		return sessionwiki.SessionTextMatches(query, live, userOnly)
+		return history.SessionTextMatches(query, live, userOnly)
 	})
 	if err != nil {
 		return client.SessionTextSearchPage{}, err
@@ -481,7 +491,7 @@ func (r *RuntimeState) WikiBrief(ctx context.Context, wikiID string, maxChars in
 		found bool
 	}
 	result, err := blocking(ctx, func() (brief, error) {
-		text, found, err := sessionwiki.Brief(wikiID, maxChars)
+		text, found, err := history.Brief(wikiID, maxChars)
 		return brief{text: text, found: found}, err
 	})
 	if err != nil {
@@ -494,7 +504,7 @@ func (r *RuntimeState) WikiBrief(ctx context.Context, wikiID string, maxChars in
 // the index holds no session with that id.
 func (r *RuntimeState) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, bool, error) {
 	hits, err := blocking(ctx, func() (*client.WikiHitTranscript, error) {
-		return sessionwiki.TranscriptHits(wikiID, query, contextMessages, perMessageChars, userOnly)
+		return history.TranscriptHits(wikiID, query, contextMessages, perMessageChars, userOnly)
 	})
 	if err != nil || hits == nil {
 		return client.WikiHitTranscript{}, false, err
@@ -509,7 +519,7 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 	// else has to be restored or imported first.
 	known := r.sessionRecords().ContainsKey
 	info, err := blocking(ctx, func() (*client.WikiSessionInfo, error) {
-		return sessionwiki.WikiSession(wikiID, known)
+		return history.WikiSession(wikiID, known)
 	})
 	if err != nil || info == nil {
 		return client.WikiSessionInfo{}, false, err
@@ -525,8 +535,8 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 // open for them.
 // `None` means the index holds no session with that id.
 func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.WikiRestoreRequest, cancellation context.Context) (client.RegisteredSession, bool, error) {
-	archived, err := blocking(ctx, func() (*sessionwiki.ArchivedSession, error) {
-		return sessionwiki.LoadArchivedSession(request.WikiID)
+	archived, err := blocking(ctx, func() (*history.ArchivedSession, error) {
+		return history.LoadArchivedSession(request.WikiID)
 	})
 	if err != nil {
 		return client.RegisteredSession{}, false, err

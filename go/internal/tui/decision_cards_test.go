@@ -826,3 +826,113 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 		t.Fatal("replacement context expanded")
 	}
 }
+
+func TestGoldenSessionDecisionPane(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	d.nowFunc = func() time.Time { return decisionFixtureNow }
+	d.focus = FocusPrompt
+	card := decisionFixtureCard("cache", session.ID)
+	other := decisionFixtureCard("other", "another-session")
+	other.Headline = "Another session's card"
+	d.SetDecisionCards([]core.DecisionCard{other, card})
+	active, _ := formChatRequests(session.ID)
+	chats := map[string]*chat.ActiveChat{session.ID: active}
+	draw := func() []string {
+		buffer, _ := combinedDraw(120, 40, func(frame *chat.Frame) {
+			renderCombinedForTest(frame, d, chats, nil, false)
+		})
+		lines := bufferLines(buffer)
+		pinSpinnerGlyphs(lines)
+		return lines
+	}
+	lines := draw()
+	var output strings.Builder
+	appendCombinedGolden(&output, "session with a long decision", 120, 40, lines)
+	at := point(lines, card.Headline)
+	wheel := mouseAt(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, at)
+	if !d.ComponentHandlesMouse(wheel) {
+		t.Fatal("wheel would reach transcript")
+	}
+	for range 10 {
+		d.HandleMouse(wheel)
+	}
+	lines = draw()
+	d.decisionReplyMut(card.DecisionID, session.ID).editor.SetSingleLinePromptText("unsent inbox draft")
+	componentEventsClick(d, point(lines, "Use Redis"))
+	if d.Focus() != FocusSessionDecisions {
+		t.Fatalf("option click left Enter bound to %v", d.Focus())
+	}
+	lines = draw()
+	appendCombinedGolden(&output, "choice selected in the scrolled pane", 120, 40, lines)
+	action := d.HandleKey(key(tea.KeyEnter))
+	response, ok := action.(DashboardActionRespondDecision)
+	if !ok || response.DecisionID != card.DecisionID || response.OptionID != "redis" || response.Note != "" {
+		t.Fatalf("inline response %#v, focus %v", action, d.Focus())
+	}
+	d.SetDecisionCards([]core.DecisionCard{other})
+	draw()
+	if d.ComponentHandlesMouse(wheel) {
+		t.Fatal("removed pane still owns its rows")
+	}
+	chats[session.ID] = combinedFormChat(session.ID, question(session.ID))
+	d.SetDecisionCards([]core.DecisionCard{card})
+	appendCombinedGolden(&output, "decision above an agent question", 120, 40, draw())
+	d.CycleFocus(false)
+	d.HandleKey(key(tea.KeyEnd))
+	draw()
+	d.HandleKey(altKey('q'))
+	d.HandleKey(key('1'))
+	d.HandleKey(altKey('1'))
+	lines = draw()
+	appendCombinedGolden(&output, "keyboard choice and context above the question", 120, 40, lines)
+	replacement := decisionFixtureCard("replacement", session.ID)
+	replacement.Headline = "Second decision for this session"
+	d.SetDecisionCards([]core.DecisionCard{card, replacement})
+	draw()
+	d.HandleKey(key(tea.KeyRight))
+	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
+		t.Fatal("confirmed while changing cards")
+	}
+	d.HandleKey(key(tea.KeyTab))
+	if !d.PromptHasFocus() {
+		t.Fatalf("Tab during card change left focus on %v", d.Focus())
+	}
+	d.CycleFocus(true)
+	lines = draw()
+	appendCombinedGolden(&output, "next session decision starts at its own top", 120, 40, lines)
+	d.HandleKey(altKey('2'))
+	componentEventsClick(d, point(lines, "‹ 2/2 ›"))
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if !d.TranscriptHasFocus() {
+		t.Fatalf("Shift-Tab during card change left focus on %v", d.Focus())
+	}
+	d.CycleFocus(false)
+	draw()
+	d.HandleKey(key(tea.KeyEnd))
+	draw()
+	d.HandleKey(altKey('q'))
+	d.HandleKey(key('1'))
+	d.SetDecisionCards([]core.DecisionCard{replacement, card})
+	draw()
+	if d.inlineDecisions.active != card.DecisionID || d.notifications.decisions.selected[card.DecisionID] != "postgres" {
+		t.Fatal("collapsing context and reordering the feed changed the keyboard target")
+	}
+	d.SetDecisionCards([]core.DecisionCard{replacement})
+	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
+		t.Fatal("confirmation crossed a replacement before the next frame")
+	}
+	draw()
+	d.HandleKey(key(tea.KeyEnd))
+	lines = draw()
+	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)
+	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" {
+		t.Fatalf("clicked confirmation %#v", answer)
+	}
+	d.SetDecisionCards(nil)
+	draw()
+	if !d.TranscriptHasFocus() {
+		t.Fatalf("keyboard left on vanished pane: %v", d.Focus())
+	}
+	core.AssertGolden(t, "testdata", "session-decision-pane", output.String())
+}

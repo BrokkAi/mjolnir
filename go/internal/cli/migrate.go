@@ -74,13 +74,9 @@ type migrateArgs struct {
 	dryRun bool
 	// includeLogs copies logs, diagnostics, backups, and other optional data.
 	includeLogs bool
-	// includeHistory copies the session history index.
-	includeHistory bool
-	// skipHistory leaves the destination session history index untouched.
-	skipHistory bool
-	// overwriteHistory replaces an existing destination session history
-	// index.
-	overwriteHistory bool
+	// Legacy options remain accepted. History is part of the store.
+	includeHistory, skipHistory, overwriteHistory bool
+
 	// disconnectLocal skips source-host connectivity checks when retiring
 	// this host.
 	disconnectLocal bool
@@ -107,9 +103,9 @@ func (args *migrateArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("remote_command", "Path to the mj executable on the destination", storeString(&args.remoteCommand), defaultValue("mj"))
 	meta.flag(&args.dryRun, "dry_run", "Inspect and report the migration without changing either host")
 	meta.flag(&args.includeLogs, "include_logs", "Copy logs, diagnostics, backups, and other optional data")
-	meta.flag(&args.includeHistory, "include_history", "Copy the session history index")
-	meta.flag(&args.skipHistory, "skip_history", "Leave the destination session history index untouched", conflictsWith("include_history"))
-	meta.flag(&args.overwriteHistory, "overwrite_history", "Replace an existing destination session history index")
+	meta.flag(&args.includeHistory, "include_history", "Accepted for compatibility. History always travels in mj.sqlite3")
+	meta.flag(&args.skipHistory, "skip_history", "Accepted for compatibility. History always travels in mj.sqlite3", conflictsWith("include_history"))
+	meta.flag(&args.overwriteHistory, "overwrite_history", "Accepted for compatibility. History always travels in mj.sqlite3")
 	meta.flag(&args.disconnectLocal, "disconnect_local", "Skip source-host connectivity checks when retiring this host")
 	meta.flag(&args.noAWSModify, "no_aws_modify", "Report EC2 SSH ingress gaps without changing security groups")
 	meta.flag(&args.noStart, "no_start", "Do not start the destination daemon after activation")
@@ -177,23 +173,20 @@ func runMigrate(ctx context.Context, args migrateArgs) error {
 // options is `args.into()`: the controller's view of the command line.
 func (args *migrateArgs) options() controller.MigrateOptions {
 	return controller.MigrateOptions{
-		Destination:          args.destination,
-		SourceHost:           args.sourceHost,
-		SourceMachineID:      args.sourceMachineID,
-		SourceSSHArg:         args.sourceSSHArg,
-		SSHArg:               args.sshArg,
-		DestInstance:         args.destInstance,
-		DestDataDir:          args.destDataDir,
-		DestConfigDir:        args.destConfigDir,
-		RemoteCommand:        args.remoteCommand,
-		DryRun:               args.dryRun,
-		IncludeLogs:          args.includeLogs,
-		IncludeSessionwiki:   args.includeHistory,
-		SkipSessionwiki:      args.skipHistory,
-		OverwriteSessionwiki: args.overwriteHistory,
-		DisconnectLocal:      args.disconnectLocal,
-		NoAwsModify:          args.noAWSModify,
-		NoStart:              args.noStart,
+		Destination:     args.destination,
+		SourceHost:      args.sourceHost,
+		SourceMachineID: args.sourceMachineID,
+		SourceSSHArg:    args.sourceSSHArg,
+		SSHArg:          args.sshArg,
+		DestInstance:    args.destInstance,
+		DestDataDir:     args.destDataDir,
+		DestConfigDir:   args.destConfigDir,
+		RemoteCommand:   args.remoteCommand,
+		DryRun:          args.dryRun,
+		IncludeLogs:     args.includeLogs,
+		DisconnectLocal: args.disconnectLocal,
+		NoAwsModify:     args.noAWSModify,
+		NoStart:         args.noStart,
 	}
 }
 
