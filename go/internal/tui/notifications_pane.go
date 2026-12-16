@@ -916,10 +916,25 @@ type priorityTotals struct {
 }
 
 func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
-	if d.activity.feed != nil {
-		if !d.ModalOpen() && len(deck) > 0 {
-			d.activity.drawn = deck[len(deck)-1].activitySeq
+	if feed := d.activity.feed; feed != nil {
+		if d.ModalOpen() {
+			return
 		}
+		// The Decision Card watch can lag the Activity watch. Both lists
+		// are in FIFO order. Never read past a card still in transit.
+		var through uint64
+		for _, ref := range feed.Entries {
+			if len(deck) == 0 {
+				break
+			}
+			if deck[0].activitySeq == ref.Seq {
+				through = ref.Seq
+				deck = deck[1:]
+			} else if ref.Kind == core.ActivityDecision && ref.Seq > feed.ReadThroughSeq {
+				break
+			}
+		}
+		d.activity.drawn = through
 		return
 	}
 	if d.viewedActivity == nil {

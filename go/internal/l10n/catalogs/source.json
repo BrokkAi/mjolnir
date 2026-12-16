@@ -2245,7 +2245,6 @@
     "%ds ago": {
       "in": [
         "internal/core/text.go",
-        "internal/tui/priority_cards.go",
         "internal/tui/render_footer.go"
       ],
       "other": "%ds ago"

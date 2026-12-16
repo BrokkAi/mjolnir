@@ -701,10 +701,10 @@ func TestActivityUnstampedEventKeepsAgeUnknownDespiteSortFallback(t *testing.T) 
 	}{
 		{"completion missing", false, 0, "age unknown"},
 		{"completion negative", false, -1, "age unknown"},
-		{"completion stamped", false, 30_000, "<age>"},
+		{"completion stamped", false, 30_000, "1m ago"},
 		{"form missing", true, 0, "age unknown"},
 		{"form negative", true, -1, "age unknown"},
-		{"form stamped", true, 30_000, "<age>"},
+		{"form stamped", true, 30_000, "1m ago"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			d := notificationsPaneDashboard()
@@ -1289,5 +1289,24 @@ func TestActivityFeedInterleavesFormsFromOneSession(t *testing.T) {
 	deck := d.priorityDeck()
 	if len(deck) != 3 || deck[0].published.Form.Message != first || deck[1].sessionID != "i1" || deck[2].published.Form.Message != second || d.PriorityWaiting() != 3 {
 		t.Fatalf("deck: %+v", deck)
+	}
+}
+
+func TestActivityReadWaitsForDecisionPayload(t *testing.T) {
+	d := notificationsPaneDashboard()
+	card := decisionAt("in-transit", "q1", 20)
+	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 45, Entries: []core.ActivityFeedEntry{
+		{Kind: core.ActivityCompletion, SessionID: "i1", Seq: 41, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}},
+		{Kind: core.ActivityDecision, SessionID: "q1", Seq: 43, DecisionID: card.DecisionID},
+		{Kind: core.ActivityCompletion, SessionID: "i1", Seq: 45, Completion: &core.NotificationStackEntry{CompletedOrdinal: 2, Message: core.EntryMessageNone{}}},
+	}})
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.TakeDrawnActivity(); got != 41 {
+		t.Fatalf("acknowledged %d before the card arrived, want 41", got)
+	}
+	d.SetDecisionCards([]core.DecisionCard{card})
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.TakeDrawnActivity(); got != 45 {
+		t.Fatalf("acknowledged %d after the card arrived, want 45", got)
 	}
 }

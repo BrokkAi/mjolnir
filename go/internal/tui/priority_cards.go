@@ -362,15 +362,9 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			if activity {
 				drawActivityHeaderBand(frame, row)
 			}
-			now := uint64(max(c.now.Unix(), 0))
-			recencySeconds := entry.recency / 1_000
 			age := l10n.T("age unknown")
-			if !entry.unstamped && recencySeconds != 0 {
-				var elapsed uint64
-				if now > recencySeconds {
-					elapsed = now - recencySeconds
-				}
-				age = l10n.Count(elapsed, "%ds ago", "%ds ago", elapsed)
+			if !entry.unstamped && entry.recency >= 1_000 {
+				age = decisionAge(c.now.UnixMilli(), int64(entry.recency))
 			}
 			prefix := entry.marker()
 			if entry.workComplete != nil {
