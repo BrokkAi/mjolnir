@@ -17,7 +17,7 @@ import { t, tf } from '@/l10n';
 import { FIND_SELECTION } from './FindBar';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
-import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority } from './sessionNavigation';
+import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority, openSessionResume } from './sessionNavigation';
 import { useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
@@ -92,7 +92,7 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
         <span className="hidden shrink-0 text-[11px] capitalize text-muted @2xl:inline">{status}</span>
         <div className="flex shrink-0 items-center gap-1">
           {resumable && (
-            <Button primary onClick={() => useUiStore.getState().navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: session.id })}>
+            <Button primary onClick={() => openSessionResume(session)}>
               <Play size={13} aria-hidden /> {t('Resume')}
             </Button>
           )}
@@ -248,7 +248,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
             {decisions.length > 0 && (
               <div className="mx-3 mt-3 space-y-3">
                 {decisions.map(card => (
-                  <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation={scroll} />
+                  <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation={{ releaseFollow: scroll.releaseFollow, resume: openSessionResume }} />
                 ))}
               </div>
             )}

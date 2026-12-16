@@ -334,7 +334,6 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	switch pointer := d.notifications.scrollbar.HandleMouse(mouse).(type) {
 	case chat.ScrollbarPointerScrollTo:
 		if !d.inlineDecisions.area.Empty() {
-			d.inlineDecisions.active = ""
 			d.inlineDecisions.top = pointer.Offset
 			d.recordEventHandled()
 			return DashboardActionNone{}
@@ -353,7 +352,6 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	case chat.ScrollbarPointerIgnored:
 	}
 	if wheel, ok := mouse.(tea.MouseWheelMsg); ok && uv.Pos(wheel.X, wheel.Y).In(d.inlineDecisions.area) {
-		d.inlineDecisions.active = ""
 		switch {
 		case inputMouseWheel(mouse, tea.MouseWheelUp):
 			d.inlineDecisions.top = max(0, d.inlineDecisions.top-3)

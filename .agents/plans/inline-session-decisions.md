@@ -11,6 +11,7 @@ A person reading a session can choose and confirm an answer there. Open cards ap
 - [x] (2026-12-16 04:11Z) Located the shared decision feed, renderers and transcript scroll owners.
 - [x] (2026-12-16 04:13Z) Render and verify Electron cards.
 - [x] (2026-12-16 04:19Z) Render and verify terminal cards.
+- [x] (2026-12-16 10:31Z) Show a single terminal decision with explicit navigation, cover stopped transcripts and guard desktop Resume.
 
 ## Surprises & Discoveries
 
@@ -19,6 +20,8 @@ The terminal's temporary rows after the transcript cannot be scrolled individual
 ## Decision Log
 
 On 2026-12-16 Codex chose to show open cards for the current session regardless of notification muting, since muting controls Priority. Keep selection and submission state shared. Omit the redundant session link, Skip and Quick Reply. Never send hidden draft text. Use the existing decision response in history after the card closes.
+
+On 2026-12-16 the user chose one decision at a time in the terminal. Pin the visible decision by ID so opening a long answer cannot change which decision Enter confirms. Reuse the Priority arrows and count. Left and Right also change cards.
 
 ## Context and Orientation
 
@@ -56,8 +59,10 @@ Use React children and the existing session store on desktop. Pass a frame-local
 
 ## Outcomes & Retrospective
 
-Electron typecheck and 17 decision tests passed, including a pending response shared across views. TestGoldenSessionDecisionPane verifies a scrolled confirmation, input focus, draft isolation and an agent question sharing the conversation. Review prompted two Electron fixes. Disclosures release automatic scrolling and Resume uses the conversation return path.
+Electron typecheck and 18 decision tests passed, including a pending response shared across views. TestGoldenSessionDecisionPane verifies a scrolled confirmation, input focus, draft isolation and an agent question sharing the conversation. Review prompted two Electron fixes. Disclosures release automatic scrolling and Resume uses the conversation return path.
 
 Revised 2026-12-16 after user feedback to put terminal decisions between the transcript and input. This preserves the existing transcript scroll position.
 
-Updated after keyboard review on 2026-12-16. Tab now visits the visible decision pane. Arrow and page keys move through cards, and the existing decision shortcuts operate on the card at the cursor. The golden also checks that Enter cannot confirm a replacement card before it is painted.
+Updated after keyboard review on 2026-12-16. Tab now visits the visible decision pane. Up, Down and page keys scroll the visible card. The existing decision shortcuts operate on that card. The golden also checks that Enter cannot confirm a replacement card before it is painted.
+
+The single-card revision also uses the same pane in go/internal/tui/stopped_subagents.go. Desktop Resume goes through openSessionResume in desktop/src/app/sessionNavigation.ts to keep unsent files safe in both panes. The golden checks card navigation and changing feed order.

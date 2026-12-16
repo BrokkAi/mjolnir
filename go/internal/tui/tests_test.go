@@ -1118,6 +1118,16 @@ func TestAStoppedSubagentOpensAsItsStoredReadOnlyTranscript(t *testing.T) {
 		}
 	}
 
+	// A suspended decision also belongs to the stored transcript, even
+	// though the live chat and its composer are absent.
+	card := decisionFixtureCard("stopped", child.ID)
+	card.Suspended = true
+	dashboard.SetDecisionCards([]core.DecisionCard{card})
+	if screen := draw(dashboard); !strings.Contains(screen, card.Headline) || !strings.Contains(screen, "read-only") {
+		t.Fatalf("missing suspended decision or stopped notice:\n%s", screen)
+	}
+	dashboard.SetDecisionCards(nil)
+
 	// A failed read says why and loads again on the next open.
 	dashboard.SetStoppedSubagentTranscript(child.ID, nil, errors.New("store is busy"))
 	if !strings.Contains(draw(dashboard), "store is busy") {

@@ -163,6 +163,9 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 		decision, ok := card.(SkippedCardDecision)
 		return ok && prune(decision.Value)
 	})
+	if prune(d.inlineDecisions.active) {
+		d.inlineDecisions.active = ""
+	}
 	if state.qaArmed != "" && prune(state.qaArmed) {
 		state.qaArmed = ""
 	}
@@ -465,6 +468,9 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		return DashboardActionNone{}
 	}
 	if control.Conversation {
+		if d.inlineDecisions.area.Empty() || control.DecisionID != d.inlineDecisions.active || d.inlineDecisions.step != 0 {
+			return DashboardActionNone{}
+		}
 		if id, ok := d.CurrentSessionID(); !ok || id != card.SessionID || !d.ChatInputAvailable(id) {
 			return DashboardActionNone{}
 		}
@@ -972,40 +978,42 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	key.Mod = pressed.modifiers
 	key.Code = pressed.code
 	card := d.decisionCard(pane.active)
-	if card != nil && card.SessionID == id {
-		if d.handleDecisionKey(key, card) {
-			return DashboardActionNone{}
-		}
-		if key.Code == tea.KeyEnter && key.Mod == 0 {
-			return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: decisionControlConfirm})
-		}
+	if card == nil || card.SessionID != id || pane.step != 0 {
+		return DashboardActionNone{}
+	}
+	if d.handleDecisionKey(key, card) {
+		return DashboardActionNone{}
 	}
 	if key.Mod != 0 {
 		return nil
 	}
 	height := pane.area.Dy() - 2
 	switch key.Code {
+	case tea.KeyLeft:
+		pane.step = -1
+	case tea.KeyRight:
+		pane.step = 1
 	case tea.KeyUp, 'k':
-		pane.cursor--
+		pane.top--
 	case tea.KeyDown, 'j':
-		pane.cursor++
+		pane.top++
 	case tea.KeyPgUp:
-		pane.top = max(0, pane.top-height)
-		pane.cursor -= height
+		pane.top -= height
 	case tea.KeyPgDown:
-		pane.top = min(max(pane.rows-height, 0), pane.top+height)
-		pane.cursor += height
+		pane.top += height
 	case tea.KeyHome:
-		pane.cursor = 0
+		pane.top = 0
 	case tea.KeyEnd:
-		pane.cursor = pane.rows - 1
+		pane.top = pane.rows - height
 	case tea.KeyEnter:
-		return DashboardActionNone{}
+		kind := decisionControlConfirm
+		if card.Suspended {
+			kind = decisionControlResume
+		}
+		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: kind})
 	default:
 		return nil
 	}
-	pane.active = ""
-	pane.cursor = min(max(0, pane.cursor), pane.rows-1)
-	pane.top = min(pane.cursor, max(pane.top, pane.cursor-height+1))
+	pane.top = min(max(0, pane.top), pane.rows-height)
 	return DashboardActionNone{}
 }

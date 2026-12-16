@@ -10,7 +10,7 @@ import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 import { submitDecision } from './submitDecision';
 
 export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation, showSession = !conversation, showHeadline = true }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { releaseFollow: () => void }; showSession?: boolean; showHeadline?: boolean;
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { releaseFollow: () => void; resume: (session: SessionRow) => void }; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -66,7 +66,10 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{decisionSessionStatusLabel(row, card.suspended, t('Suspended — resume to answer'))}</span>
-      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: conversation ? undefined : 'priority' })}>{t('Resume')}</button>}
+      {card.suspended && <button type="button" className={button} onClick={() => {
+        if (conversation) conversation.resume(row);
+        else if (row.workspace_id) navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' });
+      }}>{t('Resume')}</button>}
     </div>
     {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>}
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}

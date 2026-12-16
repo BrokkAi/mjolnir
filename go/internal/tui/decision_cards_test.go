@@ -884,8 +884,28 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	lines = draw()
 	appendCombinedGolden(&output, "keyboard choice and context above the question", 120, 40, lines)
 	replacement := decisionFixtureCard("replacement", session.ID)
+	replacement.Headline = "Second decision for this session"
+	d.SetDecisionCards([]core.DecisionCard{card, replacement})
+	draw()
+	d.HandleKey(key(tea.KeyRight))
+	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
+		t.Fatal("confirmed while changing cards")
+	}
+	lines = draw()
+	appendCombinedGolden(&output, "next session decision starts at its own top", 120, 40, lines)
+	d.HandleKey(altKey('2'))
+	componentEventsClick(d, point(lines, "‹ 2/2 ›"))
+	draw()
+	d.HandleKey(key(tea.KeyEnd))
+	draw()
+	d.HandleKey(altKey('q'))
+	d.HandleKey(key('1'))
+	d.SetDecisionCards([]core.DecisionCard{replacement, card})
+	draw()
+	if d.inlineDecisions.active != card.DecisionID || d.notifications.decisions.selected[card.DecisionID] != "postgres" {
+		t.Fatal("collapsing context and reordering the feed changed the keyboard target")
+	}
 	d.SetDecisionCards([]core.DecisionCard{replacement})
-	d.toggleDecisionOption(&replacement, 1)
 	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
 		t.Fatal("confirmation crossed a replacement before the next frame")
 	}

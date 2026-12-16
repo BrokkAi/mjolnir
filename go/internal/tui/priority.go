@@ -948,6 +948,12 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			d.focus = FocusNotifications
 		}
 	case priorityControlStep:
+		if control.DecisionID != "" {
+			if !d.inlineDecisions.area.Empty() && d.inlineDecisions.active == control.DecisionID {
+				d.inlineDecisions.step = control.Index
+			}
+			return DashboardActionNone{}
+		}
 		d.movePriorityCard(control.Index)
 		d.focus = FocusNotifications
 	case priorityControlFilter:
