@@ -116,10 +116,7 @@ func TestForegroundMovePreemptsDelegationDeliveryAndObtainsItsRelayLease(t *test
 	RegisterLeasedRelaySession()
 	root := t.TempDir()
 	ctx := context.Background()
-	channels, err := SpawnSessionManager(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	channels := SpawnSessionManagerForTest(t, ctx, nil, nil)
 	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(root)})
 	handle, err := channels.Control.WaitForSession(ctx, core.LeasedRelaySession, 10*time.Second)
 	if err != nil {

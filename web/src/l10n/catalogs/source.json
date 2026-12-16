@@ -2888,6 +2888,11 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Error: %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Est $": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -6480,6 +6485,8 @@
     },
     "Suspending": {
       "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/model.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
@@ -7959,6 +7966,12 @@
         "web/src/features/resume/WikiPanel.tsx"
       ],
       "other": "… %d later messages omitted"
+    },
+    "… +%d line": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ],
+      "other": "… +%d lines"
     },
     "‹ Previous": {
       "in": [

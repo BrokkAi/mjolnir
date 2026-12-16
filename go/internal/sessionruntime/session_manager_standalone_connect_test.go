@@ -84,7 +84,7 @@ func TestSubmittingDoesNotCatchTheProjectionUpUntilAsked(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	target := LeasedRelayTarget(t.TempDir())
+	target := LeasedRelayTarget(smRelayRoot(t))
 	connection, err := ConnectStandaloneSession(ctx, &target)
 	if err != nil {
 		t.Fatalf("connect to the live test relay: %v", err)

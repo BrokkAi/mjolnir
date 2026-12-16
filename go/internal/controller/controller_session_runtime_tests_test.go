@@ -60,7 +60,7 @@ func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
 	})
 	requireNoError(t, err)
 	sessionruntime.RegisterLeasedRelaySession()
-	relayDirectory := t.TempDir()
+	relayDirectory := sessionruntime.RelayRootForTest(t)
 	relayRoot := filepath.Join(relayDirectory, core.LeasedRelaySession)
 	requireNoError(t, os.Mkdir(relayRoot, 0o777))
 	durableTarget := core.TargetLocatorLocalBare{WorkerRoot: relayRoot}
@@ -103,6 +103,11 @@ func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
 	requireNoError(t, store.AdvanceWorkerRestart(scope, core.LeasedRelaySession, owner.OperationID(), store.WorkerRestartPhaseSwapping))
 	requireNoError(t, store.AdvanceWorkerRestart(scope, core.LeasedRelaySession, owner.OperationID(), store.WorkerRestartPhaseAwaitingReadiness))
 	var connection *sessionruntime.StandaloneSession
+	t.Cleanup(func() {
+		if connection != nil {
+			connection.Close()
+		}
+	})
 	gate := store.WorkerTestGate()
 	// Hard-won: 583e6ea48: an actor reported ordinary unpark startup as a vanished running worker.
 	requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "worker-unreachable"), []byte("boot has not bound control yet"), 0o666))
@@ -160,8 +165,7 @@ func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
 	connection.StopObserving(ctx)
 	requireNoError(t, connection.Detach(ctx))
 
-	manager, err := sessionruntime.SpawnSessionManager(ctx)
-	requireNoError(t, err)
+	manager := sessionruntime.SpawnSessionManagerForTest(t, ctx, nil, nil)
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
 	handle, err := manager.Control.WaitForSession(ctx, core.LeasedRelaySession, 10*time.Second)
 	requireNoError(t, err)
@@ -240,23 +244,12 @@ func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.
 	}
 	installIsolatedWriter(t)
 	sessionruntime.RegisterLeasedRelaySession()
-	directory := t.TempDir()
+	directory := sessionruntime.RelayRootForTest(t)
 	target := sessionruntime.LeasedRelayTarget(directory)
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
 	target.Spec.Env["MJ_TEST_MODEL_POLICY"] = "1"
 	ctx := context.Background()
-	manager, err := sessionruntime.SpawnSessionManager(ctx)
-	requireNoError(t, err)
-	t.Cleanup(func() {
-		if err := manager.Shutdown.Shutdown(ctx); err != nil {
-			t.Errorf("shut the session manager down: %v", err)
-		}
-		ended, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		if err := sessionruntime.RelayProxiesEndedForTest(ended); err != nil {
-			t.Errorf("wait for relay proxies to end: %v", err)
-		}
-	})
+	manager := sessionruntime.SpawnSessionManagerForTest(t, ctx, nil, nil)
 	policy := func(models ...string) map[string]sessionruntime.SessionModelPolicy {
 		return map[string]sessionruntime.SessionModelPolicy{
 			core.LeasedRelaySession: {
@@ -421,7 +414,7 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 	t.Helper()
 	ctx := context.Background()
 	sessionruntime.RegisterLeasedRelaySession()
-	relayRoot := t.TempDir()
+	relayRoot := sessionruntime.RelayRootForTest(t)
 	if workerDeadline {
 		failureBytes, err := core.SerdeJSON(core.HarnessPreparationFailed{
 			Step:  "session-open",
@@ -491,8 +484,11 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 	actorTarget := sessionruntime.LeasedRelayTarget(relayRoot)
 	_, recoveryRx := async.NewWatch(actorTarget.WorkerRecovery)
 	actorContext, stop := context.WithCancel(ctx)
-	defer stop()
 	actorDone := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		<-actorDone
+	})
 	go func() {
 		defer close(actorDone)
 		sessionruntime.RunSessionActor(actorContext, actorTarget, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)

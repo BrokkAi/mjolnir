@@ -29,6 +29,22 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   assert.equal(model.effectiveAttention(child, new Map([['child', 1]])), 'needs_input');
   assert.equal(model.effectiveAttention(suspended, new Map([['suspended', 1]])), 'needs_input');
   assert.equal(model.buildTree({ parent, child }).treeAttention(parent), 'needs_input');
+
+  for (const suspending of [
+    { id: 'closing', lifecycle: 'suspending', attention: 'working', created_at: '2026-01-01T00:00:03Z' },
+    { id: 'operation', lifecycle: 'live', attention: 'working', operation: { kind: 'suspend' }, created_at: '2026-01-01T00:00:03Z' },
+    { id: 'transition', lifecycle: 'live', attention: 'working', verdict: { transition: 'suspending' }, created_at: '2026-01-01T00:00:03Z' },
+  ]) {
+    assert.equal(model.isSuspending(suspending), true);
+    assert.equal(model.effectiveAttention(suspending), 'inactive');
+    assert.deepEqual(model.displayAttention(suspending), { attention: 'inactive', label: 'Suspending' });
+  }
+  const pendingSuspending = { id: 'pending-suspending', lifecycle: 'suspending', attention: 'needs_input', created_at: '2026-01-01T00:00:04Z' };
+  assert.equal(model.effectiveAttention(pendingSuspending), 'needs_input');
+  assert.deepEqual(model.displayAttention(pendingSuspending), { attention: 'needs_input' });
+  const quietParent = { id: 'quiet', attention: 'idle', created_at: '2026-01-01T00:00:04Z' };
+  const suspendingChild = { id: 'closing-child', subagent_parent_id: 'quiet', lifecycle: 'suspending', attention: 'working', created_at: '2026-01-01T00:00:05Z' };
+  assert.equal(model.buildTree({ quiet: quietParent, 'closing-child': suspendingChild }).treeAttention(quietParent), 'idle');
 });
 
 test('AFK lists the Decisions sessions once in inbox order, including skipped cards', async () => {

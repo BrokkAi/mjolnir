@@ -90,13 +90,20 @@ type MuseUsage interface {
 
 // MuseUsageOpen: a five-hour window is open, and Meta reported the windows
 // it has.
-type MuseUsageOpen struct{ Value []MuseUsageWindow }
+type MuseUsageOpen struct {
+	Value []MuseUsageWindow
+	// AccountIdentityHash identifies Meta's account when the response names
+	// it, so the Muse adapters pointed at one account share one quota reading.
+	AccountIdentityHash *string
+}
 
 // MuseUsageIdle: the subscription is active and no five-hour window is open.
 // Meta then leaves `subs_usage` out entirely, the weekly window included,
 // until the next request opens a window. Muse's own `muse usage` reports the
 // same state as `server_sent_no_usage`.
-type MuseUsageIdle struct{}
+type MuseUsageIdle struct {
+	AccountIdentityHash *string
+}
 
 func (MuseUsageOpen) isMuseUsage() {}
 func (MuseUsageIdle) isMuseUsage() {}
@@ -104,8 +111,9 @@ func (MuseUsageIdle) isMuseUsage() {}
 // MuseUsageReport is one usage reading, plus a short note when it is the
 // last good reading served while Meta is rate limiting this account.
 type MuseUsageReport struct {
-	Usage MuseUsage
-	Note  *string
+	Usage               MuseUsage
+	Note                *string
+	AccountIdentityHash *string
 }
 
 // museRateLimited is a 429 from the mint endpoint, with whatever wait it
@@ -182,7 +190,7 @@ func queryGated(ctx context.Context, logger *slog.Logger, home string, endpoints
 		entry.nextAllowedAt = nil
 		entry.consecutiveRateLimits = 0
 		entry.rateLimitReason = nil
-		return MuseUsageReport{Usage: usage}, nil
+		return museUsageReport(usage, home, nil), nil
 	}
 	var limited *museRateLimited
 	if !errors.As(err, &limited) {
@@ -206,7 +214,7 @@ func queryGated(ctx context.Context, logger *slog.Logger, home string, endpoints
 	entry.rateLimitReason = &reason
 	if entry.reading != nil {
 		note := RateLimitedPrefix
-		return MuseUsageReport{Usage: entry.reading, Note: &note}, nil
+		return museUsageReport(entry.reading, key, &note), nil
 	}
 	return MuseUsageReport{}, errors.New(reason)
 }
@@ -223,7 +231,8 @@ func cachedReport(gate *museGate, key string, now time.Time) (*MuseUsageReport, 
 	if entry.nextAllowedAt != nil && now.Before(*entry.nextAllowedAt) {
 		if entry.reading != nil {
 			note := RateLimitedPrefix
-			return &MuseUsageReport{Usage: entry.reading, Note: &note}, nil
+			report := museUsageReport(entry.reading, key, &note)
+			return &report, nil
 		}
 		reason := ""
 		if entry.rateLimitReason != nil {
@@ -238,9 +247,46 @@ func cachedReport(gate *museGate, key string, now time.Time) (*MuseUsageReport, 
 		}
 	}
 	if fresh && entry.reading != nil {
-		return &MuseUsageReport{Usage: entry.reading}, nil
+		report := museUsageReport(entry.reading, key, nil)
+		return &report, nil
 	}
 	return nil, nil
+}
+
+// museUsageReport pairs a usage reading with the account identity shared by
+// profiles that read it. Meta names the account in the key response; without
+// it, the profile home is the shared login both Muse adapters use.
+func museUsageReport(usage MuseUsage, home string, note *string) MuseUsageReport {
+	identity := museUsageAccountIdentity(usage)
+	if identity == nil {
+		identity = quotaSourceIdentity(core.HarnessKindMuse, home)
+	}
+	return MuseUsageReport{Usage: usage, Note: note, AccountIdentityHash: identity}
+}
+
+// museUsageAccountIdentity is the PII-free account hash carried by a parsed
+// Muse usage response, or nil when the response did not name the account.
+func museUsageAccountIdentity(usage MuseUsage) *string {
+	switch usage := usage.(type) {
+	case MuseUsageOpen:
+		return usage.AccountIdentityHash
+	case MuseUsageIdle:
+		return usage.AccountIdentityHash
+	default:
+		panic("unknown Muse usage")
+	}
+}
+
+// museAccountIdentity hashes Meta's `user_email` from a key response without
+// keeping the address. Muse and Muse Native drive the same Meta installation
+// and account, so both use Muse's canonical harness kind for the hash.
+func museAccountIdentity(payload any) *string {
+	email, ok := quotaJSONGetString(payload, "user_email")
+	if !ok || strings.TrimSpace(email) == "" {
+		return nil
+	}
+	hash := wiretypes.HashAccountIdentity(core.HarnessKindMuse, email)
+	return &hash
 }
 
 // gateKey is home with its symlinks resolved, or home itself when that
@@ -681,6 +727,7 @@ func readBoundedBody(response *http.Response) ([]byte, error) {
 // a reading: idleWindows decides what can still be said about it. Invalid
 // percentages are rejected so corrupt data cannot look like a healthy quota.
 func museUsageParse(payload any) (MuseUsage, error) {
+	identity := museAccountIdentity(payload)
 	usage, _ := quotaJSONGet(payload, "subs_usage")
 	var subsUsage jsonvalue.Object
 	switch usage := usage.(type) {
@@ -688,7 +735,7 @@ func museUsageParse(payload any) (MuseUsage, error) {
 		active, _ := quotaJSONGet(payload, "is_subs_active")
 		switch active {
 		case true:
-			return MuseUsageIdle{}, nil
+			return MuseUsageIdle{AccountIdentityHash: identity}, nil
 		case false:
 			return nil, errors.New("Muse reports no active subscription")
 		}
@@ -744,7 +791,7 @@ func museUsageParse(payload any) (MuseUsage, error) {
 	if len(windows) == 0 {
 		return nil, errors.New("Muse subscription usage is unavailable")
 	}
-	return MuseUsageOpen{Value: windows}, nil
+	return MuseUsageOpen{Value: windows, AccountIdentityHash: identity}, nil
 }
 
 // museResetsAt is a window's `resets_at`, when it is an integer.

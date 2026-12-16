@@ -89,6 +89,34 @@ func SurfaceQuotaReport(report *wiretypes.ProfileQuota) wiretypes.ProfileQuota {
 	return visible
 }
 
+// QuotaAccountIdentity returns the opaque key of the account or shared login
+// a profile's quota comes from, or nil when that cannot be known. Profiles
+// with the same key read one quota, so user-facing quota bars merge them.
+// Meta's response names the account when it reports one; otherwise the Muse
+// adapters share one login when they point at one home.
+func QuotaAccountIdentity(profile *core.HarnessProfile, report *wiretypes.ProfileQuota) *string {
+	if report != nil && report.AccountIdentityHash != nil {
+		return report.AccountIdentityHash
+	}
+	if profile == nil {
+		return nil
+	}
+	return quotaSourceIdentity(profile.Kind, profile.Home)
+}
+
+// quotaSourceIdentity is the fallback shared identity of a profile's quota
+// source: the canonical home holding the login that both Muse adapters read.
+func quotaSourceIdentity(kind core.HarnessKind, home string) *string {
+	if !kind.IsMuse() || home == "" {
+		return nil
+	}
+	if expanded, err := core.ExpandLocal(home); err == nil {
+		home = expanded
+	}
+	hash := wiretypes.HashAccountIdentity(core.HarnessKindMuse, gateKey(home))
+	return &hash
+}
+
 type QuotaRefreshRequest struct {
 	ProfileID   string
 	Harness     core.HarnessKind
@@ -955,6 +983,10 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			windows = idleWindows(history, refreshedAtEpochSeconds)
 		}
 		report = reading(windows)
+		report.AccountIdentityHash = muse.AccountIdentityHash
+		if report.AccountIdentityHash == nil {
+			report.AccountIdentityHash = quotaSourceIdentity(harness, sourceHome)
+		}
 		report.Extra = muse.Note
 		if report.Extra == nil && len(windows) == 0 {
 			idle := IdleLabel
