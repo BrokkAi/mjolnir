@@ -301,7 +301,7 @@ func historyToolDefinitions() []any {
 				{Key: "type", Value: "string"},
 				{Key: "enum", Value: []any{"newest", "oldest"}},
 				{Key: "default", Value: "newest"},
-				{Key: "description", Value: "Order sessions and messages newest or oldest first. Listings use session start time. Newest-first full-text searches use last activity."},
+				{Key: "description", Value: "Order sessions by creation time and messages by position, newest or oldest first."},
 			}},
 			{Key: "limit", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 50}, member{Key: "default", Value: 20},
 				member{Key: "description", Value: "Hits per page. Context messages do not count."})},

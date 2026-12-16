@@ -72,7 +72,7 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
-- 2026-12-15. Global search returns one excerpt and the total match count per session. Scoped search returns every matching message across pages. Session and message boundaries replace row offsets. Scoped cursors preserve the session ordering across appends. The reader owns the default page size so it can return a continuation beyond the first 20 messages. Resume details use the same live metadata as search.
+- 2026-12-15. Global search returns one excerpt and the total match count per session. Scoped search returns every matching message across pages. Session and message boundaries replace row offsets. Both search modes use session creation order, fixed at first insert. Native and legacy sessions use the first recorded start or end time. Filters still use the current interval. The reader owns the default page size so it can return a continuation beyond the first 20 messages. Resume details use the same live metadata as search.
 
 - 2026-12-15. Keep DeleteSession savepoint isolation. Before unlinking a verified checkpoint that holds the only transcript, propagate failures to commit it. Forced removal can still discard an unverifiable checkpoint. Undated native actions retain NULL timestamps and match date filters by session overlap. Worker replies keep index_state beside data.
 
@@ -272,7 +272,7 @@ Work:
        - Resume tab search matching **title, project, ID, AND transcript FTS** (`sessionwiki_search_tabs.go:123,215-271`), plus `user_only` / dialogue filters.
        - Import tab search intersecting polled native matches against the current eligible, visible, unadopted discovery keys **before** pagination!
        - Global vs scoped (`session_ids`, up to 50) FTS pagination: session-boundary cursor for global search AND within-session message cursor for heavily matching scoped sessions, query-bound cursor verification, caller self-exclusion (`self_hits_omitted`), and zero-hit term/prefix diagnostics.
-       - Optional empty `Query` for listing recent sessions sorted by `COALESCE(started_at_ms, ended_at_ms, 0) DESC, session_id DESC` (or `ASC` when `order = "oldest"`), filtered by shared Milestone-1 `Project` matcher and inclusive `Since`/`Until` millisecond cutoffs.
+       - Optional empty `Query` for listing recent sessions sorted by `sort_at_ms DESC, session_id DESC` (or `ASC` when `order = "oldest"`), filtered by shared Milestone-1 `Project` matcher and inclusive `Since`/`Until` millisecond cutoffs.
        - Returns `index_state: "ready" | "backfilling"` so callers know if startup backfill or legacy import is still running.
    - `read.go` (~300 LOC): ONE `Read(ctx, ReadRequest) (ReadResponse, error)` inside `store.WithHistoryReadTx`:
      - Resolves exact `session_id`, unique >=8-char prefix, exact `native_id`, or `"self"` (reporting explicit child-session pointer if ID belongs to `subagent_accounting`).
@@ -511,6 +511,7 @@ In `go/internal/store/database_schema.go` (strictly following `AGENTS.md:614-630
         target            TEXT NOT NULL DEFAULT '',
         native_id         TEXT NOT NULL DEFAULT '',
         clear_pos         INTEGER NOT NULL DEFAULT 0,
+        sort_at_ms        INTEGER NOT NULL DEFAULT 0, -- fixed session order
         started_at_ms     INTEGER,                -- nullable Unix ms (55 legacy rows have NULL started)
         ended_at_ms       INTEGER,                -- nullable Unix ms
         archived_at_ms    INTEGER,                -- NULL while live/stopped or present native file
@@ -518,8 +519,8 @@ In `go/internal/store/database_schema.go` (strictly following `AGENTS.md:614-630
         title             TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
-    CREATE INDEX IF NOT EXISTS idx_history_sessions_started
-        ON history_sessions(started_at_ms DESC, session_id DESC);
+    CREATE INDEX IF NOT EXISTS idx_history_sessions_sort
+        ON history_sessions(sort_at_ms DESC, session_id DESC);
     CREATE INDEX IF NOT EXISTS idx_history_sessions_project
         ON history_sessions(project, started_at_ms DESC, session_id DESC);
     CREATE INDEX IF NOT EXISTS idx_history_sessions_native

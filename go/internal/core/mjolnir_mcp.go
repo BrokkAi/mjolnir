@@ -155,6 +155,17 @@ func mjolnirMCPTools(server string) []string {
 	}
 	return tools
 }
+
+// IsLegacyPrivateTool recognizes the unqualified names left by the old
+// Codex archive writer, including the retired memory tools.
+func IsLegacyPrivateTool(name string) bool {
+	switch name {
+	case "get_session_brief", "search_sessions", "search_session":
+		return true
+	}
+	return slices.Contains(mjolnirMCPTools(MemoryMcpServer), name) || slices.Contains(mjolnirMCPTools(UtilMCPServer), name)
+}
+
 func mjolnirMCPMaxToolWords(tools []string) int {
 	maximum := 0
 	for _, tool := range tools {

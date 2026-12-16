@@ -289,20 +289,18 @@ func boundCursor(cursor *string, query any) (string, func(string) string, error)
 	return raw, encode, nil
 }
 
-// The boundary is the last emitted session, or message within a scope.
-// Freeze the sort times of the at most 50 requested sessions so an append
-// cannot move an unfinished session across that boundary.
+// Session creation order is fixed at insertion. Appending or refreshing a
+// transcript cannot move its session across a page boundary.
 type searchCursor struct {
 	Time     int64
 	ID       string
 	Position int64
 	Key      string
-	Times    json.RawMessage `json:",omitempty"`
 }
 
 // Read live labels from their owner. The retained copy is authoritative
 // only for native and archived sessions.
-const sessions = `(SELECT h.session_id,h.tool,h.source,h.source_key,h.started_at_ms,h.ended_at_ms,h.archived_at_ms,
+const sessions = `(SELECT h.session_id,h.tool,h.source,h.source_key,h.sort_at_ms,h.started_at_ms,h.ended_at_ms,h.archived_at_ms,
  coalesce(l.session_title_override,l.acp_session_title,nullif(trim(l.title),''),h.title) title,
  coalesce(CAST(l.project_directory AS TEXT),nullif(h.project,''),c.bundle_id,'') project,
  coalesce(l.harness_kind,h.harness) harness,coalesce(l.last_profile,h.profile) profile,
@@ -338,17 +336,6 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	listing := strings.TrimSpace(q.Query) == ""
 	from := sessions
 	fields := "s.session_id,s.title,s.project,s.started_at_ms,s.ended_at_ms,s.archived_at_ms"
-	clock := "coalesce(s.started_at_ms,s.ended_at_ms,0)"
-	if !listing && order == " DESC" {
-		clock = "coalesce(s.ended_at_ms,s.started_at_ms,0)"
-	}
-	if !global && cursor == nil {
-		var times string
-		if err := r.db.QueryRow("SELECT json_group_object(s.session_id,"+clock+") FROM "+sessions+" WHERE 1"+f.sql, f.args...).Scan(&times); err != nil {
-			return nil, err
-		}
-		boundary.Times = json.RawMessage(times)
-	}
 	match := ""
 	parsed := parseQuery(q.Query)
 	if !listing {
@@ -383,12 +370,6 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	// Keep transcript bodies out of the sort. Global searches return one
 	// excerpt per session. Scoped searches page through individual hits.
 	var args []any
-	source := from
-	if !global {
-		source += " JOIN json_each(?) times ON times.key=s.session_id"
-		clock = "times.value"
-		args = append(args, string(boundary.Times))
-	}
 	where, group := "1", ""
 	extra := "0,0,0 AS pos,'' AS item"
 	if !listing {
@@ -402,7 +383,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 		}
 	}
 	args = append(args, f.args...)
-	sqlText := "SELECT * FROM (SELECT " + fields + "," + clock + " AS stamp," + extra + " FROM " + source + " WHERE " + where + f.sql + group + ")"
+	sqlText := "SELECT * FROM (SELECT " + fields + ",s.sort_at_ms AS stamp," + extra + " FROM " + from + " WHERE " + where + f.sql + group + ")"
 	if cursor != nil {
 		sqlText += " WHERE (stamp,session_id,pos,item)" + after + "(?,?,?,?)"
 		args = append(args, boundary.Time, boundary.ID, boundary.Position, boundary.Key)

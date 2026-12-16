@@ -94,7 +94,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		}
 	}
 	for n, id := range []string{"first-session", "second-session"} {
-		exec("INSERT INTO history_sessions(session_id,source,tool,title,ended_at_ms,archived_at_ms) VALUES(?,'mjolnir','mjolnir','sample',?,10)", id, n)
+		exec("INSERT INTO history_sessions(session_id,source,tool,title,sort_at_ms,started_at_ms,ended_at_ms,archived_at_ms) VALUES(?,'mjolnir','mjolnir','sample',?2,?2,?2,10)", id, n)
 		for i := range 26 {
 			role, text := "user", fmt.Sprintf("item %d", i)
 			if i == 2 || i == 25 {
@@ -184,15 +184,18 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		t.Fatalf("first page %v", first)
 	}
 	// A new matching session ahead of the boundary cannot repeat the last result.
-	exec("INSERT INTO history_sessions(session_id,source,tool,ended_at_ms) VALUES('newest','native','codex',10)")
+	exec("INSERT INTO history_sessions(session_id,source,tool,ended_at_ms,sort_at_ms) VALUES('newest','native','codex',10,10)")
 	exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES('newest','1',1,'user','retry inventory')")
+	// Activity on the pending session and a timestamp correction on the
+	// returned one must neither skip nor repeat an original result.
+	exec("UPDATE history_sessions SET ended_at_ms=5 WHERE session_id='first-session'")
+	exec("UPDATE history_sessions SET ended_at_ms=-1 WHERE session_id='second-session'")
 	next := search(fmt.Sprintf(`,"cursor":%q`, first["next_cursor"]))
-	if next["sessions"].([]any)[0].(object)["session_id"] != "first-session" {
+	if rows := next["sessions"].([]any); len(rows) != 1 || rows[0].(object)["session_id"] != "first-session" || next["next_cursor"] != nil {
 		t.Fatalf("continuation %v", next)
 	}
 	exec("DELETE FROM history_sessions WHERE session_id='newest'")
-	exec("UPDATE history_sessions SET started_at_ms=-10 WHERE session_id='second-session'")
-	if oldest := search(`,"order":"oldest"`); oldest["sessions"].([]any)[0].(object)["session_id"] != "second-session" {
+	if oldest := search(`,"order":"oldest"`); oldest["sessions"].([]any)[0].(object)["session_id"] != "first-session" {
 		t.Fatalf("oldest session %v", oldest)
 	}
 	scoped := search(`,"session_ids":["first-session"]`)
@@ -346,7 +349,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := core.CurrentDataLayout().SessionsDir()
-	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 496) + `]`
+	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ search_history(privatebare) ⇒ ok"],["tool","→ web_fetch(privateurl) ⇒ error — privatefailure"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 494) + `]`
 	if _, err := db.Exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('moved','demo','2026-01-01')"); err != nil {
 		t.Fatal(err)
 	}

@@ -60,8 +60,9 @@ func historyParent(q Queryer, id string) (bool, error) {
 		}
 	}
 	dir, _ := record.RecordCheckout().ProjectDirectory()
-	_, err = q.Exec(`INSERT INTO history_sessions(session_id,source,backfill_state,tool,harness,profile,target,project,title,native_id)
- VALUES(?,'mjolnir',CASE WHEN EXISTS(SELECT 1 FROM history_meta WHERE key='live_complete') THEN 'complete' ELSE 'partial' END,'mjolnir',?,?,?,?,?,?)
+	_, err = q.Exec(`INSERT INTO history_sessions(session_id,source,backfill_state,tool,harness,profile,target,project,title,native_id,sort_at_ms)
+ VALUES(?,'mjolnir',CASE WHEN EXISTS(SELECT 1 FROM history_meta WHERE key='live_complete') THEN 'complete' ELSE 'partial' END,'mjolnir',?,?,?,?,?,?,
+ coalesce((SELECT CAST(round(unixepoch(created_at,'subsec')*1000) AS INTEGER) FROM session_contexts WHERE session_id=?1),0))
  ON CONFLICT(session_id) DO UPDATE SET harness=excluded.harness,profile=excluded.profile,target=excluded.target,project=excluded.project,
  title=excluded.title,native_id=excluded.native_id,archived_at_ms=NULL`, id, harness, profile, target, dir, core.ListedSessionTitle(id, title, override, acp), native)
 	return true, err

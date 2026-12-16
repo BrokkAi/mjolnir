@@ -7328,6 +7328,7 @@ CREATE TABLE IF NOT EXISTS history_sessions (
     target            TEXT NOT NULL DEFAULT '',
     native_id         TEXT NOT NULL DEFAULT '',
     clear_pos         INTEGER NOT NULL DEFAULT 0,
+    sort_at_ms        INTEGER NOT NULL DEFAULT 0, -- session creation time, fixed on first insert
     started_at_ms     INTEGER,                -- nullable Unix ms (55 legacy rows have NULL started)
     ended_at_ms       INTEGER,                -- nullable Unix ms
     archived_at_ms    INTEGER,                -- NULL while live/stopped or present native file
@@ -7335,8 +7336,8 @@ CREATE TABLE IF NOT EXISTS history_sessions (
     title             TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS idx_history_sessions_started
-    ON history_sessions(started_at_ms DESC, session_id DESC);
+CREATE INDEX IF NOT EXISTS idx_history_sessions_sort
+    ON history_sessions(sort_at_ms DESC, session_id DESC);
 CREATE INDEX IF NOT EXISTS idx_history_sessions_project
     ON history_sessions(project, started_at_ms DESC, session_id DESC);
 CREATE INDEX IF NOT EXISTS idx_history_sessions_native
