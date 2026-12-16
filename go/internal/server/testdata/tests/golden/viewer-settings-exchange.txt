@@ -375,6 +375,17 @@
                 "path": [
                   "profiles",
                   "claude",
+                  "allow_internal_compaction"
+                ],
+                "label": "Use for handoff summaries",
+                "help": "Allow Mjolnir to use this profile's account for handoff and compaction summaries. Off: its account is never used for those summaries.",
+                "control": "checkbox",
+                "checked": false
+              },
+              {
+                "path": [
+                  "profiles",
+                  "claude",
                   "claude_permission_mode"
                 ],
                 "label": "Claude permission mode",

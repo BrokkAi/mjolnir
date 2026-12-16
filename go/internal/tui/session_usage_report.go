@@ -1354,18 +1354,18 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		provider.unknownCost = provider.unknownCost || usage.CostUsdTicks.Unknown
 		provider.partial = provider.partial || usage.Coverage.IsPartial()
 	}
-	for _, usage := range report.ProfileRoleUsage {
-		provider := entry(keyOf(usage.Profile))
+	addRoleUsage := func(profile *string, roleName core.UsageAgentRole, models []core.ModelUsageEstimate) *usageProvider {
+		provider := entry(keyOf(profile))
 		subscription := false
-		if usage.Profile != nil {
-			_, subscription = provider.profiles[*usage.Profile]
+		if profile != nil {
+			_, subscription = provider.profiles[*profile]
 		}
-		role, ok := provider.roles[usage.Role]
+		role, ok := provider.roles[roleName]
 		if !ok {
 			role = &usageRole{models: map[string]uint64{}}
-			provider.roles[usage.Role] = role
+			provider.roles[roleName] = role
 		}
-		for _, model := range usage.Models {
+		for _, model := range models {
 			amount := uint64(0)
 			if !model.CostUsdTicks.Unknown {
 				amount = model.CostUsdTicks.Ticks
@@ -1387,6 +1387,18 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			}
 			role.models[name] = core.SaturatingAddUint64(role.models[name], amount)
 			role.unreported += model.UnreportedTurns
+		}
+		return provider
+	}
+	for _, usage := range report.ProfileRoleUsage {
+		addRoleUsage(usage.Profile, usage.Role, usage.Models)
+	}
+	for _, usage := range report.InternalUsage {
+		profile := usage.Profile
+		provider := addRoleUsage(&profile, core.UsageAgentRoleForInternalUse(usage.Purpose), usage.Models)
+		provider.unknownCost = provider.unknownCost || usage.CostUsdTicks.Unknown
+		if !usage.CostUsdTicks.Unknown {
+			provider.cost = core.SaturatingAddUint64(provider.cost, usage.CostUsdTicks.Ticks)
 		}
 	}
 	duration := uint64(0)

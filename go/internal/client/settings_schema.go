@@ -215,6 +215,10 @@ func profileDefaults(kind string) any {
 		{Key: "context_window_bytes", Value: nil},
 		{Key: "load_balancing_may_consume_credits", Value: false},
 		{Key: "mjolnir_guardian", Value: true},
+		{Key: "allow_internal_guardian", Value: false},
+		{Key: "allow_internal_compaction", Value: false},
+		{Key: "allow_internal_utility", Value: false},
+		{Key: "utility_model", Value: nil},
 	}
 	switch kind {
 	case "codex":
@@ -371,7 +375,7 @@ func WholeNumberOf(path []string) (WholeNumber, bool) {
 	case settingsPathIs(path, "subagents", "max_concurrent"):
 		return WholeNumber{1, 64, "Enter a whole number from 1 to 64.", true}, true
 	case settingsPathIs(path, "advanced", "tool_output_lines"):
-		return WholeNumber{0, 50, "Enter a whole number from 0 to 50.", true}, true
+		return WholeNumber{0, core.MaxToolOutputLines, "Enter a whole number from 0 to 50.", true}, true
 	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
 		return WholeNumber{0, math.MaxUint32, "Enter a whole number of minutes from 0 to 4294967295.", true}, true
 	case settingsPathIs(path, "sessionwiki", "archive_after_days"):
@@ -482,6 +486,10 @@ var settingsLabels = map[string]l10n.Text{
 	"codex_profile":                      "Codex profile",
 	"claude_permission_mode":             "Claude permission mode",
 	"mjolnir_guardian":                   "Mjolnir guardian",
+	"allow_internal_guardian":            "Use for permission reviews",
+	"allow_internal_compaction":          "Use for handoff summaries",
+	"allow_internal_utility":             "Use for other utility work",
+	"utility_model":                      "Utility model",
 	"load_balancing_may_consume_credits": "Load balancing may consume credits",
 	"third_party_models":                 "Offer Claude and GPT models",
 	"models":                             "Offered models",
@@ -677,6 +685,8 @@ func (s SettingsText) NullLabel(path []string, draft any) string {
 		return fmt.Sprintf("%d (%d KiB)", core.DefaultContextBytes, core.DefaultContextBytes/1024)
 	case settingsPathIs(path, "profiles", "*", "guardian_review_model"):
 		return core.GuardianReviewNewestFlash
+	case settingsPathIs(path, "profiles", "*", "utility_model"):
+		return s.loc.T("Automatic (newest Ember for Muse)")
 	case settingsPathIs(path, "profiles", "*", "codex_profile"):
 		return s.loc.T("None — config.toml only")
 	case settingsPathIs(path, "profiles", "*", "claude_permission_mode"):
@@ -1383,6 +1393,14 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("Optional positive byte limit for transcript compaction. Leave blank for the default."), true
 	case last == "guardian_review_model":
 		return s.loc.T("Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash."), true
+	case last == "allow_internal_guardian":
+		return s.loc.T("Allow Mjolnir's permission Guardian to use this profile's account for its own escalated reviews. Off: its account is never used for Guardian reviews."), true
+	case last == "allow_internal_compaction":
+		return s.loc.T("Allow Mjolnir to use this profile's account for handoff and compaction summaries. Off: its account is never used for those summaries."), true
+	case last == "allow_internal_utility":
+		return s.loc.T("Allow Mjolnir to use this profile's account for other utility work, such as project-memory merges. Off: its account is never used for that work."), true
+	case last == "utility_model":
+		return s.loc.T("Optional model for Mjolnir's own work. Blank chooses automatically: Muse uses its newest regular Ember model and never Spark or a Contributor model unless named here."), true
 	case last == "load_balancing_may_consume_credits":
 		return s.loc.T("When this subscription profile has used up its quota for a model, let load balancing still pick it and spend its paid credits. Off: it is skipped until the quota resets. Does not affect a session you pin to this profile."), true
 	case last == "models":

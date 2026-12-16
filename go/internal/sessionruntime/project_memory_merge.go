@@ -36,20 +36,21 @@ type ConflictResolver interface {
 // reuses that discovery for every conflicted file in this sync. Each file
 // itself gets one model request.
 type UtilityModelConflictResolver struct {
-	config core.Config
+	config    core.Config
+	sessionID string
 	// candidates is the one discovery (Rust's tokio OnceCell): once guards
 	// it; nil candidates after discovery means none is configured.
 	once       sync.Once
 	candidates *[]mjimport.UtilityCandidate
 }
 
-func NewUtilityModelConflictResolver(config *core.Config) *UtilityModelConflictResolver {
-	return &UtilityModelConflictResolver{config: *config}
+func NewUtilityModelConflictResolver(config *core.Config, sessionID string) *UtilityModelConflictResolver {
+	return &UtilityModelConflictResolver{config: *config, sessionID: sessionID}
 }
 
 func (r *UtilityModelConflictResolver) Resolve(ctx context.Context, conflict *core.ConflictedFile) (string, error) {
 	r.once.Do(func() {
-		candidates, err := mjimport.UtilityLlmRuntimeShared().Resolve(ctx, &r.config)
+		candidates, err := mjimport.UtilityLlmRuntimeShared().Resolve(ctx, &r.config, core.InternalUseUtility, r.sessionID)
 		if err != nil {
 			slog.Warn("no utility model is available for project-memory conflict resolution", "error", err.Error())
 			return

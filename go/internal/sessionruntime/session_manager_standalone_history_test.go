@@ -38,7 +38,7 @@ func TestWorkerHistoryPollAbortsOnlyRequestsTheWorkerNoLongerLists(t *testing.T)
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	requestPath := filepath.Join(relayRoot, "history-request.json")
 	target := LeasedRelayTarget(relayRoot)
 	session, err := ConnectStandaloneSession(ctx, &target)
@@ -170,7 +170,7 @@ func TestWorkerHistoryPollExecutesRealIndexQueriesWithoutDelegation(t *testing.T
 	if _, err := connection.Exec("INSERT INTO messages(session_id, role, text) VALUES ('history-session', 'user', ?1)", text); err != nil {
 		t.Fatal(err)
 	}
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	encoded, err := core.SerdeJSON(core.HistoryRequest{
 		RequestID: "read-history",
 		Query: core.HistoryQueryReadSession{
@@ -244,7 +244,7 @@ func TestWorkerSearchHistoryExcludesTheControllerBoundCallerSession(t *testing.T
 	if _, err := connection.Exec("INSERT INTO msgs(msgs) VALUES ('rebuild')"); err != nil {
 		t.Fatal(err)
 	}
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	encoded, err := core.SerdeJSON(core.HistoryRequest{
 		RequestID: "search-history",
 		Query: core.HistoryQuerySearchHistory{

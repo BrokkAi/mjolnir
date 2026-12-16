@@ -217,6 +217,26 @@ func HiddenKey(path []string, value any, key string) bool {
 	// only its own (Defaults).
 	case settingsPathIs(path, "profiles", "*") && (key == "subagents" || key == "muse_auto_review"):
 		return true
+	// Internal inference consent is shown only where the harness can actually
+	// serve that purpose.
+	case settingsPathIs(path, "profiles", "*") &&
+		(key == "allow_internal_guardian" || key == "allow_internal_compaction" ||
+			key == "allow_internal_utility" || key == "utility_model"):
+		kind, ok := settingsString(settingsGet(value, "kind"))
+		if !ok {
+			return true
+		}
+		harness := core.HarnessKind(kind)
+		switch key {
+		case "allow_internal_guardian":
+			return !harness.SupportsInternalUse(core.InternalUseGuardian)
+		case "allow_internal_compaction":
+			return !harness.SupportsInternalUse(core.InternalUseCompaction)
+		case "allow_internal_utility":
+			return !harness.SupportsInternalUse(core.InternalUseUtility)
+		case "utility_model":
+			return !harness.SupportsUtilityModel()
+		}
 	// This machine is always this machine; its type is not a choice.
 	case settingsPathIs(path, "machines", core.LocalMachineID):
 		return key == "kind"

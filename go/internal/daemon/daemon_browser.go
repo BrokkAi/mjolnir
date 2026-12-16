@@ -154,6 +154,11 @@ type browserState struct {
 	oneShots          map[browserOneShotKey]*browserOneShotFlight
 	oneShotFloor      map[string]conversationProjectionKey
 	inputs            browserInputs
+	// display is the configured tool-call layout, and displayRevision changes
+	// whenever it changes so cached and in-flight projections of the old
+	// layout cannot be served as current.
+	display         client.BrowserToolDisplay
+	displayRevision uint64
 	// The conversation endpoint reads the latest transcript. History needs
 	// only the summary that the session row reads.
 	transcripts *async.WatchSender[core.SnapshotMap[string, client.WebBrowserTranscript]]
@@ -174,9 +179,35 @@ func defaultBrowserState() browserState {
 		incarnation:       incarnation,
 		projectionPermits: newConversationProjectionGate(maxConcurrentConversationProjections),
 		oneShots:          map[browserOneShotKey]*browserOneShotFlight{},
+		display:           client.DefaultBrowserToolDisplay(),
 		transcripts:       transcripts,
 		demandTx:          demand,
 	}
+}
+
+// setBrowserToolDisplay records the configured tool-call display and returns
+// the new revision and whether it changed.
+func (r *RuntimeState) setBrowserToolDisplay(display client.BrowserToolDisplay) (uint64, bool) {
+	var revision uint64
+	changed := false
+	r.browser.With(func(b *browserState) {
+		if b.display != display {
+			b.display = display
+			b.displayRevision++
+			changed = true
+		}
+		revision = b.displayRevision
+	})
+	return revision, changed
+}
+
+func (r *RuntimeState) browserToolDisplay() (client.BrowserToolDisplay, uint64) {
+	var display client.BrowserToolDisplay
+	var revision uint64
+	r.browser.With(func(b *browserState) {
+		display, revision = b.display, b.displayRevision
+	})
+	return display, revision
 }
 
 func (b *browserState) recordOneShotFloor(id string, key conversationProjectionKey) {
@@ -359,6 +390,11 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			if demandGen == 0 || browser.viewers == 0 || browser.demandGeneration != demandGen {
 				return
 			}
+			latest.display = browser.displayRevision
+			if key.display != browser.displayRevision {
+				retryTail = tail
+				return
+			}
 			previous := browser.inputs.conversations.GetShared(id)
 			if latest.ordinal < key.ordinal {
 				if previous == nil {
@@ -458,6 +494,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 		flight    *browserOneShotFlight
 		flightCtx context.Context
 		permits   *conversationProjectionGate
+		display   client.BrowserToolDisplay
 		immediate client.WebBrowserTranscript
 		hit       bool
 		leader    bool
@@ -470,9 +507,12 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 		if !capture.found {
 			return struct{}{}
 		}
-		flightKey = browserOneShotKey{sessionID: id, key: capture.key}
 		r.browser.With(func(b *browserState) {
-			if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+			capture.key.display = b.displayRevision
+			display = b.display
+			flightKey = browserOneShotKey{sessionID: id, key: capture.key}
+			previous := b.inputs.conversations.GetShared(id)
+			if cached := b.transcripts.Borrow().GetShared(id); cached != nil && previous != nil && previous.key.display == b.displayRevision {
 				immediate, hit = *cached, true
 				return
 			}
@@ -526,7 +566,8 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 				if flight.resolved {
 					return
 				}
-				if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+				previous := b.inputs.conversations.GetShared(id)
+				if cached := b.transcripts.Borrow().GetShared(id); cached != nil && previous != nil && previous.key.display == b.displayRevision {
 					transcript = *cached
 					haveResult = true
 					return
@@ -547,7 +588,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 			job := core.SpawnBlockingIn(flightCtx, func() client.WebBrowserTranscript {
 				materialized := capture.tail.Materialized()
 				var p client.BrowserTranscriptProjector
-				return p.Project(&materialized)
+				return p.ProjectWithDisplay(&materialized, display, browserToolDetailLoader(materialized.SessionID))
 			})
 			// Hold the shared permit until the blocking projection exits so
 			// canceled callers cannot stack renders past the concurrency bound.

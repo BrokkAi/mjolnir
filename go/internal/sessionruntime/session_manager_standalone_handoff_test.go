@@ -27,7 +27,7 @@ func TestInstalledPromptHandoffIsJournaledAndPersistedWithoutAUserTurn(t *testin
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	target := LeasedRelayTarget(relayRoot)
 	connection, err := ConnectStandaloneSession(ctx, &target)
 	if err != nil {

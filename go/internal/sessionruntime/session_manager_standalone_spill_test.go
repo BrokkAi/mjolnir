@@ -30,7 +30,7 @@ func TestTurnEndSpillsBulkDetailsAndLateUpdatesRecoverFullInputs(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)

@@ -3346,6 +3346,7 @@
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
         "internal/setup/doctor.go",
+        "internal/setup/doctor_internal_inference.go",
         "internal/setup/doctor_ssh.go",
         "internal/setup/setup_startup.go",
         "internal/tui/palette.go",
@@ -3383,6 +3384,11 @@
     "%s: failed (%s)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "%s: none": {
+      "in": [
+        "internal/setup/doctor_internal_inference.go"
       ]
     },
     "%s: ready": {
@@ -4235,6 +4241,21 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Allow Mjolnir to use this profile's account for handoff and compaction summaries. Off: its account is never used for those summaries.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Allow Mjolnir to use this profile's account for other utility work, such as project-memory merges. Off: its account is never used for that work.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Allow Mjolnir's permission Guardian to use this profile's account for its own escalated reviews. Off: its account is never used for Guardian reviews.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Allow adopting a worker another instance created, or one with no instance stamp": {
       "in": [
         "internal/cli/main.go"
@@ -4680,6 +4701,11 @@
       ]
     },
     "Automatic": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Automatic (newest Ember for Muse)": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -8949,6 +8975,11 @@
         "internal/core/targets_capacity_report.go"
       ]
     },
+    "Handoff summaries": {
+      "in": [
+        "internal/core/internal_use.go"
+      ]
+    },
     "Harness default": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9545,6 +9576,11 @@
     "Interface": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Internal inference": {
+      "in": [
+        "internal/setup/doctor_internal_inference.go"
       ]
     },
     "Internal persistent controller process": {
@@ -10470,6 +10506,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
+      ]
+    },
     "Mjolnir is waiting for another client to finish the daemon handoff.": {
       "in": [
         "internal/cli/daemon.go"
@@ -10535,9 +10576,39 @@
         "internal/setup/setup_machines.go"
       ]
     },
+    "Mjolnir's Permission Guardian is using the %s profile (not this session's %s profile) with model %s for its own reviews. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
+      ]
+    },
+    "Mjolnir's Permission Guardian is using the %s profile with model %s for its own reviews. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
+      ]
+    },
+    "Mjolnir's handoff summaries are using the %s profile (not this session's %s profile) with model %s. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
+      ]
+    },
+    "Mjolnir's handoff summaries are using the %s profile with model %s. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
+      ]
+    },
     "Mjolnir's local Podman target requires Linux or WSL2.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Mjolnir's utility work is using the %s profile (not this session's %s profile) with model %s. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
+      ]
+    },
+    "Mjolnir's utility work is using the %s profile with model %s. Change its internal-use permission under Agent Profiles in Settings.": {
+      "in": [
+        "internal/daemon/daemon_internal_inference.go"
       ]
     },
     "Model": {
@@ -11248,6 +11319,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "No profile allows Mjolnir to use it for its own work; the Guardian falls back to the session's own reviewer when available, otherwise asks you.": {
+      "in": [
+        "internal/setup/doctor_internal_inference.go"
+      ]
+    },
     "No profile can start the session now (%s). Enable a profile, log in, or wait for quota.": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -11854,6 +11930,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Optional model for Mjolnir's own work. Blank chooses automatically: Muse uses its newest regular Ember model and never Spark or a Contributor model unless named here.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Optional positive byte limit for transcript compaction. Leave blank for the default.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -11944,6 +12025,11 @@
     "Other subagents": {
       "in": [
         "internal/core/usage_report.go"
+      ]
+    },
+    "Other utility work": {
+      "in": [
+        "internal/core/internal_use.go"
       ]
     },
     "Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.": {
@@ -12127,6 +12213,11 @@
     "Permanently remove the selected session, its target, and its recovery archive.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Permission Guardian": {
+      "in": [
+        "internal/core/internal_use.go"
       ]
     },
     "PgUp/PgDn scroll": {
@@ -12674,6 +12765,11 @@
         "internal/tui/render_quotas.go",
         "internal/tui/surface_controls.go",
         "internal/tui/ui_requests.go"
+      ]
+    },
+    "Profiles allowed to serve Mjolnir's own work: %s.": {
+      "in": [
+        "internal/setup/doctor_internal_inference.go"
       ]
     },
     "Profiles pane": {
@@ -18242,6 +18338,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Use for handoff summaries": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Use for other utility work": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Use for permission reviews": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Use project": {
       "in": [
         "internal/tui/wizards_projects.go"
@@ -18285,6 +18396,11 @@
     "User: ": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Utility model": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Value to set: one of the choices the setting lists": {
@@ -22917,6 +23033,21 @@
         "internal/core/config_aws.go"
       ]
     },
+    "profile %s: `allow_internal_compaction` is not supported for a %s profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `allow_internal_guardian` is not supported for a %s profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `allow_internal_utility` is not supported for a %s profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "profile %s: `claude_permission_mode` applies only to a Claude profile": {
       "in": [
         "internal/core/config_harness.go"
@@ -22948,6 +23079,16 @@
       ]
     },
     "profile %s: `third_party_models` applies only to an Antigravity profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `utility_model` applies only to a profile that can serve Mjolnir's own inference": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `utility_model` must be a model name or left unset": {
       "in": [
         "internal/core/config_harness.go"
       ]

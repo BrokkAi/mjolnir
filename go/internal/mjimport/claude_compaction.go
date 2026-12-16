@@ -215,6 +215,9 @@ type claudeCandidate struct {
 	// profile's environment (`ANTHROPIC_MODEL`) or its cloud provider.
 	chooseModel bool
 	pageBytes   int
+	// model is the model name recorded for attribution: the profile's
+	// ANTHROPIC_MODEL when set, or "claude" when the CLI chooses.
+	model string
 }
 
 // ClaudePrintCompactionBackend compacts through the pinned Claude Code CLI's
@@ -239,6 +242,9 @@ type ClaudePrintCompactionBackend struct {
 	// installation holds the install lease until the compaction ends
 	// (Close).
 	installation *harnessinstall.Located
+	// sessionID is the session whose handoff is being summarized, when one
+	// is known, for attribution.
+	sessionID string
 }
 
 var _ CompactionBackend = (*ClaudePrintCompactionBackend)(nil)
@@ -550,13 +556,13 @@ func claudeLocatePinnedCLI(ctx context.Context, host map[string]string) (*claude
 // no profile with a usable login or key, or no managed CLI on this
 // platform. Only cached quota reports are read; nothing here refreshes a
 // quota. The caller closes the backend when the compaction ends.
-func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Config) (*ClaudePrintCompactionBackend, error) {
+func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Config, sessionID string) (*ClaudePrintCompactionBackend, error) {
 	if ctx.Err() != nil {
 		return nil, errors.New("Claude print-mode discovery cancelled")
 	}
 	var claude []UtilityProfile
 	for id, profile := range config.EnabledProfiles() {
-		if profile.Kind == core.HarnessKindClaude {
+		if profile.Kind == core.HarnessKindClaude && profile.AllowsInternalUse(core.InternalUseCompaction) {
 			claude = append(claude, UtilityProfile{ID: id, Profile: &profile})
 		}
 	}
@@ -610,12 +616,17 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 				pageBytes = min(pageBytes, claudeDefaultPageBytes)
 			}
 		}
+		modelName := strings.TrimSpace(environment["ANTHROPIC_MODEL"])
+		if modelName == "" {
+			modelName = "claude"
+		}
 		candidates = append(candidates, claudeCandidate{
 			profileID:   profileID,
 			chooseModel: chooseModel,
 			environment: environment,
 			auth:        result.auth,
 			pageBytes:   pageBytes,
+			model:       modelName,
 		})
 	}
 	if len(candidates) == 0 {
@@ -626,10 +637,10 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 	if err != nil || cli == nil {
 		return nil, err
 	}
-	return newClaudePrintCompactionBackend(ctx, cli.program, host, cli.environment, candidates, cli.installation), nil
+	return newClaudePrintCompactionBackend(ctx, cli.program, host, cli.environment, candidates, cli.installation, sessionID), nil
 }
 
-func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[string]string, managedEnvironment map[string]string, candidates []claudeCandidate, installation *harnessinstall.Located) *ClaudePrintCompactionBackend {
+func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[string]string, managedEnvironment map[string]string, candidates []claudeCandidate, installation *harnessinstall.Located, sessionID string) *ClaudePrintCompactionBackend {
 	// Keep only what a request can inherit; the daemon's credentials stay
 	// out of this object.
 	kept := map[string]string{}
@@ -647,6 +658,7 @@ func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[s
 		ctx:                ctx,
 		requestTimeout:     claudeRequestTimeout,
 		installation:       installation,
+		sessionID:          sessionID,
 	}
 }
 
@@ -969,8 +981,18 @@ func (b *ClaudePrintCompactionBackend) Compact(ctx context.Context, prompt strin
 		started := time.Now()
 		summary, err := b.run(ctx, candidate, prompt)
 		if err == nil {
+			elapsed := uint64(max(time.Since(started).Milliseconds(), 0))
+			record := core.InternalInferenceUsage{
+				CreatedAtMs: core.EpochMillis(), Purpose: core.InternalUseCompaction,
+				ProfileID: candidate.profileID, Model: candidate.model, ElapsedMs: elapsed,
+			}
+			if b.sessionID != "" {
+				sessionID := b.sessionID
+				record.SessionID = &sessionID
+			}
+			reportInternalInference(record)
 			slog.Info("Claude print-mode compaction request completed", "profile_id", candidate.profileID,
-				"elapsed_ms", uint64(time.Since(started).Milliseconds()), "summary_bytes", len(summary))
+				"elapsed_ms", elapsed, "summary_bytes", len(summary))
 			return summary, nil
 		}
 		if ctx.Err() != nil {

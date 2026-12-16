@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, LoaderCircle, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { quotaRemainingPercent } from '@/features/quota/quotaReading';
+import { quotaBars } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 import { useDecisionInbox } from './useDecisionInbox';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
@@ -194,9 +194,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const working = all.filter(row => row.verdict.working && !isSuspending(row)).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
-  const quotas = (meta?.profiles ?? []).filter(profile =>
-    profile.quota?.windows?.some(window => quotaRemainingPercent(window) !== undefined),
-  );
+  const quotas = quotaBars(meta?.profiles ?? []);
   return (
     <div className="flex h-7 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-[11px] text-muted">
       <button type="button" onClick={onConnections} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
@@ -228,25 +226,26 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
         <Smartphone size={11} aria-hidden /> {t('Open on phone')}
       </button>
       <span className="ml-auto flex min-w-0 items-center gap-4 overflow-hidden">
-        {quotas.slice(0, 4).map(profile => {
-          const readings = (profile.quota?.windows ?? []).flatMap(window => {
-            const remaining = quotaRemainingPercent(window);
-            return remaining === undefined ? [] : [{ label: window.label, remaining }];
-          });
-          const worst = Math.min(...readings.map(reading => reading.remaining));
+        {quotas.slice(0, 4).map(bar => {
+          const readings = bar.profiles.length > 1
+            ? [
+                bar.profiles.join(', '),
+                ...bar.readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining))),
+              ]
+            : bar.readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining)));
           return (
             <button
-              key={profile.id}
+              key={bar.key}
               type="button"
               onClick={() => useUiStore.getState().navigate({ name: 'quota' })}
-              title={readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining))).join(' · ')}
+              title={readings.join(' · ')}
               className="flex shrink-0 items-center gap-1.5 hover:text-fg"
             >
-              {profile.id}
+              {bar.label}
               <span className="h-1.5 w-12 overflow-hidden rounded-full bg-line">
-                <span className={`block h-full ${worst < 20 ? 'bg-danger' : worst < 40 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, worst) + '%' }} />
+                <span className={`block h-full ${bar.remaining < 20 ? 'bg-danger' : bar.remaining < 40 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, bar.remaining) + '%' }} />
               </span>
-              {Math.round(worst)}%
+              {Math.round(bar.remaining)}%
             </button>
           );
         })}
