@@ -1233,6 +1233,10 @@ type ViewerQuota struct {
 	// HasError is the error state only. Raw vendor errors may contain paths or
 	// account data and remain on the controller.
 	HasError bool `json:"has_error"`
+	// AccountIdentityHash identifies the account whose allowance this reading
+	// reports, so clients show one quota bar for profiles sharing it. It is a
+	// PII-free digest and absent when the harness exposes no account identity.
+	AccountIdentityHash *string `json:"account_identity_hash,omitempty" serde:"default"`
 }
 
 // ViewerTargetCapacity is what one host or fleet has, and how fresh the
