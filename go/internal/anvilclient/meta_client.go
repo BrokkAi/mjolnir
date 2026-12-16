@@ -21,7 +21,6 @@ import (
 const (
 	metaAPIBaseURL     = "https://api.meta.ai/v1"
 	metaMintBaseURL    = "https://api.meta.ai"
-	museModelPrefix    = "muse-spark-"
 	metaAuthReadLimit  = 1024 * 1024
 	metaAuthReadTime   = 3 * time.Second
 	metaMintTimeout    = 20 * time.Second
@@ -243,11 +242,21 @@ func (c *MetaClient) discoverModels(ctx context.Context) ([]ModelMetadata, error
 	}
 	models := []ModelMetadata{}
 	for _, model := range data {
-		if id, ok := jsonField(model, "id").(string); ok && strings.HasPrefix(id, museModelPrefix) {
+		if id, ok := jsonField(model, "id").(string); ok && museModelID(id) {
 			models = append(models, ModelMetadataIDOnly(id))
 		}
 	}
 	return models, nil
+}
+
+// museModelID is the Muse model families the Meta Model API serves. Ember,
+// Spark and Wonder all exist; Contributor variants are included so an
+// explicit utility_model can name one, though automatic selection never
+// chooses a Contributor model.
+func museModelID(id string) bool {
+	return strings.HasPrefix(id, "muse-ember-") ||
+		strings.HasPrefix(id, "muse-spark-") ||
+		strings.HasPrefix(id, "muse-wonder-")
 }
 
 func (c *MetaClient) ListModels(ctx context.Context) ([]string, error) {

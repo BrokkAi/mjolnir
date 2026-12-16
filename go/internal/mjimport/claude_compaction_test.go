@@ -369,7 +369,7 @@ func TestBedrockSSOTokensAreCopiedIntoTheSandboxAndTheHostsCacheIsLeftAlone(t *t
 
 func TestCloudCredentialPathsAreAbsoluteOnceTheCLIRunsInTheSandbox(t *testing.T) {
 	absolute := filepath.Join(os.TempDir(), "already", "absolute.json")
-	backend := newClaudePrintCompactionBackend(context.Background(), "/pinned/claude", map[string]string{}, map[string]string{}, nil, nil)
+	backend := newClaudePrintCompactionBackend(context.Background(), "/pinned/claude", map[string]string{}, map[string]string{}, nil, nil, "")
 	candidate := claudeCandidate{
 		profileID: "profile",
 		environment: map[string]string{
@@ -415,7 +415,7 @@ func TestAProfileCannotReplaceThePinnedCLIOrDropItsNodeFromPath(t *testing.T) {
 		chooseModel: true,
 		pageBytes:   claudeDefaultPageBytes,
 	}
-	backend := newClaudePrintCompactionBackend(context.Background(), "/pinned/claude", map[string]string{}, managed, nil, nil)
+	backend := newClaudePrintCompactionBackend(context.Background(), "/pinned/claude", map[string]string{}, managed, nil, nil, "")
 	sandbox := map[string]string{"HOME": "/sandbox/home"}
 
 	environment := backend.invocationEnvironment(&candidate, sandbox)

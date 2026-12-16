@@ -67,17 +67,17 @@ landed page and focused setting: ["targets", "podman"] / Some(["targets", "podma
 === help text finds context budget by compaction (140x30) ===
 ╭ Workspaces ───────                                                                                                    ───────────────────╮
 │ default                                                                                                                                  │
-╰───────────────────  ╭ × Settings ────────────────────────────────────────────────────────────────────── 3 settings ╮                     │
+╰───────────────────  ╭ × Settings ────────────────────────────────────────────────────────────────────── 6 settings ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
 │                     │ compaction                                                                                   │                     │
 │  Priority — nothin  │                                                                                              │                     │
 │                     │ Context budget (bytes)          Agent Profiles › claude-1       262144 (256 KiB)             │                     │
-│hel ───────────────  │ Context budget (bytes)          Agent Profiles › codex-1        262144 (256 KiB)             │                     │
-│› ■ ACP pretty name  │ Context budget (bytes)          Agent Profiles › codex-2        262144 (256 KiB)             │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │                                                                                              │                     │
-│  │                  │                                                                                              │                     │
+│hel ───────────────  │ Use for handoff summaries       Agent Profiles › claude-1       ☐                            │                     │
+│› ■ ACP pretty name  │ Context budget (bytes)          Agent Profiles › codex-1        262144 (256 KiB)             │                     │
+│  Stopped  podman    │ Use for handoff summaries       Agent Profiles › codex-1        ☐                            │                     │
+│  │ No messages yet  │ Context budget (bytes)          Agent Profiles › codex-2        262144 (256 KiB)             │                     │
+│  │                  │ Use for handoff summaries       Agent Profiles › codex-2        ☐                            │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -95,7 +95,7 @@ landed page and focused setting: ["targets", "podman"] / Some(["targets", "podma
 │                     ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                     │
 ╰───────────────────                                                                                                    ───────────────────╯
 Enter open · / searc                                                                                                     : / ? palette
-matching paths: [["profiles", "claude-1", "context_window_bytes"], ["profiles", "codex-1", "context_window_bytes"], ["profiles", "codex-2", "context_window_bytes"]]
+matching paths: [["profiles", "claude-1", "context_window_bytes"], ["profiles", "claude-1", "allow_internal_compaction"], ["profiles", "codex-1", "context_window_bytes"], ["profiles", "codex-1", "allow_internal_compaction"], ["profiles", "codex-2", "context_window_bytes"], ["profiles", "codex-2", "allow_internal_compaction"]]
 
 === search result includes its section, label, and current value (140x30) ===
 ╭ Workspaces ───────                                                                                                    ───────────────────╮

@@ -169,6 +169,10 @@
       "one": "%d redefinição acumulada",
       "other": "%d redefinições acumuladas"
     },
+    "%d call": {
+      "one": "%d chamada",
+      "other": "%d chamadas"
+    },
     "%d changed": {
       "one": "%d alterado",
       "other": "%d alterados"
@@ -518,6 +522,7 @@
     "CPUs": "CPUs",
     "CPUs must be a positive whole number.": "O número de CPUs deve ser um inteiro positivo.",
     "Cached": "Em cache",
+    "Calls": "Chamadas",
     "Cancel": "Cancelar",
     "Cancel checkpoint": "Cancelar o ponto de controle",
     "Cancel cleanup": "Cancelar a limpeza",
@@ -832,6 +837,7 @@
     "Group sessions by attention (inbox)": "Agrupar sessões por atenção (entrada)",
     "Group sessions by project": "Agrupar sessões por projeto",
     "Group sessions by target": "Agrupar sessões por destino",
+    "Handoff summaries": "Resumos de transfer?ncia",
     "Hidden · type to replace": "Oculto · digite para substituir",
     "Hide": "Ocultar",
     "Hide %s": "Ocultar %s",
@@ -969,6 +975,8 @@
     "Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.": "O Mjolnir Desktop instalará a atualização e será aberto novamente. Suas sessões continuam em execução no Mjolnir.",
     "Mjolnir Documentation": "Documentação do Mjolnir",
     "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": "O Mjolnir não consegue calcular a RAM restante neste host porque um contêiner ativo não tem tamanho registrado.",
+    "Mjolnir internal work": "Trabalho interno do Mjolnir",
+    "Mjolnir internal work · last 24h": "Trabalho interno do Mjolnir ? ?ltimas 24 h",
     "Mjolnir is not installed on this computer: no `mj` command was found.": "O Mjolnir não está instalado neste computador: nenhum comando `mj` foi encontrado.",
     "Mjolnir is upgrading. Your requests will go through when it is back.": "O Mjolnir está fazendo upgrade. Suas solicitações serão enviadas quando ele voltar.",
     "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": "O Mjolnir pode ter passado por um upgrade desde que esta página foi aberta. Recarregar a página carrega a nova versão.",
@@ -983,6 +991,7 @@
     "Mjolnir was updated to %s.": "O Mjolnir foi atualizado para %s.",
     "Mjolnir was updated to the latest release.": "O Mjolnir foi atualizado para a versão mais recente.",
     "Model": "Modelo",
+    "Model calls Mjolnir makes for itself, such as permission reviews and handoff summaries.": "Chamadas de modelos que o Mjolnir faz para si mesmo, como revis?es de permiss?es e resumos de transfer?ncia.",
     "More actions": "Mais ações",
     "More configuration": "Mais configurações",
     "More entries exist; keep typing to narrow them.": "Há mais entradas; continue digitando para filtrá-las.",
@@ -1126,6 +1135,7 @@
     "Orchestrators": "Orquestradores",
     "Other / Custom answer": "Outra / resposta personalizada",
     "Other subagents": "Outros subagentes",
+    "Other utility work": "Outro trabalho utilit?rio",
     "Output": "Saída",
     "Override container size": "Substituir o tamanho do contêiner",
     "Pace": "Ritmo",
@@ -1135,6 +1145,7 @@
     "Paste and Match Style": "Colar e manter estilo",
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": "Remover permanentemente esta sessão, o ambiente dela e o arquivo de recuperação dela. O trabalho mantido apenas no ambiente será perdido. Os subagentes dela também são destruídos.",
     "Permission": "Permissão",
+    "Permission Guardian": "Guardi?o de permiss?es",
     "Phone": "Celular",
     "Pick a prompt to put back in the composer": "Escolher um prompt para colocar de volta na caixa de mensagem",
     "Pick one from the sidebar, or press J and K to move through them.": "Escolha uma na barra lateral ou pressione J e K para percorrê-las.",
@@ -1170,6 +1181,7 @@
     "Provider": "Provedor",
     "Provider unavailable · retrying in %s": "Provedor indisponível · nova tentativa em %s",
     "Publication": "Publicação",
+    "Purpose / Model / Profile": "Finalidade / Modelo / Perfil",
     "Push": "Push",
     "Push branch": "Fazer push da branch",
     "Push branch…": "Fazer push da branch…",

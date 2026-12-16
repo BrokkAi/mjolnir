@@ -2281,7 +2281,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		}
 		resolved[id] = target
 	}
-	// Versions 1 through 25 acquire this build's defaults in memory and
+	// Versions 1 through 26 acquire this build's defaults in memory and
 	// upgrade on the next ordinary save. Version 12 splits machines from
 	// runtimes; version 13 added automatic continuation (since removed);
 	// version 14 moves the global cache opt-out onto machines; version 15
@@ -2293,9 +2293,10 @@ func configFromStored(stored storedConfig) (Config, error) {
 	// session GitHub credential default; 23 adds target-specific sub-agent
 	// choices; 24 generalizes [subagents] into multi-pair category lists and
 	// drops [subagents.yolo.*]; 25 adds configured MCP servers under
-	// [mcp.servers]; 26 adds harness-qualified model choices.
+	// [mcp.servers]; 26 adds harness-qualified model choices; 27 adds
+	// explicit consent and model choice for Mjolnir's own inference.
 	version := stored.Version
-	if version >= 1 && version <= 25 {
+	if version >= 1 && version <= 26 {
 		version = ConfigVersion
 	}
 	bundles := stored.Bundles

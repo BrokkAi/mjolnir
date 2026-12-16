@@ -7,16 +7,20 @@ import {
   Timer,
   XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { getUsageReport } from '../../api/client';
 import type {
   AvailabilityVerdict,
+  InternalInferenceUsageEstimate,
   ResetCountdownStyle,
+  SessionUsageReport,
   ViewerProfile,
   ViewerQuota,
   ViewerQuotaWindow,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
+import { internalPurposeLabels } from '../usage/usageMath';
 import { quotaRemainingPercent } from './quotaReading';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -209,15 +213,34 @@ function QuotaSection({
   );
 }
 
+function InternalUsage({ usage }: { usage: InternalInferenceUsageEstimate[] }) {
+  if (!usage.length) return null;
+  return (
+    <div className="rounded-lg bg-raised/60 p-2 text-xs">
+      <p className="font-medium text-fg">{t('Mjolnir internal work · last 24h')}</p>
+      <ul className="mt-1 flex flex-col gap-0.5 text-muted">
+        {usage.map((entry, index) => (
+          <li key={`${entry.purpose}-${index}`}>
+            {internalPurposeLabels[entry.purpose]?.() ?? entry.purpose} · {tn(entry.calls, '%d call', '%d calls', entry.calls)}
+            {entry.models.length > 0 && <> · {entry.models.map(model => model.model ?? t('Unknown model')).join(', ')}</>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ProfileCard({
   profile,
   nowMs,
   refreshing,
+  internalUsage,
   onRefresh,
 }: {
   profile: ViewerProfile;
   nowMs: number;
   refreshing: boolean;
+  internalUsage?: InternalInferenceUsageEstimate[];
   onRefresh: () => void;
 }) {
   return (
@@ -272,6 +295,7 @@ function ProfileCard({
       ) : (
         <p className="text-xs text-muted">{t('No quota has been reported for this profile.')}</p>
       )}
+      {internalUsage && <InternalUsage usage={internalUsage} />}
     </article>
   );
 }
@@ -281,16 +305,28 @@ export default function QuotaView(_props: QuotaViewProps) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const [busyProfile, setBusyProfile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<SessionUsageReport | null>(null);
 
   const profiles = meta?.profiles ?? [];
   const nowMs = meta?.server_time_ms ?? Date.now();
   const refreshed = profiles.filter(profile => profile.quota?.refreshed_at_epoch_seconds).length;
+
+  const loadUsage = (signal?: AbortSignal) => {
+    getUsageReport({}, signal).then(setUsage).catch(() => undefined);
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadUsage(controller.signal);
+    return () => controller.abort();
+  }, []);
 
   const refresh = async (profileId: string) => {
     setBusyProfile(profileId);
     setError(null);
     try {
       await dispatchAction({ action: 'refresh-quota', profile_id: profileId });
+      loadUsage();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -341,6 +377,7 @@ export default function QuotaView(_props: QuotaViewProps) {
               profile={profile}
               nowMs={nowMs}
               refreshing={busyProfile === profile.id}
+              internalUsage={usage?.internal_usage?.filter(entry => entry.profile === profile.id)}
               onRefresh={() => void refresh(profile.id)}
             />
           ))}

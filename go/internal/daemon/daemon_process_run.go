@@ -663,6 +663,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		})
 	})
 	managerControl.InstallGuardianStage1(&wolfGuardianStage1{value: guardianClassifier})
+	uninstallInternalInferenceRecorder := installInternalInferenceRecorder(state)
+	defer uninstallInternalInferenceRecorder()
 	if !state.reviewerRuntime.Set(state) {
 		panic("reviewer runtime installed once")
 	}

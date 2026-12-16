@@ -476,6 +476,12 @@
       ],
       "other": "%d banked resets"
     },
+    "%d call": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "%d calls"
+    },
     "%d changed": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -1621,6 +1627,11 @@
       ]
     },
     "Cached": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Calls": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -3191,6 +3202,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Handoff summaries": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Hidden · type to replace": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -3904,6 +3920,16 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Mjolnir internal work": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Mjolnir internal work · last 24h": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Mjolnir is not installed on this computer: no `mj` command was found.": {
       "in": [
         "desktop/electron/daemon.ts"
@@ -3974,6 +4000,11 @@
         "desktop/src/app/Conversation.tsx",
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Model calls Mjolnir makes for itself, such as permission reviews and handoff summaries.": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "More actions": {
@@ -4724,6 +4755,11 @@
         "web/src/features/usage/usageMath.ts"
       ]
     },
+    "Other utility work": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Output": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -4769,6 +4805,11 @@
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Permission Guardian": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "Phone": {
@@ -4960,6 +5001,11 @@
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Purpose / Model / Profile": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Push": {
@@ -7280,6 +7326,7 @@
     },
     "Unknown model": {
       "in": [
+        "web/src/features/quota/QuotaView.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
     },

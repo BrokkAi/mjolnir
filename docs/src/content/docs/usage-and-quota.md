@@ -17,6 +17,14 @@ For command-line readings, use `mj quota`; the flags and output are in the [CLI 
 
 The dashboard groups usage by provider. Expand a provider to see primary-session and sub-agent role shares, model names, estimated costs, and unreported-turn counts. The table also lists sessions and their token/cost totals. The **Profile** filter includes turns run on the selected profile, including turns in a parent's sub-agent tree. **Include suspended sessions** adds inactive parent sessions.
 
+**Mjolnir internal work** lists model calls Mjolnir made for itself (permission
+reviews, handoff summaries, and other utility work), grouped by profile,
+purpose and model with call counts, tokens and estimated API cost. These calls
+appear in a provider's role breakdown when it is expanded. The Quota page shows
+the same profile's internal calls for the last 24 hours under its quota windows.
+Internal calls are made only on profiles that opted in for that purpose; see
+[Control what Mjolnir may use your accounts for](/profiles/#control-what-mjolnir-may-use-your-accounts-for).
+
 The timeline covers the last 24 clock hours. Select a single hour, toggle additional hours with Ctrl-click, or select a range with Shift-click; Ctrl+Shift-click adds a range. In the terminal, the arrow keys move the hour selection and Enter restores all 24 hours. In the Web UI, click or drag across hour columns; modifier-clicks toggle or extend selections. Selecting hours filters the cost, pace, and session report to that time range.
 
 Provider pace compares estimated consumption in the selected period with the provider's usable allowance and window reset schedule. The percent is relative to a sustainable pace for the allowance to last until reset: about 100% is on pace, above 100% is faster than that pace, and below 100% is slower. **Tank** is remaining quota; **share** attributes a provider's usage among roles. Providers without a reported quota can show pay-as-you-go or unknown instead of a percentage. Forecast text estimates whether the observed pace would exhaust a window before reset.

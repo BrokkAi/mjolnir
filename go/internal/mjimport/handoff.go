@@ -372,7 +372,7 @@ func BuildHandoffContext(ctx context.Context, sessionID string, config *core.Con
 // BuildHandoffContextWithPrior is BuildHandoffContext continuing from an
 // earlier compaction prior, when there is one.
 func BuildHandoffContextWithPrior(ctx context.Context, sessionID string, config *core.Config, snapshot *core.CanonicalSessionSnapshot, contextBytes int, prior *PriorCompaction) (string, error) {
-	candidates, err := UtilityLlmRuntimeShared().Resolve(ctx, config)
+	candidates, err := UtilityLlmRuntimeShared().Resolve(ctx, config, core.InternalUseCompaction, sessionID)
 	if err != nil {
 		// A cancelled discovery is the caller's own doing; report it.
 		if ctx.Err() != nil {
@@ -384,7 +384,7 @@ func BuildHandoffContextWithPrior(ctx context.Context, sessionID string, config 
 		// recent transcript view instead of failing.
 		slog.Warn("no utility model is available for the handoff; trying Claude Code print mode",
 			"session_id", sessionID, "error", err.Error())
-		backend, err := ResolveClaudePrintCompactionBackend(ctx, config)
+		backend, err := ResolveClaudePrintCompactionBackend(ctx, config, sessionID)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return "", err
