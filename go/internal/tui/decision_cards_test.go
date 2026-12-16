@@ -826,3 +826,54 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 		t.Fatal("replacement context expanded")
 	}
 }
+
+func TestGoldenSessionDecisionPane(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	d.nowFunc = func() time.Time { return decisionFixtureNow }
+	d.focus = FocusTranscript
+	card := decisionFixtureCard("cache", session.ID)
+	other := decisionFixtureCard("other", "another-session")
+	other.Headline = "Another session's card"
+	d.SetDecisionCards([]core.DecisionCard{other, card})
+	active, _ := formChatRequests(session.ID)
+	chats := map[string]*chat.ActiveChat{session.ID: active}
+	draw := func() []string {
+		buffer, _ := combinedDraw(120, 40, func(frame *chat.Frame) {
+			renderCombinedForTest(frame, d, chats, nil, false)
+		})
+		lines := bufferLines(buffer)
+		pinSpinnerGlyphs(lines)
+		return lines
+	}
+	lines := draw()
+	var output strings.Builder
+	appendCombinedGolden(&output, "session with a long decision", 120, 40, lines)
+	at := point(lines, card.Headline)
+	wheel := mouseAt(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, at)
+	if !d.ComponentHandlesMouse(wheel) {
+		t.Fatal("wheel would reach transcript")
+	}
+	for range 10 {
+		d.HandleMouse(wheel)
+	}
+	lines = draw()
+	d.decisionReplyMut(card.DecisionID, session.ID).editor.SetSingleLinePromptText("unsent inbox draft")
+	componentEventsClick(d, point(lines, "Use Redis"))
+	lines = draw()
+	appendCombinedGolden(&output, "choice selected in the scrolled pane", 120, 40, lines)
+	action := componentEventsClick(d, point(lines, "Confirm option 2"))
+	response, ok := action.(DashboardActionRespondDecision)
+	if !ok || response.DecisionID != card.DecisionID || response.OptionID != "redis" || response.Note != "" || !d.TranscriptHasFocus() {
+		t.Fatalf("inline response %#v, focus %v", action, d.Focus())
+	}
+	d.SetDecisionCards([]core.DecisionCard{other})
+	draw()
+	if d.ComponentHandlesMouse(wheel) {
+		t.Fatal("removed pane still owns its rows")
+	}
+	chats[session.ID] = combinedFormChat(session.ID, question(session.ID))
+	d.SetDecisionCards([]core.DecisionCard{card})
+	appendCombinedGolden(&output, "decision above an agent question", 120, 40, draw())
+	core.AssertGolden(t, "testdata", "session-decision-pane", output.String())
+}

@@ -1685,6 +1685,7 @@ type DashboardState struct {
 	// `?` badge derives from them.
 	decisionCards    Tracked[[]core.DecisionCard]
 	decisionSessions map[string]struct{}
+	inlineDecisions  inlineDecisionPane
 	// lastRowClick is the pane, row index, and time of the most recent left
 	// click on a session row, so the next click can be recognized as a
 	// double click.

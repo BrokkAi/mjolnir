@@ -472,8 +472,12 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	dashboard.paneAreas = nil
 	dashboard.notificationsArea = nil
+	dashboard.inlineDecisions.area = uv.Rectangle{}
 	defer func() {
-		if dashboard.notificationsArea == nil {
+		if dashboard.inlineDecisions.area.Empty() {
+			dashboard.inlineDecisions = inlineDecisionPane{}
+		}
+		if dashboard.notificationsArea == nil && dashboard.inlineDecisions.area.Empty() {
 			dashboard.notifications.scrollbar.Clear()
 		}
 	}()
@@ -862,6 +866,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				}
 			}
 			active.DrawIn(frame, chat.ChatRegions{
+				DrawDecisions: dashboard.drawSessionDecisions,
 				Transcript:    transcriptArea,
 				Prompt:        promptArea,
 				Footer:        footer,

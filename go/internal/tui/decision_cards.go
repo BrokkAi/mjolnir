@@ -43,14 +43,16 @@ const (
 	decisionControlConfirm
 	decisionControlAsk
 	decisionControlResume
+	decisionControlDismiss
 )
 
 // SurfaceControlDecision is a control that belongs to one Decision Card. It
 // names the card, so a click that lands after the card changed is dropped
 // instead of acting on whichever card is displayed now.
 type SurfaceControlDecision struct {
-	DecisionID string
-	Kind       decisionControlKind
+	Conversation bool
+	DecisionID   string
+	Kind         decisionControlKind
 	// Index is the option or context item the control belongs to.
 	Index int
 }
@@ -379,16 +381,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		}
 		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
 	case CommandIdNotificationClear:
-		// A review check-in is answered, never dismissed: dismissing it
-		// would leave the review waiting on a gate nobody opened.
-		if card.IsReviewCheckin() {
-			return DashboardActionNone{}, true
-		}
-		if card.Suspended {
-			d.SetNotice(l10n.T(decisionSuspendedHint))
-			return DashboardActionNone{}, true
-		}
-		return d.submitDecision(card, core.DecisionResponseKindDismiss, "", ""), true
+		return d.dismissDecision(card), true
 	case CommandIdNotificationIgnoreSession,
 		CommandIdNotificationRestore:
 		// Restoring a draft already happened; muting is not part of a decision.
@@ -399,6 +392,19 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		// any card, so the generic card code handles it.
 		return nil, false
 	}
+}
+
+func (d *DashboardState) dismissDecision(card *core.DecisionCard) DashboardAction {
+	// A review check-in is answered, never dismissed: dismissing it
+	// would leave the review waiting on a gate nobody opened.
+	if card.IsReviewCheckin() {
+		return DashboardActionNone{}
+	}
+	if card.Suspended {
+		d.SetNotice(l10n.T(decisionSuspendedHint))
+		return DashboardActionNone{}
+	}
+	return d.submitDecision(card, core.DecisionResponseKindDismiss, "", "")
 }
 
 func (d *DashboardState) submitDecision(
@@ -454,17 +460,24 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 
 // activateDecisionControl runs a click on one of the card's own controls.
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
-	// The control names its card, which need not be the active one: a click
-	// on any card in the stream acts on that card, and gives it the keyboard.
-	if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk) && d.priorityScrollUnseen() {
-		d.notifications.priority.current().reveal = true
-		return DashboardActionNone{}
-	}
 	card := d.decisionCard(control.DecisionID)
-	if card == nil || !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
+	if card == nil {
 		return DashboardActionNone{}
 	}
-	d.focus = FocusNotifications
+	if control.Conversation {
+		if id, ok := d.CurrentSessionID(); !ok || id != card.SessionID || !d.ChatInputAvailable(id) {
+			return DashboardActionNone{}
+		}
+	} else {
+		if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
+			d.notifications.priority.current().reveal = true
+			return DashboardActionNone{}
+		}
+		if !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
+			return DashboardActionNone{}
+		}
+		d.focus = FocusNotifications
+	}
 	switch control.Kind {
 	case decisionControlOption:
 		d.toggleDecisionOption(card, control.Index)
@@ -477,8 +490,13 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		if !chosen {
 			return DashboardActionNone{}
 		}
-		note := strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
+		var note string
+		if !control.Conversation {
+			note = strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
+		}
 		return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, note)
+	case decisionControlDismiss:
+		return d.dismissDecision(card)
 	case decisionControlResume:
 		return d.BeginResumeFor(card.SessionID)
 	}

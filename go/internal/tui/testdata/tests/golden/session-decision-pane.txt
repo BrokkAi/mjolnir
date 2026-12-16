@@ -1,0 +1,125 @@
+=== session with a long decision (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
+│ default                            ≡ ││ No messages yet — send a prompt to begin.                                   ▐│
+╰──────────────────────────────────────╯│                                                                             ▐│
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
+│ Create   Open   Filter: _____________││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  5m ago  Which storage backend shoul…││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│hel ──────────────────────────────────││                                                                             ▐│
+│› · ACP pretty name                 ⋯ ││                                                                             ▐│
+│  Idle  podman  codex-1               ││                                                                             ▐│
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭──────────────────────────────────────────────────────────────────────────────╮
+│                                      ││  DECISION  default · ACP pretty name · 5m ago                                ▐
+│                                      ││ Which storage backend should the cache use?                                  ▐
+│                                      ││ Both pass the load test; they differ in what they cost to run.               ▐
+│                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
+│                                      ││                                                                              │
+│                                      ││ Load test                                                                    │
+│                                      ││ Backend   p50   p99                                                          │
+│                                      ││ ────────  ────  ─────                                                        │
+│                                      ││ Postgres  2 ms  14 ms                                                        │
+│                                      ││ Redis     1 ms  10 ms                                                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
+│                                      ││> What would you like to build?                                               │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b then g sessions · t rendering · : / ? palette
+
+=== choice selected in the scrolled pane (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
+│ default                            ≡ ││ No messages yet — send a prompt to begin.                                   ▐│
+╰──────────────────────────────────────╯│                                                                             ▐│
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
+│ Create   Open   Filter: _____________││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  5m ago  Which storage backend shoul…││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│hel ──────────────────────────────────││                                                                             ▐│
+│› · ACP pretty name                 ⋯ ││                                                                             ▐│
+│  Idle  podman  codex-1               ││                                                                             ▐│
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭──────────────────────────────────────────────────────────────────────────────╮
+│                                      ││ ›  2  Use Redis                                                              │
+│                                      ││      Faster, but adds a service to run.                                      │
+│                                      ││   3  Decide later                                                            │
+│                                      ││      Blocks the migration.                                                   │
+│                                      ││                                                                              │
+│                                      ││ Context                                                                      │
+│                                      ││ ▾ ?1 What does Redis cost per month?                                         │
+│                                      ││ ▾ ?2 Can we roll back?                                                       ▐
+│                                      ││                                                                              ▐
+│                                      ││  Confirm option 2   Dismiss                                                  ▐
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
+│                                      ││> What would you like to build?                                               │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b then g sessions · t rendering · : / ? palette
+
+=== decision above an agent question (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
+│ default                            ≡ ││ No messages yet — send a prompt to begin.                                   ▐│
+╰──────────────────────────────────────╯│                                                                             ▐│
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
+│ Create   Open   Filter: _____________││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  5m ago  Which storage backend shoul…││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
+│› · ACP pretty name                 ⋯ │╭──────────────────────────────────────────────────────────────────────────────╮
+│  Idle  podman  codex-1               ││  DECISION  default · ACP pretty name · 5m ago                                ▐
+│  │ No messages yet                   ││ Which storage backend should the cache use?                                  ▐
+│  │                                   ││ Both pass the load test; they differ in what they cost to run.               │
+│                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
+│                                      ││                                                                              │
+│                                      ││ Load test                                                                    │
+│                                      ││ Backend   p50   p99                                                          │
+│                                      ││ ────────  ────  ─────                                                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
+│                                      ││ QUESTION  Question                                                           │
+│                                      ││path                                                                          │
+│                                      ││                                                                              │
+│                                      ││Choose a path                                                                 │
+│                                      ││                                                                              │
+│                                      ││>                                                                             │
+│                                      ││  Confirm     Decline     Cancel                                              │
+│                                      ││Click to answer                                                               │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b then g sessions · t rendering · : / ? palette

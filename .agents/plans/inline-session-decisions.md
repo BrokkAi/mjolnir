@@ -10,7 +10,7 @@ A person reading a session can choose and confirm an answer there. Open cards ap
 
 - [x] (2026-12-16 04:11Z) Located the shared decision feed, renderers and transcript scroll owners.
 - [x] (2026-12-16 04:13Z) Render and verify Electron cards.
-- [ ] Render and verify terminal cards.
+- [x] (2026-12-16 04:19Z) Render and verify terminal cards.
 
 ## Surprises & Discoveries
 
@@ -56,6 +56,6 @@ Use React children and the existing session store on desktop. Pass a frame-local
 
 ## Outcomes & Retrospective
 
-Electron typecheck and 17 decision tests passed, including a pending response shared across views.
+Electron typecheck and 17 decision tests passed, including a pending response shared across views. TestGoldenSessionDecisionPane verifies a scrolled confirmation, input focus, draft isolation and an agent question sharing the conversation. Review prompted two Electron fixes. Disclosures release automatic scrolling and Resume uses the conversation return path.
 
 Revised 2026-12-16 after user feedback to put terminal decisions between the transcript and input. This preserves the existing transcript scroll position.

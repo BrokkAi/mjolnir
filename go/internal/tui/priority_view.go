@@ -193,7 +193,8 @@ func (s *priorityStream) addLine(card int, line chat.Line) {
 
 // streamContext is what laying out and drawing the stream's cards shares.
 type streamContext struct {
-	dashboard *DashboardState
+	conversation bool
+	dashboard    *DashboardState
 	// width is the text column's width.
 	width int
 	// viewport clips controls that span multiple rows.
@@ -691,15 +692,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			}
 		}
 	}
-	var geometry chat.ScrollbarGeometry
-	hasGeometry := false
-	if stream != nil && len(stream.rows) > streamArea.Dy() && area.Dx() > 0 && streamArea.Dy() > 0 {
-		geometry, hasGeometry = chat.NewScrollbarGeometry(uv.Rect(area.Max.X-1, streamArea.Min.Y, 1, streamArea.Dy()), len(stream.rows), top, streamArea.Dy())
-	}
-	pane.scrollbar.SetGeometry(geometry, hasGeometry)
-	if hasGeometry {
-		chat.RenderScrollbar(frame, geometry)
-	}
+	dashboard.drawCardScrollbar(frame, area, streamArea, stream, top)
 	if stream == nil {
 		if len(deck) == 0 && streamArea.Dy() > 0 && streamArea.Dx() > 0 {
 			all, _ := dashboard.priorityCounts()
@@ -875,4 +868,17 @@ func renderWaitingChip(frame *chat.Frame, dashboard *DashboardState, transcript 
 		style = chat.Selection(true)
 	}
 	frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(style), area)
+}
+
+// Priority and the conversation decision pane are mutually exclusive.
+func (d *DashboardState) drawCardScrollbar(frame *chat.Frame, area, streamArea uv.Rectangle, stream *priorityStream, top int) {
+	var geometry chat.ScrollbarGeometry
+	hasGeometry := false
+	if stream != nil && len(stream.rows) > streamArea.Dy() && area.Dx() > 0 && streamArea.Dy() > 0 {
+		geometry, hasGeometry = chat.NewScrollbarGeometry(uv.Rect(area.Max.X-1, streamArea.Min.Y, 1, streamArea.Dy()), len(stream.rows), top, streamArea.Dy())
+	}
+	d.notifications.scrollbar.SetGeometry(geometry, hasGeometry)
+	if hasGeometry {
+		chat.RenderScrollbar(frame, geometry)
+	}
 }

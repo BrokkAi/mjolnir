@@ -40,6 +40,15 @@ func renderFullFrame(frame *Frame, chat *ChatState, transcriptSelected bool) {
 	}, true, false, transcriptSelected)
 }
 
+// SplitConversation fits a question or decision pane below the transcript,
+// leaving at least half the available rows for reading the conversation.
+func SplitConversation(area uv.Rectangle, naturalHeight int) (upper, lower uv.Rectangle) {
+	upper, lower = area, area
+	upper.Max.Y -= min(naturalHeight, area.Dy()/2)
+	lower.Min.Y = upper.Max.Y
+	return upper, lower
+}
+
 // renderIn draws the transcript and the composer into regions.
 //
 // promptFocused says whether the composer owns the keyboard; only then does
@@ -65,47 +74,20 @@ func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused 
 	transcriptArea := regions.Transcript
 	promptArea := regions.Prompt
 
-	// An open question replaces the composer, but only with the natural
-	// height of its current page (up to half of the combined conversation
-	// bands). The transcript is rendered into the rows left above it so its
-	// viewport, scrollbar, and selection row space describe what is
-	// visible. This branch deliberately runs before the ordinary
-	// prompt/review drawing: no hidden prompt or autocomplete surface may
-	// survive underneath the question, and both visible scrollable surfaces
-	// remain registered.
+	// A blocking question replaces the composer. Decisions sit above either
+	// input. Keep their click targets out of the way of chat overlays.
 	chat.reconcileSubmittedElicitation()
+	var questionArea uv.Rectangle
 	if chat.elicitation != nil {
-		combined := uv.Rect(
-			transcriptArea.Min.X,
-			transcriptArea.Min.Y,
-			transcriptArea.Dx(),
-			max(promptArea.Max.Y-transcriptArea.Min.Y, 0),
-		)
-		questionHeight := min(chat.elicitation.naturalHeight(combined.Dx()), combined.Dy()/2)
-		transcriptHeight := max(combined.Dy()-questionHeight, 0)
-		questionArea := uv.Rect(combined.Min.X, max(combined.Max.Y-questionHeight, 0), combined.Dx(), questionHeight)
-		upperTranscript := uv.Rect(combined.Min.X, combined.Min.Y, combined.Dx(), transcriptHeight)
-
-		chat.voiceButtonArea = nil
-		chat.configChipAreas = chat.configChipAreas[:0]
-		chat.taskControlArea = nil
-		chat.subagentControlArea = nil
-		chat.reviewerControlArea = nil
-		chat.taskDialogArea = nil
+		transcriptArea.Max.Y = max(transcriptArea.Min.Y, promptArea.Max.Y)
+		transcriptArea, questionArea = SplitConversation(transcriptArea, chat.elicitation.naturalHeight(transcriptArea.Dx()))
 		chat.voiceForm.CancelPointer()
 		chat.voiceForm.EndFrame(VoiceControlMicrophone)
-
-		renderTranscript(frame, upperTranscript, chat, transcriptSelected,
-			regions.TitleControls, regions.TitleLead, regions.PaneFocused || transcriptFocused)
-		if questionHeight > 0 && chat.elicitation != nil {
-			renderElicitationIn(frame, chat.elicitation, &chat.frameSurfaces, questionArea, promptFocused)
-		}
-		if regions.Footer != nil {
-			renderChatFooter(frame, *regions.Footer, chat, promptFocused)
-		}
-		return
 	}
-
+	if regions.DrawDecisions != nil && (chat.elicitation != nil ||
+		(!chat.taskDialogOpen && !chat.turnControlDialogOpen && !chat.configPickerActive() && chat.autocomplete == nil)) {
+		transcriptArea = regions.DrawDecisions(frame, transcriptArea)
+	}
 	chat.voiceButtonArea = nil
 	chat.configChipAreas = chat.configChipAreas[:0]
 	chat.taskControlArea = nil
@@ -114,6 +96,15 @@ func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused 
 	chat.taskDialogArea = nil
 	renderTranscript(frame, transcriptArea, chat, transcriptSelected,
 		regions.TitleControls, regions.TitleLead, regions.PaneFocused || transcriptFocused)
+	if chat.elicitation != nil {
+		if questionArea.Dy() > 0 {
+			renderElicitationIn(frame, chat.elicitation, &chat.frameSurfaces, questionArea, promptFocused)
+		}
+		if regions.Footer != nil {
+			renderChatFooter(frame, *regions.Footer, chat, promptFocused)
+		}
+		return
+	}
 	renderComposerBand(frame, promptArea, chat, promptFocused, nil)
 	if regions.Footer != nil {
 		renderChatFooter(frame, *regions.Footer, chat, promptFocused)
