@@ -28,7 +28,7 @@ Options:
       --limit <LIMIT>
           Maximum results (1–100)
       --group-by <GROUP_BY>
-          Group actions by this field [possible values: tool, session, error]
+          Group actions by this field [possible values: tool, command, session, error]
       --sort-by <SORT_BY>
           Rank groups by this metric [possible values: count, failed, duration]
       --samples <SAMPLES>

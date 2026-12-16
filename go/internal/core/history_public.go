@@ -180,9 +180,9 @@ func (q HistoryQueryListActions) Validate() error {
 func (q HistoryQuerySummarizeActions) Validate() error {
 	if q.GroupBy != nil {
 		switch *q.GroupBy {
-		case "tool", "session", "error":
+		case "tool", "command", "session", "error":
 		default:
-			return errors.New("group_by must be tool, session or error")
+			return errors.New("group_by must be tool, command, session or error")
 		}
 	}
 	if q.SortBy != nil && *q.SortBy != "count" && *q.SortBy != "failed" && *q.SortBy != "duration" {

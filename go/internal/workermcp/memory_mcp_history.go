@@ -340,8 +340,8 @@ func historyToolDefinitions() []any {
 			{Key: "action_ids", Value: jsonvalue.Object{{Key: "type", Value: "array"}, {Key: "items", Value: str("Opaque action_id.")}, {Key: "minItems", Value: 1}}},
 			{Key: "sort", Value: enum("newest", "oldest", "slowest")}, {Key: "include_input", Value: boolType}, {Key: "include_output", Value: boolType}, {Key: "offset", Value: index}, {Key: "max_chars", Value: bounded(1, 262144)}, {Key: "cursor", Value: cursor},
 		})),
-		tool("summarize_actions", "Rank groups across matching calls. Group by tool, session or error. Samples carry action_id, session_id and snapshot index i for list_actions and read_session.", slices.Concat(filters, jsonvalue.Object{
-			{Key: "group_by", Value: enum("tool", "session", "error")}, {Key: "sort_by", Value: enum("count", "failed", "duration")}, {Key: "samples", Value: bounded(0, 5)},
+		tool("summarize_actions", "Rank groups across matching calls. Group by command for the first visible executable name, ignoring arguments. Wrappers such as sudo keep their own names. Unknown commands use the tool name. Samples carry action_id, session_id and snapshot index i for list_actions and read_session.", slices.Concat(filters, jsonvalue.Object{
+			{Key: "group_by", Value: enum("tool", "command", "session", "error")}, {Key: "sort_by", Value: enum("count", "failed", "duration")}, {Key: "samples", Value: bounded(0, 5)},
 		})),
 	}
 }

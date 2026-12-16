@@ -586,11 +586,13 @@ or unique prefix and `ACTION` with an action ID from the results.
 mj history sessions --usage
 mj history search "migration"
 mj history read SESSION --begin=-5 --role user
-mj history summary --session SESSION --group-by tool --samples 2
+mj history summary --session SESSION --group-by command --samples 2
 mj history actions --failed
 mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
+
+The summary example groups shell calls by the first command name visible in the saved preview. Both `git status` and `git commit` count as `git`. A call to `sudo git status` counts as `sudo`. If the name is unknown, the summary uses the tool name.
 
 The read example shows user prompts among the last five messages. The range includes `--begin` and excludes `--end`. Role filtering happens after slicing. Use the snapshot index `i` from a search hit or action to read its context. For example, `--begin 12 --end 13` selects message 12. Add `--json` for structured results.
 

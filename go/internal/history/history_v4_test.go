@@ -214,6 +214,7 @@ func BenchmarkHistoryV4Queries(b *testing.B) {
 	for _, tc := range []struct{ name, tool, args string }{
 		{"sessions", "list_sessions", "{}"},
 		{"sparse", "list_actions", `{"tool":"Read"}`},
+		{"command", "summarize_actions", `{"group_by":"command","samples":2}`},
 		{"tool", "summarize_actions", `{"group_by":"tool","samples":2}`},
 		{"error", "summarize_actions", `{"group_by":"error","samples":1}`},
 		{"long", "read_session", `{"session_id":"s1","role":"dialogue"}`},
@@ -256,5 +257,35 @@ func TestHistoryV4CursorTiesAndMissingTimes(t *testing.T) {
 		if got != want || cursor != "" {
 			t.Fatalf("%s: got %s, want %s, continuation %s", order, got, want, cursor)
 		}
+	}
+}
+
+func TestCommandGroupsKeepToolFallbackSeparate(t *testing.T) {
+	db := isolatedHistory(t)
+	_, err := db.Exec(`INSERT INTO history_sessions(session_id,source,tool) VALUES('s','native','codex');
+ INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES
+ ('s','a',1,'tool','git status'),('s','b',2,'tool','git commit'),('s','c',3,'tool','git tool'),('s','d',4,'tool','dynamic');
+ INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,command_preview)
+ SELECT item_key,session_id,id,
+ CASE item_key WHEN 'a' THEN 'exec_command' WHEN 'b' THEN 'Bash' WHEN 'c' THEN 'git' ELSE 'run_command' END,
+ 'completed',
+ CASE item_key WHEN 'a' THEN 'git -C "my repo" status' WHEN 'b' THEN 'git commit' WHEN 'c' THEN '/tmp/file' ELSE '$runner test' END
+ FROM history_messages`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := queryV4(t, "summarize_actions", `{"group_by":"command","samples":2}`)
+	groups := page["groups"].([]any)
+	if len(groups) != 3 {
+		t.Fatal(page)
+	}
+	want := map[string]int{"command:git": 2, "tool:git": 1, "tool:run_command": 1}
+	for _, raw := range groups {
+		group := raw.(object)
+		key := group["kind"].(string) + ":" + group["key"].(string)
+		if group["count"] != float64(want[key]) || len(group["samples"].([]any)) != want[key] {
+			t.Fatal(page)
+		}
+		delete(want, key)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 type metrics struct{ count, failed, measured, sum, max int64 }
@@ -36,10 +37,26 @@ type groupKey struct {
 	hasExit                    bool
 }
 
-func (a actionRow) group(by string) groupKey {
+func (a actionRow) group(by string, commands map[string]string) groupKey {
 	switch by {
 	case "session":
 		return groupKey{kind: by, key: a.session}
+	case "command":
+		// Previews also contain file paths and search patterns.
+		switch strings.ToLower(a.name) {
+		case "bash", "sh", "shell", "run_command", "exec_command", "shell_command", "exec", "terminal", "execute":
+			if a.preview == "" {
+				break
+			}
+			key, seen := commands[a.preview]
+			if !seen {
+				key, _ = transcript.CommandPatternKey(a.preview)
+				commands[a.preview] = key
+			}
+			if key != "" {
+				return groupKey{kind: by, key: key}
+			}
+		}
 	case "error":
 		snippet := []rune(strings.TrimSpace(a.snippet))
 		k := groupKey{kind: by, key: a.name, signal: a.signal, snippet: string(snippet[:min(len(snippet), 160)])}
@@ -126,7 +143,7 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 		return nil, err
 	}
 	fields := "a.action_key,a.session_id,a.tool_name,a.is_error,a.duration_ms"
-	if q.Samples > 0 && order == "count" {
+	if by == "command" || q.Samples > 0 && order == "count" {
 		fields += ",a.command_preview"
 	} else {
 		fields += ",''"
@@ -146,6 +163,7 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 	}
 	defer rows.Close()
 	var total metrics
+	commands := map[string]string{}
 	groups := map[groupKey]*actionGroup{}
 	var winners []*actionGroup
 	for rows.Next() {
@@ -153,7 +171,7 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 		if err := rows.Scan(&a.Key, &a.session, &a.name, &a.bad, &a.Duration, &a.preview, &a.exit, &a.signal, &a.snippet); err != nil {
 			return nil, err
 		}
-		k := a.group(by)
+		k := a.group(by, commands)
 		g := groups[k]
 		if g == nil {
 			g = &actionGroup{id: k, label: k.display()}
@@ -191,6 +209,8 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 		item := g.object("count")
 		item["key"] = g.label
 		switch by {
+		case "command":
+			item["kind"] = g.id.kind
 		case "session":
 			h, err := r.header(g.id.key)
 			if err != nil {

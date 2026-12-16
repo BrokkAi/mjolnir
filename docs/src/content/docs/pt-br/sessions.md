@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "c121b13c507e"
+sourceHash: "b41049da0a51"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -620,11 +620,13 @@ projeto, ID ou texto. Substitua `SESSION` pelo ID da sessão ou um prefixo
 mj history sessions --usage
 mj history search "migration"
 mj history read SESSION --begin=-5 --role user
-mj history summary --session SESSION --group-by tool --samples 2
+mj history summary --session SESSION --group-by command --samples 2
 mj history actions --failed
 mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
+
+O exemplo de resumo agrupa as chamadas ao shell pelo primeiro nome de comando visível na prévia salva. Tanto `git status` quanto `git commit` contam como `git`, e `sudo git status` conta como `sudo`. Se o nome for desconhecido, o resumo usa o nome da ferramenta.
 
 O exemplo de leitura mostra os pedidos do usuário entre as últimas cinco mensagens. O intervalo inclui `--begin` e exclui `--end`. O filtro de função é aplicado depois. Use o índice `i` do resultado ou da ação para ler o contexto. Por exemplo, `--begin 12 --end 13` seleciona a mensagem 12. Adicione `--json` para obter resultados estruturados.
 

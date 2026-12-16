@@ -139,7 +139,7 @@ func (args *historyArgs) bind(cmd *cobra.Command, run func() error) {
 		c.option("limit", "Maximum results (1–100)", storeU64(&limit, 1))
 		if summary {
 			var by, order *string
-			c.option("group_by", "Group actions by this field", storeOptional(&by), possibleValues("tool", "session", "error"))
+			c.option("group_by", "Group actions by this field", storeOptional(&by), possibleValues("tool", "command", "session", "error"))
 			c.option("sort_by", "Rank groups by this metric", storeOptional(&order), possibleValues("count", "failed", "duration"))
 			c.option("samples", "Examples per group (0–5)", storeU64(&samples, 0))
 			bind(command, func(ctx context.Context, api *apiClient) (json.RawMessage, error) {
