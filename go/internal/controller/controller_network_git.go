@@ -279,6 +279,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 	if err != nil {
 		return err
 	}
+	probeCommand = probeCommand.WithTransportRetry()
 	output, err := executeWorkspaceInitCommand(executor, sessionID, &probeCommand)
 	if err != nil {
 		return err
@@ -431,6 +432,7 @@ func runSteps(executor core.CommandExecutor, backend *core.TargetsTargetLocator,
 	if err != nil {
 		return err
 	}
+	command = command.WithTransportRetry()
 	output, err := executeWorkspaceInitCommand(executor, sessionID, &command)
 	if err != nil {
 		return err
@@ -440,7 +442,7 @@ func runSteps(executor core.CommandExecutor, backend *core.TargetsTargetLocator,
 }
 
 // workspaceInitRetryBound bounds how long a transport failure of a
-// workspace-initialization command is retried. It matches the SSH
+// retryable session setup command is retried. It matches the SSH
 // persistent-refusal bound (core sshPersistentRefusal): a transport that
 // stays broken for a full minute points to a permanent cause, and caller
 // cancellation ends the retries sooner.
@@ -479,32 +481,115 @@ func transportFailure(output core.CommandOutput) bool {
 // one that outlasts the bound, returns its last output unchanged for the
 // caller to report.
 func executeWorkspaceInitCommand(executor core.CommandExecutor, sessionID string, command *core.CommandSpec) (core.CommandOutput, error) {
-	var stuckSince *time.Time
-	attempts := 0
-	for {
-		output, err := executor.Execute(command)
-		if err != nil || !transportFailure(output) {
-			return output, err
-		}
+	if _, retryable := command.TransportRetry(); !retryable {
+		copied := command.Clone().WithTransportRetry()
+		return executeCommandWithTransportRetry(executor, sessionID, &copied)
+	}
+	return executeCommandWithTransportRetry(executor, sessionID, command)
+}
+
+// executeCommandWithTransportRetry runs a command that opted in with
+// CommandSpec.WithTransportRetry. Transport failures rerun its reset commands
+// and then the command while the retry bound has not elapsed, so a partial
+// clone or interrupted Git operation is discarded before the new attempt.
+// Other failures, and failures that outlast the bound, return the last output
+// unchanged for the caller to report.
+func executeCommandWithTransportRetry(executor core.CommandExecutor, sessionID string, command *core.CommandSpec) (core.CommandOutput, error) {
+	reset, retryable := command.TransportRetry()
+	if !retryable {
+		return executor.Execute(command)
+	}
+	var (
+		stuckSince *time.Time
+		attempts   int
+		resetIndex int
+		resetPhase bool
+		lastMain   core.CommandOutput
+	)
+	wait := func(output core.CommandOutput, purpose string) (bool, error) {
 		if stuckSince == nil {
 			now := time.Now()
 			stuckSince = &now
 		}
 		remaining := workspaceInitRetryBound - time.Since(*stuckSince)
 		if remaining <= 0 {
-			return output, nil
+			return false, nil
 		}
 		attempts++
 		delay := min(core.SSHRetryDelay(attempts), remaining)
-		slog.Warn("workspace initialization command lost its transport; retrying",
-			"session_id", sessionID, "purpose", command.Purpose,
+		slog.Warn("session setup command lost its transport; retrying",
+			"session_id", sessionID, "purpose", purpose,
 			"attempt", attempts, "status", output.Status,
 			"delay_ms", uint64(delay/time.Millisecond),
 			"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 		if !core.SleepUnlessCancelled(delay, executor.CancellationRequested) {
-			return core.CommandOutput{}, fmt.Errorf("%w while %s", core.ErrOperationCancelled, command.Purpose)
+			return false, fmt.Errorf("%w while %s", core.ErrOperationCancelled, command.Purpose)
+		}
+		return true, nil
+	}
+	for {
+		if resetPhase {
+			if resetIndex < len(reset) {
+				resetCommand := &reset[resetIndex]
+				output, err := executor.Execute(resetCommand)
+				if err != nil {
+					return core.CommandOutput{}, err
+				}
+				if transportFailure(output) {
+					retry, err := wait(output, resetCommand.Purpose)
+					if err != nil {
+						return core.CommandOutput{}, err
+					}
+					if !retry {
+						return lastMain, nil
+					}
+					resetIndex = 0
+					continue
+				}
+				if output.Status != 0 {
+					_, err := core.CheckedCommandOutput(resetCommand, output)
+					return core.CommandOutput{}, err
+				}
+				resetIndex++
+				continue
+			}
+			resetPhase = false
+			resetIndex = 0
+			continue
+		}
+		output, err := executor.Execute(command)
+		if err != nil || !transportFailure(output) {
+			return output, err
+		}
+		lastMain = output
+		retry, err := wait(output, command.Purpose)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if !retry {
+			return output, nil
+		}
+		if len(reset) > 0 {
+			resetPhase = true
+			resetIndex = 0
 		}
 	}
+}
+
+// transportRetryExecutor runs session setup commands through the shared
+// transport retry policy.
+type transportRetryExecutor struct {
+	core.CommandExecutor
+	sessionID string
+}
+
+func (e *transportRetryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return executeCommandWithTransportRetry(e.CommandExecutor, e.sessionID, command)
+}
+
+func executeSetupPlan(sessionID string, plan *core.CommandPlan, executor core.CommandExecutor) error {
+	_, err := plan.ExecuteConcurrent(&transportRetryExecutor{CommandExecutor: executor, sessionID: sessionID})
+	return err
 }
 
 // The markers [`configure_workspace`] writes, without the `origin` settings:
