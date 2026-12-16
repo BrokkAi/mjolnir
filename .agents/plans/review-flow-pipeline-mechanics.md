@@ -36,7 +36,7 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 
 ## Surprises & Discoveries
 
-- M4 review caught a full-card failure. Several questions in a row could exhaust the 64 KiB limit and prevent even a brief answer. Ask now checks that a Q&A entry for each question since the last agent update fits, with a combined answer allowance equal to those questions’ serialized size. The new store regression failed at answer time before the fix and now verifies both the replies and a follow-up question.
+- M4 review found that questions could exhaust the 64 KiB card, and a partial reply or unrelated evidence could consume space intended for another answer. The store replays appends in order and counts one answer per matching Q&A question. Both writes reserve each unanswered question’s encoded text plus 3 KiB. The largest serialized Q&A among 824 entries measured on December 16 was 2,719 bytes. The mailbox tells the agent to use the exact question text. A store regression covers repeated questions, unrelated context, oversized replies and a follow-up after answering.
 
 - Observation: `go/internal/store/data/database/baseline.sql` is the frozen revision-185 snapshot, NOT HEAD schema 205; fresh stores initialize from `baseline.sql` and replay migrations 186..HEAD on top (`decision_cards` was added at rev 189, `descendant_interrupts` at rev 204, and `workCompleteRevision` at rev 205).
   Evidence: `go/internal/store/data/database/baseline.sql:1-8`, `go/internal/store/database.go:33-54`, and `go/internal/store/database_schema.go:1072-1080,5808-5826,6261-6283`. Neither Milestone 3 nor Milestone 4 edits `baseline.sql`.
@@ -81,7 +81,7 @@ M2 uses the worker relay’s protocol boundary to limit committed-tree capture t
 
 M3 passed review and the store and reviewhost suites. Publication awaits a decision on the existing TestTurnStatusCorpus failure ([#2165](https://github.com/BrokkAi/mjolnir/issues/2165)). All 90 discrepancies also occur on an unmodified archive of d78cffc678. M3 reuses one per-root record for logging and storage. The acknowledged save carries override counts only after the worker records the ref. Both single-card and open-card reads already use readDecision.
 
-M4 uses the existing card append sequence and mailbox transaction for questions. The terminal and web keep a stable request ID for retries. Web validation passed 624 component tests, 8 unit tests and 35 deterministic browser cases, including Ask on a phone viewport. The Priority browser expectations now include unanswered questions already counted in Decisions. The Go catalog refresh also required the missing Work Complete translations and marking the idle-suspend refusal for translation.
+M4 uses the existing card append sequence and mailbox transaction for questions. The terminal and web keep a stable request ID for retries. Web validation passed 624 component tests, 8 unit tests and 35 deterministic browser cases, including Ask on a phone viewport. The Priority browser expectations now include unanswered questions already counted in Decisions. The Go catalog refresh also required the missing Work Complete translations and marking the idle-suspend refusal for translation. The full CLI run reproduced [#2166](https://github.com/BrokkAi/mjolnir/issues/2166), which failed three times on the unmodified d78cffc678 archive. The full daemon run matched all 90 discrepancies from #2165.
 
 ## Context and Orientation
 

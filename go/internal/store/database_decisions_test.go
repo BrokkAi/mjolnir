@@ -1287,32 +1287,41 @@ func TestDecisionQuestionsLeaveRoomForAnswers(t *testing.T) {
 	schemaTestMust(t, err)
 	defer conn.Close()
 	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
-	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, strings.Repeat("x", core.MaxElicitationBytes-2048))
+	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, strings.Repeat("x", core.MaxElicitationBytes-8192))
 	schemaTestMust(t, err)
-	var answers []core.DecisionQA
-	for i := 1; ; i++ {
-		q := fmt.Sprintf("Why <option %d>?", i)
-		_, err := askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: fmt.Sprint(i), Question: q})
-		if err != nil {
-			var invalid core.InvalidDecisionResponse
-			if !errors.As(err, &invalid) {
-				t.Fatal(err)
-			}
-			break
-		}
-		answers = append(answers, core.DecisionQA{Question: q, Answer: "It preserves the current design."})
+	ask := func(id, question string) error {
+		_, err := askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: id, Question: question})
+		return err
 	}
-	if len(answers) < 2 || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != int64(len(answers)) {
-		t.Fatalf("unexpected question delivery for %d accepted questions", len(answers))
+	update := func(id string, input core.DecisionAppendInput) error {
+		_, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: id, Append: input})
+		return err
 	}
-	got, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "answers", Append: core.DecisionAppendInput{ContextQA: answers}})
+	answer := func(id, q string, size int) error {
+		return update(id, core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: q, Answer: strings.Repeat("x", size)}}})
+	}
+	schemaTestMust(t, answer("before", "Why?", 10))
+	schemaTestMust(t, ask("a", "Why?"))
+	schemaTestMust(t, ask("b", "Why?"))
+	schemaTestMust(t, answer("other", "Who?", 10))
+	if err := update("evidence", core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 2048)}}}); err == nil {
+		t.Fatal("unrelated update consumed reply space")
+	}
+	if err := answer("first", "Why?", 5000); err == nil {
+		t.Fatal("first answer consumed space for the second")
+	}
+	schemaTestMust(t, answer("first", "Why?", 2600))
+	var invalid core.InvalidDecisionResponse
+	if !errors.As(ask("third", "What next?"), &invalid) || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 2 {
+		t.Fatal("a follow-up displaced the second answer or sent mail")
+	}
+	schemaTestMust(t, answer("second", "Why?", 1200))
+	schemaTestMust(t, ask("third", "What next?"))
+	got, err := readDecision(conn, "lead", card.DecisionID)
 	schemaTestMust(t, err)
-	if len(got.UserQuestions) != len(answers) || len(got.ContextQA) != len(answers) {
+	if len(got.UserQuestions) != 3 || len(got.ContextQA) != 4 {
 		t.Fatalf("got %d questions and %d answers", len(got.UserQuestions), len(got.ContextQA))
 	}
-	// The agent used less than the reserved space. A new question can use the rest.
-	_, err = askDecisionQuestionWith(conn, AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "follow-up", Question: "Why?"})
-	schemaTestMust(t, err)
 }
 
 func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
