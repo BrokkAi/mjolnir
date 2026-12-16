@@ -760,10 +760,12 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 						argv[i] = "[redacted:credential]"
 					}
 				}
-				// Preserve an executable path containing spaces as one word.
-				if strings.ContainsAny(argv[0], " \t") {
-					argv[0] = core.PosixQuote(argv[0])
+				// A literal executable can contain spaces or shell operators.
+				executable, err := syntax.Quote(argv[0], syntax.LangBash)
+				if err != nil {
+					return nil // NUL cannot occur in an executable name.
 				}
+				argv[0] = executable
 				preview = strings.Join(argv, " ")
 			}
 			break

@@ -289,24 +289,28 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 
 func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	preview := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["/my tools/git","-C","my repo","status"]}`)})
-	if preview == nil {
+	operator := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["./build&debug","status"]}`)})
+	if preview == nil || operator == nil {
 		t.Fatal("missing argv preview")
 	}
 	for source, want := range map[string]string{
-		*preview: "git",
-		`LANG=C /usr/bin/git -C "my repo" status`: "git",
-		"git -C my repo status":                   "git",
-		"git commit":                              "git",
-		`env LANG="$locale" git status`:           "env",
-		"sudo git status":                         "sudo",
-		"command -v git":                          "command",
-		"bash -lc 'git status'":                   "bash",
-		"./build=debug status":                    "build=debug",
-		`C:\bin\git.exe status`:                   "git",
-		"npm.cmd install":                         "npm",
-		`"$runner" test | cat`:                    "",
-		"git…":                                    "",
-		"git status…":                             "git",
+		OneLine("git commit -m '"+strings.Repeat("x", 300)+"'", 256): "git",
+		`LANG="$locale" git status`:                                  "git",
+		*operator:                                                    "build&debug",
+		*preview:                                                     "git",
+		`LANG=C /usr/bin/git -C "my repo" status`:                    "git",
+		"git -C my repo status":                                      "git",
+		"git commit":                                                 "git",
+		`env LANG="$locale" git status`:                              "env",
+		"sudo git status":                                            "sudo",
+		"command -v git":                                             "command",
+		"bash -lc 'git status'":                                      "bash",
+		"./build=debug status":                                       "build=debug",
+		`C:\bin\git.exe status`:                                      "git",
+		"npm.cmd install":                                            "npm",
+		`"$runner" test | cat`:                                       "",
+		"git…":                                                       "",
+		"git status…":                                                "git",
 	} {
 		if got, ok := CommandPatternKey(source); ok != (want != "") || got != want {
 			t.Errorf("%q: got %q, %t, want %q", source, got, ok, want)

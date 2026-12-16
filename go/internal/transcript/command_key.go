@@ -10,26 +10,20 @@ import (
 // CommandPatternKey reports the first literal command visible in a redacted
 // preview. It never interprets arguments or looks through a wrapper.
 func CommandPatternKey(source string) (string, bool) {
-	file, _ := parseShell(source)
-	if file == nil {
-		return "", false
-	}
+	// Stop at the command word. Clipping a later argument can leave the
+	// statement incomplete without obscuring the command itself.
 	var word *syntax.Word
-	syntax.Walk(file, func(node syntax.Node) bool {
-		if word != nil {
-			return false
+	for candidate, err := range syntax.NewParser(syntax.Variant(syntax.LangBash)).WordsSeq(strings.NewReader(source)) {
+		if err != nil {
+			return "", false
 		}
-		switch n := node.(type) {
-		case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.FuncDecl:
-			return false
-		case *syntax.CallExpr:
-			if len(n.Args) != 0 {
-				word = n.Args[0]
-			}
-			return false
+		raw := wordText(candidate, source)
+		if key, _, found := strings.Cut(raw, "="); found && syntax.ValidName(strings.TrimSuffix(key, "+")) {
+			continue
 		}
-		return true
-	})
+		word = candidate
+		break
+	}
 	if word == nil || isDynamicWord(word) {
 		return "", false
 	}
