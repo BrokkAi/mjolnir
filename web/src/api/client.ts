@@ -109,6 +109,12 @@ export function currentApiSignIn(signIn = hooks.signIn()): () => boolean {
   return () => hooks.signIn() === signIn;
 }
 
+/** Outcome of the attempt in flight, for callers that cannot replay uncertain writes. */
+export interface ApiAttemptState {
+  /** True only while the daemon explicitly refused admission and the request is waiting to be retried. */
+  refused: boolean;
+}
+
 export interface ApiRequest {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   /** Serialized as JSON with `content-type: application/json`. */
@@ -122,6 +128,8 @@ export interface ApiRequest {
   retrySignal?: AbortSignal;
   /** Report an upgrade refusal instead of replaying an action after handoff. */
   retryOnUpgrade?: boolean;
+  /** Updated synchronously around attempts so a caller can tell refusal from a lost acknowledgement. */
+  attemptState?: ApiAttemptState;
 }
 
 const UPGRADE_POLL_MS = 250;
@@ -204,11 +212,13 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
   const current = currentApiSignIn(signIn);
   for (;;) {
     request.retrySignal?.throwIfAborted();
+    if (request.attemptState) request.attemptState.refused = false;
     const response = await fetch(url, init);
     // A request its owner cancelled while the body drained decides nothing,
     // and one whose sign-in has ended speaks for no one: neither raises the
     // upgrade banner or signs the viewer out.
     if (request.retryOnUpgrade !== false && response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
+      if (request.attemptState) request.attemptState.refused = true;
       if (request.retrySignal) {
         // This response explicitly refused admission; its body cannot block cancellation.
         void response.body?.cancel().catch(() => {});

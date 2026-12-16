@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCallDetailResponse } from '../../../api/types';
-import { entry, jsonResponse, mockFetch } from '../../../test-utils';
+import { entry, jsonResponse, metadata, mockFetch } from '../../../test-utils';
+import { useSessionStore } from '../../../stores/useSessionStore';
 import { resetToolDetailCache, ToolCard } from '../ToolCard';
 
 const DETAIL_PATH = '/api/v1/sessions/s1/items/tool-1/detail';
@@ -59,6 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  act(() => useSessionStore.setState({ meta: null }));
   vi.unstubAllGlobals();
 });
 
@@ -195,4 +197,36 @@ describe('ToolCard', () => {
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
     expect(fetchMock.calls).toHaveLength(2);
   });
+  it('shows the inline command and output preview under the inline layout', () => {
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline', tool_output_lines: 5 }) }));
+    const fetchMock = mockFetch({});
+    render(
+      <ToolCard
+        entry={toolEntry({
+          stable_id: undefined,
+          tool_status: 'done',
+          tool_title: 'cargo test --workspace',
+          tool_preview: {
+            head: [{ text: 'compiling one' }, { text: 'compiling two' }],
+            omitted: 3,
+            tail: [{ error: 'boom' }],
+          },
+          tool_detail_trimmed: false,
+        })}
+        sessionId="s1"
+        onBeforeExpand={() => {}}
+      />,
+    );
+
+    expect(screen.getByTestId('tool-card')).toHaveAttribute('data-layout', 'inline');
+    expect(screen.getByText('cargo test --workspace')).toBeInTheDocument();
+    expect(screen.getByTestId('tool-preview')).toHaveTextContent('compiling one');
+    expect(screen.getByText('… +3 lines')).toBeInTheDocument();
+    expect(screen.getByText('Error: boom')).toBeInTheDocument();
+    expect(fetchMock.calls).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /cargo test --workspace, expand/ }));
+    expect(screen.queryByTestId('tool-preview')).not.toBeInTheDocument();
+  });
+
 });

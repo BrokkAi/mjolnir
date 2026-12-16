@@ -436,32 +436,27 @@ func inlineToolRows(entry *core.ChatEntry, width int, outputLines int, copies *[
 // Reads and searches show no output, as their header already says what they
 // looked at, unless they failed.
 func inlineOutput(entry *core.ChatEntry, limit int) []string {
-	explored := entry.ToolPresentation != nil &&
-		(entry.ToolPresentation.ToolKind == acp.ToolKindRead || entry.ToolPresentation.ToolKind == acp.ToolKindSearch)
-	failed := entry.ToolStatus != nil && *entry.ToolStatus == core.ToolStatusFailed
-	lines := slices.Clone(entry.ToolDiffstats)
-	if failed || !explored {
-		output := strings.Join(toolContentWithoutError(entry), "\n")
-		lines = append(lines, rustStrLines(strings.Trim(output, "\n"))...)
-	}
-	if failed && entry.ToolError != nil {
-		lines = append(lines, rustStrLines(l10n.F("Error: %s", *entry.ToolError))...)
-	}
-	if len(lines) <= limit {
-		return lines
-	}
-	if limit == 0 {
+	preview := client.SelectToolPreview(client.ToolInlinePreviewLines(entry), limit)
+	if preview == nil {
 		return nil
 	}
-	kept := limit - 1
-	head := kept / 2
-	tail := kept - head
-	omitted := len(lines) - kept
-	shown := slices.Clone(lines[:head])
-	// omitted is at least two: a call longer than limit keeps limit-1 rows.
-	shown = append(shown, l10n.Count(omitted, "%s +%d line", "%s +%d lines", ThemeGlyphs().Ellipsis, omitted))
-	shown = append(shown, lines[len(lines)-tail:]...)
-	return shown
+	render := func(line client.ToolPreviewLine) string {
+		if line.Error != nil {
+			return l10n.F("Error: %s", *line.Error)
+		}
+		return line.Text
+	}
+	rows := make([]string, 0, len(preview.Head)+len(preview.Tail)+1)
+	for _, line := range preview.Head {
+		rows = append(rows, render(line))
+	}
+	if preview.Omitted > 0 {
+		rows = append(rows, l10n.Count(preview.Omitted, "%s +%d line", "%s +%d lines", ThemeGlyphs().Ellipsis, preview.Omitted))
+	}
+	for _, line := range preview.Tail {
+		rows = append(rows, render(line))
+	}
+	return rows
 }
 
 // renderEntryTracking renders one entry, and records its link cells and row

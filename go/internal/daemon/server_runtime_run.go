@@ -138,6 +138,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	if err != nil {
 		return server.ServerOptions{}, nil, err
 	}
+	if config := initial.Metadata.Config.Get(); config != nil {
+		daemonRuntime.setBrowserToolDisplay(client.BrowserToolDisplayFromAdvanced(&config.Advanced))
+	}
 	controllerArg := controller.Controller{
 		Config: initial.Metadata.InstalledConfig(),
 		State:  core.NewStateState(),
@@ -262,6 +265,8 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
 		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
+		initialDisplay, initialDisplayRevision := daemonRuntime.browserToolDisplay()
+		conversationProjections.setDisplay(initialDisplay, initialDisplayRevision)
 		defer func() {
 			// The loop owns the probes: every one still running stops.
 			projectSources.Drop()
@@ -369,6 +374,18 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if !installedRuntimeConfig.Equal(published.Metadata.Config, deepEqualValues[core.Config]) {
 					controllerArg.Config = published.Metadata.InstalledConfig()
 					installedRuntimeConfig = published.Metadata.Config
+					display := client.BrowserToolDisplayFromAdvanced(&controllerArg.Config.Advanced)
+					if revision, changed := daemonRuntime.setBrowserToolDisplay(display); changed {
+						conversationProjections.setDisplay(display, revision)
+						if activeDemandGen != 0 {
+							conversationProjections.clear(activeDemandGen)
+							for id, tail := range transcripts.All() {
+								if record := controllerArg.State.Sessions.GetShared(id); record != nil && record.State.IsActive() {
+									conversationProjections.enqueue(tail)
+								}
+							}
+						}
+					}
 				}
 				workspaces = published.Metadata.Workspaces
 				runtime.Gosched()

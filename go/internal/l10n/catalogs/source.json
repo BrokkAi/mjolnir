@@ -6382,6 +6382,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Could not install %s: %v": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Could not install mbx: %s": {
       "in": [
         "internal/tui/setup_previews.go"

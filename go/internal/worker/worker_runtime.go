@@ -4,7 +4,7 @@
 //
 // The runtime itself (run_daemon, proxy, the supervisor) is
 // worker_runtime_unix.go and its submodules, which build on every platform as
-// Rust's do; the Windows stubs are in worker_runtime_windows.go.
+// Rust's do; Windows-specific launch and supervision live in their _windows files.
 
 package worker
 

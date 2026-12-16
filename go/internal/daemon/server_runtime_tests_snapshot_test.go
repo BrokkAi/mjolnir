@@ -225,6 +225,60 @@ func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t
 	}
 }
 
+func TestViewerQuotaCarriesSharedAccountIdentityForMuseAdapters(t *testing.T) {
+	now := nowSeconds()
+	controllerArg := controllerWithProfilesS2()
+	home := "/home/agent/muse"
+	controllerArg.Config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, home)
+	controllerArg.Config.Profiles["muse-native"] = core.NewHarnessProfile(core.HarnessKindMuseNative, home)
+	controllerArg.Config.Profiles["muse-other"] = core.NewHarnessProfile(core.HarnessKindMuse, "/home/agent/other-muse")
+	remaining := uint8(90)
+	windows := []wiretypes.QuotaWindow{{Label: "Week", RemainingPercent: &remaining}}
+	report := func(id string, kind core.HarnessKind, identity *string) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
+			ProfileID:               id,
+			Harness:                 kind,
+			Windows:                 windows,
+			RefreshedAtEpochSeconds: now,
+			AccountIdentityHash:     identity,
+		}
+	}
+	quotas := map[string]wiretypes.ProfileQuota{
+		"muse":        report("muse", core.HarnessKindMuse, nil),
+		"muse-native": report("muse-native", core.HarnessKindMuseNative, nil),
+		"muse-other":  report("muse-other", core.HarnessKindMuse, nil),
+	}
+	snapshot := viewerSnapshotAt(&controllerArg, nil, quotas, emptyPhoneViews(), 1, now)
+	identity := func(id string) string {
+		t.Helper()
+		for _, profile := range snapshot.Profiles {
+			if profile.ID == id {
+				if profile.Quota == nil || profile.Quota.AccountIdentityHash == nil {
+					t.Fatalf("%s has no quota identity: %+v", id, profile.Quota)
+				}
+				return *profile.Quota.AccountIdentityHash
+			}
+		}
+		t.Fatalf("missing profile %s", id)
+		return ""
+	}
+	shared := identity("muse")
+	if got := identity("muse-native"); got != shared {
+		t.Fatalf("muse-native identity = %s, want %s", got, shared)
+	}
+	if got := identity("muse-other"); got == shared {
+		t.Fatalf("another Muse home shared the identity %s", got)
+	}
+	// A provider-reported account identity wins over the home fallback, so
+	// Muse profiles on different homes still share one quota bar.
+	reported := wiretypes.HashAccountIdentity(core.HarnessKindMuse, "user@example.com")
+	quotas["muse-other"] = report("muse-other", core.HarnessKindMuse, &reported)
+	snapshot = viewerSnapshotAt(&controllerArg, nil, quotas, emptyPhoneViews(), 1, now)
+	if got := identity("muse-other"); got != reported {
+		t.Fatalf("reported identity = %s, want %s", got, reported)
+	}
+}
+
 func TestFailedLaunchNoticeSurvivesSessionRollbackAndHistoryIsBounded(t *testing.T) {
 	controllerArg := controllerWithProfilesS2("codex")
 	var browser browserInputs

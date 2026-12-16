@@ -12,9 +12,11 @@
 package sessionruntime
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -68,6 +70,49 @@ func RegisterLeasedRelaySession() {
 	})
 	if err != nil {
 		panic(fmt.Sprintf("register the test session: %v", err))
+	}
+}
+
+// SpawnSessionManagerForTest starts a session manager for a test and
+// registers a cleanup that synchronously shuts it down and then waits for
+// every relay proxy in this process to end. Call it after RelayRootForTest
+// (or the test's relay root t.TempDir) so the cleanup runs before the root is
+// removed, including when the test fails early.
+func SpawnSessionManagerForTest(t testing.TB, ctx context.Context, delegation *DelegationSender, history HistoryExecutor) *SessionManagerChannels {
+	t.Helper()
+	manager, err := SpawnSessionManagerObserved(ctx, delegation, history)
+	if err != nil {
+		t.Fatalf("spawn session manager: %v", err)
+	}
+	t.Cleanup(func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := manager.Shutdown.Shutdown(shutdown); err != nil {
+			t.Errorf("shut the session manager down: %v", err)
+		}
+		WaitForRelayProxiesForTest(t)
+	})
+	return manager
+}
+
+// RelayRootForTest returns a temporary relay root and registers a cleanup
+// that waits for every relay proxy in this process to end before the root is
+// removed, including when the test fails early.
+func RelayRootForTest(t testing.TB) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Cleanup(func() { WaitForRelayProxiesForTest(t) })
+	return root
+}
+
+// WaitForRelayProxiesForTest waits until every relay proxy and observer this
+// process started has ended, reporting an error on t if they outlive a minute.
+func WaitForRelayProxiesForTest(t testing.TB) {
+	t.Helper()
+	ended, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := RelayProxiesEndedForTest(ended); err != nil {
+		t.Errorf("relay proxies were still running a minute after the test ended: %v", err)
 	}
 }
 

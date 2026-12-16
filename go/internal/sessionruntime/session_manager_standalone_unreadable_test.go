@@ -120,7 +120,7 @@ func setupSkippedHistorySession(t *testing.T) (context.Context, *lockedRelay, st
 	if err := store.SaveMaterializedSession(&empty); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)

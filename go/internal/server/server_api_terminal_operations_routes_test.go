@@ -180,7 +180,7 @@ func (b *terminalRecorder) ViewerAttachSessionTerminal(ctx context.Context, sess
 	return "abc123", stream, nil
 }
 
-func (b *terminalRecorder) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+func (b *terminalRecorder) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput, identity SessionTerminalInputIdentity) error {
 	b.note("session_terminal_input(%s,%s,%#v)", sessionID, terminalID, input)
 	return nil
 }

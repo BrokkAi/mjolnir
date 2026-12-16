@@ -84,10 +84,7 @@ func TestSlowQuotaSchedulingFinishesAndYieldsToAPersonsMove(t *testing.T) {
 		moveSessionSeedQuotaAssessment(t, relay, "quota-request")
 		relay.Shutdown()
 
-		manager, err := sessionruntime.SpawnSessionManager(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		manager := sessionruntime.SpawnSessionManagerForTest(t, ctx, nil, nil)
 		target := sessionruntime.LeasedRelayTarget(root)
 		target.Spec.Program = inProcessLeasedRelay
 		target.Spec.Args = nil

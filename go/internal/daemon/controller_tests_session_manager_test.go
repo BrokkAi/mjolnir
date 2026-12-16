@@ -35,9 +35,7 @@ func TestDelegationCompletesWithWebDisabledAndDashboardUnconsumed(t *testing.T) 
 	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, core.LeasedRelaySession)}
 	requireNoError(t, store.SaveSession(parent))
 	feed, observations := sessionruntime.DelegationChannel()
-	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &feed, nil)
-	requireNoError(t, err)
-	defer manager.Shutdown.Close()
+	manager := sessionruntime.SpawnSessionManagerForTest(t, ctx, &feed, nil)
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{sessionruntime.LeasedRelayTarget(root)})
 	recovery := manager.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(manager.Control, recovery)

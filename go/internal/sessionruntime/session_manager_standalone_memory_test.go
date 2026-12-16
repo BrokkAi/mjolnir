@@ -237,6 +237,7 @@ func TestRelayAttachDoesNotProbeOrInstallProjectMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonical := writableTempDir(t)
+	smRemoveTempDirsAfterRelayProxies(t)
 	target := LeasedRelayTarget(relayRoot)
 	target.ProjectMemory = &sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: canonical, Relay: target.Spec}
 

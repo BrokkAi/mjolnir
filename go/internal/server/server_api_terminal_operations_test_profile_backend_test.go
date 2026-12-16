@@ -346,7 +346,7 @@ func (b *profileBackend) ViewerAttachSessionTerminal(ctx context.Context, sessio
 	panic("not implemented")
 }
 
-func (b *profileBackend) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+func (b *profileBackend) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput, identity SessionTerminalInputIdentity) error {
 	panic("not implemented")
 }
 

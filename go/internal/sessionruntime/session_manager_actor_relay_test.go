@@ -212,10 +212,7 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 		missing := filepath.Join(directory, "worktree")
 		restarted := filepath.Join(directory, "worker-restarted")
 		target := smMissingWorkspaceTarget(t, missing, restarted)
-		manager, err := SpawnSessionManager(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 		manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
 		handle, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
 		if err != nil {
@@ -284,10 +281,7 @@ func TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := smMissingWorkspaceTarget(t, missing, restarted)
-	manager, err := SpawnSessionManager(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
 	handle, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
 	if err != nil {
@@ -387,10 +381,7 @@ func TestUnfencedHoldWaitsForABusyGateThenReleasesAndReopensAdmission(t *testing
 			t.Fatalf("%+v", response)
 		}
 	}()
-	manager, err := SpawnSessionManager(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 	// Hold the gate before the actor can attempt its first repair.
 	heldGate, refusal := manager.Control.SessionGate.TryStart(core.LeasedRelaySession, core.BackgroundWorkWorkerObservation)
 	if refusal != nil {
@@ -441,10 +432,7 @@ func TestSessionManagerShutdownJoinsALiveRelayActor(t *testing.T) {
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
 	relayRoot := t.TempDir()
-	manager, err := SpawnSessionManager(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(relayRoot)})
 	session, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 2*time.Second)
 	if err != nil {
@@ -485,7 +473,11 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	actorDone := make(chan struct{})
 	ctx, stopActor := context.WithCancel(context.Background())
-	defer stopActor()
+	t.Cleanup(func() {
+		stopActor()
+		<-actorDone
+		WaitForRelayProxiesForTest(t)
+	})
 	go func() {
 		defer close(actorDone)
 		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
@@ -687,6 +679,10 @@ func TestBrokenDelegationTransportPreservesWorkerControlAndIdleReservation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		connection.Close()
+		WaitForRelayProxiesForTest(t)
+	})
 	connection.StartObserving(ctx, &target)
 	deadline := time.Now().Add(10 * time.Second)
 	for {

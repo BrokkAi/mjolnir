@@ -396,6 +396,9 @@ func (a *AdvancedConfig) UnmarshalJSON(data []byte) error {
 
 const DefaultToolOutputLines = 5
 
+// MaxToolOutputLines is the largest inline output limit Settings allows.
+const MaxToolOutputLines = 50
+
 func isDefaultToolOutputLines(lines int) bool { return lines == DefaultToolOutputLines }
 
 func isZero(value uint32) bool { return value == 0 }

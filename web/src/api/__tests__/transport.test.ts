@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, apiFetch, configureApi, dispatchAction, putOperatorAway } from '../client';
+import { ApiError, apiFetch, configureApi, dispatchAction, putOperatorAway, rawFetch } from '../client';
 import { MAX_BACKOFF_MS, MIN_BACKOFF_MS, ViewerEventStream, eventsUrl, type StreamStatus } from '../events';
 import { UnknownInternedReferenceError, type RuntimeCursor, type ViewerFrame } from '../types';
 import { FakeEventSource, cursor, jsonResponse, snapshot } from '../../test-utils';
@@ -217,6 +217,68 @@ describe('apiFetch', () => {
     finishProbe();
     expect(await request).toMatchObject({ name: 'AbortError' });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/v1/operator/away', '/']);
+  });
+
+  it('marks an upgrade refusal while waiting and clears it when the retry is sent', async () => {
+    let releaseProbe!: () => void;
+    let retry!: (response: Response) => void;
+    let posts = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/') {
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+          releaseProbe = () => resolve(new Response(null, { status: 200 }));
+        });
+      }
+      posts++;
+      if (posts === 1) return new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } });
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        retry = resolve;
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const attemptState = { refused: false };
+    const pending = rawFetch('/api/v1/viewer/sessions/s/terminal/t/input', {
+      method: 'POST', json: { Bytes: [120] }, signal: controller.signal, retrySignal: controller.signal, attemptState,
+    }).catch(error => error);
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined());
+    expect(attemptState.refused).toBe(true);
+    releaseProbe();
+    await vi.waitFor(() => expect(retry).toBeDefined());
+    expect(posts).toBe(2);
+    expect(attemptState.refused).toBe(false);
+    controller.abort();
+    expect(await pending).toMatchObject({ name: 'AbortError' });
+    expect(attemptState.refused).toBe(false);
+  });
+
+  it('keeps the refusal mark when wake cancels an upgrade wait before any retry', async () => {
+    let releaseProbe!: () => void;
+    let posts = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/') {
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+          releaseProbe = () => resolve(new Response(null, { status: 200 }));
+        });
+      }
+      posts++;
+      return new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const attemptState = { refused: false };
+    const pending = rawFetch('/api/v1/viewer/sessions/s/terminal/t/input', {
+      method: 'POST', json: { Bytes: [120] }, signal: controller.signal, retrySignal: controller.signal, attemptState,
+    }).catch(error => error);
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined());
+    expect(attemptState.refused).toBe(true);
+    controller.abort();
+    expect(await pending).toMatchObject({ name: 'AbortError' });
+    expect(posts).toBe(1);
+    expect(attemptState.refused).toBe(true);
   });
 
   it('withholds a result whose sign-in ended while its body was read', async () => {

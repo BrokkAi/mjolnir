@@ -7,6 +7,7 @@ import type { DesktopPrefs } from './prefs.ts';
 import type { DesktopNotification, NotificationAction } from './notifications.ts';
 import type { SystemAttention } from './attentionContext.ts';
 import type { ShortcutStatus } from './shortcuts.ts';
+import type { AppUpdateState } from './appUpdate.ts';
 
 function listen<T>(channel: string, handler: (value: T) => void): () => void {
   const listener = (_event: unknown, value: T) => handler(value);
@@ -47,7 +48,7 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   setTerminalFocus: (focused: boolean) => ipcRenderer.send('mj:terminal-focus', focused),
   setLanguage: (language: string) => ipcRenderer.send('mj:language', language),
   appUpdate: () => ipcRenderer.invoke('mj:app-update'),
-  onAppUpdate: (handler: (version: string | null) => void) => listen('mj:app-update', handler),
+  onAppUpdate: (handler: (state: AppUpdateState) => void) => listen('mj:app-update', handler),
   restartToUpdate: () => ipcRenderer.send('mj:restart-to-update'),
   onNotice: (handler: (notice: unknown) => void) => listen('mj:notice', handler),
 });

@@ -589,6 +589,173 @@ func TestWorkspaceInitRetriesATransientTransportFailure(t *testing.T) {
 	}
 }
 
+func TestRepositorySetupRetriesATransientCloneTransportFailure(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	bound := workspaceInitRetryBound
+	workspaceInitRetryBound = 30 * time.Millisecond
+	delay := time.Millisecond
+	core.SetSSHRetryBackoffForTest(&delay)
+	t.Cleanup(func() {
+		workspaceInitRetryBound = bound
+		core.SetSSHRetryBackoffForTest(nil)
+	})
+	host := CommittedRepository(t)
+	workspace := filepath.Join(t.TempDir(), exactSession)
+	url := FixtureFetchURL
+	bundle := core.ProjectBundleSpec{
+		Primary: "project",
+		Repositories: []core.RepositorySpec{{
+			URL:         &url,
+			Destination: "project",
+		}},
+	}
+	plan, err := targets.ProvisionLocalBundlePlan(&bundle, workspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := fixtureTransport(host, host)
+	transportDead := core.CommandOutput{
+		Status: 125,
+		Stderr: []byte("Cloning into '" + filepath.Join(workspace, "project") + "'...\nUpdating files: 95% (7314/7698)\nError: write /dev/stderr: unexpected EOF\n"),
+	}
+	var mu sync.Mutex
+	cloneAttempts := 0
+	resets := 0
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "clone project" {
+			mu.Lock()
+			cloneAttempts++
+			attempt := cloneAttempts
+			mu.Unlock()
+			if attempt == 1 {
+				destination := filepath.Join(workspace, "project")
+				if err := os.MkdirAll(filepath.Join(destination, ".git"), 0o777); err != nil {
+					return core.CommandOutput{}, err
+				}
+				if err := os.WriteFile(filepath.Join(destination, "partial"), []byte("partial"), 0o666); err != nil {
+					return core.CommandOutput{}, err
+				}
+				return transportDead, nil
+			}
+		}
+		if strings.Contains(command.Purpose, "remove partial clone") {
+			mu.Lock()
+			resets++
+			mu.Unlock()
+			return core.ProcessExecutor{}.Execute(command)
+		}
+		if command.Program == "git" || command.Program == "sh" {
+			return transport.Execute(command)
+		}
+		return core.ProcessExecutor{}.Execute(command)
+	}}
+	if err := executeRepositorySetup(exactSession, &repositorySetup{plan: plan}, executor); err != nil {
+		t.Fatal(err)
+	}
+	if cloneAttempts != 2 {
+		t.Fatalf("clone attempts = %d, want 2", cloneAttempts)
+	}
+	if resets != 1 {
+		t.Fatalf("reset attempts = %d, want 1", resets)
+	}
+	if content, err := os.ReadFile(filepath.Join(workspace, "project", "nested", "file.txt")); err != nil || string(content) != "base\n" {
+		t.Fatalf("cloned file = %q, %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "project", "partial")); err == nil {
+		t.Fatal("the partial clone survived the reset")
+	}
+
+	// A command failure that is not a transport failure is not retried.
+	otherWorkspace := filepath.Join(t.TempDir(), exactSession)
+	otherPlan, err := targets.ProvisionLocalBundlePlan(&bundle, otherWorkspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitFailure := core.CommandOutput{Status: 1, Stderr: []byte("fatal: authentication failed\n")}
+	gitAttempts := 0
+	gitExecutor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "clone project" {
+			gitAttempts++
+			return gitFailure, nil
+		}
+		if command.Program == "git" || command.Program == "sh" {
+			return transport.Execute(command)
+		}
+		return core.ProcessExecutor{}.Execute(command)
+	}}
+	err = executeRepositorySetup(exactSession, &repositorySetup{plan: otherPlan}, gitExecutor)
+	if err == nil || !strings.Contains(err.Error(), "fatal: authentication failed") {
+		t.Fatalf("git failure: %v", err)
+	}
+	if gitAttempts != 1 {
+		t.Fatalf("clone attempts = %d, want 1", gitAttempts)
+	}
+}
+
+func TestCutoffCheckoutResetsTheRepositoryBeforeRetryingFetch(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	bound := workspaceInitRetryBound
+	workspaceInitRetryBound = 30 * time.Millisecond
+	delay := time.Millisecond
+	core.SetSSHRetryBackoffForTest(&delay)
+	t.Cleanup(func() {
+		workspaceInitRetryBound = bound
+		core.SetSSHRetryBackoffForTest(nil)
+	})
+	fixture := newCutoffFixture(t)
+	url := FixtureFetchURL
+	bundle := core.ProjectBundleSpec{
+		Primary: "project",
+		Repositories: []core.RepositorySpec{{
+			URL:           &url,
+			Destination:   "project",
+			HistoryCutoff: &core.HistoryCutoff{Head: fixture.head, Base: &fixture.base},
+		}},
+	}
+	plan, err := targets.ProvisionLocalBundlePlan(&bundle, fixture.workspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := fixtureTransport(fixture.host, fixture.host)
+	transportDead := core.CommandOutput{
+		Status: 125,
+		Stderr: []byte("Error: write /dev/stderr: unexpected EOF\n"),
+	}
+	fetchAttempts := 0
+	initAttempts := 0
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch {
+		case strings.HasPrefix(command.Purpose, "initialize project without later history"):
+			initAttempts++
+		case strings.HasPrefix(command.Purpose, "fetch project history"):
+			fetchAttempts++
+			if fetchAttempts == 1 {
+				return transportDead, nil
+			}
+		}
+		if command.Program == "git" || command.Program == "sh" {
+			return transport.Execute(command)
+		}
+		return core.ProcessExecutor{}.Execute(command)
+	}}
+	if err := executeSetupPlan(exactSession, &plan, executor); err != nil {
+		t.Fatal(err)
+	}
+	if fetchAttempts != 2 {
+		t.Fatalf("fetch attempts = %d, want 2", fetchAttempts)
+	}
+	if initAttempts != 2 {
+		t.Fatalf("init attempts = %d, want the reset to reinitialize", initAttempts)
+	}
+	directory := filepath.Join(fixture.workspace, "project")
+	if got := store.TestGit(directory, []string{"rev-parse", "HEAD"}); got != fixture.head {
+		t.Fatalf("HEAD = %s, want %s", got, fixture.head)
+	}
+	if got := store.TestGit(directory, []string{"rev-parse", "refs/mj/base"}); got != fixture.base {
+		t.Fatalf("base = %s, want %s", got, fixture.base)
+	}
+}
+
 func TestTheRepositoriesOfABundleInitializeConcurrently(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	first := CommittedRepository(t)

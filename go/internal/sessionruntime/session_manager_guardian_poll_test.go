@@ -55,10 +55,7 @@ func TestGuardianActorCascadesRequestsAddedAfterAttachment(t *testing.T) {
 	}
 	RegisterLeasedRelaySession()
 	relayRoot := t.TempDir()
-	manager, err := SpawnSessionManager(context.Background())
-	if err != nil {
-		t.Fatalf("spawn the session manager: %v", err)
-	}
+	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 	control := manager.Control
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(relayRoot)})
 	session, err := control.WaitForSession(context.Background(), core.LeasedRelaySession, 2*time.Second)

@@ -2237,6 +2237,11 @@
         "desktop/src/app/systemAttention.ts"
       ]
     },
+    "Could not install the Mjolnir update: %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
         "web/src/App.tsx",
@@ -2543,6 +2548,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Desktop language": {
+      "in": [
+        "desktop/src/app/DesktopTriageSettings.tsx"
+      ]
+    },
     "Destination": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
@@ -2740,6 +2750,21 @@
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
+    "Downloading %d%%": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Downloading update…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Downloading version %s of this app. Choose Restart to update when it finishes; your sessions keep running.": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
     "Draft not saved — will retry when online": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2850,6 +2875,11 @@
     "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": {
       "in": [
         "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Error: %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
       ]
     },
     "Est $": {
@@ -3039,6 +3069,11 @@
     "Folder path": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Follow the system": {
+      "in": [
+        "desktop/src/app/DesktopTriageSettings.tsx"
       ]
     },
     "Forecast / Models": {
@@ -3424,9 +3459,29 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Install Mjolnir Desktop %s?": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Install and Restart": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Installer output": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Installing update…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Installing version %s of this app. Mjolnir will reopen when it finishes. Your sessions keep running.": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Installing…": {
@@ -3504,6 +3559,11 @@
     "Keyboard shortcuts (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Language of the desktop app and its menus. It does not change Mjolnir's shared language setting.": {
+      "in": [
+        "desktop/src/app/DesktopTriageSettings.tsx"
       ]
     },
     "Last 24 hours": {
@@ -3832,6 +3892,11 @@
     "Mjolnir %s is available. To update, run: %s": {
       "in": [
         "desktop/electron/updates.ts"
+      ]
+    },
+    "Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Mjolnir Documentation": {
@@ -4971,6 +5036,11 @@
       ]
     },
     "Quit %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Quit Without Installing": {
       "in": [
         "desktop/electron/main.ts"
       ]
@@ -6369,6 +6439,8 @@
     },
     "Suspending": {
       "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/model.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
@@ -6482,6 +6554,11 @@
     "Terminal for %s": {
       "in": [
         "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Terminal input may have reached the shell. Unsent input was discarded.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
       ]
     },
     "Test notification requested.": {
@@ -7324,6 +7401,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Use Mjolnir's language": {
+      "in": [
+        "desktop/src/app/DesktopTriageSettings.tsx"
+      ]
+    },
     "Use saved choice (%s)": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -7339,12 +7421,12 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
-    "Version %s installs when you restart or quit Mjolnir.": {
+    "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": {
       "in": [
         "desktop/electron/main.ts"
       ]
     },
-    "Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.": {
+    "Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]
@@ -7837,6 +7919,12 @@
         "web/src/features/resume/WikiPanel.tsx"
       ],
       "other": "… %d later messages omitted"
+    },
+    "… +%d line": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ],
+      "other": "… +%d lines"
     },
     "‹ Previous": {
       "in": [
