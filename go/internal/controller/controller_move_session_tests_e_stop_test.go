@@ -356,7 +356,7 @@ func (s *teSourceStop) run() {
 	barrier := "recovery-barrier-command"
 	_, err = lease.ConnectionMut().Submit(ctx, barrier, core.RelayCommandBeginCheckpoint{Reason: nil, PreservesUncertainSteering: false})
 	requireNoError(t, err)
-	_, err = waitForCheckpointBarrier(ctx, lease.ConnectionMut(), id, barrier, 10*time.Second, barrierBusyPolicyInterruptWhileRunning, core.HarnessKindCodex)
+	_, err = waitForCheckpointBarrier(ctx, lease.ConnectionMut(), id, barrier, 10*time.Second, interruptWhileRunning, core.HarnessKindCodex)
 	requireNoError(t, err)
 	lease.Release()
 	if mode == "handoff_wait" || mode == "handoff_readmission" {

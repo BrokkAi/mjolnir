@@ -24,7 +24,7 @@ func PreReleaseWorkerQuotaNotice(sessionID string) string {
 	return fmt.Sprintf("automatic quota Move skipped for %s: this session's worker predates "+
 		"the final activity check for in-place Move (relay protocol %d required). "+
 		"Waiting for quota reset, or run `mj restart --session %s` first.",
-		sessionID, core.RelayIdleReloadProtocol, sessionID)
+		sessionID, core.RelayIdleMoveProtocol, sessionID)
 }
 
 // Format a deferred environment change notice for a same-target Move.
@@ -34,7 +34,7 @@ func DeferredEnvironmentChangeNotice(change string) string {
 
 // Validate that a worker supports the requested in-place Move.
 func EnsureWorkerSupportsInPlaceMove(sessionID string, workerProtocol uint32, isAutomaticQuota bool) error {
-	if isAutomaticQuota && workerProtocol < core.RelayIdleReloadProtocol {
+	if isAutomaticQuota && workerProtocol < core.RelayIdleMoveProtocol {
 		return errors.New(PreReleaseWorkerQuotaNotice(sessionID))
 	}
 	if workerProtocol < core.RelayRetiredLoginAndContinuityProtocol {

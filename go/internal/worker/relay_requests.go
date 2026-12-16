@@ -1173,12 +1173,16 @@ func (r *DurableRelay) hasNoLiveHarness(preparation core.HarnessPreparation) boo
 	return r.checkpointOnly || failed
 }
 
+func (r *DurableRelay) idleHarness() core.HarnessKind {
+	if r.verdictHarness != nil {
+		return *r.verdictHarness
+	}
+	return ""
+}
+
 // workerIdleVerdict decides from worker-owned facts under the relay owner.
 func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessPreparation, ignoreBarrier *string) core.IdleVerdict {
-	var harness core.HarnessKind
-	if r.verdictHarness != nil {
-		harness = *r.verdictHarness
-	}
+	harness := r.idleHarness()
 	context := core.NewIdleContext(harness, core.WorkerReplacementOther)
 	if suspend {
 		context = core.NewSuspendIdleContext(harness)
@@ -1190,8 +1194,21 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 	return state.IdleFor(&context, core.EpochMillis())
 }
 
-// Suspend and bridge retirement use the same private worker observations.
-// Only Suspend counts the restart itself as competing work.
+// Both kinds of Move use the same private worker observations. A source
+// stop holds a barrier. Only a bridge retiring itself may ignore its restart.
+func (r *DurableRelay) safeToMove(harness core.HarnessKind, purpose core.MovePurpose, barrier *string, preparation core.HarnessPreparation) bool {
+	ctx := r.workerIdleContext(core.NewMoveIdleContext(harness, purpose), barrier)
+	if barrier != nil {
+		ctx.HarnessRestart = r.inPlaceHarnessRestartInFlight != nil
+		if r.holdEndedFor != nil && *r.holdEndedFor == *barrier {
+			return false
+		}
+	}
+	state := r.OperationalState()
+	state.HarnessPreparation = preparation
+	return state.SafeToMoveIn(ctx)
+}
+
 func (r *DurableRelay) workerIdleContext(context core.IdleContext, ignoreBarrier *string) core.IdleContext {
 	context = context.WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
 	// Non-waking notices travel in the checkpoint. A wake owns the next

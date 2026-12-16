@@ -1260,9 +1260,7 @@ func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 		return false
 	}
 	retired, err := RelayTryReadValue(owner, func(r *DurableRelay) bool {
-		ctx := r.workerIdleContext(core.NewMoveIdleContext(s.spec.Harness, purpose), nil)
-		state := r.OperationalState()
-		return state.SafeToMoveIn(ctx) && s.events.retireIfDrained()
+		return r.safeToMove(s.spec.Harness, purpose, nil, nil) && s.events.retireIfDrained()
 	})
 	return err == nil && retired
 }

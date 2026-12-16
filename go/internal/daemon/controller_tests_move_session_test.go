@@ -1088,7 +1088,7 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 			if race == "barrier" {
 				barrier = "1"
 			}
-			maxProtocol := core.RelayIdleReloadProtocol
+			maxProtocol := core.RelayIdleMoveProtocol
 			if race == "old-worker" {
 				maxProtocol--
 			}
@@ -1389,7 +1389,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 					Env(marker, "1").
 					Env(core.LatchRecordSubagentAdmission, "1").
 					Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
-					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayIdleReloadProtocol), 10)))
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayIdleMoveProtocol), 10)))
 			})
 		}
 		return

@@ -1036,7 +1036,6 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		&core.SuspendConsent{},
 		nil,
 		nil,
-		latchExclusivityInterrupt,
 		nil,
 		SuspendSettlementSuspend,
 	)

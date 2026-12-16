@@ -122,7 +122,7 @@ func latchALiveCheckpoint(ctx context.Context, t *testing.T, relayRoot string, s
 		core.LatchRelaySession,
 		barrierCommandID,
 		checkpointBarrierTimeout,
-		barrierBusyPolicyInterruptWhileRunning,
+		interruptWhileRunning,
 		core.HarnessKindCodex,
 	)
 	requireNoError(t, err)
@@ -259,7 +259,7 @@ func TestWorkerUpgradeDefersABusyTurnAndKeepsSteeringOnTheSameConnection(t *test
 			core.LatchRelaySession,
 			barrierID,
 			checkpointBarrierTimeout,
-			barrierBusyPolicyInterruptWhileRunning,
+			interruptWhileRunning,
 			core.HarnessKindCodex,
 		)
 		requireNoError(t, err)

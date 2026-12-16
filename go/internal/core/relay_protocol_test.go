@@ -732,6 +732,25 @@ func TestQuiescenceRequestRequiresProtocol107(t *testing.T) {
 	}
 }
 
+func TestIdleMoveProtocol(t *testing.T) {
+	for _, request := range []RelayRequest{
+		RelayRequestRequestQuiesce{IdleFor: MovePurposeManual, ChildSessions: []string{}},
+		RelayRequestRestartHarnessInPlace{IdleFor: MovePurposeQuotaRetry, LaunchConfig: workerLaunchMustDecode(t, workerLaunchJSON())},
+	} {
+		if RelayRequestSupportedAt(request, 124) || !RelayRequestSupportedAt(request, 125) {
+			t.Fatalf("%T requires the worker's final activity check", request)
+		}
+		wire, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := UnmarshalRelayRequestJSON(wire)
+		if err != nil || RelayRequestMinimumProtocol(decoded) != RelayIdleMoveProtocol {
+			t.Fatalf("%T lost its activity check on the wire: %v", request, err)
+		}
+	}
+}
+
 func TestAtomicSuspendWireAndProtocolVersion(t *testing.T) {
 	stop := RelayRequestRequestQuiesce{IdleSuspend: true, ChildSessions: []string{}}
 	if RelayRequestSupportedAt(stop, 120) || !RelayRequestSupportedAt(stop, 121) {
@@ -1351,7 +1370,7 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayIdleReloadProtocol || RelayIdleReloadProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+	if RelayProtocolVersion != RelayIdleMoveProtocol || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
 		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 125, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {

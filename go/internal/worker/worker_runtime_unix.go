@@ -329,6 +329,9 @@ func quiescePrecheck(relay *DurableRelay, request core.RelayRequest, preparation
 	if !complete {
 		if message, refused := relay.closeCutRefusal(quiesce.BarrierCommandID, &quiesce.Expected); refused {
 			refusal = &message
+		} else if quiesce.IdleFor != "" && !relay.safeToMove(relay.idleHarness(), quiesce.IdleFor, &quiesce.BarrierCommandID, preparation) {
+			message := "session became busy before Move"
+			refusal = &message
 		} else if quiesce.IdleSuspend {
 			// Some work (e.g. a foreground terminal job) does not move
 			// the journal cursor. Recheck it while holding the relay writer.

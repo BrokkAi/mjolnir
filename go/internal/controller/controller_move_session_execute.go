@@ -877,6 +877,18 @@ func (c *Controller) executeInPlaceQuiesce(ctx context.Context, executor core.Co
 	}
 }
 
+// Both kinds of Move carry the accepted interruption decision through to
+// the worker. An automatic retry never has permission to interrupt.
+func idleMovePurpose(operation *core.MoveOperation) core.MovePurpose {
+	if operation.QuotaStopReason != nil {
+		return core.MovePurposeQuotaRetry
+	}
+	if !operation.AcknowledgeInterruption {
+		return core.MovePurposeManual
+	}
+	return ""
+}
+
 // Stage the replacement profile as a reload candidate, ask the worker to
 // restart its harness in place, and settle the outcome. Rust: the `else`
 // branch of `if reload_progress == Started` in the `post_hold` block.
@@ -932,10 +944,8 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
 		LaunchConfig: launchConfig, CandidateID: &candidate,
 	}
-	if operation.QuotaStopReason != nil {
-		reload.IdleFor = core.MovePurposeQuotaRetry
-	} else if !operation.AcknowledgeInterruption && state.protocolVersion >= core.RelayIdleReloadProtocol {
-		reload.IdleFor = core.MovePurposeManual
+	if state.protocolVersion >= core.RelayIdleMoveProtocol {
+		reload.IdleFor = idleMovePurpose(operation)
 	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,

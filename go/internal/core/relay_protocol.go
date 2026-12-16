@@ -1180,6 +1180,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestKeepS3Scan, RelayRequestKeepS3Upload:
 		return RelayKeepS3Protocol
 	case RelayRequestRequestQuiesce:
+		if request.IdleFor != "" {
+			return RelayIdleMoveProtocol
+		}
 		if request.IdleSuspend {
 			return RelaySkipCheckoutHoldersProtocol
 		}
@@ -1275,7 +1278,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayNativeUseEvidenceProtocol
 	case RelayRequestRestartHarnessInPlace:
 		if request.IdleFor != "" {
-			return RelayIdleReloadProtocol
+			return RelayIdleMoveProtocol
 		}
 		return RelayInPlaceMoveProtocol
 	case RelayRequestHoldInPlaceMoveDispatch, RelayRequestDiscardHeldMoveCommands, RelayRequestSubmitFront,
@@ -2402,9 +2405,11 @@ type RelayRequest interface {
 
 // RelayRequestRequestQuiesce is Rust's RelayRequest::RequestQuiesce.
 // Protocol 107 for quota Move. Protocol 121 also checks idle Suspend
-// consent under the same admission lock. The persisted acceptance alone
+// consent under the same admission lock. Protocol 125 extends the worker
+// activity check to Move. The persisted acceptance alone
 // determines whether the checkout may be shared.
 type RelayRequestRequestQuiesce struct {
+	IdleFor          MovePurpose `json:"idle_for,omitempty"`
 	IdleSuspend      bool        `json:"idle_suspend,omitempty"`
 	Operation        string      `json:"operation"`
 	Checkout         string      `json:"checkout"`
