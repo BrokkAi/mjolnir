@@ -212,6 +212,11 @@ func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
 // package's collision rule; web.rs's BrowserTranscript type is
 // WebBrowserTranscript.
 func BrowserTranscript(sourceEntries []core.ChatEntry, latestSeq, lastCompactionSeq uint64, afterSeq *uint64) WebBrowserTranscript {
+	return browserTranscriptWithDisplay(sourceEntries, latestSeq, lastCompactionSeq, afterSeq, DefaultBrowserToolDisplay(), nil)
+}
+
+func browserTranscriptWithDisplay(sourceEntries []core.ChatEntry, latestSeq, lastCompactionSeq uint64, afterSeq *uint64, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) WebBrowserTranscript {
+	display = display.normalized()
 	collapsedRestarts := CollapsedSessionRestartStates(sourceEntries, TranscriptRenderModeRich)
 	// A disclosure needs the identity of a single stored tool. Keep these
 	// rows outside the browser's synthetic groups.
@@ -221,16 +226,16 @@ func BrowserTranscript(sourceEntries []core.ChatEntry, latestSeq, lastCompaction
 			detailRows[sourceEntries[i].StartSeq] = struct{}{}
 		}
 	}
-	collapse := EntryCollapseStates(sourceEntries, TranscriptRenderModeRich, core.ToolOutputGrouped, detailRows)
+	collapse := EntryCollapseStates(sourceEntries, TranscriptRenderModeRich, display.Layout, detailRows)
 	restartCollapseWindowStart := RestartCollapseWindowStartSeq(sourceEntries, collapsedRestarts, TranscriptRenderModeRich)
-	return browserTranscriptCollapsed(sourceEntries, collapse, latestSeq, lastCompactionSeq, afterSeq, restartCollapseWindowStart)
+	return browserTranscriptCollapsed(sourceEntries, collapse, latestSeq, lastCompactionSeq, afterSeq, restartCollapseWindowStart, display, previewFor)
 }
 
-func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []EntryCollapse, latestSeq, lastCompactionSeq uint64, afterSeq *uint64, restartCollapseWindowStart *uint64) WebBrowserTranscript {
+func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []EntryCollapse, latestSeq, lastCompactionSeq uint64, afterSeq *uint64, restartCollapseWindowStart *uint64, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) WebBrowserTranscript {
 	projected := BrowserProjectionEntries(sourceEntries, collapse, lastCompactionSeq)
 	entries := make([]BrowserTranscriptEntry, 0, len(projected))
 	for i := range projected {
-		entries = append(entries, BrowserEntry(&projected[i]))
+		entries = append(entries, browserEntryWithDisplay(&projected[i], display, previewFor))
 	}
 	entries = slices.DeleteFunc(entries, func(entry BrowserTranscriptEntry) bool { return len(entry.Lines) == 0 })
 	// A collapse can remove an entry a viewer already received even when
@@ -257,7 +262,7 @@ func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []Entry
 	}
 	return WebBrowserTranscript{
 		LatestSeq:       latestSeq,
-		PresentationKey: RichPresentationKey(sourceEntries, collapse, lastCompactionSeq),
+		PresentationKey: RichPresentationKeyWithDisplay(sourceEntries, collapse, lastCompactionSeq, display),
 		WindowStartSeq:  windowStartSeq,
 		Reset:           reset,
 		Entries:         published,
@@ -807,6 +812,18 @@ func UserLabel(entry *core.ChatEntry) string {
 }
 
 func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
+	return browserEntryWithDisplay(entry, DefaultBrowserToolDisplay(), nil)
+}
+
+func toolDisplaySource(entry *core.ChatEntry) string {
+	if entry.ToolPresentation == nil {
+		return transcript.ToolDisplayTitle(entry.Text)
+	}
+	return entry.ToolPresentation.Source.Text()
+}
+
+func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) BrowserTranscriptEntry {
+	display = display.normalized()
 	var role, label string
 	switch entry.Role {
 	case core.ChatRoleUser:
@@ -911,6 +928,17 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 			words = system.Words
 		}
 	}
+	var toolTitle string
+	var toolPreview *BrowserToolPreview
+	if entry.Role == core.ChatRoleTool && display.Layout == core.ToolOutputInline {
+		toolTitle = core.SanitizeTerminalText(strings.TrimSpace(toolDisplaySource(entry)))
+		sourceLines := ToolInlinePreviewLines(entry)
+		if previewFor != nil {
+			toolPreview = previewFor(entry)
+		} else {
+			toolPreview = SelectToolPreview(sourceLines, display.OutputLines)
+		}
+	}
 	return BrowserTranscriptEntry{
 		Words:             words,
 		Disclosures:       disclosures,
@@ -928,6 +956,8 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 		Glyph:             EntryGlyph(entry),
 		Tone:              EntryTone(entry),
 		ToolStatus:        toolStatus,
+		ToolTitle:         toolTitle,
+		ToolPreview:       toolPreview,
 		Diffstats:         diffstats,
 	}
 }
@@ -994,8 +1024,19 @@ func BrowserProjectionEntries(entries []core.ChatEntry, collapse []EntryCollapse
 // group membership produces a new key, which tells an append-only browser
 // to rebuild its DOM.
 func RichPresentationKey(entries []core.ChatEntry, collapse []EntryCollapse, lastCompactionSeq uint64) string {
+	return RichPresentationKeyWithDisplay(entries, collapse, lastCompactionSeq, DefaultBrowserToolDisplay())
+}
+
+// RichPresentationKeyWithDisplay includes the tool display settings so a
+// browser holding the previous layout replaces its rows when Settings change.
+func RichPresentationKeyWithDisplay(entries []core.ChatEntry, collapse []EntryCollapse, lastCompactionSeq uint64, display BrowserToolDisplay) string {
+	display = display.normalized()
 	digest := sha256.New()
-	digest.Write([]byte("rich-presentation-v2"))
+	if display == DefaultBrowserToolDisplay() {
+		digest.Write([]byte("rich-presentation-v2"))
+	} else {
+		digest.Write([]byte("rich-presentation-v2:" + string(display.Layout) + ":" + strconv.Itoa(display.OutputLines)))
+	}
 	writeSeq := func(seq uint64) {
 		var encoded [8]byte
 		binary.LittleEndian.PutUint64(encoded[:], seq)
@@ -1542,6 +1583,28 @@ func MaterializedBrowserTranscript(session *core.MaterializedSession) WebBrowser
 	return BrowserTranscript(MaterializedChatEntries(session), session.AppliedEventOrdinal, 0, nil)
 }
 
+// BrowserToolDetailLoader loads the full entry of a tool call whose stored row
+// was compacted for retention. It returns nil when the detail is unavailable.
+type BrowserToolDetailLoader func(*core.ChatEntry) *core.ChatEntry
+
+type browserToolPreviewKey struct {
+	startSeq uint64
+	stableID string
+}
+
+type browserToolPreviewCache struct {
+	revision uint64
+	source   compactToolPreviewSource
+}
+
+func browserToolPreviewKeyOf(entry *core.ChatEntry) browserToolPreviewKey {
+	stableID := ""
+	if entry.StableID != nil {
+		stableID = *entry.StableID
+	}
+	return browserToolPreviewKey{startSeq: entry.StartSeq, stableID: stableID}
+}
+
 // BrowserTranscriptProjector reuses unchanged typed entries while
 // recomputing collapse topology and cursors. Owned by one session's
 // supervised background projection task.
@@ -1549,6 +1612,9 @@ type BrowserTranscriptProjector struct {
 	entries []core.ChatEntry
 	// published is the entries this projector last published, by id.
 	published map[string]*BrowserTranscriptEntry
+	// previews keeps the compact inline tool output source for the current
+	// window after releaseRawViewDetail drops the full detail.
+	previews map[browserToolPreviewKey]browserToolPreviewCache
 }
 
 // releaseRawViewDetail: a browser tool row renders its summary and
@@ -1577,9 +1643,58 @@ func releaseRawViewDetail(entries []core.ChatEntry) {
 // call marked ended by a later interrupt, or changes to collapse groups as
 // the window slides.
 func (p *BrowserTranscriptProjector) Project(session *core.MaterializedSession) WebBrowserTranscript {
+	return p.ProjectWithDisplay(session, DefaultBrowserToolDisplay(), nil)
+}
+
+// ProjectWithDisplay projects session with the configured tool-call layout.
+// loader supplies full tool details for compacted rows that need an inline
+// output preview.
+func (p *BrowserTranscriptProjector) ProjectWithDisplay(session *core.MaterializedSession, display BrowserToolDisplay, loader BrowserToolDetailLoader) WebBrowserTranscript {
+	display = display.normalized()
 	p.entries = MaterializedChatEntriesReusing(session, 0, p.entries)
+	previews := make(map[browserToolPreviewKey]browserToolPreviewCache)
+	for i := range p.entries {
+		entry := &p.entries[i]
+		if entry.Role != core.ChatRoleTool {
+			continue
+		}
+		key := browserToolPreviewKeyOf(entry)
+		cached, hasCached := p.previews[key]
+		if display.Layout != core.ToolOutputInline {
+			if hasCached && cached.revision == entry.Revision {
+				previews[key] = cached
+			}
+			continue
+		}
+		fresh := !entry.ToolDetailTrimmed && entry.ToolContent != nil
+		switch {
+		case fresh:
+			cached = browserToolPreviewCache{revision: entry.Revision, source: compactToolPreviewLines(ToolInlinePreviewLines(entry))}
+		case hasCached && cached.revision == entry.Revision:
+		case loader != nil && entry.StableID != nil:
+			if full := loader(entry); full != nil {
+				cached = browserToolPreviewCache{revision: entry.Revision, source: compactToolPreviewLines(ToolInlinePreviewLines(full))}
+			} else {
+				cached = browserToolPreviewCache{revision: entry.Revision}
+			}
+		default:
+			cached = browserToolPreviewCache{revision: entry.Revision, source: compactToolPreviewLines(ToolInlinePreviewLines(entry))}
+		}
+		previews[key] = cached
+	}
+	p.previews = previews
+	var previewFor func(*core.ChatEntry) *BrowserToolPreview
+	if display.Layout == core.ToolOutputInline {
+		previewFor = func(entry *core.ChatEntry) *BrowserToolPreview {
+			cached, ok := previews[browserToolPreviewKeyOf(entry)]
+			if !ok {
+				return nil
+			}
+			return cached.source.preview(display.OutputLines)
+		}
+	}
 	releaseRawViewDetail(p.entries)
-	transcript := BrowserTranscript(p.entries, session.AppliedEventOrdinal, 0, nil)
+	transcript := browserTranscriptWithDisplay(p.entries, session.AppliedEventOrdinal, 0, nil, display, previewFor)
 	first := len(p.published) == 0
 	for _, entry := range transcript.Entries {
 		// Freshly rendered rows have one owner until publication below.
@@ -1617,6 +1732,8 @@ func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 		previous.Tone == next.Tone &&
 		optionalStringEqual(previous.ToolStatus, next.ToolStatus) &&
 		previous.ToolDetailTrimmed == next.ToolDetailTrimmed &&
+		previous.ToolTitle == next.ToolTitle &&
+		browserToolPreviewEqual(previous.ToolPreview, next.ToolPreview) &&
 		slices.Equal(previous.Diffstats, next.Diffstats)
 }
 

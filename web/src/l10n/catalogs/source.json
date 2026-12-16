@@ -2877,6 +2877,11 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Error: %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Est $": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -7912,6 +7917,12 @@
         "web/src/features/resume/WikiPanel.tsx"
       ],
       "other": "… %d later messages omitted"
+    },
+    "… +%d line": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ],
+      "other": "… +%d lines"
     },
     "‹ Previous": {
       "in": [

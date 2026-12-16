@@ -972,6 +972,10 @@ export interface SnapshotMetadata {
   /** Counts presence changes; absent from daemons older than this field. */
   operator_away_revision?: number;
   auto_afk_minutes: number;
+  /** `grouped` folds finished calls; `inline` shows each call with output. */
+  tool_output?: 'grouped' | 'inline' | (string & {});
+  /** Inline output rows per call, including the omission marker; zero hides output. */
+  tool_output_lines?: number;
   /**
    * The configured interface language: `auto` or a language's tag
    * (`config.toml`'s `language`). Absent from daemons older than this field,
@@ -1096,7 +1100,22 @@ export interface BrowserTranscriptEntry {
   tone: string;
   /** Only on tool rows: `running` | `done` | `failed`. */
   tool_status?: 'running' | 'done' | 'failed' | (string & {});
+  /** Full call title on an inline tool row. */
+  tool_title?: string;
+  /** Clipped output shown under an inline tool row before it opens. */
+  tool_preview?: BrowserToolPreview;
   diffstats?: BrowserDiffStat[];
+}
+
+export interface ToolPreviewLine {
+  text?: string;
+  error?: string;
+}
+
+export interface BrowserToolPreview {
+  head: ToolPreviewLine[];
+  omitted?: number;
+  tail: ToolPreviewLine[];
 }
 
 /** `GET /api/v1/conversations/{id}`. */

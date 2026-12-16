@@ -26,6 +26,7 @@ const conversationProjectionChannelCapacity int = 16
 type conversationProjectionKey struct {
 	ordinal uint64
 	digest  string
+	display uint64
 }
 
 // Rust: `ConversationProjectionKey::of`.
@@ -37,7 +38,7 @@ func conversationProjectionKeyOf(materialized *core.MaterializedSession) convers
 // new projection, which preserves the integrity-repair path without
 // relying on string ordering for digests.
 func (c *conversationProjectionKey) isNewerThan(other *conversationProjectionKey) bool {
-	return c.ordinal > other.ordinal || (c.ordinal == other.ordinal && c.digest != other.digest)
+	return c.ordinal > other.ordinal || (c.ordinal == other.ordinal && (c.digest != other.digest || c.display > other.display))
 }
 
 func (c conversationProjectionKey) satisfiedBy(published conversationProjectionKey) bool {
@@ -149,6 +150,7 @@ type conversationProjectionRequest struct {
 	tail             *wiretypes.SessionTail
 	key              conversationProjectionKey
 	generation       uint64
+	display          client.BrowserToolDisplay
 }
 
 type conversationProjectionResult struct {
@@ -169,14 +171,16 @@ type conversationProjectionDispatcher struct {
 		V0 conversationProjectionKey
 		V1 uint64
 	}
-	pending      map[string]conversationProjectionRequest
-	completed    map[string]conversationProjectionKey
-	generations  map[string]uint64
-	permits      *conversationProjectionGate
-	results      async.MpscSender[conversationProjectionResult]
-	shutdown     context.Context
-	demandCtx    context.Context
-	demandCancel context.CancelFunc
+	pending         map[string]conversationProjectionRequest
+	completed       map[string]conversationProjectionKey
+	generations     map[string]uint64
+	permits         *conversationProjectionGate
+	results         async.MpscSender[conversationProjectionResult]
+	shutdown        context.Context
+	demandCtx       context.Context
+	demandCancel    context.CancelFunc
+	display         client.BrowserToolDisplay
+	displayRevision uint64
 }
 
 // Rust: `ConversationProjectionDispatcher::new`.
@@ -197,7 +201,13 @@ func newConversationProjectionDispatcherWithGate(results async.MpscSender[conver
 		permits:     permits,
 		results:     results,
 		shutdown:    shutdown,
+		display:     client.DefaultBrowserToolDisplay(),
 	}
+}
+
+func (c *conversationProjectionDispatcher) setDisplay(display client.BrowserToolDisplay, revision uint64) {
+	c.display = display
+	c.displayRevision = revision
 }
 
 // Queue a session's newest durable tail without materializing its items on the
@@ -206,6 +216,7 @@ func newConversationProjectionDispatcherWithGate(results async.MpscSender[conver
 func (c *conversationProjectionDispatcher) enqueue(tail *wiretypes.SessionTail) {
 	sessionID := tail.Header.SessionID
 	key := conversationProjectionKeyOf(&tail.Header)
+	key.display = c.displayRevision
 	if completed, found := c.completed[sessionID]; found && !key.isNewerThan(&completed) {
 		return
 	}
@@ -221,6 +232,7 @@ func (c *conversationProjectionDispatcher) enqueue(tail *wiretypes.SessionTail) 
 					tail:             tail,
 					key:              key,
 					generation:       generation,
+					display:          c.display,
 				}
 			}
 		}
@@ -235,6 +247,7 @@ func (c *conversationProjectionDispatcher) enqueue(tail *wiretypes.SessionTail) 
 		tail:             tail,
 		key:              key,
 		generation:       generation,
+		display:          c.display,
 	})
 }
 
@@ -254,7 +267,7 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 	}
 	sessionID := result.sessionID
 	key := result.key
-	current := result.generation == c.generations[sessionID]
+	current := result.generation == c.generations[sessionID] && key.display == c.displayRevision
 	var projected client.WebBrowserTranscript
 	projectedOK := false
 	switch {
@@ -350,6 +363,7 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 	queuedAt := time.Now()
 	key := request.key
 	generation := request.generation
+	display := request.display
 	permits := c.permits
 	results := c.results
 	demandCtx := c.demandCtx
@@ -371,7 +385,7 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 			materialized := request.tail.Materialized()
 			guard := projector.Lock()
 			defer projector.Unlock()
-			transcript := guard.Project(&materialized)
+			transcript := guard.ProjectWithDisplay(&materialized, display, browserToolDetailLoader(materialized.SessionID))
 			slog.Debug("browser transcript projected",
 				"target", "mj_controller::latency",
 				"session_id", materialized.SessionID,
