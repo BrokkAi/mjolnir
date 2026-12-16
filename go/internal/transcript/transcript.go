@@ -767,7 +767,7 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 	}
 	if preview == "" {
 		if object, ok := rawInput.(jsonvalue.Object); ok {
-			for _, key := range []string{"path", "file_path", "filePath", "filepath", "pattern"} {
+			for _, key := range []string{"CommandLine", "path", "file_path", "filePath", "filepath", "pattern", "Path", "TargetFile", "notebook_path", "target_path", "targetPath", "filename"} {
 				if value, found := object.Get(key); found {
 					if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
 						preview = text
