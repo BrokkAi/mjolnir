@@ -45,8 +45,8 @@
 │                                      ││┃ You asked                                                                   ▐
 │                                      ││┃ What changes?                                                               ▐
 │                                      ││┃ Alt+k ask · Enter steer & resume · Alt+1-9 choose · Alt+q 1-9 context       ▐
-│                                      ││┃ Quick reply:                                                Steer & resume  ▐
-│                                      ││┃  Ask (keep paused)                                                          ▐
+│                                      ││┃ Quick reply:                                                                ▐
+│                                      ││┃  Ask (keep paused)   Steer & resume                                         ▐
 │                                      ││┃  Go to Session                                                              ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
@@ -108,7 +108,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │                                      ││┃ You asked                                                                   ▐
 │                                      ││┃ What changes?                                                               ▐
 │                                      ││┃ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                  │
-│                                      ││┃ Quick reply: Prefer the cheaper one.                        Steer & resume  │
+│                                      ││┃ Quick reply: Prefer the cheaper one.                                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -169,7 +169,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │                                      ││┃ You asked                                                                   ▐
 │                                      ││┃ What changes?                                                               ▐
 │                                      ││┃ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                  │
-│                                      ││┃ Quick reply: Prefer the cheaper one.                        Steer & resume  │
+│                                      ││┃ Quick reply: Prefer the cheaper one.                                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -223,7 +223,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │  │                                   ││┃      slower.                        ▐
 │                                      ││┃ ›  2  Use Redis                     ▐
 │                                      ││┃      Faster, but adds a service to  ▐
-│                                      ││┃      run.                           ▐
+│                                      ││┃      run.                           │
 │                                      ││┃   3  Decide later                   │
 │                                      ││┃      Blocks the migration.          │
 │                                      ││┃                                     │

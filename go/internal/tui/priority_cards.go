@@ -205,51 +205,57 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		)
 	})
 
-	// Quick reply: this card's own draft, answered through RespondDecision.
+	// Check-ins put both actions below the draft. Translated button labels
+	// must never take columns from the editor or from navigation.
+	flight, inFlight := state.inFlight[card.DecisionID]
+	reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]
+	canSend := !blocked && reply != nil && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
+	send := streamButton{c.notificationControl(entry, CommandIdNotificationSend), l10n.T("Send"), canSend}
+	switch {
+	case inFlight && flight.done:
+		send.label = l10n.T("Sent")
+	case inFlight:
+		send.label = l10n.T("Sending…")
+	case card.IsReviewCheckin():
+		send.label = l10n.T("Steer & resume")
+	}
+
+	inlineSend := !card.IsReviewCheckin() && send.width()+1 < c.width
 	replyRow := len(stream.rows)
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		flight, inFlight := state.inFlight[card.DecisionID]
-		reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
-		canSend := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
-		sendLabel := " " + l10n.T("Send") + " "
-		if card.IsReviewCheckin() {
-			sendLabel = " " + l10n.T("Steer & resume") + " "
+		if inlineSend {
+			sendArea := uv.Rect(row.Max.X-send.width(), row.Min.Y, send.width(), 1)
+			c.drawButtons(frame, sendArea, entry, []streamButton{send})
+			row.Max.X = sendArea.Min.X - 1
 		}
-		switch {
-		case inFlight && flight.done:
-			sendLabel = " " + l10n.T("Sent") + " "
-		case inFlight:
-			sendLabel = " " + l10n.T("Sending…") + " "
-		}
-		sendWidth := min(chat.RawLine(sendLabel).Width(), row.Dx())
-		sendArea := uv.Rect(max(row.Max.X-sendWidth, 0), row.Min.Y, sendWidth, 1)
 		label, labelWidth := quickReplyLabel()
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
-			uv.Rect(row.Min.X, row.Min.Y, min(labelWidth, row.Dx()), 1),
-		)
-		input := uv.Rect(row.Min.X+labelWidth, row.Min.Y, max(sendArea.Min.X-(row.Min.X+labelWidth+1), 0), 1)
-		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
-		if input.Dx() > 0 {
-			dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
+		if labelWidth < row.Dx() {
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
+				uv.Rect(row.Min.X, row.Min.Y, labelWidth, 1))
+			row.Min.X += labelWidth
 		}
-		c.registerControl(c.notificationControl(entry, CommandIdNotificationSend), entry, sendArea, canSend)
-		sendStyle := chat.Muted()
-		if canSend {
-			sendStyle = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
+		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
+		editor.DrawSingleLinePrompt(frame, row, active && c.focused && !dashboard.ModalOpen())
+		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, row, true)
 	})
 
-	// Keep Ask separate so its translated label never displaces navigation.
-	if card.IsReviewCheckin() && !card.Suspended {
-		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-			reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
-			canAsk := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
-			c.drawButtons(frame, row, entry, []streamButton{
-				{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canAsk},
+	if !inlineSend && !card.Suspended {
+		addActions := func(buttons ...streamButton) {
+			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+				c.drawButtons(frame, row, entry, buttons)
 			})
-		})
+		}
+		if card.IsReviewCheckin() {
+			ask := streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canSend}
+			if ask.width()+1+send.width() <= c.width {
+				addActions(ask, send)
+			} else {
+				addActions(ask)
+				addActions(send)
+			}
+		} else {
+			addActions(send)
+		}
 	}
 
 	// Buttons: confirm a highlighted option, resume or open the session,

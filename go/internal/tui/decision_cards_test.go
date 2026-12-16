@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -659,6 +660,20 @@ func TestDecisionAskKeepsNarrowCardActionsVisible(t *testing.T) {
 		if !strings.Contains(text, label) {
 			t.Fatalf("missing %s on narrow card:\n%s", label, text)
 		}
+	}
+	t.Cleanup(func() { l10n.Configure("") })
+	d.config.Mut().Language = "fr"
+	typeDecisionText(d, "bonjour")
+	text = strings.Join(drawn(d, 80, 110), "\n")
+	for _, label := range []string{"bonjour", "Demander (maintenir la pause)", "Guider et reprendre"} {
+		if !strings.Contains(text, label) {
+			t.Fatalf("missing %s on narrow French card:\n%s", label, text)
+		}
+	}
+	control := priorityCardControl(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID})
+	control.Index = priorityCardReply
+	if area, ok := d.surfaceForm.ControlArea(control); !ok || area.Dx() < len("bonjour") {
+		t.Fatal("no usable draft input on narrow French card")
 	}
 	d.HandleKey(altKey('2'))
 	card.Suspended = true

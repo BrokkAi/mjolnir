@@ -183,8 +183,8 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view �
 │  │                                   ││┃   3  Push a clean subset                                                    ▐
 │                                      ││┃      Push a clean subset first while tricky pieces iterate.                 ▐
 │                                      ││┃ Alt+k ask · Enter steer & resume · Alt+1-9 choose                           ▐
-│                                      ││┃ Quick reply:                                                Steer & resume  ▐
-│                                      ││┃  Ask (keep paused)                                                          ▐
+│                                      ││┃ Quick reply:                                                                ▐
+│                                      ││┃  Ask (keep paused)   Steer & resume                                         ▐
 │                                      ││┃  Go to Session                                                              ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮

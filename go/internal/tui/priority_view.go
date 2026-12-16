@@ -240,18 +240,20 @@ func (c *streamContext) cardReplyControl(entry *NotificationEntry) SurfaceContro
 	return control
 }
 
-// button is one button of a card's last row.
+// streamButton is one action on a card.
 type streamButton struct {
 	control SurfaceControl
 	label   string
 	enabled bool
 }
 
+func (b streamButton) width() int { return cellWidth(b.label) + 2 }
+
 // drawButtons draws buttons along row, as many as fit.
 func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *NotificationEntry, buttons []streamButton) {
 	x := row.Min.X
 	for _, button := range buttons {
-		width := chat.RawLine(button.label).Width() + 2
+		width := button.width()
 		if x+width > row.Max.X {
 			break
 		}
