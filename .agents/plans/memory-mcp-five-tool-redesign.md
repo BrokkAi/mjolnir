@@ -26,7 +26,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 - [x] (2026-12-16 15:57Z) Agreed with the user on the five-tool MCP surface (`list_sessions`, `search_history`, `read_session`, `list_actions`, `summarize_actions`), folding action I/O drilldown into `list_actions` via orthogonal `action_ids` + budgeted `include_input`/`include_output` while keeping `list_actions` cross-session and `summarize_actions` separate.
 - [x] (2026-12-16 16:05Z) Authored initial ExecPlan in `.agents/plans/memory-mcp-five-tool-redesign.md`.
 - [x] (2026-12-16 16:28Z) Audited ExecPlan with Oracle (`gpt-6.3-astra`), verified all 10 findings directly against repository source, and incorporated every architectural, protocol-versioning, privacy, pagination, performance, CLI/HTTP, and validation revision into this ExecPlan.
-- [x] Milestone 1: Narrow history `command_preview` extraction, and `mvdan.cc/sh`-backed `CommandPatternKey` with real-fixture tests.
+- [x] Milestone 1: Narrow history `command_preview` extraction with the real Antigravity fixture.
+- [ ] Follow-up after the five public tools ship: executable-only command grouping.
 - [ ] Milestone 2: Core `HistoryQuery` v4 wire types, `RelayHistoryV4Protocol`, negotiated peer-protocol dispatch (`sessionruntime` -> `daemon` -> `history`), unified `go/internal/history/` engine, faithful v3 compatibility paths, and scaled query/EXPLAIN benchmark.
 - [ ] Milestone 3: `mj-memory` MCP 5-tool surface, `mjolnir_mcp.go` allowlist/privacy, `HistoryGuidance` and 9 golden files, HTTP `/api/v1/history/*` routes with `core.Refusal` 400 errors, `cli/api_client.go` + `client/http_sessions.go`, and `mj history` CLI + l10n catalog updates.
 - [ ] Milestone 4: Isolated-daemon + `mj-worker memory-mcp` end-to-end verification, rolling v3/v4 protocol tests, cross-OS vet/lint/sumcheck/race gates, and user docs updates (`sessions.md`, `profiles.md`, `security.md`, `troubleshooting.md`, `workspaces-bundles.md`, and `configuration.md`).
@@ -60,6 +61,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 
 ## Decision Log
+
+- The user split executable grouping into a separate review after the preview capture and five tools ship. The first version of the summary groups by tool, session or error. Command grouping below describes the follow-up on this branch.
 
 - 2026-12-16. The user selected grouping by the first literal command name visible in the preview. Keep arguments as text, including options and subcommands. Shell assignments before a command are separate syntax. Report wrappers such as env and sudo as written. If a command name is dynamic or unavailable, use the tool name. This supersedes the earlier plan to infer subcommands.
 

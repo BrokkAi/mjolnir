@@ -760,12 +760,6 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 						argv[i] = "[redacted:credential]"
 					}
 				}
-				// A literal executable can contain spaces or shell operators.
-				executable, err := syntax.Quote(argv[0], syntax.LangBash)
-				if err != nil {
-					return nil // NUL cannot occur in an executable name.
-				}
-				argv[0] = executable
 				preview = strings.Join(argv, " ")
 			}
 			break
@@ -831,10 +825,6 @@ func transcriptASCIIWhitespace(b byte) bool {
 		return true
 	}
 	return false
-}
-
-func launcherName(basename string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 }
 
 func isShellInterpreterName(basename string) bool {
@@ -1364,7 +1354,7 @@ invocations:
 		}
 		words = append(words, basename)
 		// Windows launchers use the same command grammar as their Unix names.
-		basename = launcherName(basename)
+		basename = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
