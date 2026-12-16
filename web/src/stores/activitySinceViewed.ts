@@ -8,7 +8,6 @@ import {
   notificationsIgnored,
   projectActivity,
   retainActivity,
-  visibleDecisionCards,
   workCompleteEntryId,
   type ActivityEntry,
   type ActivityQueue,
@@ -70,26 +69,12 @@ export function installActivitySinceViewed(): () => void {
       return;
     }
     const rows = Object.values(session.sessionsById);
-    const rowById = new Map(rows.map(row => [row.id, row]));
-    const decisionSessions = new Set(visibleDecisionCards(session.decisionCards, rowById).map(card => card.session_id));
     const next = new Map<string, ActivityFallbackEpisode>();
-    const hiddenFallbackIds = new Set<string>();
     for (const row of rows) {
-      const hasDecision = decisionSessions.has(row.id);
       const dismissal = row.notification_dismissal;
       const generation = dismissal && 'failure' in dismissal ? dismissal.failure.generation : undefined;
       const previous = episodes.get(row.id);
-      if (!hasFallbackActivity(row, hasDecision)) {
-        // Keep an already-tracked cardless needs_input identity while an open
-        // decision temporarily hides it so clearing the decision does not mint
-        // a brand-new unread occurrence for the same question.
-        if (hasDecision && hasFallbackActivity(row, false) &&
-            previous && previous.attention === row.attention && previous.generation === generation) {
-          next.set(row.id, previous);
-          hiddenFallbackIds.add(previous.id);
-        }
-        continue;
-      }
+      if (!hasFallbackActivity(row)) continue;
       if (previous && previous.attention === row.attention && previous.generation === generation) {
         next.set(row.id, previous);
       } else {
@@ -121,11 +106,6 @@ export function installActivitySinceViewed(): () => void {
       }
     }
     for (const row of rows) {
-      const hidden = episodes.get(row.id);
-      if (hidden && hiddenFallbackIds.has(hidden.id)) {
-        hiddenIds.add(hidden.id);
-        if (unmuted.has(row.id)) suppress.add(hidden.id);
-      }
       const work = row.verdict?.work_complete;
       if (!work) continue;
       const id = workCompleteEntryId(row.id, work.episode_id);

@@ -30,3 +30,33 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   assert.equal(model.effectiveAttention(suspended, new Map([['suspended', 1]])), 'needs_input');
   assert.equal(model.buildTree({ parent, child }).treeAttention(parent), 'needs_input');
 });
+
+test('AFK lists the Decisions sessions once in inbox order, including skipped cards', async () => {
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
+    tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+    bundle: true, write: false, platform: 'node', format: 'esm',
+    plugins: [{ name: "catalog", setup(build) {
+      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: "catalog", namespace: "stub" }));
+      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export let activeLocale, t, tc, tn;" }));
+    } }],
+  });
+  const { decisionInbox } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+  const rows = {
+    work: { id: 'work', verdict: { work_complete: { episode_id: 'ep', idle_since_ms: 100 } } },
+    parent: { id: 'parent', attention: 'needs_input' },
+    important: { id: 'important', attention: 'important' },
+    review: { id: 'review', notifications_ignored: true },
+    muted: { id: 'muted', notifications_ignored: true },
+    paused: { id: 'paused', lifecycle: 'suspended' },
+    live: { id: 'live', notification_card: { has_decision_form: true, since_ms: 2 } },
+    native: { id: 'native', notification_card: { badge: 'needs_input', form: { source: 'native', raised_at_ms: 3 } } },
+  };
+  const cards = ['review', 'paused', 'muted', 'review'].map((session_id, i) => ({
+    session_id, decision_id: String(i), status: 'open', created_at_ms: 5 + i,
+    kind: session_id === 'review' ? 'review_checkin' : 'standard', hidden_in_priority: session_id === 'muted',
+  }));
+  const { waiting, count } = decisionInbox(rows, cards, {}, ['decision:1', 'decision:3']);
+  assert.equal(count, 6);
+  assert.deepEqual(waiting, [rows.review, rows.native, rows.live, rows.work, rows.paused]);
+});

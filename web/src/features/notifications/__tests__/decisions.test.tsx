@@ -32,7 +32,8 @@ it('shows the problem and labeled recommendation before choices, then evidence a
 });
 
 it('accepts older snapshots and renders live delta cards interleaved with inbox entries by time', () => {
-  const row = liveRow('s1', { title: 'Session one', attention: 'important', last_message_at_ms: 1 });
+  const row = liveRow('s1', { title: 'Session one', attention: 'important', last_message_at_ms: 1,
+    notification_card: { badge: 'important', entries: [], since_ms: 1, dismissal: null, holder: null, form: null } });
   const newer = { ...card, created_at_ms: 5 };
   useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));
   render(<NotificationsView />);

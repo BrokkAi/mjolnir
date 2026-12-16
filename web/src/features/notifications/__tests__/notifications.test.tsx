@@ -67,6 +67,7 @@ describe('Notifications inbox', () => {
     hydrate([
       liveRow('s1', {
         title: 'Needs a decision',
+        notification_card: card({ entries: [], since_ms: NOW - 1_000 }),
         attention: 'needs_input',
         last_message_at_ms: NOW - 1_000,
       }),
@@ -80,7 +81,7 @@ describe('Notifications inbox', () => {
         attention: 'important',
         notification_card: card({ badge: 'important', since_ms: NOW - 5_000 }),
       }),
-      liveRow('s6', { title: 'Tied question', attention: 'needs_input', last_message_at_ms: NOW - 500 }),
+      liveRow('s6', { title: 'Tied question', notification_card: card({ entries: [], since_ms: NOW - 500 }), attention: 'needs_input', last_message_at_ms: NOW - 500 }),
       liveRow('s4', {
         title: 'Muted session',
         attention: 'needs_input',

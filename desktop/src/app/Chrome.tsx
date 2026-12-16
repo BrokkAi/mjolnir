@@ -4,7 +4,7 @@ import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, 
 import type { SessionRow } from '@/api/types';
 import { quotaRemainingPercent } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
-import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
+import { useDecisionInbox } from './useDecisionInbox';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
@@ -103,17 +103,6 @@ function UpdateButton() {
   );
 }
 
-function useDecisionCount(): number {
-  const rows = useSessionStore(state => state.sessionsById);
-  const cards = useSessionStore(state => state.decisionCards);
-  const acceptedWork = useSessionStore(state => state.acceptedWorkCompleteDismissals);
-  return useMemo(() => {
-    const all = Object.values(rows);
-    const byId = new Map(all.map(row => [row.id, row]));
-    return flattenDecisionGroups(decisionSessionGroups(visibleDecisionCards(cards, byId), byId, all.filter(hasLiveElicitation), acceptedWork)).length;
-  }, [rows, cards, acceptedWork]);
-}
-
 export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
@@ -124,7 +113,7 @@ export function TitleBar() {
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
   const unseen = useActivitySinceViewed();
-  const decisions = useDecisionCount();
+  const decisions = useDecisionInbox().count;
   const attention = decisions > 0 ? decisions : unseen;
   const navigate = (next: Route) => useUiStore.getState().navigate(next);
   const ThemeIcon = THEME_ICON[theme];
@@ -178,7 +167,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const all = Object.values(rows);
   const totalSessions = meta?.total_sessions ?? all.length;
   const activityCount = useActivitySinceViewed();
-  const decisionCount = useDecisionCount();
+  const decisionCount = useDecisionInbox().count;
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
