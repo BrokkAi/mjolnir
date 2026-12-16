@@ -203,9 +203,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	}
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		flight, inFlight := state.inFlight[card.DecisionID]
-		_, _, hasChoice := dashboard.selectedDecisionOption(card)
-		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice && (active || !c.conversation), active)
+		text, style := c.decisionStatusText(card, active)
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(text, row.Dx(), TruncatePlain), style))),
 			row,

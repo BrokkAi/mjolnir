@@ -973,6 +973,16 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	d.SetDecisionCards([]core.DecisionCard{checkin})
 	draw()
 	d.decisionReplyMut(checkin.DecisionID, session.ID).editor.SetSingleLinePromptText("Why")
+	d.HandleKey(key(tea.KeyEnd))
+	if lines := draw(); !anyLineContains(lines, "Enter edit reply") || !anyLineContains(lines, "Quick reply: Why") {
+		t.Fatalf("visible inbox draft in navigation mode: %v", lines)
+	}
+	if sent := d.HandleKey(key(tea.KeyEnter)); !d.inlineDecisions.editing || d.decisionBlocked(&checkin) {
+		t.Fatalf("Enter should focus the visible inbox draft: %#v", sent)
+	}
+	d.HandleKey(key(tea.KeyEscape))
+	d.HandleKey(key(tea.KeyHome))
+	draw()
 	if sent := d.HandleKey(altKey('k')); d.decisionBlocked(&checkin) {
 		t.Fatalf("sent a hidden inbox draft: %#v", sent)
 	}
@@ -998,6 +1008,13 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	}
 	d.DecisionResponseFinished(checkin.DecisionID, questionAction.CommandID, nil)
 	typeDecisionText(d, "Proceed")
+	draw()
+	d.HandleKey(key(tea.KeyEscape))
+	draw()
+	if sent := d.HandleKey(key(tea.KeyEnter)); !d.inlineDecisions.editing || d.decisionBlocked(&checkin) {
+		t.Fatalf("Enter after Escape should only focus the editor: %#v", sent)
+	}
+	draw()
 	instruction, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
 	if !ok || instruction.Kind != core.DecisionResponseKindNote || instruction.Note != "Proceed" || instruction.DecisionID != checkin.DecisionID {
 		t.Fatalf("check-in instruction %#v", instruction)

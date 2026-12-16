@@ -501,7 +501,9 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 	case decisionControlQA:
 		d.toggleDecisionContext(card, control.Index)
 	case decisionControlReply:
-		d.inlineDecisions.edit()
+		if !d.decisionBlocked(card) {
+			d.inlineDecisions.edit()
+		}
 	case decisionControlSteer:
 		text := d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText()
 		if strings.TrimSpace(text) != "" {
@@ -946,14 +948,10 @@ func decisionAge(nowMs, createdMs int64) string {
 	}
 }
 
-func decisionStatusText(
-	dashboard *DashboardState,
-	card *core.DecisionCard,
-	flight decisionInFlight,
-	inFlight, hasChoice, active bool,
-) (string, chat.Style) {
+func (c *streamContext) decisionStatusText(card *core.DecisionCard, active bool) (string, chat.Style) {
 	palette := chat.ThemePalette()
-	state := &dashboard.notifications.decisions
+	state := &c.dashboard.notifications.decisions
+	flight, inFlight := state.inFlight[card.DecisionID]
 	switch {
 	case inFlight && flight.done:
 		return l10n.T("Sent — waiting for the card to clear."), chat.Muted()
@@ -969,8 +967,7 @@ func decisionStatusText(
 	if active && state.qaArmed == card.DecisionID {
 		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
-	if hasChoice {
-		_, index, _ := dashboard.selectedDecisionOption(card)
+	if _, index, chosen := c.dashboard.selectedDecisionOption(card); chosen && (active || !c.conversation) {
 		return l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
 	}
 	// The keys act on the active card, so only it advertises them.
@@ -978,7 +975,9 @@ func decisionStatusText(
 		return "", chat.Muted()
 	}
 	hints := []string{l10n.T("Alt+k ask · Enter steer · Alt+1-9 choose")}
-	if card.IsReviewCheckin() {
+	if c.conversation && c.dashboard.inlineDecisions.replyEnter() == decisionControlReply {
+		hints[0] = l10n.T("Alt+k ask · Enter edit reply · Alt+1-9 choose")
+	} else if card.IsReviewCheckin() {
 		hints[0] = l10n.T("Alt+k ask · Enter steer & resume · Alt+1-9 choose")
 	}
 	if len(card.ContextQA) > 0 {
@@ -1006,6 +1005,15 @@ func (pane *inlineDecisionPane) edit() {
 	pane.editing, pane.revealInput = true, true
 }
 
+// Without a highlighted option, Enter belongs to the focused field.
+// A draft can be visible while the user is still navigating the card.
+func (pane *inlineDecisionPane) replyEnter() decisionControlKind {
+	if pane.editing {
+		return decisionControlSteer
+	}
+	return decisionControlReply
+}
+
 // Keyboard actions can reach a draft outside the viewport, including one
 // written in Priority. Reveal it before a fresh press can submit it.
 func (d *DashboardState) decisionActionKey(card *core.DecisionCard, conversation bool, kind decisionControlKind, repeat bool) DashboardAction {
@@ -1016,7 +1024,8 @@ func (d *DashboardState) decisionActionKey(card *core.DecisionCard, conversation
 	if conversation && !d.decisionBlocked(card) && (kind != decisionControlConfirm || d.inlineDecisions.editing) {
 		input := control
 		input.Kind = decisionControlReply
-		if _, visible := d.surfaceForm.ControlArea(input); !visible {
+		// ControlArea also remembers controls scrolled out of view.
+		if !d.surfaceForm.IsEnabled(input) {
 			d.inlineDecisions.edit()
 			return DashboardActionNone{}
 		}
@@ -1035,8 +1044,15 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	}
 	pane := &d.inlineDecisions
 	pressed := readPaneKey(key)
-	if pressed.code == tea.KeyTab {
+	switch pressed.code {
+	case tea.KeyTab:
 		return nil
+	case tea.KeyEscape:
+		if !pane.editing {
+			return nil
+		}
+		pane.editing, pane.revealInput = false, false
+		return DashboardActionNone{}
 	}
 
 	// Once typing starts the single-line editor owns horizontal motion.
@@ -1045,10 +1061,6 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	if !vertical && !d.decisionBlocked(card) && (pane.editing || chat.IsCharKeyCode(pressed.code) || key.Text != "") {
 		reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
 		action := d.editQuickReply(reply, key)
-		if pressed.code == tea.KeyEscape {
-			pane.editing = false
-			return DashboardActionNone{}
-		}
 		if action != nil {
 			pane.edit()
 			return action
@@ -1084,7 +1096,7 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		if card.Suspended {
 			kind = decisionControlResume
 		} else if _, _, chosen := d.selectedDecisionOption(card); !chosen {
-			kind = decisionControlSteer
+			kind = pane.replyEnter()
 		}
 		return d.decisionActionKey(card, true, kind, key.IsRepeat)
 	default:
