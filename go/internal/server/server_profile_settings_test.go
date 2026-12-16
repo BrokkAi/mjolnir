@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,11 +30,18 @@ type profileSettingsBackend struct {
 	loginAsked  *client.LoginTerminalRequest
 	inputs      []client.TerminalInput
 	reloads     int
+	prepared    []core.HarnessProfile
+	prepareErr  error
 }
 
 func (b *profileSettingsBackend) ReloadConfig(context.Context) error {
 	b.reloads++
 	return nil
+}
+
+func (b *profileSettingsBackend) PrepareManagedProfile(_ context.Context, profile core.HarnessProfile) error {
+	b.prepared = append(b.prepared, profile)
+	return b.prepareErr
 }
 
 func (b *profileSettingsBackend) MachineDiscoverSetup(_ context.Context, request client.DiscoverSetupRequest) (client.SetupDetection, error) {
@@ -323,6 +331,10 @@ home = `+jsonString(home)+`
 	if valueMember(response, "profile_id") != "claude-2" || valueMember(response, "sign_in") != true || backend.reloads != 1 {
 		t.Fatalf("managed claude response = %s (reloads %d)", answer, backend.reloads)
 	}
+	if len(backend.prepared) != 1 || backend.prepared[0].Kind != core.HarnessKindClaude ||
+		filepath.Base(backend.prepared[0].Home) != "claude" {
+		t.Fatalf("prepared profiles = %+v", backend.prepared)
+	}
 	page := valueMember(response, "page")
 	if path := mustMarshal(t, valueMember(page, "path")); path != `["profiles","claude-2"]` {
 		t.Fatalf("page path = %s", path)
@@ -363,6 +375,9 @@ home = `+jsonString(home)+`
 	if valueMember(response, "profile_id") != "dsh" || valueMember(response, "sign_in") != false {
 		t.Fatalf("managed dsh response = %s", answer)
 	}
+	if len(backend.prepared) != 2 || backend.prepared[1].Kind != core.HarnessKindDsh {
+		t.Fatalf("prepared profiles = %+v", backend.prepared)
+	}
 	if strings.Contains(answer, key) {
 		t.Fatalf("the managed API key reached the response: %s", answer)
 	}
@@ -387,6 +402,28 @@ home = `+jsonString(home)+`
 	if actions := settingsActions(valueMember(response, "page")); len(actions) == 0 ||
 		valueMember(actions[0], "disabled_reason") != "This profile needs no interactive sign-in." {
 		t.Fatalf("DSH Sign in = %s", mustMarshal(t, valueMember(response, "page")))
+	}
+
+	// A failed install leaves the draft unsaved and tells the viewer why.
+	backend.prepareErr = errors.New("download refused")
+	status, answer, _ = managed("dsh", &keyPtr)
+	if status != http.StatusBadGateway || !strings.Contains(answer, "Could not install DSH: download refused") {
+		t.Fatalf("managed setup with failed install: %d %s", status, answer)
+	}
+	config, err = core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := config.Profiles["dsh-2"]; found {
+		t.Fatal("a failed install saved a profile")
+	}
+	backend.prepareErr = nil
+	status, answer, response = managed("antigravity", nil)
+	if status != http.StatusOK || valueMember(response, "profile_id") != "antigravity" || valueMember(response, "sign_in") != true {
+		t.Fatalf("managed antigravity: %d %s", status, answer)
+	}
+	if len(backend.prepared) == 0 || backend.prepared[len(backend.prepared)-1].Kind != core.HarnessKindAntigravity {
+		t.Fatalf("prepared profiles = %+v", backend.prepared)
 	}
 }
 
