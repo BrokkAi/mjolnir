@@ -239,8 +239,8 @@ const (
 	// order the guard executes them.
 	wantEnterModes = "\x1b[?1049h" +
 		"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h" +
-		"\x1b[?1004h\x1b[?2004h"
-	wantLeaveModes = "\x1b[?2004l\x1b[?1004l" +
+		"\x1b[?2004h"
+	wantLeaveModes = "\x1b[?2004l" +
 		"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l" +
 		"\x1b[?1049l"
 )
@@ -313,36 +313,6 @@ func TestAFailedEntryRestoresRawModeAndReleasesTheNotices(t *testing.T) {
 		t.Fatalf("the terminal was left in raw mode:\n got %s\nwant %s", got, cooked)
 	}
 	claimTerminalNotices().Close()
-}
-
-func TestWorkCompleteViewersFollowTerminalFocus(t *testing.T) {
-	fake := newFakeTerminal(t, 80, 24, true)
-	terminal := fake.enterGuard()
-	events, err := terminal.startInput()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Another surface consumes the event before the dashboard starts.
-	fake.typed("\x1b[O")
-	if event := nextEvent(t, events).msg; event != (tea.BlurMsg{}) {
-		t.Fatalf("focus lost: %#v", event)
-	}
-	dashboard := populatedDashboard()
-	active := titledPaneChat()
-	c := &dashboardContext{
-		terminal: terminal, dashboard: dashboard, chats: focusedChats(dashboard, active),
-		drawnChatSessions: []string{active.SessionID()},
-	}
-	if viewers := c.workCompleteViewers(); len(viewers) != 0 {
-		t.Fatalf("unfocused work complete viewers = %v", viewers)
-	}
-	fake.typed("\x1b[I")
-	if event := nextEvent(t, events).msg; event != (tea.FocusMsg{}) {
-		t.Fatalf("focus regained: %#v", event)
-	}
-	if viewers := c.workCompleteViewers(); len(viewers) == 0 {
-		t.Fatal("focus did not restore work complete viewers")
-	}
 }
 
 func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
@@ -487,10 +457,6 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 	}
 	describe := func(msg tea.Msg) string {
 		switch msg := msg.(type) {
-		case tea.BlurMsg:
-			return "blur"
-		case tea.FocusMsg:
-			return "focus"
 		case tea.KeyPressMsg:
 			return msg.String()
 		case tea.MouseClickMsg:
@@ -513,11 +479,6 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 		{[]string{"\x1b\x1b[Z"}, []string{"esc", "[", "Z"}},
 		{[]string{"\x1b\x1b"}, []string{"esc"}},
 		{[]string{"\x1b\x1b[<0;10;5M"}, []string{"esc", "[", "<", "0", ";", "1", "0", ";", "5", "M"}},
-		// Focus reports belong to the terminal, even beside a legacy Escape.
-		{[]string{"\x1b\x1b[O"}, []string{"esc", "blur"}},
-		{[]string{"\x1b\x1b[I"}, []string{"esc", "focus"}},
-		{[]string{"\x1b\x1b", "[O"}, []string{"esc", "blur"}},
-		{[]string{"\x1b\x1b[", "I"}, []string{"esc", "focus"}},
 		{[]string{"\x1ba"}, []string{"alt+a"}},
 		// The next key is the next event: no series left an event behind.
 		{[]string{"z"}, []string{"z"}},
@@ -782,8 +743,8 @@ func TestTheTerminalModesAreSetAndResetInPairs(t *testing.T) {
 			reset = append(reset, strings.TrimPrefix(event, "reset "))
 		}
 	}
-	wantSet := []string{"?1049", "?1000", "?1002", "?1003", "?1015", "?1006", "?1004", "?2004", "?25"}
-	wantReset := []string{"?2004", "?1004", "?1006", "?1015", "?1003", "?1002", "?1000", "?1049"}
+	wantSet := []string{"?1049", "?1000", "?1002", "?1003", "?1015", "?1006", "?2004", "?25"}
+	wantReset := []string{"?2004", "?1006", "?1015", "?1003", "?1002", "?1000", "?1049"}
 	if strings.Join(set, " ") != strings.Join(wantSet, " ") || strings.Join(reset, " ") != strings.Join(wantReset, " ") {
 		t.Fatalf("modes set %v and reset %v; want %v and %v", set, reset, wantSet, wantReset)
 	}

@@ -83,7 +83,7 @@ interface SessionState {
   sessionsById: Record<string, SessionRow>;
   acceptedDismissals: Record<string, AcceptedDismissal>;
   acceptedWorkCompleteDismissals: Record<string, string>;
-  dismissWorkComplete: (row: SessionRow, viewed?: boolean) => Promise<void>;
+  dismissWorkComplete: (row: SessionRow) => Promise<void>;
   details: Record<string, SessionDetail>;
   missingSessions: Record<string, true>;
   onDemandOrder: string[];
@@ -396,28 +396,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessionsById: {},
   acceptedDismissals: {},
   acceptedWorkCompleteDismissals: {},
-  dismissWorkComplete: async (row, viewed = false) => {
+  dismissWorkComplete: async row => {
     const episode = row.verdict?.work_complete?.episode_id;
-    if (!episode || get().acceptedWorkCompleteDismissals[row.id] === episode) return;
+    if (!episode) return;
     const generation = bootGeneration;
     const incarnation = get().snapshotIncarnation;
-    // Hide the episode before the next paint. Restore it on failure only if
-    // the same episode is still current.
-    const hide = (hidden: boolean) => set(state => {
+    await get().dispatchAction({ action: "dismiss-notification", session_id: row.id, target: { work_complete: { episode_id: episode } } });
+    set(state => {
       if (generation !== bootGeneration || incarnation !== state.snapshotIncarnation || state.sessionsById[row.id]?.verdict?.work_complete?.episode_id !== episode) return state;
       const acceptedWorkCompleteDismissals = { ...state.acceptedWorkCompleteDismissals, [row.id]: episode };
-      if (!hidden) delete acceptedWorkCompleteDismissals[row.id];
       const next = { ...state, acceptedWorkCompleteDismissals };
       return { acceptedWorkCompleteDismissals, ...derived(next, state.sessionsById, [row.id], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
     });
-    if (viewed) hide(true);
-    try {
-      await get().dispatchAction({ action: 'dismiss-notification', session_id: row.id, target: { work_complete: { episode_id: episode } } });
-      if (!viewed) hide(true);
-    } catch (error) {
-      if (viewed) hide(false);
-      throw error;
-    }
   },
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
@@ -937,20 +927,8 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
     work_complete_ignored: summary.work_complete_ignored === true } as SessionRow;
 }
 
-/** A conversation acknowledges only episodes raised while it is visible.
- * Opening an existing notice is a separate gesture on the card. */
-export function watchViewedWorkComplete(sessionId: string) {
-  return useSessionStore.subscribe((state, previous) => {
-    const row = state.sessionsById[sessionId];
-    const episode = row?.verdict?.work_complete?.episode_id;
-    if (!episode || previous.sessionsById[sessionId]?.verdict?.work_complete?.episode_id === episode ||
-        document.visibilityState !== 'visible' || !document.hasFocus() || useUiStore.getState().layers.length) return;
-    acknowledgeWorkComplete(row);
-  });
-}
-
 export function acknowledgeWorkComplete(row: SessionRow) {
-  void useSessionStore.getState().dismissWorkComplete(row, true).catch(error => useUiStore.getState().pushToast('error', describe(error)));
+  void useSessionStore.getState().dismissWorkComplete(row).catch(error => useUiStore.getState().pushToast('error', describe(error)));
 }
 
 function describe(error: unknown): string {

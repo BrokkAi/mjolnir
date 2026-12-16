@@ -10,7 +10,8 @@
 // of (ultraviolet's cancellable reader and terminal reader), with the ESC
 // bytes that are the Escape key decided as crossterm decides them.
 //
-// The guard also requests focus reports for Work Complete acknowledgements.
+// Terminal modes are written as crossterm writes them (same sequences, same
+// order), so a terminal sees the same session from either build.
 
 package cli
 
@@ -25,7 +26,6 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -52,9 +52,9 @@ const (
 		ansi.SetModeMouseAnyEvent + ansi.SetModeMouseExtUrxvt + ansi.SetModeMouseExtSgr
 	disableMouseCapture = ansi.ResetModeMouseExtSgr + ansi.ResetModeMouseExtUrxvt +
 		ansi.ResetModeMouseAnyEvent + ansi.ResetModeMouseButtonEvent + ansi.ResetModeMouseNormal
-	// Only a focused terminal can acknowledge newly completed work.
-	enterInputModes = enableMouseCapture + ansi.SetModeFocusEvent + ansi.SetModeBracketedPaste
-	leaveInputModes = ansi.ResetModeBracketedPaste + ansi.ResetModeFocusEvent + disableMouseCapture
+	// EnableBracketedPaste and DisableBracketedPaste.
+	enableBracketedPaste  = ansi.SetModeBracketedPaste
+	disableBracketedPaste = ansi.ResetModeBracketedPaste
 	// BeginSynchronizedUpdate and EndSynchronizedUpdate.
 	beginSynchronizedUpdate = ansi.SetModeSynchronizedOutput
 	endSynchronizedUpdate   = ansi.ResetModeSynchronizedOutput
@@ -132,7 +132,7 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
 			}
 		}
-		if err := g.write(leaveInputModes + leaveAlternateScreen); err != nil {
+		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
 			slog.Warn("could not restore terminal screen and input modes", "error", err)
 		}
 		if err := console.Restore(); err != nil {
@@ -162,7 +162,7 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 	// slow on long sessions, and pane-scoped selection needs the button and
 	// drag reports too. Shift+drag still reaches the terminal's own
 	// selection.
-	if err := g.write(enterAlternateScreen + enterInputModes); err != nil {
+	if err := g.write(enterAlternateScreen + enableMouseCapture + enableBracketedPaste); err != nil {
 		return nil, l10n.Errorf("enter alternate screen and enable terminal input modes: %w", err)
 	}
 	columns, rows, err := console.GetSize()
@@ -335,7 +335,7 @@ func (g *terminalGuard) close() {
 				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
 			}
 		}
-		if err := g.write(leaveInputModes + leaveAlternateScreen); err != nil {
+		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
 			slog.Warn("could not restore terminal screen and input modes", "error", err)
 		}
 		if err := g.console.Restore(); err != nil {
@@ -352,10 +352,7 @@ func (g *terminalGuard) close() {
 
 // terminalInput is what reads and decodes the terminal's input.
 type terminalInput struct {
-	// The reader sees focus reports even during startup or an overlay.
-	// Terminals without focus reporting start active.
-	blurred atomic.Bool
-	reader  interface {
+	reader interface {
 		Cancel() bool
 		Close() error
 	}
@@ -426,18 +423,11 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 	}()
 
 	done := make(chan struct{})
-	input := &terminalInput{reader: reader, stopReading: stopReading, done: done}
 	go func() {
 		defer close(done)
 		// The decoder's sends do not watch ctx, so every event is taken
 		// until it has ended.
 		for event := range decoded {
-			switch event.(type) {
-			case uv.BlurEvent:
-				input.blurred.Store(true)
-			case uv.FocusEvent:
-				input.blurred.Store(false)
-			}
 			if msg, ok := translateTerminalEvent(event); ok {
 				send(terminalEvent{msg: msg})
 			}
@@ -450,7 +440,7 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 		<-resizeDone
 		close(events)
 	}()
-	return input, events, nil
+	return &terminalInput{reader: reader, stopReading: stopReading, done: done}, events, nil
 }
 
 // kittyEscapeKey is the Escape key as the Kitty keyboard protocol reports it
@@ -494,14 +484,6 @@ type crosstermEscapeReader struct {
 	pasting bool
 	// marked is how much of the next paste marker the input has ended with.
 	marked int
-	// The second ESC of a trailing pair can begin a split focus report.
-	pairAt time.Time
-}
-
-// Leave CSI I and CSI O for the terminal decoder, including a partial CSI
-// that it will finish on the next read. Neither report is keyboard input.
-func focusReportAfterESC(b []byte) bool {
-	return len(b) > 0 && b[0] == '[' && (len(b) == 1 || b[1] == 'I' || b[1] == 'O')
 }
 
 // crosstermEscapeGrowth bounds what one read grows to. Each ESC pair becomes
@@ -518,22 +500,13 @@ func (e *crosstermEscapeReader) Read(p []byte) (int, error) {
 	read := e.input[:n]
 	more := n == len(e.input)
 	given := p[:0]
-	if !e.pairAt.IsZero() && n > 0 {
-		if focusReportAfterESC(read) && time.Since(e.pairAt) < uv.DefaultEscTimeout {
-			given = append(given, ansi.ESC)
-		}
-		e.pairAt = time.Time{}
-	}
 	for i := 0; i < len(read); i++ {
 		if read[i] == ansi.ESC && !e.pasting {
 			pair := i+1 < len(read) && read[i+1] == ansi.ESC
 			if pair || (i+1 == len(read) && !more) {
 				given = append(given, kittyEscapeKey...)
-				if pair && !focusReportAfterESC(read[i+2:]) {
+				if pair {
 					i++
-					if i+1 == len(read) {
-						e.pairAt = time.Now()
-					}
 				}
 				// The ESC is a key, not the start of a paste marker.
 				e.marked = 0

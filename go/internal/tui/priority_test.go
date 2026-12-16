@@ -4871,26 +4871,15 @@ func TestServedDecisionAttentionDoesNotCreateNotification(t *testing.T) {
 	}
 }
 
-func TestWorkCompleteInVisibleConversationAndGoToSession(t *testing.T) {
+func TestWorkCompleteGoToSessionDismissesDisplayedEpisode(t *testing.T) {
 	d := priorityDashboard()
 	verdicts := *d.sessionVerdicts.Get()
 	v := d.verdict("d1")
-	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "viewed", IdleSinceMs: 100}
-	verdicts.Insert("d1", v)
-	actions := d.SetSessionVerdicts(verdicts, "d1")
-	if len(actions) != 1 || actions[0].SessionID != "d1" || actions[0].Target != (core.NotificationDismissalWorkComplete{EpisodeID: "viewed"}) {
-		t.Fatalf("viewed work: %#v", actions)
-	}
-	d.SetPriorityTab(PriorityTabDecisions)
-	d.ShowPriority()
-	if slices.ContainsFunc(d.priorityDeck(), func(e NotificationEntry) bool { return e.workComplete != nil }) {
-		t.Fatal("already viewed work reached Decisions")
-	}
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "later", IdleSinceMs: 200}
-	verdicts = *d.sessionVerdicts.Get()
 	verdicts.Insert("d1", v)
 	d.SetSessionVerdicts(verdicts)
-	d.NotificationDismissalFinished("d1", actions[0].Target, 0, nil)
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.ShowPriority()
 	d.focus = FocusNotifications
 	drawn(d, 140, 90)
 	area, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "d1", EpisodeID: "later"})

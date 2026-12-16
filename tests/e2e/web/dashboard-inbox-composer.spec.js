@@ -506,7 +506,7 @@ test('Activity shows user choices and dismissals as read-only events on a phone'
   }
 });
 
-test('Work Complete skips Decisions for the conversation already on screen', async ({ browser }) => {
+test('Work Complete stays in Decisions until Open Session dismisses the chosen episode', async ({ browser }) => {
   const active = liveSession('s1', { title: 'Visible work' });
   const other = liveSession('s2', { title: 'Other work' });
   server.setSnapshot(snapshot({ sessions: [active, other] }));
@@ -520,6 +520,12 @@ test('Work Complete skips Decisions for the conversation already on screen', asy
       verdict: { ...row.verdict, work_complete: { episode_id: 'done-' + row.id, completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } },
     });
     server.publishDelta({ sessions: { s1: complete(active), s2: complete(other) } });
+    await page.evaluate(() => { location.hash = 'priority'; });
+    await page.getByRole('tab', { name: 'Decisions (2)' }).click();
+    const cards = page.locator('article').filter({ hasText: 'Agent has finished its work' });
+    await expect(cards).toHaveCount(2);
+    expect(postedActions(server).filter(body => body.action === 'dismiss-notification')).toEqual([]);
+    await cards.filter({ hasText: 'Visible work' }).getByRole('button', { name: /Open Session/ }).click();
     await expect.poll(() => postedActions(server).filter(body => body.action === 'dismiss-notification')).toEqual([
       { action: 'dismiss-notification', session_id: 's1', target: { work_complete: { episode_id: 'done-s1' } } },
     ]);

@@ -579,9 +579,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetTargetStorage(update.Storage)
 	c.dashboard.SetContainerCapacities(update.ContainerCapacities)
 	c.selectWorkspace(next)
-	for _, action := range c.dashboard.SetSessionVerdicts(update.Verdicts, c.workCompleteViewers()...) {
-		spawnNotificationDismissal(c, action)
-	}
+	c.dashboard.SetSessionVerdicts(update.Verdicts)
 	c.applyRuntimeRecords(
 		update.Records,
 		update.Sessions,
@@ -594,16 +592,6 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetMoveSnapshot(update.Moves)
 	c.applyRuntimeLifecycles(update.Lifecycles)
 	refreshSubagentCounts(c.chats, c.dashboard)
-}
-
-func (c *dashboardContext) workCompleteViewers() []string {
-	if c.terminal != nil && c.terminal.input != nil && c.terminal.input.blurred.Load() {
-		return nil
-	}
-	if c.shutdownRequestedAt != nil || c.dashboard.ModalOpen() {
-		return nil
-	}
-	return slices.DeleteFunc(c.conversationsOnScreen(), func(id string) bool { return c.chats[id] == nil })
 }
 
 func (c *dashboardContext) applyRuntimeLifecycles(lifecycles []wiretypes.RuntimeLifecycleView) {

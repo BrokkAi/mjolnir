@@ -7,7 +7,7 @@ import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
 import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, projectActivity, activityEntries } from '../notificationsLogic';
-import { watchViewedWorkComplete, pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
+import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { installActivitySinceViewed } from '../../../stores/activitySinceViewed';
 import { jsonResponse, liveRow, loadScreens, metadata, mockFetch, summaryRow } from '../../../test-utils';
@@ -2797,45 +2797,19 @@ it('ignores current and future work completions in Decisions while keeping Activ
   expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [])).toBe(0);
 });
 
-it.each(['header', 'card'])('acknowledges new work while viewing and opens the displayed episode from the %s', source => {
+it.each(['header', 'card'])('opens the session and dismisses the displayed work episode from the %s', source => {
   const base = liveRow('done');
   const work = (episode_id: string) => ({ ...base, verdict: { ...base.verdict, work_complete: { episode_id, completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } });
-  hydrate([base], []);
+  hydrate([work('later')], []);
   const dispatch = vi.fn().mockResolvedValue(undefined);
   useSessionStore.setState({ dispatchAction: dispatch });
   useUiStore.setState({ priorityTab: 'decisions', layers: [], skippedDecisionKeys: [], replyDrafts: {} });
-  const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
-  const stop = watchViewedWorkComplete('done');
-  try {
-    useSessionStore.setState({ sessionsById: { done: work('background') } });
-    expect(dispatch).not.toHaveBeenCalled();
-    focused.mockReturnValue(true);
-    useSessionStore.setState({ sessionsById: { done: work('visible') } });
-    expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'visible' } } });
-    expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBe('visible');
-  } finally {
-    stop();
-    focused.mockRestore();
-  }
-  hydrate([work('later')], []);
-  useSessionStore.setState({ dispatchAction: dispatch });
   render(<NotificationsView />);
   const article = screen.getByText('Agent has finished its work').closest('article')!;
   const surface = source === 'card' ? article : article.closest('section')!.querySelector('header')!;
   fireEvent.click(within(surface).getByRole('button', { name: /Open Session/ }));
   expect(dispatch).toHaveBeenLastCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'later' } } });
   expect(useUiStore.getState().route).toMatchObject({ name: 'conversation', sessionId: 'done' });
-});
-
-it('restores a viewed work notice when dismissal fails', async () => {
-  const base = liveRow('done');
-  const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'failed', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
-  hydrate([row], []);
-  useSessionStore.setState({ dispatchAction: vi.fn().mockRejectedValue(new Error('offline')) });
-  const saving = useSessionStore.getState().dismissWorkComplete(row, true);
-  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBe('failed');
-  await expect(saving).rejects.toThrow('offline');
-  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBeUndefined();
 });
 
 it('dismisses work complete without dismissing the notification card on a daemon without Ignore', async () => {
