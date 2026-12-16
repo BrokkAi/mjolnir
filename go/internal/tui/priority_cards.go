@@ -204,7 +204,12 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		flight, inFlight := state.inFlight[card.DecisionID]
 		_, _, hasChoice := dashboard.selectedDecisionOption(card)
-		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice && !c.conversation, active)
+		keyboard := active
+		if c.conversation {
+			keyboard = c.focused && dashboard.inlineDecisions.active == card.DecisionID
+			hasChoice = hasChoice && keyboard
+		}
+		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice, keyboard, !c.conversation)
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(text, row.Dx(), TruncatePlain), style))),
 			row,
@@ -871,12 +876,13 @@ func wrappedRows(text string, width int) []chat.Line {
 	return rows.Rows()
 }
 
-// inlineDecisionPane owns only the scroll position. The inbox and session
+// inlineDecisionPane owns the viewport and keyboard cursor. The inbox and session
 // share the decision body, selection, disclosures and pending response.
 type inlineDecisionPane struct {
-	area  uv.Rectangle
-	first string
-	top   int
+	area              uv.Rectangle
+	first             string
+	active            string // card beneath the keyboard cursor in the last painted frame
+	top, cursor, rows int
 }
 
 func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Rectangle) uv.Rectangle {
@@ -888,38 +894,45 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	if _, open := d.decisionSessions[id]; !open || !d.state.Get().Sessions.ContainsKey(id) {
 		return available
 	}
-	panel := chat.Panel(false).WithPadding(chat.Padding{Left: 1, Right: 1})
-	ctx := streamContext{dashboard: d, conversation: true, width: panel.Inner(available).Dx(), now: d.now()}
-	var stream priorityStream
-	var first string
-	for i, card := range *d.decisionCards.Get() {
-		if card.SessionID != id || card.Status != core.DecisionCardStatusOpen {
-			continue
+	var deck []NotificationEntry
+	for _, card := range *d.decisionCards.Get() {
+		if card.SessionID == id && card.Status == core.DecisionCardStatusOpen {
+			deck = append(deck, d.decisionEntry(&card))
 		}
-		if first == "" {
-			first = card.DecisionID
-		} else {
-			stream.addLine(-1, chat.Line{})
-		}
-		entry := d.decisionEntry(&card)
-		ctx.addDecisionCard(&stream, i, &entry, false, false)
 	}
-	if first == "" {
+	if len(deck) == 0 {
 		return available
 	}
 	pane := &d.inlineDecisions
-	if pane.first != first {
+	if first := deck[0].decision.DecisionID; pane.first != first {
 		d.notifications.scrollbar.Clear()
 		*pane = inlineDecisionPane{first: first}
 	}
-	upper, area := chat.SplitConversation(available, len(stream.rows)+2)
+	focused := d.focus == FocusSessionDecisions
+	panel := chat.Panel(focused).WithPadding(chat.Padding{Left: 1, Right: 1})
+	ctx := streamContext{dashboard: d, conversation: true, focused: focused, width: panel.Inner(available).Dx(), now: d.now()}
+	stream := layoutPriorityStream(&ctx, deck, -1)
+	pane.rows = len(stream.rows)
+	upper, area := chat.SplitConversation(available, pane.rows+2)
 	pane.area = area
 	ctx.viewport = panel.Inner(area)
-	pane.top = min(pane.top, len(stream.rows)-ctx.viewport.Dy())
-	frame.RenderWidget(panel, area)
-	for offset, row := range stream.rows[pane.top : pane.top+ctx.viewport.Dy()] {
-		row.paint(frame, uv.Rect(ctx.viewport.Min.X, ctx.viewport.Min.Y+offset, ctx.width, 1))
+	height := ctx.viewport.Dy()
+	pane.top = min(pane.top, pane.rows-height)
+	pane.cursor = min(max(pane.cursor, pane.top), pane.top+height-1)
+	pane.active = ""
+	if i := stream.rows[pane.cursor].card; i >= 0 {
+		pane.active = deck[i].decision.DecisionID
 	}
-	d.drawCardScrollbar(frame, area, ctx.viewport, &stream, pane.top)
+	frame.RenderWidget(panel, area)
+	for offset, row := range stream.rows[pane.top : pane.top+height] {
+		y := ctx.viewport.Min.Y + offset
+		if focused && pane.top+offset == pane.cursor {
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(chat.ThemeGlyphs().Selected)).WithStyle(chat.ActiveControl()), uv.Rect(ctx.viewport.Min.X-1, y, 1, 1))
+		}
+		if row.paint != nil {
+			row.paint(frame, uv.Rect(ctx.viewport.Min.X, y, ctx.width, 1))
+		}
+	}
+	d.drawCardScrollbar(frame, area, ctx.viewport, stream, pane.top)
 	return upper
 }

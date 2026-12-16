@@ -875,5 +875,29 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	chats[session.ID] = combinedFormChat(session.ID, question(session.ID))
 	d.SetDecisionCards([]core.DecisionCard{card})
 	appendCombinedGolden(&output, "decision above an agent question", 120, 40, draw())
+	d.CycleFocus(false)
+	d.HandleKey(key(tea.KeyEnd))
+	draw()
+	d.HandleKey(altKey('q'))
+	d.HandleKey(key('1'))
+	d.HandleKey(altKey('1'))
+	lines = draw()
+	appendCombinedGolden(&output, "keyboard choice and context above the question", 120, 40, lines)
+	replacement := decisionFixtureCard("replacement", session.ID)
+	d.SetDecisionCards([]core.DecisionCard{replacement})
+	d.toggleDecisionOption(&replacement, 1)
+	if _, sent := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision); sent {
+		t.Fatal("confirmation crossed a replacement before the next frame")
+	}
+	draw()
+	answer, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if !ok || answer.DecisionID != replacement.DecisionID || answer.OptionID != "redis" {
+		t.Fatalf("keyboard confirmation %#v", answer)
+	}
+	d.SetDecisionCards(nil)
+	draw()
+	if !d.TranscriptHasFocus() {
+		t.Fatalf("keyboard left on vanished pane: %v", d.Focus())
+	}
 	core.AssertGolden(t, "testdata", "session-decision-pane", output.String())
 }

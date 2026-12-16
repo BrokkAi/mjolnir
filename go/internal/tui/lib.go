@@ -1135,6 +1135,7 @@ const (
 	FocusNotifications
 	FocusTranscript
 	FocusPrompt
+	FocusSessionDecisions
 )
 
 // SupportPane is a dashboard pane whose height the user can control.
@@ -1173,14 +1174,15 @@ func (f Focus) SupportPane() (pane SupportPane, ok bool) {
 }
 
 // focusOrder is the Tab order: Tab visits Workspaces, Sessions, the
-// transcript, Notifications, the composer, Targets and Profiles; the
+// transcript, session decisions, Notifications, the composer, Targets and Profiles; the
 // Notifications stop is the Priority deck and exists only while Priority is
 // the main viewport, as the transcript and composer exist only while a
 // conversation is. Shift-Tab reverses it.
-var focusOrder = [7]Focus{
+var focusOrder = [...]Focus{
 	FocusWorkspaces,
 	FocusSessions,
 	FocusTranscript,
+	FocusSessionDecisions,
 	FocusNotifications,
 	FocusPrompt,
 	FocusTargets,

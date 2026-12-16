@@ -923,7 +923,7 @@ func decisionStatusText(
 	dashboard *DashboardState,
 	card *core.DecisionCard,
 	flight decisionInFlight,
-	inFlight, hasChoice, active bool,
+	inFlight, hasChoice, active, quickReply bool,
 ) (string, chat.Style) {
 	palette := chat.ThemePalette()
 	state := &dashboard.notifications.decisions
@@ -951,11 +951,61 @@ func decisionStatusText(
 		return "", chat.Muted()
 	}
 	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
-	if card.IsReviewCheckin() {
+	if quickReply && card.IsReviewCheckin() {
 		hints[0] = l10n.T("Alt+k ask · Enter steer & resume · Alt+1-9 choose")
 	}
 	if len(card.ContextQA) > 0 {
 		hints = append(hints, l10n.T("Alt+q 1-9 context"))
 	}
 	return strings.Join(hints, " · "), chat.Muted()
+}
+
+// sessionDecisionKey uses the last painted card identity, so a feed update
+// between frames cannot redirect a confirmation to its replacement.
+func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
+	pane := &d.inlineDecisions
+	id, ok := d.CurrentSessionID()
+	if !ok || pane.area.Empty() || !d.ChatInputAvailable(id) {
+		return nil
+	}
+	pressed := readPaneKey(key)
+	key.Mod = pressed.modifiers
+	key.Code = pressed.code
+	card := d.decisionCard(pane.active)
+	if card != nil && card.SessionID == id {
+		if d.handleDecisionKey(key, card) {
+			return DashboardActionNone{}
+		}
+		if key.Code == tea.KeyEnter && key.Mod == 0 {
+			return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: decisionControlConfirm})
+		}
+	}
+	if key.Mod != 0 {
+		return nil
+	}
+	height := pane.area.Dy() - 2
+	switch key.Code {
+	case tea.KeyUp, 'k':
+		pane.cursor--
+	case tea.KeyDown, 'j':
+		pane.cursor++
+	case tea.KeyPgUp:
+		pane.top = max(0, pane.top-height)
+		pane.cursor -= height
+	case tea.KeyPgDown:
+		pane.top = min(max(pane.rows-height, 0), pane.top+height)
+		pane.cursor += height
+	case tea.KeyHome:
+		pane.cursor = 0
+	case tea.KeyEnd:
+		pane.cursor = pane.rows - 1
+	case tea.KeyEnter:
+		return DashboardActionNone{}
+	default:
+		return nil
+	}
+	pane.active = ""
+	pane.cursor = min(max(0, pane.cursor), pane.rows-1)
+	pane.top = min(pane.cursor, max(pane.top, pane.cursor-height+1))
+	return DashboardActionNone{}
 }

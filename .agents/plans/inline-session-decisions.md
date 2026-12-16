@@ -59,3 +59,5 @@ Use React children and the existing session store on desktop. Pass a frame-local
 Electron typecheck and 17 decision tests passed, including a pending response shared across views. TestGoldenSessionDecisionPane verifies a scrolled confirmation, input focus, draft isolation and an agent question sharing the conversation. Review prompted two Electron fixes. Disclosures release automatic scrolling and Resume uses the conversation return path.
 
 Revised 2026-12-16 after user feedback to put terminal decisions between the transcript and input. This preserves the existing transcript scroll position.
+
+Updated after keyboard review on 2026-12-16. Tab now visits the visible decision pane. Arrow and page keys move through cards, and the existing decision shortcuts operate on the card at the cursor. The golden also checks that Enter cannot confirm a replacement card before it is painted.

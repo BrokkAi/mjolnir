@@ -327,12 +327,12 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		spans:     make([]streamSpan, len(deck)),
 		signature: fnvOffsetBasis64,
 	}
-	grouped := dashboard.PriorityTab() == PriorityTabDecisions
+	grouped := !c.conversation && dashboard.PriorityTab() == PriorityTabDecisions
 	for index := range deck {
 		entry := &deck[index]
 		sameSession := index > 0 && deck[index-1].sessionID == entry.sessionID
 		opensGroup := grouped && !sameSession
-		chained := !grouped && sameSession
+		chained := !c.conversation && !grouped && sameSession
 		if index > 0 {
 			stream.appendRow(streamRow{card: -1, chained: sameSession})
 		}

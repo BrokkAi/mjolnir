@@ -123,3 +123,45 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b then g sessions · t rendering · : / ? palette
+
+=== keyboard choice and context above the question (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 1 waiting ╮
+│ default                            ≡ ││ No messages yet — send a prompt to begin.                                   ▐│
+╰──────────────────────────────────────╯│                                                                             ▐│
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
+│ Create   Open   Filter: _____________││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  5m ago  Which storage backend shoul…││                                                                             ▐│
+│                                      ││                                                                             ▐│
+│hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
+│› · ACP pretty name                 ⋯ │╭──────────────────────────────────────────────────────────────────────────────╮
+│  Idle  podman  codex-1               ││   3  Decide later                                                            │
+│  │ No messages yet                   ││      Blocks the migration.                                                   │
+│  │                                   ││                                                                              │
+│                                      ││ Context                                                                      │
+│                                      ││ ▴ ?1 What does Redis cost per month?                                         │
+│                                      ││     About $180 for the smallest HA pair.                                     ▐
+│                                      ││     — infra/pricing.md                                                       ▐
+│                                      ││›▾ ?2 Can we roll back?                                                       │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────╮
+│                                      ││ QUESTION  Question                                                           │
+│                                      ││path                                                                          │
+│                                      ││                                                                              │
+│                                      ││Choose a path                                                                 │
+│                                      ││                                                                              │
+│                                      ││>                                                                             │
+│                                      ││  Confirm     Decline     Cancel                                              │
+│                                      ││Click to answer                                                               │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette

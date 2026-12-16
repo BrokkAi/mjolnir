@@ -79,7 +79,7 @@ func (d *DashboardState) HandleKey(key tea.KeyMsg) DashboardAction {
 // this key press to dismiss it.
 func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAction {
 	defer func() {
-		if d.focus != FocusNotifications {
+		if d.focus != FocusNotifications && d.focus != FocusSessionDecisions {
 			d.notifications.decisions.qaArmed = ""
 		}
 	}()
@@ -207,7 +207,7 @@ func (d *DashboardState) FrameSurfaces() *chat.FrameSurfaces {
 
 func (d *DashboardState) HandleMouse(mouse tea.MouseMsg) DashboardAction {
 	defer func() {
-		if d.focus != FocusNotifications {
+		if d.focus != FocusNotifications && d.focus != FocusSessionDecisions {
 			d.notifications.decisions.qaArmed = ""
 		}
 	}()
@@ -334,6 +334,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	switch pointer := d.notifications.scrollbar.HandleMouse(mouse).(type) {
 	case chat.ScrollbarPointerScrollTo:
 		if !d.inlineDecisions.area.Empty() {
+			d.inlineDecisions.active = ""
 			d.inlineDecisions.top = pointer.Offset
 			d.recordEventHandled()
 			return DashboardActionNone{}
@@ -352,6 +353,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	case chat.ScrollbarPointerIgnored:
 	}
 	if wheel, ok := mouse.(tea.MouseWheelMsg); ok && uv.Pos(wheel.X, wheel.Y).In(d.inlineDecisions.area) {
+		d.inlineDecisions.active = ""
 		switch {
 		case inputMouseWheel(mouse, tea.MouseWheelUp):
 			d.inlineDecisions.top = max(0, d.inlineDecisions.top-3)
@@ -604,6 +606,12 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 	}
 	if action := d.stoppedSubagentKey(press); action != nil {
 		return action
+	}
+	if d.focus == FocusSessionDecisions {
+		if action := d.sessionDecisionKey(press); action != nil {
+			d.recordEventHandled()
+			return action
+		}
 	}
 	if action := d.handleNotificationKey(press); action != nil {
 		return action

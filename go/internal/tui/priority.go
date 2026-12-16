@@ -267,7 +267,7 @@ func (d *DashboardState) ShowSession() {
 func (d *DashboardState) normalizeFocus() {
 	switch d.mainView {
 	case MainViewPriority:
-		if d.focus == FocusPrompt || d.focus == FocusTranscript {
+		if d.focus == FocusPrompt || d.focus == FocusTranscript || d.focus == FocusSessionDecisions {
 			d.focus = FocusNotifications
 		}
 	case MainViewSession:
@@ -282,6 +282,7 @@ func (d *DashboardState) focusRing() []Focus {
 	ring := make([]Focus, 0, len(focusOrder))
 	for _, focus := range focusOrder {
 		switch {
+		case focus == FocusSessionDecisions && (d.mainView == MainViewPriority || d.inlineDecisions.area.Empty()):
 		case focus == FocusNotifications && d.mainView != MainViewPriority:
 		case (focus == FocusTranscript || focus == FocusPrompt) && d.mainView == MainViewPriority:
 		default:

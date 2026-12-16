@@ -476,6 +476,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	defer func() {
 		if dashboard.inlineDecisions.area.Empty() {
 			dashboard.inlineDecisions = inlineDecisionPane{}
+			if dashboard.focus == FocusSessionDecisions {
+				dashboard.focus = FocusTranscript
+			}
 		}
 		if dashboard.notificationsArea == nil && dashboard.inlineDecisions.area.Empty() {
 			dashboard.notifications.scrollbar.Clear()
