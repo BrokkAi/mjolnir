@@ -439,8 +439,13 @@ type CommandSpec struct {
 	// input. On cancellation it is closed first so a cooperating command can
 	// clean up before being killed.
 	KeepStdinOpen bool
-	streamReply   *StreamReply
-	observer      *CommandObserver
+	// transportRetry: this command may run again after its transport failed.
+	// transportReset runs before each retry to discard a partial attempt.
+	// Executor-local, never persisted in command plans.
+	transportRetry bool
+	transportReset []CommandSpec
+	streamReply    *StreamReply
+	observer       *CommandObserver
 }
 
 // commandSpecWire is CommandSpec's serialized shape, in serde field order.
@@ -578,6 +583,24 @@ func (c CommandSpec) WithWarnOnStderr() CommandSpec {
 	return c
 }
 
+// WithTransportRetry marks this command safe to run again after its transport
+// failed. reset commands run before each retry to discard a partial attempt;
+// they must themselves be safe to repeat.
+func (c CommandSpec) WithTransportRetry(reset ...CommandSpec) CommandSpec {
+	c.transportRetry = true
+	c.transportReset = slices.Clone(reset)
+	return c
+}
+
+// TransportRetry reports whether a failed run may be retried after a
+// transport failure and the commands that reset a partial attempt.
+func (c *CommandSpec) TransportRetry() ([]CommandSpec, bool) {
+	if !c.transportRetry {
+		return nil, false
+	}
+	return slices.Clone(c.transportReset), true
+}
+
 // WithSSHDestination records that this command opens an `ssh` connection to
 // destination, which is the host (or `user@host`) argument, never an option
 // value (Rust: CommandSpec::ssh_destination).
@@ -665,6 +688,7 @@ func (c CommandSpec) Clone() CommandSpec {
 		group := *c.ParallelGroup
 		c.ParallelGroup = &group
 	}
+	c.transportReset = slices.Clone(c.transportReset)
 	c.SSHDestination = clonePointer(c.SSHDestination)
 	if c.SSHSession != nil {
 		c.SSHSession = &SshSessionRequest{Target: c.SSHSession.Target.Clone(), Class: c.SSHSession.Class}

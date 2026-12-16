@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
+import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, LoaderCircle, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { quotaRemainingPercent } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
@@ -10,7 +10,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
-import { bridge, connectionName, MOD } from './bridge';
+import { bridge, connectionName, MOD, type AppUpdateState } from './bridge';
 import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
 import { openPriority } from './sessionNavigation';
@@ -76,26 +76,49 @@ const THEME_NAME: Record<Theme, () => string> = {
   light: () => tc('theme', 'Light'),
 };
 
-/** The title bar's update control: there once a newer version of this app is downloaded, one click to move to it. */
+/** The title bar's update control: download progress, then one click to install the new version and reopen. */
 function UpdateButton() {
-  const [version, setVersion] = useState<string | null>(null);
+  const [update, setUpdate] = useState<AppUpdateState>({ phase: 'idle' });
   useEffect(() => {
     if (!bridge) return;
     let live = true;
-    // A download reported while this was on its way is newer; keep it.
-    void bridge.appUpdate().then(now => live && setVersion(current => current ?? now));
-    const off = bridge.onAppUpdate(setVersion);
+    // A change reported while this was on its way is newer; keep it.
+    void bridge.appUpdate().then(now => live && setUpdate(current => current.phase === 'idle' ? now : current));
+    const off = bridge.onAppUpdate(setUpdate);
     return () => {
       live = false;
       off();
     };
   }, []);
-  if (!version) return null;
+  if (update.phase === 'idle') return null;
+  if (update.phase === 'downloading') {
+    return (
+      <span
+        title={tf('Downloading version %s of this app. Choose Restart to update when it finishes; your sessions keep running.', update.version)}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap px-2 text-[12px] text-muted"
+      >
+        <Download size={13} aria-hidden />
+        {update.percent === null ? t('Downloading update…') : tf('Downloading %d%%', update.percent)}
+      </span>
+    );
+  }
+  if (update.phase === 'installing') {
+    return (
+      <button
+        type="button"
+        disabled
+        title={tf('Installing version %s of this app. Mjolnir will reopen when it finishes. Your sessions keep running.', update.version)}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-line px-2 text-[12px] font-medium text-muted"
+      >
+        <LoaderCircle size={13} className="animate-spin" aria-hidden /> {t('Installing update…')}
+      </button>
+    );
+  }
   return (
     <button
       type="button"
       onClick={() => bridge?.restartToUpdate()}
-      title={tf('Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.', version)}
+      title={tf('Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.', update.version)}
       className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent px-2 text-[12px] font-medium text-accent hover:bg-raised"
     >
       <Download size={13} aria-hidden /> {t('Restart to update')}

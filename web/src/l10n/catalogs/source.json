@@ -2237,6 +2237,11 @@
         "desktop/src/app/systemAttention.ts"
       ]
     },
+    "Could not install the Mjolnir update: %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
         "web/src/App.tsx",
@@ -2738,6 +2743,21 @@
     "Dismissing…": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Downloading %d%%": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Downloading update…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Downloading version %s of this app. Choose Restart to update when it finishes; your sessions keep running.": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Draft not saved — will retry when online": {
@@ -3424,9 +3444,29 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Install Mjolnir Desktop %s?": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Install and Restart": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Installer output": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Installing update…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Installing version %s of this app. Mjolnir will reopen when it finishes. Your sessions keep running.": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Installing…": {
@@ -3832,6 +3872,11 @@
     "Mjolnir %s is available. To update, run: %s": {
       "in": [
         "desktop/electron/updates.ts"
+      ]
+    },
+    "Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Mjolnir Documentation": {
@@ -4971,6 +5016,11 @@
       ]
     },
     "Quit %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Quit Without Installing": {
       "in": [
         "desktop/electron/main.ts"
       ]
@@ -7344,12 +7394,12 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
-    "Version %s installs when you restart or quit Mjolnir.": {
+    "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": {
       "in": [
         "desktop/electron/main.ts"
       ]
     },
-    "Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.": {
+    "Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]

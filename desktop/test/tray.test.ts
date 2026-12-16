@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Menu, MenuItemConstructorOptions, Tray } from 'electron';
-import { TrayController, type TrayState, type TrayTarget } from '../electron/tray.ts';
+import { DEFAULT_DESKTOP_PREFS } from '../electron/prefs.ts';
+import { shouldHideWindowOnClose, TrayController, type TrayState, type TrayTarget } from '../electron/tray.ts';
 
 function makeTray(platform: NodeJS.Platform = 'win32') {
   let menu: MenuItemConstructorOptions[] = [];
@@ -50,8 +51,9 @@ test('a tray menu shows both counts and drops targets after a clear or connectio
   controller.clearState();
   chooseOld();
   assert.equal(opened.length, 1);
-  assert.equal(controller.isActive(), false);
+  assert.equal(controller.isActive(), true);
   controller.dispose();
+  assert.equal(controller.isActive(), false);
 });
 
 test('tray clicks survive a new report for the same page but reject removed targets and previous connections', () => {
@@ -114,4 +116,26 @@ test('the Minimize to tray checkbox reflects saved preferences offline and after
   controller.setMinimizeToTray(false);
   assert.equal(checkbox().checked, false);
   controller.dispose();
+});
+
+test('closing the window keeps the app in the tray by default and only quitting exits it', () => {
+  assert.equal(DEFAULT_DESKTOP_PREFS.showTray, true);
+  assert.equal(DEFAULT_DESKTOP_PREFS.minimizeToTray, true);
+  for (const platform of ['linux', 'win32'] as const) {
+    assert.equal(shouldHideWindowOnClose(platform, false, DEFAULT_DESKTOP_PREFS, true), true);
+    assert.equal(shouldHideWindowOnClose(platform, true, DEFAULT_DESKTOP_PREFS, true), false);
+    assert.equal(shouldHideWindowOnClose(platform, false, DEFAULT_DESKTOP_PREFS, false), false);
+    assert.equal(shouldHideWindowOnClose(platform, false, { ...DEFAULT_DESKTOP_PREFS, minimizeToTray: false }, true), false);
+    assert.equal(shouldHideWindowOnClose(platform, false, { ...DEFAULT_DESKTOP_PREFS, showTray: false }, true), false);
+  }
+  assert.equal(shouldHideWindowOnClose('darwin', false, { ...DEFAULT_DESKTOP_PREFS, showTray: false, minimizeToTray: false }, false), true);
+  assert.equal(shouldHideWindowOnClose('darwin', true, DEFAULT_DESKTOP_PREFS, true), false);
+  const linux = makeTray('linux');
+  assert.equal(linux.menu().find(item => item.type === 'checkbox')?.checked, false);
+  linux.controller.setMinimizeToTray(true);
+  assert.equal(linux.menu().find(item => item.type === 'checkbox')?.checked, true);
+  linux.controller.dispose();
+  const mac = makeTray('darwin');
+  assert.equal(mac.menu().some(item => item.type === 'checkbox'), false);
+  mac.controller.dispose();
 });

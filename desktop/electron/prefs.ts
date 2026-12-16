@@ -12,7 +12,7 @@ export interface DesktopPrefs {
 }
 
 export const DEFAULT_DESKTOP_PREFS: DesktopPrefs = {
-  afkOnLock: false, showTray: true, minimizeToTray: false,
+  afkOnLock: false, showTray: true, minimizeToTray: true,
   globalShortcuts: true, notificationSound: true, notifyUnfocusedSessions: false,
 };
 
