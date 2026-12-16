@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -289,19 +289,15 @@ func boundCursor(cursor *string, query any) (string, func(string) string, error)
 	return raw, encode, nil
 }
 
-func pageStart(cursor *string, query any) (int, func(int) string, error) {
-	raw, encode, err := boundCursor(cursor, query)
-	if err != nil {
-		return 0, nil, err
-	}
-	n := 0
-	if raw != "" {
-		n, err = strconv.Atoi(raw)
-		if err != nil || n < 0 {
-			return 0, nil, errors.New("invalid history cursor for this query")
-		}
-	}
-	return n, func(index int) string { return encode(strconv.Itoa(index)) }, nil
+// The boundary is the last emitted session, or message within a scope.
+// Freeze the sort times of the at most 50 requested sessions so an append
+// cannot move an unfinished session across that boundary.
+type searchCursor struct {
+	Time     int64
+	ID       string
+	Position int64
+	Key      string
+	Times    json.RawMessage `json:",omitempty"`
 }
 
 // Read live labels from their owner. The retained copy is authoritative
@@ -323,19 +319,36 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	}
 	cursor := q.Cursor
 	q.Cursor = nil
-	start, encode, err := pageStart(cursor, q)
+	raw, encode, err := boundCursor(cursor, q)
 	if err != nil {
 		return nil, err
 	}
-	order := " DESC"
+	var boundary searchCursor
+	if cursor != nil {
+		data, err := base64.RawURLEncoding.DecodeString(raw)
+		if err != nil || json.Unmarshal(data, &boundary) != nil || boundary.ID == "" {
+			return nil, errors.New("invalid history cursor for this query")
+		}
+	}
+	order, after := " DESC", "<"
 	if q.Order != nil && *q.Order == "oldest" {
-		order = " ASC"
+		order, after = " ASC", ">"
 	}
 	global := q.SessionID == nil && (q.SessionIDs == nil || len(*q.SessionIDs) == 0)
 	listing := strings.TrimSpace(q.Query) == ""
 	from := sessions
 	fields := "s.session_id,s.title,s.project,s.started_at_ms,s.ended_at_ms,s.archived_at_ms"
-	sort := "coalesce(s.started_at_ms,s.ended_at_ms,0)" + order + ",s.session_id" + order
+	clock := "coalesce(s.started_at_ms,s.ended_at_ms,0)"
+	if !listing && order == " DESC" {
+		clock = "coalesce(s.ended_at_ms,s.started_at_ms,0)"
+	}
+	if !global && cursor == nil {
+		var times string
+		if err := r.db.QueryRow("SELECT json_group_object(s.session_id,"+clock+") FROM "+sessions+" WHERE 1"+f.sql, f.args...).Scan(&times); err != nil {
+			return nil, err
+		}
+		boundary.Times = json.RawMessage(times)
+	}
 	match := ""
 	parsed := parseQuery(q.Query)
 	if !listing {
@@ -346,7 +359,6 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 		}
 		from += " JOIN history_messages m USING(session_id) JOIN history_messages_fts ON history_messages_fts.rowid=m.id"
 		f.role(q.Role)
-		sort = "coalesce(s.ended_at_ms,s.started_at_ms,0)" + order + ",s.session_id" + order
 	} else {
 		f.add("EXISTS(SELECT 1 FROM history_messages WHERE session_id=s.session_id)")
 	}
@@ -367,20 +379,36 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	if budget == 0 {
 		budget = 16000
 	}
-	excerptBudget := max(1, budget/limit/3)
-	args := append(slices.Clone(f.args), limit+1, start)
-	sqlText := "SELECT " + fields + " FROM " + from + " WHERE 1" + f.sql + " ORDER BY " + sort + " LIMIT ? OFFSET ?"
-	if !listing {
-		// Global pages have one row per session, scoped pages one per hit.
-		// Select only row IDs here so FTS never sorts entire transcript bodies.
-		if global {
-			sqlText = "SELECT " + fields + ",count(*),0 FROM " + from + " WHERE history_messages_fts MATCH ?" + f.sql + " GROUP BY s.session_id ORDER BY " + sort + " LIMIT ? OFFSET ?"
-		} else {
-			sqlText = "SELECT " + fields + ",count(*) OVER(PARTITION BY s.session_id),m.id FROM " + from + " WHERE history_messages_fts MATCH ?" + f.sql + " ORDER BY " + sort + ",m.sort_pos" + order + ",m.item_key" + order + " LIMIT ? OFFSET ?"
-		}
-		args = append([]any{match}, args...)
+	excerptBudget := max(1, budget/limit)
+	// Keep transcript bodies out of the sort. Global searches return one
+	// excerpt per session. Scoped searches page through individual hits.
+	var args []any
+	source := from
+	if !global {
+		source += " JOIN json_each(?) times ON times.key=s.session_id"
+		clock = "times.value"
+		args = append(args, string(boundary.Times))
 	}
-	rows, err := r.db.Query(sqlText, args...)
+	where, group := "1", ""
+	extra := "0,0,0 AS pos,'' AS item"
+	if !listing {
+		where = "history_messages_fts MATCH ?"
+		args = append(args, match)
+		if global {
+			group = " GROUP BY s.session_id"
+			extra = "count(*),0,0 AS pos,'' AS item"
+		} else {
+			extra = "count(*) OVER(PARTITION BY s.session_id),m.id,m.sort_pos AS pos,m.item_key AS item"
+		}
+	}
+	args = append(args, f.args...)
+	sqlText := "SELECT * FROM (SELECT " + fields + "," + clock + " AS stamp," + extra + " FROM " + source + " WHERE " + where + f.sql + group + ")"
+	if cursor != nil {
+		sqlText += " WHERE (stamp,session_id,pos,item)" + after + "(?,?,?,?)"
+		args = append(args, boundary.Time, boundary.ID, boundary.Position, boundary.Key)
+	}
+	sqlText += " ORDER BY stamp" + order + ",session_id" + order + ",pos" + order + ",item" + order + " LIMIT ?"
+	rows, err := r.db.Query(sqlText, append(args, limit+1)...)
 	if err != nil {
 		return nil, err
 	}
@@ -390,19 +418,20 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	count := 0
 	for rows.Next() {
 		if count == limit || budget <= 0 {
-			result["next_cursor"] = encode(start + count)
+			data, err := json.Marshal(boundary)
+			if err != nil {
+				return nil, err
+			}
+			result["next_cursor"] = encode(base64.RawURLEncoding.EncodeToString(data))
 			break
 		}
 		var id, title, project string
 		var began, ended, archived *int64
 		var hits, messageID int64
-		dest := []any{&id, &title, &project, &began, &ended, &archived}
-		if !listing {
-			dest = append(dest, &hits, &messageID)
-		}
-		if err := rows.Scan(dest...); err != nil {
+		if err := rows.Scan(&id, &title, &project, &began, &ended, &archived, &boundary.Time, &hits, &messageID, &boundary.Position, &boundary.Key); err != nil {
 			return nil, err
 		}
+		boundary.ID = id
 		row := object{"session_id": id, "title": title, "project": project, "started_at_ms": began, "ended_at_ms": ended, "archived": archived != nil}
 		if !listing {
 			var scope filter
@@ -411,50 +440,38 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 			if !global {
 				scope.add("m.id=?", messageID)
 			}
-			matches, err := r.db.Query("SELECT m.role,m.text,"+originalIndex+",highlight(history_messages_fts,0,char(2),char(3)) FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid WHERE history_messages_fts MATCH ?"+scope.sql+" ORDER BY m.sort_pos"+order+",m.item_key"+order+" LIMIT 3", append([]any{match}, scope.args...)...)
-			if err != nil {
-				return nil, err
-			}
+			matches := r.db.QueryRow("SELECT m.role,m.text,"+originalIndex+",highlight(history_messages_fts,0,char(2),char(3)) FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid WHERE history_messages_fts MATCH ?"+scope.sql+" ORDER BY m.sort_pos"+order+",m.item_key"+order+" LIMIT 1", append([]any{match}, scope.args...)...)
 			var group []object
 			if !global && len(out) > 0 && out[len(out)-1]["session_id"] == id {
 				row = out[len(out)-1]
 				out = out[:len(out)-1]
 				group = row["hits"].([]object)
 			}
-			for budget > 0 && matches.Next() {
-				var role, text, marked string
-				var i int
-				if err := matches.Scan(&role, &text, &i, &marked); err != nil {
-					matches.Close()
-					return nil, err
-				}
-				total := utf8.RuneCountInString(text)
-				shown := min(total, budget)
-				if global {
-					shown = min(shown, excerptBudget)
-				}
-				prefix, _, _ := strings.Cut(marked, "\x02")
-				offset := min(max(0, utf8.RuneCountInString(prefix)-shown/4), total-shown)
-				hit := object{"i": i, "role": role, "text": string([]rune(text)[offset : offset+shown]), "excerpt_offset": offset, "text_chars": total, "hits_in_session": hits}
-				if offset+shown < total {
-					hit["next_offset"] = offset + shown
-				}
-				budget -= shown
-				if q.ContextMessages > 0 && budget > 0 {
-					around, err := r.context(id, i, int(min(q.ContextMessages, 5)), &budget)
-					if err != nil {
-						matches.Close()
-						return nil, err
-					}
-					hit["context"] = around
-				}
-				group = append(group, hit)
-			}
-			matches.Close()
-			if err := matches.Err(); err != nil {
+			var role, text, marked string
+			var i int
+			if err := matches.Scan(&role, &text, &i, &marked); err != nil {
 				return nil, err
 			}
-			row["hits"] = group
+			total := utf8.RuneCountInString(text)
+			shown := min(total, budget)
+			if global {
+				shown = min(shown, excerptBudget)
+			}
+			prefix, _, _ := strings.Cut(marked, "\x02")
+			offset := min(max(0, utf8.RuneCountInString(prefix)-shown/4), total-shown)
+			hit := object{"i": i, "role": role, "text": string([]rune(text)[offset : offset+shown]), "excerpt_offset": offset, "text_chars": total, "hits_in_session": hits}
+			if offset+shown < total {
+				hit["next_offset"] = offset + shown
+			}
+			budget -= shown
+			if q.ContextMessages > 0 && budget > 0 {
+				around, err := r.context(id, i, int(min(q.ContextMessages, 5)), &budget)
+				if err != nil {
+					return nil, err
+				}
+				hit["context"] = around
+			}
+			row["hits"] = append(group, hit)
 		}
 		out = append(out, row)
 		count++
@@ -463,7 +480,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 		return nil, err
 	}
 	result["sessions"] = out
-	if len(out) == 0 && start == 0 && !listing {
+	if len(out) == 0 && cursor == nil && !listing {
 		terms, prefixes := map[string]int{}, map[string]int{}
 		for _, group := range parsed.groups {
 			for _, atom := range group {
@@ -534,9 +551,16 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	if err := r.db.QueryRow("SELECT count(*) FROM history_messages m"+f.sql, f.args...).Scan(&n); err != nil {
 		return nil, err
 	}
+	// Only the reader knows the transcript length. The default end limits
+	// the first page, while an explicit slice end limits the whole request.
+	implicit := q.SliceBegin == nil && q.SliceEnd == nil
+	q = core.DefaultHistoryReadSlice(q).(core.HistoryQueryReadSession)
 	lo := sliceIndex(q.SliceBegin, n, 0)
 	hi := max(lo, sliceIndex(q.SliceEnd, n, n))
 	limit := hi - lo
+	if implicit && q.SliceEnd != nil {
+		hi = n
+	}
 	legacy := q.SliceBegin == nil && q.SliceEnd == nil && !q.Aggregate
 	result := object{"session_id": id, "total_messages": n, "slice_begin": lo, "slice_end": hi}
 	if legacy {

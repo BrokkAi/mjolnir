@@ -40,7 +40,7 @@ func queryHistory(t *testing.T, tool, args string) object {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := Query(t.Context(), core.DefaultHistoryReadSlice(q), nil, store.UsagePricingContext{})
+	raw, err := Query(t.Context(), q, nil, store.UsagePricingContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,14 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	read := func(args string) object {
 		return queryHistory(t, "read_session", `{"session_id":"first-session"`+args+"}")
 	}
-	if got := len(read("")["messages"].([]any)); got != 20 {
+	pageOne := read("")
+	if pageOne["next"].(object)["slice_begin"] != float64(20) || pageOne["next"].(object)["slice_end"] != float64(26) {
+		t.Fatalf("default continuation %v", pageOne)
+	}
+	if explicit := read(`,"slice_end":20`); explicit["next"] != nil {
+		t.Fatalf("explicit end continued beyond slice: %v", explicit)
+	}
+	if got := len(pageOne["messages"].([]any)); got != 20 {
 		t.Fatalf("default read returned %d", got)
 	}
 	if got := len(read(`,"slice_begin":0`)["messages"].([]any)); got != 26 {
@@ -135,16 +142,32 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	if hit := defaults["sessions"].([]any)[0].(object)["hits"].([]any)[0].(object); hit["text"] != "🙂🙂 retry inventories" {
 		t.Fatalf("default excerpt %v", hit)
 	}
-	if len(first["sessions"].([]any)[0].(object)["hits"].([]any)) != 2 {
+	if hits := first["sessions"].([]any)[0].(object)["hits"].([]any); len(hits) != 1 || hits[0].(object)["hits_in_session"] != float64(2) {
 		t.Fatalf("first page %v", first)
 	}
+	// A new matching session ahead of the boundary cannot repeat the last result.
+	exec("INSERT INTO history_sessions(session_id,source,tool,ended_at_ms) VALUES('newest','native','codex',10)")
+	exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES('newest','1',1,'user','retry inventory')")
 	next := search(fmt.Sprintf(`,"cursor":%q`, first["next_cursor"]))
 	if next["sessions"].([]any)[0].(object)["session_id"] != "first-session" {
 		t.Fatalf("continuation %v", next)
 	}
+	exec("DELETE FROM history_sessions WHERE session_id='newest'")
+	exec("UPDATE history_sessions SET started_at_ms=-10 WHERE session_id='second-session'")
+	if oldest := search(`,"order":"oldest"`); oldest["sessions"].([]any)[0].(object)["session_id"] != "second-session" {
+		t.Fatalf("oldest session %v", oldest)
+	}
 	scoped := search(`,"session_ids":["first-session"]`)
 	if scoped["next_cursor"] == nil {
 		t.Fatalf("scoped %v", scoped)
+	}
+	const both = `,"session_ids":["first-session","second-session"]`
+	before := search(both)
+	exec("UPDATE history_sessions SET ended_at_ms=12 WHERE session_id='first-session'")
+	exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES('second-session','new',27,'user','retry inventory')")
+	after := search(fmt.Sprintf(both+`,"cursor":%q`, before["next_cursor"]))
+	if row := after["sessions"].([]any)[0].(object); row["session_id"] != "second-session" || row["hits"].([]any)[0].(object)["i"] != float64(2) {
+		t.Fatalf("scoped continuation after appends %v", after)
 	}
 	exec("UPDATE history_sessions SET native_id='shared-id'")
 	mixed := search(`,"session_ids":["first-session","gone","shared-id","child"]`)

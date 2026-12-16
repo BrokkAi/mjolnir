@@ -185,7 +185,7 @@ func WikiSession(id string, known func(string) bool) (*client.WikiSessionInfo, e
 	info := client.WikiSessionInfo{WikiID: id, Status: client.WikiSessionStatusNative}
 	var h string
 	err := store.WithHistoryReadTx(context.Background(), func(q store.Queryer) error {
-		return q.QueryRow(`SELECT tool,source_key,nullif(profile,''),nullif(target,''),harness,title,project,NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1 AND role='user') FROM history_sessions WHERE session_id=?1`, id).Scan(&info.Tool, &info.Path, &info.ProfileID, &info.TargetTemplateID, &h, &info.Title, &info.Project, &info.NothingToRestore)
+		return q.QueryRow(`SELECT tool,source_key,nullif(profile,''),nullif(target,''),harness,title,project,NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1 AND role='user') FROM `+sessions+` WHERE session_id=?1`, id).Scan(&info.Tool, &info.Path, &info.ProfileID, &info.TargetTemplateID, &h, &info.Title, &info.Project, &info.NothingToRestore)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -223,7 +223,7 @@ func loadSession(id string) (*nativeparser.Session, error) {
 func readSession(q store.Queryer, id string) (*nativeparser.Session, error) {
 	s := &nativeparser.Session{ID: id}
 	var start *int64
-	if err := q.QueryRow("SELECT tool,source_key,title,project,started_at_ms FROM history_sessions WHERE session_id=?", id).Scan(&s.Tool, &s.Path, &s.Title, &s.Project, &start); err != nil {
+	if err := q.QueryRow("SELECT tool,source_key,title,project,started_at_ms FROM "+sessions+" WHERE session_id=?", id).Scan(&s.Tool, &s.Path, &s.Title, &s.Project, &start); err != nil {
 		return nil, err
 	}
 	if start != nil {

@@ -43,7 +43,6 @@ func historyPost(ctx context.Context, state *serverState, r *http.Request, tool 
 	if err != nil {
 		return nil, ApiFailureBadRequest(err.Error())
 	}
-	query = core.DefaultHistoryReadSlice(query)
 	if actions, ok := query.(core.HistoryQueryQueryActions); ok && actions.ActionID != nil {
 		return nil, ApiFailureBadRequestf("action_id belongs to GET /api/v1/history/actions/{action_id}, not the collection endpoint")
 	}

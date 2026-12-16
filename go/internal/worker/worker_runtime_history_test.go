@@ -456,7 +456,16 @@ func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
 			if len(listed) != 1 {
 				t.Fatalf("listed %d", len(listed))
 			}
-			read := listed[0].Query.(core.HistoryQueryReadSession)
+			// Omitted bounds must survive the relay. Only the receiving
+			// daemon can apply its page size without losing continuation.
+			if tc.name == "modern current" && listed[0].Query.(core.HistoryQueryReadSession).SliceEnd != nil {
+				t.Fatal("worker converted the default page into a bounded range")
+			}
+			query = listed[0].Query
+			if tc.version >= core.RelayHistoryV3Protocol {
+				query = core.DefaultHistoryReadSlice(query)
+			}
+			read := query.(core.HistoryQueryReadSession)
 			if (read.SliceBegin != nil) != tc.wantSlice {
 				t.Fatalf("query %#v", read)
 			}

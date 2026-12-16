@@ -224,7 +224,9 @@ func history(ctx context.Context, args historyArgs) error {
 			Status  string
 			Command string `json:"command_preview"`
 		}
-		NextCursor               string `json:"next_cursor"`
+		Unresolved               []json.RawMessage `json:"unresolved_sessions"`
+		TotalMessages            int               `json:"total_messages"`
+		NextCursor               string            `json:"next_cursor"`
 		Next, Earlier, Following json.RawMessage
 		IndexState               string `json:"index_state"`
 	}
@@ -237,6 +239,12 @@ func history(ctx context.Context, args historyArgs) error {
 		for _, h := range s.Hits {
 			lines = append(lines, fmt.Sprintf("%s[%d]  %s", s.ID, h.I, h.Text))
 		}
+	}
+	for _, entry := range response.Unresolved {
+		lines = append(lines, "unresolved_session="+string(entry))
+	}
+	if len(response.Messages) > 0 {
+		lines = append(lines, fmt.Sprintf("total_messages=%d", response.TotalMessages))
 	}
 	for _, m := range response.Messages {
 		lines = append(lines, fmt.Sprintf("[%d] %s  %s", m.I, m.Role, m.Text))
