@@ -62,10 +62,11 @@ stays open. On Windows and with the Linux AppImage it downloads the new
 version in the background; the title bar shows the download's progress and
 then **Restart to update**. Choosing it, or choosing **Install and Restart**
 when you quit with an update waiting, installs the new version and opens the
-app again when it finishes. Quitting without installing starts nothing in the
-background. Sessions keep running across the restart. The `.deb` package and
-macOS builds that are not signed do not update themselves: install the newer
-file over the old one.
+app again when it finishes; on Windows the installer shows its progress while
+it runs. Quitting without installing starts nothing in the background.
+Sessions keep running across the restart. The `.deb` package and macOS builds
+that are not signed do not update themselves: install the newer file over the
+old one.
 
 On the same schedule the app keeps the `mj` on this computer current, by
 running [`mj update`](/install/#keeping-mjolnir-current): `mj` installs the

@@ -903,7 +903,9 @@ function runInstaller(): Promise<string | null> {
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 const appUpdate = new AppUpdateTracker({
-  install: () => autoUpdater.quitAndInstall(true, true),
+  // On Windows this opens the installer's progress window; build/installer.nsh
+  // skips its other pages for updates and opens the app again when done.
+  install: () => autoUpdater.quitAndInstall(false, true),
   onChange: state => send('mj:app-update', state),
   onDownloaded: version => {
     if (quitting || !Notification.isSupported()) return;
