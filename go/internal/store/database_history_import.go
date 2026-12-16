@@ -275,8 +275,10 @@ func legacyMessages(raw string) ([]HistoryMessage, error) {
 		}
 		if m.Role != "user" && m.Role != "assistant" {
 			m.Role = "tool"
-			// Legacy summaries include both arguments and error text.
-			name, description, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(m.Text), "→"), "(")
+			// RenderSummary wrote "→ kind(title) ⇒ result". Parse only the
+			// header, then withhold the whole row, including any error text.
+			header, _, _ := strings.Cut(strings.TrimSpace(m.Text), ") ⇒ ")
+			name, description, _ := strings.Cut(strings.TrimPrefix(header, "→"), "(")
 			if protectedLegacyTitle(name) || protectedLegacyTitle(description) {
 				m.Text = "[protected tool]"
 			}

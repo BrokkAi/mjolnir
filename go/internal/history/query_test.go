@@ -365,7 +365,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := core.CurrentDataLayout().SessionsDir()
-	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ search_history(privatebare) ⇒ ok"],["tool","→ web_fetch(privateurl) ⇒ error — privatefailure"],["tool","→ send_message(privateagent) ⇒ ok"],["tool","→ request_review(privatereview) ⇒ ok"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 492) + `]`
+	transcript := `[["user","hello"],["tool","→ mj-memory.search_history(privatequery) ⇒ error — privateerror","privateraw"],["tool","→ mcp__mj-util__web_fetch(privateurl) ⇒ ok"],["tool","→ search_history(privatebare) ⇒ ok"],["tool","→ web_fetch(privateurl) ⇒ error — privatefailure"],["tool","→ send_message(privateagent) ⇒ ok"],["tool","→ request_review(privatereview) ⇒ ok"],["tool","→ other(Run mcp_mj-agents_fetch) ⇒ error · 6 lines — privatefetch"],["tool","→ shell(publiccmd) ⇒ ok"],["tool","→ other(mcp  mj-memory  read session privateid) ⇒ error — privateerror"],["tool","→ other(mcp mj-util web fetch privateurl) ⇒ ok"]` + strings.Repeat(`,["assistant","quokka"]`, 491) + `]`
 	if _, err := db.Exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('moved','demo','2026-01-01')"); err != nil {
 		t.Fatal(err)
 	}
