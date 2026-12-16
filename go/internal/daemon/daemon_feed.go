@@ -898,6 +898,12 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	source := full
 	update(&history.attentionSource, &full, committed)
+	// The writer observes browser launches and session events in the same capture.
+	for _, failure := range *browser.launchFailures.Get() {
+		full.ActivityLaunches = append(full.ActivityLaunches, core.ActivityFeedEntry{
+			Kind: core.ActivityLaunch, LaunchID: failure.ID, CreatedAtMs: failure.CreatedAtMs,
+		})
+	}
 	full.ActivityWork = history.openWorkComplete
 	stampWorkComplete(&full, history.openWorkComplete)
 	// Preserve decorated rows as well as the attention tree across polls.
@@ -914,7 +920,15 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		}
 		sessions.Insert(id, decorated)
 	}
+	// Keep the time a live failure first appeared, even if more runtime
+	// publications arrive before the Activity writer reads this snapshot.
+	full.ActivityFailureTimes = history.full.ActivityFailureTimes
 	for id, state := range history.full.Metadata.SessionAttention.Changes(full.Metadata.SessionAttention, func(a, b *core.SessionAttention) bool { return *a == *b }) {
+		if state != nil && (*state == core.SessionAttentionFailed || *state == core.SessionAttentionUnreachable) {
+			full.ActivityFailureTimes.Insert(id, nowMs)
+		} else {
+			full.ActivityFailureTimes.Remove(id)
+		}
 		view := sessions.GetShared(id)
 		if view == nil {
 			continue

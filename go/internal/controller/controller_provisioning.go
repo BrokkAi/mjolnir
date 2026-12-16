@@ -1736,8 +1736,7 @@ func executeRepositorySetup(sessionID string, setup *repositorySetup, executor c
 	}
 	cloning := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageCloning})
 	defer cloning.End()
-	_, err := plan.ExecuteConcurrent(executor)
-	return err
+	return executeSetupPlan(sessionID, plan, executor)
 }
 
 func provisionTargetCreationPlan(plan *core.CommandPlan, target *core.TargetsTargetTemplate, executor core.CommandExecutor, cleanup func([]core.CommandOutput) (string, bool), discover func([]core.CommandOutput) (core.TargetLocator, error)) (core.TargetLocator, core.CommandPlan, error) {

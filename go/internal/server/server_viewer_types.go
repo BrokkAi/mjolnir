@@ -170,6 +170,8 @@ type ViewerSnapshot struct {
 	OperatorAway         bool                                                  `json:"operator_away" serde:"default"`
 	OperatorAwayRevision uint64                                                `json:"operator_away_revision" serde:"default"`
 	AutoAfkMinutes       uint32                                                `json:"auto_afk_minutes" serde:"default"`
+	ToolOutput           core.ToolOutput                                       `json:"tool_output" serde:"default"`
+	ToolOutputLines      int                                                   `json:"tool_output_lines" serde:"default"`
 	Language             core.LanguageChoice                                   `json:"language" serde:"default"`
 	ProfileCapabilities  core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities" serde:"default"`
 	// LastSubagentPolicies is read through `core.DeserializePolicyMap` and
@@ -336,9 +338,7 @@ type ViewerChildren = core.SnapshotMap[string, core.SnapshotMap[string, core.Sub
 // `mj events`; it is not the full local diagnostic file, which can hold
 // credentials.
 type ViewerLaunchFailure struct {
-	// Browser-only launches retain their position between shared events.
-	AfterActivitySeq uint64 `json:"after_activity_seq,omitempty" serde:"default"`
-	CreatedAtMs      int64  `json:"created_at_ms,omitempty" serde:"default"`
+	CreatedAtMs int64 `json:"created_at_ms,omitempty" serde:"default"`
 	// ID identifies the notice itself, so the browser can dismiss one. It is
 	// not a session id.
 	ID          string `json:"id"`
@@ -694,6 +694,10 @@ func ViewerSnapshotFromConfigRecords(
 	if language == "" {
 		language = core.DefaultLanguageChoice()
 	}
+	toolOutput := config.Advanced.ToolOutput
+	if toolOutput == "" {
+		toolOutput = core.DefaultToolOutput()
+	}
 	return ViewerSnapshot{
 		LastSubagentPolicies:    maps.Clone(state.LastSubagentPolicies),
 		OracleConfigured:        config.Subagents.OracleConfigured(),
@@ -702,6 +706,8 @@ func ViewerSnapshotFromConfigRecords(
 		OperatorAway:            state.OperatorPresence.Away,
 		OperatorAwayRevision:    state.OperatorPresence.Revision,
 		AutoAfkMinutes:          config.Advanced.AutoAfkMinutes,
+		ToolOutput:              toolOutput,
+		ToolOutputLines:         config.Advanced.ToolOutputLines,
 		Language:                language,
 		SubagentsConfigured:     config.Subagents.IsConfigured(),
 		Revision:                revision,
@@ -1228,6 +1234,10 @@ type ViewerQuota struct {
 	// HasError is the error state only. Raw vendor errors may contain paths or
 	// account data and remain on the controller.
 	HasError bool `json:"has_error"`
+	// AccountIdentityHash identifies the account whose allowance this reading
+	// reports, so clients show one quota bar for profiles sharing it. It is a
+	// PII-free digest and absent when the harness exposes no account identity.
+	AccountIdentityHash *string `json:"account_identity_hash,omitempty" serde:"default"`
 }
 
 // ViewerTargetCapacity is what one host or fleet has, and how fresh the

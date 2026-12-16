@@ -1,23 +1,16 @@
 import { useEffect, useState } from 'react';
 import { t } from '@/l10n';
 import { bridge, type DesktopPrefs } from './bridge';
+import { saveDesktopPrefs, useDesktopPrefs } from './desktopPrefs';
 import { DesktopTriageSettings } from './DesktopTriageSettings';
 import type { ShortcutStatus } from '../../electron/shortcuts';
 
 export function DesktopSettingsCard() {
-  const [saved, setSaved] = useState<DesktopPrefs | null>(null);
+  const { prefs: saved, loadFailed } = useDesktopPrefs();
   const [pending, setPending] = useState<Partial<DesktopPrefs> | null>(null);
   const prefs = saved && pending ? { ...saved, ...pending } : saved;
   const [error, setError] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutStatus>({ priority: 'disabled', dictate: 'disabled' });
-  useEffect(() => {
-    if (!bridge) return;
-    let active = true;
-    let changed = false;
-    const unsubscribe = bridge.onDesktopPrefs(next => { changed = true; setError(false); setSaved(next); });
-    void bridge.getDesktopPrefs().then(next => { if (active && !changed) { setError(false); setSaved(next); } }).catch(() => { if (active) setError(true); });
-    return () => { active = false; unsubscribe(); };
-  }, []);
   useEffect(() => {
     if (!bridge) return;
     let active = true;
@@ -31,7 +24,7 @@ export function DesktopSettingsCard() {
   const update = (patch: Partial<DesktopPrefs>) => {
     setError(false);
     setPending(patch);
-    void desktop.setDesktopPrefs(patch).then(setSaved).catch(() => setError(true)).finally(() => setPending(null));
+    void saveDesktopPrefs(patch).catch(() => setError(true)).finally(() => setPending(null));
   };
   return (
     <div className="mx-auto w-full max-w-3xl px-3 pt-3 sm:px-4 sm:pt-4">
@@ -46,7 +39,7 @@ export function DesktopSettingsCard() {
             <span className="block text-sm text-muted">{t('After unlocking, the AFK screen remains visible. Press Enter or Esc to return. Manual AFK is preserved.')}</span>
           </span>
         </label>}
-        {error && <p role="alert" className="mt-2 text-sm text-danger">{t('Could not save or load desktop settings.')}</p>}
+        {(error || loadFailed) && <p role="alert" className="mt-2 text-sm text-danger">{t('Could not save or load desktop settings.')}</p>}
       </fieldset>
     </div>
   );

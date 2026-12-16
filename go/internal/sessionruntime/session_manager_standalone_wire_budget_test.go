@@ -29,7 +29,7 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	root := t.TempDir()
+	root := smRelayRoot(t)
 	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)

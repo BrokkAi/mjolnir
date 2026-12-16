@@ -12,6 +12,7 @@ package worker
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -187,6 +188,160 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 	// The next viewer starts a new shell; the old one is gone.
 	if next := ensure(); next == first.id || admitted.Load() != 2 {
 		t.Fatalf("after the exit, ensure answered %s (first %s), %d admitted", next, first.id, admitted.Load())
+	}
+}
+
+// A stalled first open must not start a second shell when the viewer retries:
+// ensure serializes the live-shell lookup and creation, so a concurrent retry
+// receives the shell the first caller started.
+func TestConcurrentSessionTerminalEnsuresShareTheSerializedLiveShell(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	var ensures atomic.Int32
+	var admitted atomic.Int32
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	terminals := NewSessionTerminals(home, func(op core.RelaySessionTerminalOperation) (func(), error) {
+		if op == core.RelaySessionTerminalEnsure {
+			admitted.Add(1)
+			if ensures.Add(1) == 1 {
+				close(holding)
+				<-release
+			}
+		}
+		return func() {}, nil
+	})
+	defer terminals.Close()
+	type answer struct {
+		id  string
+		err error
+	}
+	results := make(chan answer, 2)
+	ensure := func() {
+		got, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+			Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24,
+		})
+		results <- answer{got.TerminalID, err}
+	}
+	go ensure()
+	<-holding
+	// This caller waits on the first ensure, as a retried first open does
+	// when its first request stalled before returning the terminal id.
+	go ensure()
+	select {
+	case result := <-results:
+		t.Fatalf("an ensure finished while the first held the startup lock: %+v", result)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	first := <-results
+	second := <-results
+	if first.err != nil || second.err != nil {
+		t.Fatalf("ensure errors: %v, %v", first.err, second.err)
+	}
+	if first.id == "" || first.id != second.id {
+		t.Fatalf("concurrent ensures returned %q and %q, want the same shell", first.id, second.id)
+	}
+	if admitted.Load() != 1 || ensures.Load() < 1 || terminals.Live() != 1 {
+		t.Fatalf("admitted %d, ensures %d, live %d; want one shell", admitted.Load(), ensures.Load(), terminals.Live())
+	}
+}
+
+// A retried terminal write carries the viewer attachment and sequence it was
+// first sent with. The worker applies it once, even when two daemon
+// connections retry it at the same time, and keeps independent sequences for
+// different viewer documents.
+func TestSessionTerminalInputIdentityDeduplicatesRetriedWrites(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	var refuseWrite atomic.Bool
+	terminals := NewSessionTerminals(home, func(operation core.RelaySessionTerminalOperation) (func(), error) {
+		if operation == core.RelaySessionTerminalWrite && refuseWrite.Swap(false) {
+			return nil, errors.New("the session is busy")
+		}
+		return func() {}, nil
+	})
+	defer terminals.Close()
+	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+		Operation: core.RelaySessionTerminalEnsure, Cols: 100, Rows: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(attachment string, sequence uint64, text string) {
+		t.Helper()
+		if _, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+			Operation: core.RelaySessionTerminalWrite, TerminalID: answer.TerminalID,
+			Data:            base64.StdEncoding.EncodeToString([]byte(text)),
+			InputAttachment: attachment, InputSequence: sequence,
+		}); err != nil {
+			t.Fatalf("write %s/%d: %v", attachment, sequence, err)
+		}
+	}
+	reader := &terminalReader{t: t, terminals: terminals, id: answer.TerminalID}
+	write("viewer-a", 1, "expr 60000 + 1234\n")
+	reader.until("the first write", func() bool { return strings.Contains(reader.text, "61234") })
+	terminal, err := terminals.find(answer.TerminalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An old sequence with different bytes is ignored, even when two
+	// connections race to replay the same write.
+	log := filepath.Join(home, "dedup.log")
+	duplicate := "printf 'R\\n' >> " + log + "\n"
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+				Operation: core.RelaySessionTerminalWrite, TerminalID: answer.TerminalID,
+				Data:            base64.StdEncoding.EncodeToString([]byte(duplicate)),
+				InputAttachment: "viewer-a", InputSequence: 1,
+			})
+			done <- err
+		}()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The next sequence runs; if any duplicate above had been written, the
+	// touch marker would exist before this command finishes.
+	write("viewer-a", 2, "echo second-marker\n")
+	reader.until("the second write", func() bool { return strings.Contains(reader.text, "second-marker") })
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("a duplicate write reached the shell: %v", err)
+	}
+	if terminal.appliedInputs["viewer-a"] != 2 {
+		t.Fatalf("applied input sequence = %d, want 2", terminal.appliedInputs["viewer-a"])
+	}
+	// A different viewer document starts its own sequence at one.
+	write("viewer-b", 1, "echo third-marker\n")
+	reader.until("the new attachment", func() bool { return strings.Contains(reader.text, "third-marker") })
+	if terminal.appliedInputs["viewer-b"] != 1 {
+		t.Fatalf("second attachment sequence = %d, want 1", terminal.appliedInputs["viewer-b"])
+	}
+	// An admission refusal before the write is not remembered: retrying the
+	// same sequence later delivers the bytes once.
+	refuseWrite.Store(true)
+	if _, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+		Operation: core.RelaySessionTerminalWrite, TerminalID: answer.TerminalID,
+		Data:            base64.StdEncoding.EncodeToString([]byte("echo fourth-marker\n")),
+		InputAttachment: "viewer-c", InputSequence: 1,
+	}); err == nil {
+		t.Fatal("the busy admission did not refuse the write")
+	}
+	if terminal.appliedInputs["viewer-c"] != 0 {
+		t.Fatalf("a refused write was recorded: %d", terminal.appliedInputs["viewer-c"])
+	}
+	write("viewer-c", 1, "echo fourth-marker\n")
+	reader.until("the retried write", func() bool { return strings.Contains(reader.text, "fourth-marker") })
+	if terminal.appliedInputs["viewer-c"] != 1 {
+		t.Fatalf("retried attachment sequence = %d, want 1", terminal.appliedInputs["viewer-c"])
 	}
 }
 

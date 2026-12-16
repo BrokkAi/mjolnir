@@ -17,6 +17,7 @@ const (
 	ActivityForm         ActivityKind = "form"
 	ActivityWorkComplete ActivityKind = "work_complete"
 	ActivityFailure      ActivityKind = "failure"
+	ActivityLaunch       ActivityKind = "launch"
 )
 
 // Completions keep a transcript selector. A live form carries its prompt
@@ -26,6 +27,7 @@ type ActivityFeedEntry struct {
 	Kind             ActivityKind            `json:"kind"`
 	SessionID        string                  `json:"session_id"`
 	CreatedAtMs      int64                   `json:"created_at_ms"`
+	LaunchID         string                  `json:"launch_id,omitempty"`
 	DecisionID       string                  `json:"decision_id,omitempty"`
 	Completion       *NotificationStackEntry `json:"completion,omitempty"`
 	Holder           string                  `json:"holder,omitempty"`

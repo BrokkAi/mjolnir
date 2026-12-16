@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
+import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, LoaderCircle, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { quotaRemainingPercent } from '@/features/quota/quotaReading';
+import { quotaBars } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 import { useDecisionInbox } from './useDecisionInbox';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
@@ -10,8 +10,8 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
-import { bridge, connectionName, MOD } from './bridge';
-import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
+import { bridge, connectionName, MOD, type AppUpdateState } from './bridge';
+import { displayAttention, effectiveAttention, isSuspending, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -76,26 +76,49 @@ const THEME_NAME: Record<Theme, () => string> = {
   light: () => tc('theme', 'Light'),
 };
 
-/** The title bar's update control: there once a newer version of this app is downloaded, one click to move to it. */
+/** The title bar's update control: download progress, then one click to install the new version and reopen. */
 function UpdateButton() {
-  const [version, setVersion] = useState<string | null>(null);
+  const [update, setUpdate] = useState<AppUpdateState>({ phase: 'idle' });
   useEffect(() => {
     if (!bridge) return;
     let live = true;
-    // A download reported while this was on its way is newer; keep it.
-    void bridge.appUpdate().then(now => live && setVersion(current => current ?? now));
-    const off = bridge.onAppUpdate(setVersion);
+    // A change reported while this was on its way is newer; keep it.
+    void bridge.appUpdate().then(now => live && setUpdate(current => current.phase === 'idle' ? now : current));
+    const off = bridge.onAppUpdate(setUpdate);
     return () => {
       live = false;
       off();
     };
   }, []);
-  if (!version) return null;
+  if (update.phase === 'idle') return null;
+  if (update.phase === 'downloading') {
+    return (
+      <span
+        title={tf('Downloading version %s of this app. Choose Restart to update when it finishes; your sessions keep running.', update.version)}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap px-2 text-[12px] text-muted"
+      >
+        <Download size={13} aria-hidden />
+        {update.percent === null ? t('Downloading update…') : tf('Downloading %d%%', update.percent)}
+      </span>
+    );
+  }
+  if (update.phase === 'installing') {
+    return (
+      <button
+        type="button"
+        disabled
+        title={tf('Installing version %s of this app. Mjolnir will reopen when it finishes. Your sessions keep running.', update.version)}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-line px-2 text-[12px] font-medium text-muted"
+      >
+        <LoaderCircle size={13} className="animate-spin" aria-hidden /> {t('Installing update…')}
+      </button>
+    );
+  }
   return (
     <button
       type="button"
       onClick={() => bridge?.restartToUpdate()}
-      title={tf('Version %s of this app is downloaded. Restarting installs it. Your sessions keep running.', version)}
+      title={tf('Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.', update.version)}
       className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent px-2 text-[12px] font-medium text-accent hover:bg-raised"
     >
       <Download size={13} aria-hidden /> {t('Restart to update')}
@@ -168,12 +191,10 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const totalSessions = meta?.total_sessions ?? all.length;
   const activityCount = useActivitySinceViewed();
   const decisionCount = useDecisionInbox().count;
-  const working = all.filter(row => row.verdict.working).length;
+  const working = all.filter(row => row.verdict.working && !isSuspending(row)).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
-  const quotas = (meta?.profiles ?? []).filter(profile =>
-    profile.quota?.windows?.some(window => quotaRemainingPercent(window) !== undefined),
-  );
+  const quotas = quotaBars(meta?.profiles ?? []);
   return (
     <div className="flex h-7 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-[11px] text-muted">
       <button type="button" onClick={onConnections} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
@@ -205,25 +226,26 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
         <Smartphone size={11} aria-hidden /> {t('Open on phone')}
       </button>
       <span className="ml-auto flex min-w-0 items-center gap-4 overflow-hidden">
-        {quotas.slice(0, 4).map(profile => {
-          const readings = (profile.quota?.windows ?? []).flatMap(window => {
-            const remaining = quotaRemainingPercent(window);
-            return remaining === undefined ? [] : [{ label: window.label, remaining }];
-          });
-          const worst = Math.min(...readings.map(reading => reading.remaining));
+        {quotas.slice(0, 4).map(bar => {
+          const readings = bar.profiles.length > 1
+            ? [
+                bar.profiles.join(', '),
+                ...bar.readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining))),
+              ]
+            : bar.readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining)));
           return (
             <button
-              key={profile.id}
+              key={bar.key}
               type="button"
               onClick={() => useUiStore.getState().navigate({ name: 'quota' })}
-              title={readings.map(reading => tf('%s: %d%% remaining', reading.label, Math.round(reading.remaining))).join(' · ')}
+              title={readings.join(' · ')}
               className="flex shrink-0 items-center gap-1.5 hover:text-fg"
             >
-              {profile.id}
+              {bar.label}
               <span className="h-1.5 w-12 overflow-hidden rounded-full bg-line">
-                <span className={`block h-full ${worst < 20 ? 'bg-danger' : worst < 40 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, worst) + '%' }} />
+                <span className={`block h-full ${bar.remaining < 20 ? 'bg-danger' : bar.remaining < 40 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, bar.remaining) + '%' }} />
               </span>
-              {Math.round(worst)}%
+              {Math.round(bar.remaining)}%
             </button>
           );
         })}
@@ -371,7 +393,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
               onClick={() => run(command)}
               className={`flex w-full items-center gap-2 px-4 py-1.5 text-left ${i === active ? 'bg-raised' : ''}`}
             >
-              {command.row ? <AttentionGlyph attention={command.row.attention} /> : <span className="w-4 text-center text-muted" aria-hidden>›</span>}
+              {command.row ? <AttentionGlyph {...displayAttention(command.row)} /> : <span className="w-4 text-center text-muted" aria-hidden>›</span>}
               <span className="truncate">{command.label}</span>
               {command.hint && <span className="ml-auto shrink-0 text-[11px] text-muted">{command.hint}</span>}
             </button>

@@ -620,7 +620,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		current := owner
 		visited := map[string]struct{}{}
-		needsPublicationOwner := true
+		display := ""
 		for {
 			if _, seen := visited[current]; seen {
 				break
@@ -631,20 +631,27 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				break
 			}
 			questions[current] = struct{}{}
-			if needsPublicationOwner && native.PendingInputRequestID != nil {
-				addForm(current, owner, form)
+			if display == "" && native.PendingInputRequestID != nil {
 				// A session's own request takes precedence over any descendant.
 				selected, held := nativeForms[current]
 				if !held || (current == native.Agent.OwnerSessionID && selected.owner != current) {
 					nativeForms[current] = nativeForm{owner: owner, form: form}
 				}
-				needsPublicationOwner = record.NotificationsIgnored
+				if !record.NotificationsIgnored {
+					display = current
+				}
 			}
 			parent := runtimeArg.Subagents.GetShared(current)
 			if parent == nil {
 				break
 			}
 			current = parent.ParentSessionID
+		}
+		if native.PendingInputRequestID != nil {
+			if display == "" {
+				display = owner // suppressed until this occurrence resolves
+			}
+			addForm(display, owner, form)
 		}
 	}
 	holders := map[string]string{}
@@ -697,13 +704,15 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			// A form answered here takes precedence over any descendant.
 			waitingHolders[id] = id
 			holders[id] = id
-			addForm(id, id, source.form)
 			direct[id] = source.form
 		}
 		if !personOwned {
+			if ownsForm {
+				addForm(id, id, source.form)
+			}
 			continue
 		}
-		needsPublicationOwner := record.NotificationsIgnored
+		display := id
 		current := id
 		visited := map[string]struct{}{current: {}}
 		for {
@@ -725,14 +734,14 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			if _, held := waitingHolders[current]; !held {
 				waitingHolders[current] = id
 			}
-			if needsPublicationOwner && !ancestor.NotificationsIgnored {
-				addForm(current, id, source.form)
+			if display == id && record.NotificationsIgnored && !ancestor.NotificationsIgnored {
+				display = current
 				if _, held := holders[current]; !held {
 					holders[current] = id
 				}
-				needsPublicationOwner = false
 			}
 		}
+		addForm(display, id, source.form)
 	}
 	cards := map[string]wiretypes.NotificationCard{}
 	attention := map[string]core.SessionAttention{}

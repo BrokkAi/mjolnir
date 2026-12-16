@@ -13,15 +13,18 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
   const byId = new Map(live.map(entry => [entry.id, entry]));
   const fallback = new Map(live.flatMap(entry => entry.kind === 'notification' && entry.part === 'fallback'
     ? [[entry.sessionId, entry] as const] : []));
-  // Launch failures are local to the browser feed. The daemon records
-  // the last shared sequence when it appends each one.
-  const launches = live.filter(entry => entry.kind === 'launch');
-  let nextLaunch = 0;
+  const launches: Extract<ActivityEntry, { kind: 'launch' }>[] = [];
   const entries: ActivityEntry[] = [];
   const sequences: number[] = [];
   for (const ref of feed.entries) {
-    while (nextLaunch < launches.length && (launches[nextLaunch].failure.after_activity_seq ?? 0) < ref.seq) {
-      entries.push(launches[nextLaunch++]);
+    if (ref.kind === 'launch') {
+      // Only a browser can see or acknowledge a launch alert.
+      const launch = byId.get(`launch-failure:${ref.launch_id}`);
+      if (launch?.kind === 'launch') {
+        entries.push(launch);
+        launches.push(launch);
+      }
+      continue;
     }
     const { session_id: sessionId, created_at_ms: timestampMs, completion } = ref;
     const row = session.sessionsById[sessionId];
@@ -65,7 +68,6 @@ export function activityDeck(session: Session, feed: ActivityFeed) {
       entries.push(entry);
     }
   }
-  entries.push(...launches.slice(nextLaunch));
   return { entries, sequences, launches };
 }
 

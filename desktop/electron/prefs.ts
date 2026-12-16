@@ -2,7 +2,18 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 
+import { languages } from './l10n.ts';
+
+/** `daemon` follows Mjolnir's shared language; `auto` follows the system locale; anything else is a catalog tag. */
+export type DesktopLanguage = string;
+
+export function isDesktopLanguage(value: unknown): value is DesktopLanguage {
+  return typeof value === 'string'
+    && (value === 'daemon' || value === 'auto' || languages().includes(value));
+}
+
 export interface DesktopPrefs {
+  language: DesktopLanguage;
   afkOnLock: boolean;
   showTray: boolean;
   minimizeToTray: boolean;
@@ -12,17 +23,23 @@ export interface DesktopPrefs {
 }
 
 export const DEFAULT_DESKTOP_PREFS: DesktopPrefs = {
-  afkOnLock: false, showTray: true, minimizeToTray: false,
+  language: 'daemon',
+  afkOnLock: false, showTray: true, minimizeToTray: true,
   globalShortcuts: true, notificationSound: true, notifyUnfocusedSessions: false,
 };
+
+const BOOLEAN_PREFS = [
+  'afkOnLock', 'showTray', 'minimizeToTray', 'globalShortcuts', 'notificationSound', 'notifyUnfocusedSessions',
+] as const;
 
 export function patchDesktopPrefs(current: DesktopPrefs, patch: unknown): DesktopPrefs {
   const result = { ...current };
   if (patch === null || typeof patch !== 'object') return result;
   const values = patch as Record<string, unknown>;
-  for (const key of Object.keys(DEFAULT_DESKTOP_PREFS) as (keyof DesktopPrefs)[]) {
+  for (const key of BOOLEAN_PREFS) {
     if (typeof values[key] === 'boolean') result[key] = values[key];
   }
+  if (isDesktopLanguage(values.language)) result.language = values.language;
   return result;
 }
 

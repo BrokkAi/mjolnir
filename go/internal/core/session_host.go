@@ -9,11 +9,6 @@ import (
 	"runtime"
 )
 
-// LocalProfileProbes is whether the daemon may describe a profile by running
-// a worker on this machine (`discover-config`). A Windows controller may not:
-// there a session's own worker is the only source of what a profile offers.
-const LocalProfileProbes = runtime.GOOS != "windows"
-
 // StagedLoginMayLink is whether a local bare session's staged login may be a
 // link to the profile's own login file rather than a copy. Windows copies: a
 // symbolic link there needs Developer Mode or an elevated token.

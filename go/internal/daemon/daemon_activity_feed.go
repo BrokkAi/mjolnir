@@ -53,7 +53,10 @@ func activityKey(e core.ActivityFeedEntry) string {
 		if role, inner, ok := wiretypes.ParseReviewerQuestionID(request); !e.Native && ok && role == e.Holder {
 			request = inner
 		}
-		return prefix + fmt.Sprintf("%q:%t:%q", e.Holder, e.Native, request)
+		// A muted holder can route the same request through a different ancestor.
+		return fmt.Sprintf("%s:%q:%t:%q", e.Kind, e.Holder, e.Native, request)
+	case core.ActivityLaunch:
+		return prefix + e.LaunchID
 	case core.ActivityFailure:
 		return prefix
 	case core.ActivityWorkComplete:
@@ -78,6 +81,9 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 		}
 		result[key] = store.ActivityRow{ActivityFeedEntry: e, State: state}
 	}
+	for _, launch := range p.ActivityLaunches {
+		add(launch, false)
+	}
 	for _, form := range p.ActivityForms {
 		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
 			add(form, record.NotificationsIgnored)
@@ -94,12 +100,18 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 		attention, _ := p.Metadata.SessionAttention.Get(id)
 		if attention == core.SessionAttentionFailed || attention == core.SessionAttentionUnreachable {
 			var generation uint64
+			// A lifecycle failure has a recorded transition. A live condition
+			// (for example a disconnect) starts when the daemon observes it.
+			raised, _ := p.ActivityFailureTimes.Get(id)
 			if target, ok := p.Metadata.NotificationDismissals.Get(id); ok {
 				if failure, ok := target.(core.NotificationDismissalFailure); ok {
 					generation = failure.Value.Generation
+					if changed, ok := core.ParseChronoRFC3339(record.UpdatedAt); ok {
+						raised = changed.UnixMilli()
+					}
 				}
 			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, FailureGen: generation, FailureAttention: attention}, muted)
+			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention}, muted)
 		}
 		if w, ok := p.ActivityWork[id]; ok && muted {
 			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs}, true)
@@ -129,6 +141,9 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 }
 
 func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool {
+	if r.Kind == core.ActivityLaunch {
+		return true // absent from the complete list of live browser alerts
+	}
 	record := p.Records.GetShared(r.SessionID)
 	if record == nil || record.Archived {
 		return true
@@ -172,7 +187,7 @@ func replacedActivity(old, current store.ActivityRow) bool {
 		return old.CreatedAtMs > 0 && current.CreatedAtMs > 0 && old.CreatedAtMs != current.CreatedAtMs
 	case core.ActivityFailure:
 		return old.FailureGen != current.FailureGen || old.FailureAttention != current.FailureAttention
-	case core.ActivityDecision, core.ActivityCompletion, core.ActivityWorkComplete:
+	case core.ActivityDecision, core.ActivityCompletion, core.ActivityWorkComplete, core.ActivityLaunch:
 		return false
 	}
 	panic("unknown Activity kind")
@@ -193,7 +208,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 			if current.State != store.ActivitySuppressed {
 				current.State = r.State
 			}
-			if current.CreatedAtMs == 0 {
+			if current.CreatedAtMs == 0 || current.Kind == core.ActivityFailure {
 				current.CreatedAtMs = r.CreatedAtMs
 			}
 			if current.Completion != nil && r.Completion != nil {
@@ -249,7 +264,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 			return cmp.Compare(x.Completion.CompletedOrdinal, y.Completion.CompletedOrdinal)
 		}
 		// Pending request order is authoritative when raise times tie.
-		if x.Kind == core.ActivityForm {
+		if x.Kind == core.ActivityForm || x.Kind == core.ActivityLaunch {
 			return 0
 		}
 		return strings.Compare(a, b)
@@ -266,12 +281,6 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 		times[key] = t
 	}
 	slices.SortStableFunc(keys, func(a, b string) int {
-		if (fresh[a].Kind == core.ActivityFailure) != (fresh[b].Kind == core.ActivityFailure) {
-			if fresh[a].Kind == core.ActivityFailure {
-				return 1
-			}
-			return -1
-		}
 		return cmp.Compare(times[a], times[b])
 	})
 	for _, key := range keys {

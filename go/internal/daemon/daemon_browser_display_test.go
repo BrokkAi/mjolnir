@@ -1,0 +1,101 @@
+package daemon
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func TestBrowserToolDisplayControlsProjection(t *testing.T) {
+	id := "session"
+	records := core.NewStateState()
+	records.EnvironmentOwners.Insert(id, id)
+	records.Sessions.Insert(id, feedRecord(id, core.SessionStateRunning))
+	state := testRuntimeStateHolding(t, records)
+	materialized := core.MaterializedSessionEmpty(id)
+	materialized.AppliedEventOrdinal = 3
+	materialized.Transcript = []*core.TranscriptItem{
+		{
+			StableID:        "thought:1",
+			Position:        1,
+			CreatedAtMs:     1,
+			LastChangedAtMs: 1,
+			Body: core.TranscriptBodyThought{
+				Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"thinking"}}`)},
+			},
+		},
+		{
+			StableID:        "tool:1",
+			Position:        2,
+			CreatedAtMs:     2,
+			LastChangedAtMs: 2,
+			Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(json.RawMessage(
+					`{"toolCallId":"tool-1","title":"Bash","status":"completed","kind":"execute","rawInput":{"command":"printf one"},"content":[{"type":"content","content":{"type":"text","text":"one"}}]}`)),
+			},
+		},
+		{
+			StableID:        "tool:2",
+			Position:        3,
+			CreatedAtMs:     3,
+			LastChangedAtMs: 3,
+			Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(json.RawMessage(
+					`{"toolCallId":"tool-2","title":"Bash","status":"completed","kind":"execute","rawInput":{"command":"printf two"},"content":[{"type":"content","content":{"type":"text","text":"two"}}]}`)),
+			},
+		},
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.Insert(id, wiretypes.SessionTailOf(&materialized, &core.ProjectionWindow{}, 20))
+	})
+
+	grouped, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+	if err != nil || grouped == nil {
+		t.Fatalf("grouped projection: %v %v", grouped, err)
+	}
+	if len(grouped.Entries) != 2 || grouped.Entries[0].Role != "thought" || grouped.Entries[1].Role != "tool" {
+		t.Fatalf("grouped entries = %+v", grouped.Entries)
+	}
+
+	revision, changed := state.setBrowserToolDisplay(client.BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5})
+	if !changed || revision == 0 {
+		t.Fatalf("display change = (%d, %v)", revision, changed)
+	}
+	inline, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+	if err != nil || inline == nil {
+		t.Fatalf("inline projection: %v %v", inline, err)
+	}
+	if len(inline.Entries) != 3 || inline.Entries[0].Role != "thought" {
+		t.Fatalf("inline entries = %+v", inline.Entries)
+	}
+	tool := inline.Entries[1]
+	if tool.Role != "tool" || tool.ToolTitle != "printf one" || tool.ToolPreview == nil ||
+		len(tool.ToolPreview.Head) != 1 || tool.ToolPreview.Head[0].Text != "one" {
+		t.Fatalf("inline tool = %+v", tool)
+	}
+
+	// A result from the previous display revision is rejected once the display
+	// changes, so an in-flight grouped render cannot replace inline rows.
+	gen, release := state.acquireBrowserConversations()
+	defer release()
+	key := conversationProjectionKeyOf(&materialized)
+	key.display = revision
+	if retry := state.installBrowserConversation(id, key, *inline, gen); retry != nil {
+		t.Fatalf("inline install returned retry %+v", retry)
+	}
+	nextRevision, changed := state.setBrowserToolDisplay(client.BrowserToolDisplay{Layout: core.ToolOutputGrouped, OutputLines: 5})
+	if !changed || nextRevision <= revision {
+		t.Fatalf("second display change = (%d, %v)", nextRevision, changed)
+	}
+	if retry := state.installBrowserConversation(id, key, *inline, gen); retry == nil {
+		t.Fatal("stale display result was accepted")
+	}
+	groupedKey := conversationProjectionKeyOf(&materialized)
+	groupedKey.display = nextRevision
+	if retry := state.installBrowserConversation(id, groupedKey, *grouped, gen); retry != nil {
+		t.Fatalf("grouped install returned retry %+v", retry)
+	}
+}

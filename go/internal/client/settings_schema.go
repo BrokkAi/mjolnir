@@ -371,7 +371,7 @@ func WholeNumberOf(path []string) (WholeNumber, bool) {
 	case settingsPathIs(path, "subagents", "max_concurrent"):
 		return WholeNumber{1, 64, "Enter a whole number from 1 to 64.", true}, true
 	case settingsPathIs(path, "advanced", "tool_output_lines"):
-		return WholeNumber{0, 50, "Enter a whole number from 0 to 50.", true}, true
+		return WholeNumber{0, core.MaxToolOutputLines, "Enter a whole number from 0 to 50.", true}, true
 	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
 		return WholeNumber{0, math.MaxUint32, "Enter a whole number of minutes from 0 to 4294967295.", true}, true
 	case settingsPathIs(path, "sessionwiki", "archive_after_days"):

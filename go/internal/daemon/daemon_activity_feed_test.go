@@ -290,3 +290,87 @@ func TestActivityFeedReviewerPermissionHasOnePosition(t *testing.T) {
 		t.Fatalf("route changed identity: %+v -> %+v", direct, mirrored)
 	}
 }
+
+func TestActivityFeedRequestFollowsHolderWithoutReplaying(t *testing.T) {
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	m := core.MaterializedSessionEmpty("child")
+	req := attnRequest("id", "permission")
+	req.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	m.PendingElicitations = []core.ElicitationRequest{req}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	p.NativeAgents.Insert("source", core.NativeAgentSummary{
+		Agent:        core.NativeAgent{OwnerSessionID: "child", State: core.NativeAgentStateRunning},
+		PendingInput: true, PendingInputRequestID: &req.ID,
+	})
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	publish := func(display string) {
+		t.Helper()
+		p.Records.GetMut("child").NotificationsIgnored = display == "parent"
+		p.ActivityForms = attnProjectStates(&p, attnRecordIDs(&p)).forms
+		if len(p.ActivityForms) != 2 {
+			t.Fatalf("expected one route per request: %+v", p.ActivityForms)
+		}
+		reconcileActivity(&s, &p)
+		for _, form := range p.ActivityForms {
+			row := s.Rows[activityKey(form)]
+			if row.SessionID != display || row.Holder != "child" || row.Seq == 0 || row.Seq > 2 {
+				t.Fatalf("request replayed when routed to %s: %+v", display, row)
+			}
+		}
+	}
+	publish("child")
+	advanceActivity(&s, 2)
+	p.DecisionCards.Insert("later", core.DecisionCard{SessionID: "parent", DecisionID: "later"})
+	publish("parent")
+	publish("child")
+	if len(s.Rows) != 3 || s.HighWaterSeq != 3 || s.ReadThroughSeq != 2 {
+		t.Fatalf("routing changed read state: %+v", s)
+	}
+	for i := 0; i < activityWindow; i++ {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{SessionID: "parent", DecisionID: id})
+	}
+	publish("child")
+	publish("parent")
+	for _, form := range p.ActivityForms {
+		if s.Rows[activityKey(form)].State != store.ActivityEvicted {
+			t.Fatal("routing restored an evicted request")
+		}
+	}
+}
+
+func TestActivityFeedFailureAndLaunchShareArrivalOrder(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("child").UpdatedAt = "1970-01-01T00:00:00.010Z"
+	p.Metadata.SessionAttention.Insert("child", core.SessionAttentionFailed)
+	p.Metadata.NotificationDismissals.Insert("child", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}})
+	p.Metadata.SessionAttention.Insert("parent", core.SessionAttentionUnreachable)
+	p.ActivityFailureTimes.Insert("parent", 15)
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{
+		{CompletedOrdinal: 1, CompletedAtMs: 20}, {CompletedOrdinal: 2, CompletedAtMs: 40},
+	}})
+	p.Metadata.NotificationCards = &cards
+	p.ActivityLaunches = []core.ActivityFeedEntry{
+		{Kind: core.ActivityLaunch, LaunchID: "z", CreatedAtMs: 30},
+		{Kind: core.ActivityLaunch, LaunchID: "a", CreatedAtMs: 30},
+	}
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	reconcileActivity(&s, &p)
+	p.Records.GetMut("child").UpdatedAt = "1970-01-01T00:00:00.060Z"
+	reconcileActivity(&s, &p)
+	var owner activityOwner
+	owner.publish(&s)
+	entries := owner.current.Load().feed.Entries
+	if len(entries) != 6 || entries[0].CreatedAtMs != 10 || entries[1].CreatedAtMs != 15 ||
+		entries[2].Kind != core.ActivityCompletion || entries[3].LaunchID != "z" ||
+		entries[4].LaunchID != "a" || entries[5].Kind != core.ActivityCompletion {
+		t.Fatalf("arrival order: %+v", entries)
+	}
+	p.ActivityLaunches = nil
+	reconcileActivity(&s, &p)
+	if s.HighWaterSeq != 6 || len(s.Rows) != 4 {
+		t.Fatalf("retiring launches changed shared positions: %+v", s)
+	}
+}

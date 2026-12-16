@@ -45,6 +45,8 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 		id := ref.SessionID
 		key := priorityCardKey{sessionID: id}
 		switch ref.Kind {
+		case core.ActivityLaunch:
+			continue // only browsers receive the launch alert
 		case core.ActivityDecision:
 			key.decisionID = ref.DecisionID
 		case core.ActivityWorkComplete:

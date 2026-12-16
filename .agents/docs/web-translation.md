@@ -82,8 +82,11 @@ upstream's side and build again.
 
 `desktop/src` reuses the shell's components through `@`, and its own
 `main.tsx` and `App.tsx` start the language as `web/src` does
-(`startLanguage()` before the first render, `configureLanguage` from the
-snapshot's `language`, the tree keyed on `useLanguage()`). The terminal frame
+(`startLanguage()` before the first render, the tree keyed on
+`useLanguage()`). The desktop language preference in
+`userData/desktop-prefs.json` is applied with `configureLanguage` once it has
+loaded: `daemon` follows the snapshot's `language`, `auto` follows the system
+locale, and any other value is a catalog tag. The terminal frame
 (`desktop/src/terminal/main.ts`) is a document of its own and calls
 `startLanguage()` too, reading the language the window keeps in storage.
 

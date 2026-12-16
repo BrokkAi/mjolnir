@@ -9,7 +9,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,6 +171,46 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 
 	waitUntilRunning("after create")
 	pid := workerPID(t, workerRoot)
+
+	// Profile discovery runs on this Windows machine through its local worker,
+	// not as a refusal that this machine runs no local worker.
+	var apiInfo struct {
+		BaseURL string `json:"base_url"`
+	}
+	if err := json.Unmarshal(succeed("api-info", "--json"), &apiInfo); err != nil {
+		t.Fatal(err)
+	}
+	token, err := os.ReadFile(filepath.Join(data, "api-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	discoveryRequest, err := http.NewRequest(http.MethodGet, apiInfo.BaseURL+"/profiles/stand-in/config", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discoveryRequest.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	discoveryResponse, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(discoveryRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discoveryBody, err := io.ReadAll(discoveryResponse.Body)
+	discoveryResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if discoveryResponse.StatusCode != http.StatusOK {
+		t.Fatalf("profile discovery on Windows failed: %s: %s", discoveryResponse.Status, discoveryBody)
+	}
+	var discovered struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(discoveryBody, &discovered); err != nil {
+		t.Fatalf("profile discovery on Windows returned %s: %v", discoveryBody, err)
+	}
+	if discovered.Models == nil {
+		t.Fatalf("profile discovery on Windows returned no model list: %s", discoveryBody)
+	}
+
 	answer("hello from a local session")
 
 	// The worker owns the turn and runs on without the daemon: a restarted

@@ -327,14 +327,15 @@ it('keeps both requests in FIFO order around a different session’s update', ()
 });
 
 it('interleaves browser launch failures without reordering the shared FIFO by timestamp', () => {
-  const feed = { incarnation: 'stream', revision: 1, read_through_seq: 0, high_water_seq: 4, entries: [1, 4].map(seq => ({
-    kind: 'completion' as const, seq, session_id: 's', created_at_ms: 10 - seq,
-    completion: { completed_ordinal: seq, kind: 'important' as const, message: 'none' as const },
-  })) };
-  const launches = [0, 2, 2, 4].map((after_activity_seq, i) => ({ id: String(i), workspace_id: 'w', after_activity_seq }));
+  const launches = ['3', '1', '2', '0', 'unpublished'].map(id => ({ id, workspace_id: 'w' }));
+  const feed = { incarnation: 'stream', revision: 1, read_through_seq: 5, high_water_seq: 6,
+    entries: ['0', null, '1', '2', null, '3'].map((id, i) => id === null ? {
+      kind: 'completion' as const, seq: i + 1, session_id: 's', created_at_ms: 10 - i,
+      completion: { completed_ordinal: i + 1, kind: 'important' as const, message: 'none' as const },
+    } : { kind: 'launch' as const, launch_id: id, seq: i + 1, session_id: '', created_at_ms: 0 }) };
   useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed, launch_failures: launches }),
     sessionsById: { s: liveRow('s') }, decisionCards: [] });
   expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual([
-    'launch-failure:0', 'completion:s:1', 'launch-failure:1', 'launch-failure:2', 'completion:s:4', 'launch-failure:3',
+    'launch-failure:0', 'completion:s:2', 'launch-failure:1', 'launch-failure:2', 'completion:s:5', 'launch-failure:3',
   ]);
 });

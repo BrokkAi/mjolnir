@@ -281,15 +281,17 @@ type DashboardIdleSnapshot struct {
 }
 
 type RuntimeProjection struct {
-	ActivityForms      []core.ActivityFeedEntry                        `json:"-"`
-	ActivityOpenCards  core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
-	LegacyImportant    map[string]uint64                               `json:"-"`
-	ActivityMutedCards core.SnapshotMap[string, NotificationCard]      `json:"-"`
-	ActivityWork       map[string]core.WorkCompleteNotice              `json:"-"`
-	ActivityFeed       *core.ActivityFeed                              `json:"activity_feed,omitempty"`
-	ActivityCutoffs    map[string]uint64                               `json:"-"`
-	DashboardIdle      core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
-	SubagentParents    SortedStringSet                                 `json:"subagent_parents"`
+	ActivityLaunches     []core.ActivityFeedEntry                        `json:"-"`
+	ActivityFailureTimes core.SnapshotMap[string, int64]                 `json:"-"`
+	ActivityForms        []core.ActivityFeedEntry                        `json:"-"`
+	ActivityOpenCards    core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
+	LegacyImportant      map[string]uint64                               `json:"-"`
+	ActivityMutedCards   core.SnapshotMap[string, NotificationCard]      `json:"-"`
+	ActivityWork         map[string]core.WorkCompleteNotice              `json:"-"`
+	ActivityFeed         *core.ActivityFeed                              `json:"activity_feed,omitempty"`
+	ActivityCutoffs      map[string]uint64                               `json:"-"`
+	DashboardIdle        core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
+	SubagentParents      SortedStringSet                                 `json:"subagent_parents"`
 	// Revision is the legacy ordering shared with one-shot management
 	// responses.
 	Revision          uint64                                            `json:"revision"`

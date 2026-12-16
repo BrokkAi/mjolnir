@@ -2,16 +2,19 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, ChevronDown, LoaderCircle, Terminal } from 'lucide-react';
 import { getToolDetail } from '../../api/client';
 import type {
+  BrowserToolPreview,
   BrowserTranscriptEntry,
   ChatEntry,
   JsonValue,
   TerminalOutputRecord,
   ToolCallDetailResponse,
+  ToolPreviewLine,
   TranscriptBody,
 } from '../../api/types';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { describeError, formatDuration } from './format';
-import { t, tf } from '../../l10n';
+import { t, tf, tn } from '../../l10n';
+import { useSessionStore } from '../../stores/useSessionStore';
 
 /**
  * One tool call, one line until tapped.
@@ -267,8 +270,38 @@ export function ToolDetailBody({ detail }: { detail: ToolCallDetailResponse }) {
   );
 }
 
+function ToolPreview({ preview }: { preview: BrowserToolPreview }) {
+  const renderLine = (line: ToolPreviewLine, key: string) => (
+    line.error !== undefined ? (
+      <div key={key} className="whitespace-pre-wrap break-words text-danger">
+        {tf('Error: %s', line.error)}
+      </div>
+    ) : (
+      <div key={key} className="whitespace-pre">{line.text ?? ''}</div>
+    )
+  );
+  return (
+    <div
+      className="border-t border-line/60 px-2.5 py-1.5 font-mono text-[12px] leading-[1.55] text-fg [overflow-anchor:none]"
+      data-testid="tool-preview"
+    >
+      <div className="ml-2 space-y-0.5 border-l border-line/60 pl-2">
+        {preview.head.map((line, index) => renderLine(line, `head:${index}`))}
+        {preview.omitted ? (
+          <div className="text-muted">{tn(preview.omitted, '… +%d line', '… +%d lines', preview.omitted)}</div>
+        ) : null}
+        {preview.tail.map((line, index) => renderLine(line, `tail:${index}`))}
+      </div>
+    </div>
+  );
+}
+
 export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
+  const displayLabel = inlineTools
+    ? (entry.tool_title || entry.lines[0] || entry.label)
+    : entry.label;
   const stableId = entry.stable_id;
   const trimmed = Boolean(entry.tool_detail_trimmed);
   const { detail, loading, error: detailError, retry } = useToolDetail(
@@ -294,12 +327,16 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
   const disclosures = entry.disclosures ?? [];
 
   return (
-    <article className="rounded-lg border border-line bg-surface [overflow-anchor:none]" data-testid="tool-card">
+    <article
+      className="rounded-lg border border-line bg-surface [overflow-anchor:none]"
+      data-testid="tool-card"
+      data-layout={inlineTools ? 'inline' : 'grouped'}
+    >
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        aria-label={expanded ? tf('%s, collapse', entry.label || t('Tool call')) : tf('%s, expand', entry.label || t('Tool call'))}
+        aria-label={expanded ? tf('%s, collapse', displayLabel || t('Tool call')) : tf('%s, expand', displayLabel || t('Tool call'))}
         className="flex min-h-11 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
       >
         <span
@@ -310,7 +347,7 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
         <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide text-muted">
           {entry.glyph || t('tool')}
         </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{entry.label}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{displayLabel}</span>
         {entry.diffstats && entry.diffstats.length > 0 && (
           <span className="flex shrink-0 items-center gap-1">
             {entry.diffstats.slice(0, 3).map(stat => (
@@ -335,6 +372,9 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
           className={`size-4 shrink-0 text-muted transition-transform ${expanded ? 'rotate-180' : ''}`}
         />
       </button>
+      {inlineTools && !expanded && entry.tool_preview && (
+        <ToolPreview preview={entry.tool_preview} />
+      )}
       {expanded && (
         <div className="space-y-2 border-t border-line px-2.5 py-2 text-[13px] [overflow-anchor:none]" data-testid="tool-card-body">
           {disclosures.length > 0 && (

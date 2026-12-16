@@ -1176,6 +1176,12 @@ type settingsConfigReloader interface {
 	ReloadConfig(context.Context) error
 }
 
+// managedProfilePreparer installs a managed profile's pinned harness on the
+// daemon host before the profile is saved and its sign-in flow opens.
+type managedProfilePreparer interface {
+	PrepareManagedProfile(context.Context, core.HarnessProfile) error
+}
+
 func reloadConfigAfterSettingsSave(ctx context.Context, state *serverState) {
 	backend, err := dashboardBackend(state)
 	if err != nil {
@@ -1297,11 +1303,6 @@ func managedProfileSettings(ctx context.Context, state *serverState, r *http.Req
 	if err := kind.UnmarshalText([]byte(request.Harness)); err != nil || !client.IsManagedSetupHarness(kind) {
 		return nil, apiErrorBadRequest(loc.T("That agent is not available for managed setup."))
 	}
-	admission, err := state.upgradeGate.EnterUnlessDraining("settings managed profile")
-	if err != nil {
-		return upgradePendingResponse(), nil
-	}
-	defer admission.Release()
 	draft := cloneValue(draftIn)
 	result, err := client.AddManagedProfile(&draft, kind, request.Key)
 	if err != nil {
@@ -1311,6 +1312,27 @@ func managedProfileSettings(ctx context.Context, state *serverState, r *http.Req
 		}
 		return nil, apiErrorBadRequest(loc.Reason(err))
 	}
+	// A draining daemon refuses the save below; do not spend a download first.
+	if state.upgradeGate.IsDraining() {
+		return upgradePendingResponse(), nil
+	}
+	// Install the exact pinned harness before saving the profile, so a failed
+	// download leaves the draft untouched and setup cannot report success
+	// without the agent that will run sessions. The install takes no upgrade
+	// admission: daemon handoff cancels this request and does not wait for it.
+	if backend, backendErr := dashboardBackend(state); backendErr == nil {
+		if preparer, ok := backend.(managedProfilePreparer); ok {
+			profile := core.NewHarnessProfile(kind, kind.ManagedProfileHome(result.ProfileID))
+			if err := preparer.PrepareManagedProfile(ctx, profile); err != nil {
+				return nil, newApiError(http.StatusBadGateway, loc.F("Could not install %s: %v", kind.DisplayName(), err))
+			}
+		}
+	}
+	admission, err := state.upgradeGate.EnterUnlessDraining("settings managed profile")
+	if err != nil {
+		return upgradePendingResponse(), nil
+	}
+	defer admission.Release()
 	document, err := saveDraftSettingsWithExtraSecrets(
 		settings, original, draft, []string{"profiles", result.ProfileID},
 		ptr(capabilities(state)), result.Secrets,

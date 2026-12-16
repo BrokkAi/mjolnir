@@ -186,6 +186,11 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		}
 	}
 	for k, r := range after.Rows {
+		// Launch alerts live only for this daemon incarnation. Persist the
+		// sequence advance, but never restore a reference without its alert.
+		if r.Kind == core.ActivityLaunch {
+			continue
+		}
 		if old, ok := before.Rows[k]; ok && (old == r || reflect.DeepEqual(old, r)) {
 			continue
 		}
