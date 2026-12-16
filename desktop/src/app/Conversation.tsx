@@ -181,10 +181,9 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
-  const feedReady = Boolean(detail && cached?.hasLoaded);
   const scroll = useConversationScroll({
     sessionId,
-    enabled: feedReady,
+    enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
     prependVersion: cached?.olderPrepends ?? 0,
@@ -206,15 +205,6 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     refreshSessionDetail(sessionId);
   }, [sessionId]);
 
-  // Decisions arrive independently of the transcript and its first history request.
-  const decisionList = session && decisions.length > 0 && (
-    <div className="mx-3 mt-3 space-y-3">
-      {decisions.map(card => (
-        <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()}
-          conversation={{ releaseFollow: scroll.releaseFollow, resume: openSessionResume }} />
-      ))}
-    </div>
-  );
   let body: ReactNode;
   const loading = (text: string) => (
     <Centered>
@@ -248,16 +238,14 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           </p>
         )}
         {fullRowError && <ConversationErrorBanner message={fullRowError} onRetry={retry} />}
-        {feedReady ? (
+        {cached.hasLoaded ? (
           <TranscriptFeed
             sessionId={sessionId}
             cached={cached}
             scroll={scroll}
             streamingKey={streamingKey}
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
-          >
-            {decisionList}
-          </TranscriptFeed>
+          />
         ) : cached.error ? (
           <ErrorCard message={combinedError} onRetry={retry} />
         ) : detailError ? (
@@ -285,12 +273,19 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           <span className="truncate">{withElements(t('Sub-agent of %s'), <span className="text-fg">{parent.title}</span>)}</span>
         </button>
       )}
-      {decisionList && !feedReady ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {body}
-          <div className="mx-auto max-w-3xl pb-6">{decisionList}</div>
-        </div>
-      ) : body}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {body}
+        {session && decisions.length > 0 && (
+          <section key={sessionId} aria-label={t('Decisions')} className="max-h-1/2 min-h-0 overflow-y-auto overscroll-contain">
+            <div className="mx-auto max-w-3xl space-y-3 p-3">
+              {decisions.map(card => (
+                <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()}
+                  conversation={{ resume: openSessionResume }} />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
       {detail && detail.capabilities.open ? (
         <>
           <LiveActivityBars session={detail} />

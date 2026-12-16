@@ -4,7 +4,7 @@ Maintain this living plan per `.agents/PLANS.md`.
 
 ## Purpose / Big Picture
 
-A person reading a session can choose and confirm an answer there. Open cards appear inset with borders at the end of the scrolling conversation in Electron and between transcript and input in the terminal. Priority keeps its editor and queue navigation. Mobile stays unchanged.
+A person reading a session can choose and confirm an answer there. Open cards appear inset with borders between transcript and input in Electron and the terminal. Priority keeps its editor and queue navigation. Mobile stays unchanged.
 
 ## Progress
 
@@ -12,6 +12,8 @@ A person reading a session can choose and confirm an answer there. Open cards ap
 - [x] (2026-12-16 04:13Z) Render and verify Electron cards.
 - [x] (2026-12-16 04:19Z) Render and verify terminal cards.
 - [x] (2026-12-16 10:31Z) Show a single terminal decision with explicit navigation, cover stopped transcripts and guard desktop Resume.
+
+- [x] (2026-12-16) Keep the Electron decision pane mounted across history transitions.
 
 ## Surprises & Discoveries
 
@@ -23,13 +25,15 @@ On 2026-12-16 Codex chose to show open cards for the current session regardless 
 
 On 2026-12-16 the user chose one decision at a time in the terminal. Pin the visible decision by ID so opening a long answer cannot change which decision Enter confirms. Reuse the Priority arrows and count. Left and Right also change cards.
 
+On 2026-12-16 the user chose a stable, independently scrolling Electron pane. Keep the same card mounted as history loads so that focus and expanded answers survive.
+
 ## Context and Orientation
 
 Priority is the inbox. Its terminal renderer is streamContext.addDecisionCard in go/internal/tui/priority_cards.go. It produces rows that paint and register clickable controls when visible. Electron uses the web inbox's DecisionCardItem component in web/src/features/notifications/DecisionCardItem.tsx. Both have the session ID and decision ID from the live feed.
 
 ## Plan of Work
 
-First give web/src/features/conversation/TranscriptFeed.tsx optional children inside the scrolling content. Supply them from desktop/src/app/Conversation.tsx using DecisionCardItem in conversation mode. Verify shared response state and the absence of queue actions with the web tests.
+In desktop/src/app/Conversation.tsx render DecisionCardItem in conversation mode alongside the transcript. Let the pane grow to half the available space above the composer and scroll independently. Verify shared response state and the absence of queue actions with the web tests.
 
 Next use the space above the composer or elicitation (a blocking agent question) in go/internal/chat/chat_active_render.go. Supply the dashboard decision pane from go/internal/tui/combined.go through chat.ChatRegions. Use the existing question layout rule to size the pane. Paint only visible rows with the existing Priority renderer, and dispatch its controls in go/internal/tui/decision_cards.go without changing focus. Verify scrolling and a rendered fixture.
 
@@ -55,11 +59,11 @@ Inspect the terminal golden (a saved complete frame) to check card placement and
 
 ## Interfaces and Dependencies
 
-Use React children and the existing session store on desktop. Pass a frame-local layout callback to chat in Go so chat can scroll arbitrary rows without importing the dashboard. Keep the existing daemon protocol.
+Use the shared card and the existing session store on desktop. Pass a frame-local layout callback to chat in Go so chat can scroll arbitrary rows without importing the dashboard. Keep the existing daemon protocol.
 
 ## Outcomes & Retrospective
 
-Electron typecheck and 18 decision tests passed, including a pending response shared across views. TestGoldenSessionDecisionPane verifies a scrolled confirmation, input focus, draft isolation and an agent question sharing the conversation. Review prompted two Electron fixes. Disclosures release automatic scrolling and Resume uses the conversation return path.
+Electron typecheck and 18 decision tests passed, including a pending response shared across views. TestGoldenSessionDecisionPane verifies a scrolled confirmation, input focus, draft isolation and an agent question sharing the conversation. Review prompted two Electron fixes. Disclosures scroll independently and Resume uses the conversation return path.
 
 Revised 2026-12-16 after user feedback to put terminal decisions between the transcript and input. This preserves the existing transcript scroll position.
 

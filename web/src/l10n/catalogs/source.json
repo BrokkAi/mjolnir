@@ -2495,6 +2495,7 @@
     },
     "Decisions": {
       "in": [
+        "desktop/src/app/Conversation.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },

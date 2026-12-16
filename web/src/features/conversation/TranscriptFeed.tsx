@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { HistoryEntry } from '../../api/types';
@@ -23,7 +23,6 @@ import { t, tc, tf } from '../../l10n';
  */
 
 export interface TranscriptFeedProps {
-  children?: ReactNode;
   sessionId: string;
   cached: CachedTranscript;
   scroll: ConversationScroll;
@@ -179,7 +178,7 @@ export function TranscriptFeed(props: TranscriptFeedProps) {
   return <TranscriptDayProvider><TranscriptFeedContent {...props} /></TranscriptDayProvider>;
 }
 
-function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier, children }: TranscriptFeedProps) {
+function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
   const entries = cached.orderedIds
     .map(id => cached.entriesById[id])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
@@ -247,8 +246,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
               <PendingPromptRow key={prompt.commandId} prompt={prompt} />
             ))}
           </div>
-          {children}
-          {!children && entries.length === 0 && pending.length === 0 && older.length === 0 && !cached.loading && <EmptyFeed />}
+          {entries.length === 0 && pending.length === 0 && older.length === 0 && !cached.loading && <EmptyFeed />}
         </div>
       </div>
       {scroll.showJumpPill && (

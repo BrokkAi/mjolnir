@@ -92,7 +92,7 @@ it('shares a pending answer across the conversation and Priority without sending
   const { rerender } = render(item);
   fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'Still drafting' } });
   fireEvent.click(screen.getByText(/1\. Alpha/));
-  rerender(<DecisionCardItem card={card} row={row} now={10} conversation={{ releaseFollow: vi.fn(), resume: vi.fn() }} />);
+  rerender(<DecisionCardItem card={card} row={row} now={10} conversation={{ resume: vi.fn() }} />);
   expect(screen.queryByLabelText('Quick Reply')).toBeNull();
   expect(screen.queryByText(/Skip|Open Session/)).toBeNull();
   fireEvent.click(screen.getByText('Confirm selection'));

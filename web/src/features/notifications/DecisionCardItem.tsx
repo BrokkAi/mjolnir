@@ -10,7 +10,7 @@ import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 import { submitDecision } from './submitDecision';
 
 export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation, showSession = !conversation, showHeadline = true }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { releaseFollow: () => void; resume: (session: SessionRow) => void }; showSession?: boolean; showHeadline?: boolean;
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { resume: (session: SessionRow) => void }; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -19,10 +19,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const setDecisionDraft = useUiStore(state => state.setDecisionDraft);
   const selected = stored?.selected ?? undefined;
   const draft = stored?.draft ?? '';
-  const setSelected = (optionId: string) => {
-    if (!selected) conversation?.releaseFollow();
-    setDecisionDraft(card.decision_id, { selected: optionId });
-  };
+  const setSelected = (optionId: string) => setDecisionDraft(card.decision_id, { selected: optionId });
   const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text, askId: undefined });
   const [expanded, setExpanded] = useState<string[]>([]);
   const pending = stored?.pending ?? false;
@@ -83,10 +80,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
         {block.note && <p className="text-sm text-muted">{block.note}</p>}
       </>}
     </section>)}
-    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => {
-        if (!expanded.includes(qaKey)) conversation?.releaseFollow();
-        setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey]);
-      }}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
+    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
     {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
       <h3 className="font-semibold">{t('You asked')}</h3>
       <p className="whitespace-pre-wrap break-words">{item.question}</p>
