@@ -276,6 +276,12 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 	}
 }
 
+type unreadableRoot struct{ nativeparser.Adapter }
+
+func (unreadableRoot) Discover() nativeparser.Discovered {
+	return nativeparser.Discovered{HadError: true}
+}
+
 func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	db := isolatedHistory(t)
 	home := t.TempDir()
@@ -361,6 +367,12 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := os.Rename(path, path2); err != nil {
 		t.Fatal(err)
 	}
+	adapters[1] = unreadableRoot{adapters[1]}
+	incomplete(archive)
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost action on incomplete archive scan: %d %v", count, err)
+	}
+	adapters[1] = nativeparser.CodexArchivedIn(home)
 	incomplete(path2)
 	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost action during interrupted move: %d %v", count, err)

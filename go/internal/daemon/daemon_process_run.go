@@ -1266,13 +1266,29 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		defer stop()
 		if waitForStartupRecoveryUnlessStopped(ctx, cancellation, drained) {
 			state.retainCheckpointHistory(cancellation)
+			var failures uint32
 			for !stoppedForHandoffOrShutdown(cancellation, drained) {
 				done, err := store.BackfillHistoryBatch(cancellation)
-				if err != nil && cancellation.Err() == nil {
-					slog.Error("history backfill failed", "error", err)
+				if err == nil {
+					if done {
+						break
+					}
+					failures = 0
+					continue
 				}
-				if done || err != nil {
+				if stoppedForHandoffOrShutdown(cancellation, drained) {
 					break
+				}
+				if failures == 0 {
+					slog.Warn("history backfill failed, will retry", "error", err)
+				}
+				failures++
+				select {
+				case <-drained:
+					return struct{}{}
+				case <-cancellation.Done():
+					return struct{}{}
+				case <-time.After(core.BackoffDelay(time.Second, time.Minute, failures)):
 				}
 			}
 		}

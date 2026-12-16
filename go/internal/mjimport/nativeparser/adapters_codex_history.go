@@ -304,42 +304,28 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		return nil, fmt.Errorf("open %s: %w", db, err)
 	}
 	defer conn.Close()
-	// LIMIT caps memory on a hostile db; a real thread is far below it.
 	rows, err := conn.Query(`SELECT created_at_ms, item_json FROM thread_items
-         WHERE thread_id = ?1 ORDER BY rollout_ordinal LIMIT ?2`, thread, sessionRowLimit+1)
+         WHERE thread_id = ?1 ORDER BY rollout_ordinal`, thread)
 	if err != nil {
 		return nil, err
 	}
-	type threadItem struct {
-		ms  int64
-		raw string
-	}
-	var items []threadItem
-	var scan recordScan
 	defer rows.Close()
-	for rows.Next() {
-		if len(items) == sessionRowLimit {
-			return nil, errPartialRows
-		}
-		var item threadItem
-		if err := rows.Scan(&item.ms, &item.raw); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+	var scan recordScan
 	var messages []Message
 	var touched []string
 	var firstCwd *string
 	var started, ended *time.Time
-	for _, item := range items {
-		value, ok := scan.readRecord(item.raw)
+	for rows.Next() {
+		var ms int64
+		var raw string
+		if err := rows.Scan(&ms, &raw); err != nil {
+			return nil, err
+		}
+		value, ok := scan.readRecord(raw)
 		if !ok {
 			continue
 		}
-		ts, hasTS := codexTimestampMillis(item.ms)
+		ts, hasTS := codexTimestampMillis(ms)
 		var tsPtr *time.Time
 		if hasTS {
 			tsPtr = &ts
@@ -354,6 +340,9 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 			}
 		}
 		messages = codexReadItem(value, tsPtr, messages, &touched)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	var cwd *string

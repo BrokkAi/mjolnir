@@ -265,6 +265,7 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 	}
 	var failures []error
 	if incomplete && (len(previous) > 0 || !errors.Is(rootErr, os.ErrNotExist)) {
+		p.uncertain[a.Name()] = true
 		failures = append(failures, fmt.Errorf("incomplete native inventory at %s", root))
 	}
 	for _, e := range entries {

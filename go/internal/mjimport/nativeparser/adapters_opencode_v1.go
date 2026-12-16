@@ -54,73 +54,24 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 		}
 	}
 
-	// role per message, in transcript order.
-	// LIMIT caps memory if a malicious db packs millions of rows into one
-	// session; a real session is orders of magnitude below this.
-	type messageMeta struct {
-		id      string
-		created *int64
-		data    any
+	// Stream parts in transcript order. Keep messages without parts in the
+	// scan so malformed metadata still marks the read incomplete.
+	rows, err := conn.queryRows(`SELECT m.time_created, m.data, p.data, p.message_id
+ FROM message m LEFT JOIN part p ON p.message_id=m.id AND p.session_id=m.session_id
+ WHERE m.session_id=?1 ORDER BY m.time_created, m.id, p.time_created, p.id`, sid)
+	if err != nil {
+		return nil, err
 	}
+	defer rows.close()
 	var scan recordScan
-	var messagesMeta []messageMeta
-	mrows, err := conn.queryRows(
-		`SELECT id, time_created, data FROM message
-         WHERE session_id = ?1 ORDER BY time_created, id LIMIT ?2`, sid, sessionRowLimit+1)
-	if err != nil {
-		return nil, err
-	}
-	for n := 0; ; n++ {
-		r, ok := mrows.next()
+	var messages []Message
+	var touched []string
+	for {
+		r, ok := rows.next()
 		if !ok {
 			break
 		}
-		if n == sessionRowLimit {
-			mrows.err = errPartialRows
-			break
-		}
-		// A row that cannot be read is dropped, as `filter_map(|x| x.ok())`.
-		id, err := r.text(0)
-		if err != nil {
-			scan.incomplete = true
-			continue
-		}
-		created, err := r.optInt(1)
-		if err != nil {
-			scan.incomplete = true
-			continue
-		}
-		data, err := r.text(2)
-		if err != nil {
-			scan.incomplete = true
-			continue
-		}
-		parsed, _ := scan.readRecord(data)
-		messagesMeta = append(messagesMeta, messageMeta{id: id, created: created, data: parsed})
-	}
-	mrows.close()
-	if mrows.err != nil {
-		return nil, mrows.err
-	}
-
-	// content parts, grouped per message in order.
-	prows, err := conn.queryRows(
-		`SELECT message_id, data FROM part
-         WHERE session_id = ?1 ORDER BY time_created, id LIMIT ?2`, sid, sessionRowLimit+1)
-	if err != nil {
-		return nil, err
-	}
-	parts := map[string][]any{}
-	for n := 0; ; n++ {
-		r, ok := prows.next()
-		if !ok {
-			break
-		}
-		if n == sessionRowLimit {
-			prows.err = errPartialRows
-			break
-		}
-		mid, err := r.text(0)
+		created, err := r.optInt(0)
 		if err != nil {
 			scan.incomplete = true
 			continue
@@ -130,40 +81,23 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 			scan.incomplete = true
 			continue
 		}
-		if value, ok := scan.readRecord(data); ok {
-			parts[mid] = append(parts[mid], value)
-		}
-	}
-	prows.close()
-	if prows.err != nil {
-		return nil, prows.err
-	}
-
-	var messages []Message
-	var touched []string
-	for _, meta := range messagesMeta {
-		var role Role
-		switch jsStrOr(jsIndex(meta.data, "role")) {
-		case "user":
-			role = RoleUser
-		case "assistant":
-			role = RoleAssistant
-		default:
+		meta, ok := scan.readRecord(data)
+		if !ok || r.values[3] == nil {
 			continue
 		}
-		var ts *time.Time
-		if meta.created != nil {
-			if parsed, ok := ocFromMillis(*meta.created); ok {
-				ts = &parsed
-			}
-		}
-		ps, ok := parts[meta.id]
-		if !ok {
+		raw, err := r.text(2)
+		if err != nil {
+			scan.incomplete = true
 			continue
 		}
-		for _, p := range ps {
-			ocEmitPart(p, role, ts, &messages, &touched)
+		part, ok := scan.readRecord(raw)
+		role := Role(jsStrOr(jsIndex(meta, "role")))
+		if ok && (role == RoleUser || role == RoleAssistant) {
+			ocEmitPart(part, role, ocOptTime(created), &messages, &touched)
 		}
+	}
+	if rows.err != nil {
+		return nil, rows.err
 	}
 
 	var title2 string

@@ -108,7 +108,7 @@ func ocParseV2(tool string, conn *ocDB, sid, key string) (*Session, error) {
 	}
 	rows, err := conn.queryRows(
 		`SELECT type, time_created, data FROM session_message
-         WHERE session_id = ?1 ORDER BY seq ASC, id ASC LIMIT ?2`, sid, sessionRowLimit+1)
+         WHERE session_id = ?1 ORDER BY seq ASC, id ASC`, sid)
 	if err != nil {
 		return nil, err
 	}
@@ -116,13 +116,10 @@ func ocParseV2(tool string, conn *ocDB, sid, key string) (*Session, error) {
 
 	var messages []Message
 	var touched []string
-	for n := 0; ; n++ {
+	for {
 		r, ok := rows.next()
 		if !ok {
 			break
-		}
-		if n == sessionRowLimit {
-			return nil, errPartialRows
 		}
 		mtype, err := r.text(0)
 		if err != nil {
