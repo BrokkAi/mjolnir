@@ -306,9 +306,9 @@ Profiles Settings… action: None
 │                     │ Add a profile, then choose Sign in. Detect profiles finds installed agents.                  │                     │
 │  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │   claude-1                        9 settings  ›                            Add               │                     │
-│› · ACP pretty name  │   codex-1                         10 settings  ›                           Detect profiles   │                     │
-│  Idle  podman  cod  │   codex-2                         10 settings  ›                           Set up managed    │                     │
+│hel ───────────────  │   claude-1                        10 settings  ›                           Add               │                     │
+│› · ACP pretty name  │   codex-1                         14 settings  ›                           Detect profiles   │                     │
+│  Idle  podman  cod  │   codex-2                         14 settings  ›                           Set up managed    │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -727,9 +727,9 @@ Profiles number 2 action: None
 │                     │ Add a profile, then choose Sign in. Detect profiles finds installed agents.                  │                     │
 │  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │   claude-1                        9 settings  ›                            Add               │                     │
-│› · ACP pretty name  │   codex-1                         10 settings  ›                           Detect profiles   │                     │
-│  Idle  podman  cod  │   codex-2                         10 settings  ›                           Set up managed    │                     │
+│hel ───────────────  │   claude-1                        10 settings  ›                           Add               │                     │
+│› · ACP pretty name  │   codex-1                         14 settings  ›                           Detect profiles   │                     │
+│  Idle  podman  cod  │   codex-2                         14 settings  ›                           Set up managed    │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -896,9 +896,9 @@ Profiles Enter setup action: None
 │                     │ Add a profile, then choose Sign in. Detect profiles finds installed agents.                  │                     │
 │  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │   claude-1                        9 settings  ›                            Add               │                     │
-│› · ACP pretty name  │   codex-1                         10 settings  ›                           Detect profiles   │                     │
-│  Idle  podman  cod  │   codex-2                         10 settings  ›                           Set up managed    │                     │
+│hel ───────────────  │   claude-1                        10 settings  ›                           Add               │                     │
+│› · ACP pretty name  │   codex-1                         14 settings  ›                           Detect profiles   │                     │
+│  Idle  podman  cod  │   codex-2                         14 settings  ›                           Set up managed    │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │

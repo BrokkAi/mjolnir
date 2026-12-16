@@ -2209,6 +2209,7 @@ export interface UsageReportQuery { provider?: string; profile?: string; hour_st
 export interface UsageCoverage { recorded_turns: number; full_turn_reports: number; last_request_reports: number; unspecified_reports: number; missing_reports: number; unfinished_turns?: number; provider_cost_turns?: number; estimated_cost_turns?: number; missing_cost_turns?: number }
 export interface ModelUsageEstimate { model: string | null; totals: Record<string, { tokens: number; reported_turns: number }>; unreported_turns?: number; cost_usd_ticks: CostUsdTicks }
 export interface ProfileRoleUsageEstimate { profile: string | null; role: string; models: ModelUsageEstimate[]; cost_usd_ticks: CostUsdTicks }
+export interface InternalInferenceUsageEstimate { profile: string; purpose: string; calls: number; models: ModelUsageEstimate[]; cost_usd_ticks: CostUsdTicks }
 export interface SessionUsageReport {
   since_ms: number; until_ms: number;
   hours: { start_ms: number; known_cost_usd_ticks: number; has_unknown_cost: boolean }[];
@@ -2219,6 +2220,7 @@ export interface SessionUsageReport {
   profile_usage?: { profile: string | null; coverage: UsageCoverage; cost_usd_ticks: CostUsdTicks }[];
   profile_role_usage?: ProfileRoleUsageEstimate[];
   role_changes?: { id: number; changed_at_ms: number; summary: string }[];
+  internal_usage?: InternalInferenceUsageEstimate[];
   quota_usage?: { profile: string; consumed_basis_points: number | null; covered_seconds?: number; partial: boolean; monthly_price_usd: number | null }[];
   quota_projections?: { profile_id: string; window_label: string; is_short_window?: boolean; is_weekly_window?: boolean; remaining_percent: number; resets_at_epoch_seconds: number | null; observed_pct_per_hour: number | null; sustainable_pct_per_hour: number | null; pace_ratio: number | null; projected_exhaustion_epoch_seconds: number | null }[];
   cost_usd_ticks: CostUsdTicks;

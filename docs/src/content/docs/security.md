@@ -257,10 +257,16 @@ Cancelling the turn withdraws a review in flight, as it withdraws an open form,
 and a request that arrives later in the cancelled turn is refused. `/clear`
 waits while a review runs and says so.
 
-A utility review uses the selected utility profile's quota or billing. An
+A utility review can use only a profile that opted in with
+`allow_internal_guardian = true`; profiles are not borrowed for Guardian work by
+default, and failover never leaves that opted-in set. When none is opted in, an
 ACP review uses the session profile. Set `mjolnir_guardian = false` on any
 profile to have pending permission requests open the permission form directly.
-See [Turn off the Mjolnir guardian](/profiles/#turn-off-the-mjolnir-guardian).
+The first internal use of a profile in a session records a notice naming the
+profile, model and whether it differs from the session's profile; internal usage
+is also shown in the Usage Dashboard and Quota page. See
+[Turn off the Mjolnir guardian](/profiles/#turn-off-the-mjolnir-guardian) and
+[Control what Mjolnir may use your accounts for](/profiles/#control-what-mjolnir-may-use-your-accounts-for).
 
 A guardian is not a sandbox. It judges each action from the evidence it has,
 and a model can be wrong. For untrusted repositories, choose a container or an

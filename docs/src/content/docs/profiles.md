@@ -512,6 +512,51 @@ The setting applies only to a Codex profile with a custom provider, because
 Mjolnir generates a catalog only for those. Setting it on any other profile is a
 configuration error.
 
+## Control what Mjolnir may use your accounts for
+
+Mjolnir also makes model calls for its own work: escalated permission reviews
+(the Mjolnir guardian), handoff and compaction summaries, and project-memory
+merges. Each profile opts in separately for each purpose, and every consent is
+off by default:
+
+```toml
+[profiles.muse]
+kind = "muse"
+home = "/home/me/.config/muse"
+allow_internal_guardian = true
+allow_internal_compaction = true
+allow_internal_utility = true
+utility_model = "muse-ember-1.1"
+```
+
+- `allow_internal_guardian` lets the guardian use this profile's account for
+  its escalated reviews.
+- `allow_internal_compaction` lets handoff and compaction summaries use it.
+  Claude profiles can opt in to CLI print-mode summaries with this flag.
+- `allow_internal_utility` lets other utility work, such as project-memory
+  merges, use it.
+
+Only profiles opted in for a purpose are candidates for that purpose, and
+failover stays inside that set. If no profile is opted in, the guardian uses the
+session's own reviewer when available and otherwise asks you; handoff
+summaries fall back to the bounded recent transcript. A profile's account is
+never borrowed silently for another account's session. The first time a profile
+is spent for internal work in a session, that session records a notice naming
+the profile, model and purpose, and marks when the profile differs from the
+session's profile. The Usage Dashboard lists those calls under **Mjolnir
+internal work**, and the Quota page summarizes the last 24 hours for each
+profile.
+
+`utility_model` optionally names the exact model a profile offers to Mjolnir's
+own inference. When unset, each profile family uses its newest regular small
+model; for Muse this is the newest `muse-ember-*` model, never Spark or a
+Contributor model unless named here. To use Spark deliberately, set for
+example `utility_model = "muse-spark-1.3"`.
+
+These settings are shown in Settings on each profile's page as **Use for
+permission reviews**, **Use for handoff summaries**, **Use for other utility
+work**, and **Utility model**.
+
 ## Limit the models a profile offers
 
 Some harnesses advertise very large catalogues. OpenCode with an OpenRouter key

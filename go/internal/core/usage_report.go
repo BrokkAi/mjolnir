@@ -378,7 +378,24 @@ const (
 	UsageAgentRoleReviewer             UsageAgentRole = "reviewer"
 	UsageAgentRoleSubagent             UsageAgentRole = "subagent"
 	UsageAgentRoleUnclassifiedSubagent UsageAgentRole = "unclassified_subagent"
+	UsageAgentRoleInternalGuardian     UsageAgentRole = "internal_guardian"
+	UsageAgentRoleInternalCompaction   UsageAgentRole = "internal_compaction"
+	UsageAgentRoleInternalUtility      UsageAgentRole = "internal_utility"
 )
+
+// UsageAgentRoleForInternalUse maps an internal-use purpose to the usage role
+// its calls appear under.
+func UsageAgentRoleForInternalUse(purpose InternalUsePurpose) UsageAgentRole {
+	switch purpose {
+	case InternalUseGuardian:
+		return UsageAgentRoleInternalGuardian
+	case InternalUseCompaction:
+		return UsageAgentRoleInternalCompaction
+	case InternalUseUtility:
+		return UsageAgentRoleInternalUtility
+	}
+	panic("unclassified internal use purpose " + string(purpose))
+}
 
 // Label is the role's heading in the usage report, in the interface's
 // language; only the terminal shows it.
@@ -400,6 +417,12 @@ func (r UsageAgentRole) Label() string {
 		return l10n.T("Other subagents")
 	case UsageAgentRoleUnclassifiedSubagent:
 		return l10n.T("Unclassified subagents")
+	case UsageAgentRoleInternalGuardian:
+		return InternalUseGuardian.Label()
+	case UsageAgentRoleInternalCompaction:
+		return InternalUseCompaction.Label()
+	case UsageAgentRoleInternalUtility:
+		return InternalUseUtility.Label()
 	}
 	panic(fmt.Sprintf("unclassified usage agent role %q", string(r)))
 }
@@ -428,6 +451,12 @@ func (r UsageAgentRole) usageAgentRoleOrder() int {
 		return 6
 	case UsageAgentRoleUnclassifiedSubagent:
 		return 7
+	case UsageAgentRoleInternalGuardian:
+		return 8
+	case UsageAgentRoleInternalCompaction:
+		return 9
+	case UsageAgentRoleInternalUtility:
+		return 10
 	}
 	panic(fmt.Sprintf("unclassified usage agent role %q", string(r)))
 }
@@ -487,6 +516,22 @@ type ProfileQuotaUsage struct {
 func (u *ProfileQuotaUsage) UnmarshalJSON(data []byte) error {
 	type plain ProfileQuotaUsage
 	return transcriptStrictDecode(data, (*plain)(u), false)
+}
+
+// InternalInferenceUsageEstimate is Mjolnir's own model usage (Guardian
+// reviews, handoff summaries, utility work) grouped by the profile it spent
+// and the purpose, with model totals inside.
+type InternalInferenceUsageEstimate struct {
+	Profile      string               `json:"profile"`
+	Purpose      InternalUsePurpose   `json:"purpose"`
+	Calls        uint64               `json:"calls"`
+	Models       []ModelUsageEstimate `json:"models"`
+	CostUsdTicks CostUsdTicks         `json:"cost_usd_ticks"`
+}
+
+func (e *InternalInferenceUsageEstimate) UnmarshalJSON(data []byte) error {
+	type plain InternalInferenceUsageEstimate
+	return transcriptStrictDecode(data, (*plain)(e), false)
 }
 
 // ProfileQuotaProjection is one quota window's burn-rate projection,
@@ -605,6 +650,10 @@ type SessionUsageReport struct {
 	// filled by the daemon.
 	QuotaUsage       []ProfileQuotaUsage      `json:"quota_usage" serde:"default"`
 	QuotaProjections []ProfileQuotaProjection `json:"quota_projections,omitempty" serde:"default"`
+	// InternalUsage is Mjolnir's own model calls (Guardian, handoff
+	// summaries, utility work) in the selected intervals, grouped by the
+	// profile and purpose that spent them.
+	InternalUsage []InternalInferenceUsageEstimate `json:"internal_usage,omitempty" serde:"default"`
 	// CostUsdTicks is the sum of Sessions; unknown when any session's cost
 	// is unknown.
 	CostUsdTicks CostUsdTicks `json:"cost_usd_ticks"`

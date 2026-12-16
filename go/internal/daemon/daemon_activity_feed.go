@@ -247,9 +247,13 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 			s.Rows[key] = r
 		} else if activityResolved(p, r) {
 			delete(s.Rows, key)
-		} else if record := p.Records.GetShared(r.SessionID); record != nil && record.NotificationsIgnored {
-			r.State = store.ActivitySuppressed
-			s.Rows[key] = r
+		} else if r.Kind != core.ActivityForm {
+			// Only a current form publication knows its route. During
+			// reconnect the old display session may already be muted.
+			if record := p.Records.GetShared(r.SessionID); record.NotificationsIgnored {
+				r.State = store.ActivitySuppressed
+				s.Rows[key] = r
+			}
 		}
 	}
 	// Sort per-session completions by ordinal before merging by timestamp.
@@ -260,15 +264,16 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 		if c := cmp.Compare(x.Kind, y.Kind); c != 0 {
 			return c
 		}
+		// Preserve the ordered launch list and request lists across routes.
+		// Session IDs supply no ordering information for either source.
+		if x.Kind == core.ActivityForm || x.Kind == core.ActivityLaunch {
+			return 0
+		}
 		if c := cmp.Compare(x.SessionID, y.SessionID); c != 0 {
 			return c
 		}
 		if x.Completion != nil {
 			return cmp.Compare(x.Completion.CompletedOrdinal, y.Completion.CompletedOrdinal)
-		}
-		// Pending request order is authoritative when raise times tie.
-		if x.Kind == core.ActivityForm || x.Kind == core.ActivityLaunch {
-			return 0
 		}
 		return strings.Compare(a, b)
 	})
@@ -310,7 +315,8 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 }
 
 // A worker discards a prefix, not individual entries. A read higher ordinal
-// must wait behind every lower ordinal that has yet to be acknowledged.
+// must wait behind every lower ordinal still unread in the retained feed.
+// Eviction retires the Activity reminder without touching conversation receipts.
 func advanceActivity(s *store.ActivityState, through uint64) {
 	s.ReadThroughSeq = max(s.ReadThroughSeq, min(through, s.HighWaterSeq))
 	var completions []store.ActivityRow
@@ -324,7 +330,7 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 	})
 	blocked := map[string]bool{}
 	for _, r := range completions {
-		if r.Seq > s.ReadThroughSeq && r.State != store.ActivitySuppressed {
+		if r.State == store.ActivityRetained && r.Seq > s.ReadThroughSeq {
 			blocked[r.SessionID] = true
 		}
 		if !blocked[r.SessionID] {

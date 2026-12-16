@@ -322,15 +322,24 @@ func TestActivityFeedRequestFollowsHolderWithoutReplaying(t *testing.T) {
 	publish("child")
 	advanceActivity(&s, 2)
 	p.DecisionCards.Insert("later", core.DecisionCard{SessionID: "parent", DecisionID: "later"})
-	publish("parent")
 	// The parent reattaches first. Neither the read nor a later eviction
 	// can be undone by an incomplete view of the holder.
 	child := p.Sessions.GetShared("child")
 	p.Sessions.Remove("child")
 	p.ActivityForms = nil
+	p.Records.GetMut("child").NotificationsIgnored = true
 	reconcileActivity(&s, &p)
 	p.Sessions.Insert("child", *child)
 	publish("parent")
+	for _, form := range p.ActivityForms {
+		if s.Rows[activityKey(form)].State != store.ActivityRetained {
+			t.Fatal("muting the previous route during reconnect hid a live request")
+		}
+	}
+	p.Sessions.Remove("child")
+	p.ActivityForms = nil
+	reconcileActivity(&s, &p)
+	p.Sessions.Insert("child", *child)
 	publish("child")
 	if len(s.Rows) != 3 || s.HighWaterSeq != 3 || s.ReadThroughSeq != 2 {
 		t.Fatalf("routing changed read state: %+v", s)
@@ -367,7 +376,7 @@ func TestActivityFeedFailureAndLaunchShareArrivalOrder(t *testing.T) {
 	}})
 	p.Metadata.NotificationCards = &cards
 	p.ActivityLaunches = []core.ActivityFeedEntry{
-		{Kind: core.ActivityLaunch, LaunchID: "z", CreatedAtMs: 30},
+		{Kind: core.ActivityLaunch, LaunchID: "z", SessionID: "parent", CreatedAtMs: 30},
 		{Kind: core.ActivityLaunch, LaunchID: "a", CreatedAtMs: 30},
 	}
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
@@ -410,5 +419,45 @@ func TestActivityFeedMutedLaunchDoesNotEvict(t *testing.T) {
 	reconcileActivity(&s, &p)
 	if s.EvictedThroughSeq != 0 || s.Rows[activityKey(launch)].State != store.ActivitySuppressed {
 		t.Fatal("a muted launch took a visible slot")
+	}
+}
+
+func TestActivityFeedEvictionRetiresOnlyTheActivityReminder(t *testing.T) {
+	p := attnRuntime()
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack.Entries = []core.NotificationStackEntry{
+		{CompletedOrdinal: 12, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+	}
+	attnSetOperational(&p, "parent", &live)
+	p.Records.GetMut("parent").ViewedThroughEventOrdinal = 3
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	project := func() core.SessionAttention {
+		p.ActivityCutoffs = s.Cutoffs
+		rows := attnProjectStates(&p, attnIDs("parent"))
+		cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+		if card, ok := rows.cards["parent"]; ok {
+			cards.Insert("parent", card)
+		}
+		p.Metadata.NotificationCards = &cards
+		reconcileActivity(&s, &p)
+		advanceActivity(&s, 0)
+		return rows.states["parent"]
+	}
+	if project() != core.SessionAttentionImportant || len(s.Rows) != 1 {
+		t.Fatal("unread reply did not raise Activity attention")
+	}
+	for i := range activityWindow {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: "child"})
+	}
+	project()
+	if s.Cutoffs["parent"] != 12 || s.ReadThroughSeq != 0 || len(s.Rows) != activityWindow {
+		t.Fatalf("eviction: cutoff=%d shared=%d rows=%d", s.Cutoffs["parent"], s.ReadThroughSeq, len(s.Rows))
+	}
+	p.DecisionCards = core.NewSnapshotMap[string, core.DecisionCard]()
+	if project() == core.SessionAttentionImportant || len(s.Rows) != 0 || p.Records.GetShared("parent").ViewedThroughEventOrdinal != 3 {
+		t.Fatal("empty Activity kept the reminder or consumed the conversation receipt")
 	}
 }

@@ -104,15 +104,37 @@ describe('QuotaView', () => {
     expect(screen.getByText('Last check failed')).toBeInTheDocument();
   });
 
+  it('shows Mjolnir internal work alongside the profile quota', async () => {
+    const fetchMock = mockFetch({
+      '/api/v1/usage/report': () => new Response(JSON.stringify({
+        since_ms: 0, until_ms: 1, hours: [], profiles: ['p1'], sessions: [], cost_usd_ticks: { Ok: 0 },
+        internal_usage: [{
+          profile: 'p1', purpose: 'guardian', calls: 12, cost_usd_ticks: { Ok: 0 },
+          models: [{ model: 'muse-ember-1.1', totals: {}, cost_usd_ticks: { Ok: 0 } }],
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    });
+    render(<QuotaView />);
+
+    expect(await screen.findByText('Mjolnir internal work · last 24h')).toBeInTheDocument();
+    expect(screen.getByText(/Permission Guardian/)).toBeInTheDocument();
+    expect(screen.getByText(/12 calls/)).toBeInTheDocument();
+    expect(fetchMock.urls().some(url => url.startsWith('/api/v1/usage/report?') || url === '/api/v1/usage/report')).toBe(true);
+  });
+
   it('refreshes one profile quota at a time', async () => {
     const fetchMock = mockFetch({
       '/api/v1/actions': () => new Response('', { status: 202 }),
+      '/api/v1/usage/report': () => new Response(JSON.stringify({
+        since_ms: 0, until_ms: 1, hours: [], profiles: [], sessions: [], cost_usd_ticks: { Ok: 0 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     });
     render(<QuotaView />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh quota for p2' }));
-    await waitFor(() => expect(fetchMock.calls).toHaveLength(1));
-    expect(JSON.parse(String(fetchMock.calls[0]?.init?.body))).toEqual({
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const action = fetchMock.calls.find(call => call.url === '/api/v1/actions');
+    expect(JSON.parse(String(action?.init?.body))).toEqual({
       action: 'refresh-quota',
       profile_id: 'p2',
     });

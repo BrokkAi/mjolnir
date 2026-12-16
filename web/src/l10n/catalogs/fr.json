@@ -169,6 +169,10 @@
       "one": "%d réinitialisation en réserve",
       "other": "%d réinitialisations en réserve"
     },
+    "%d call": {
+      "one": "%d appel",
+      "other": "%d appels"
+    },
     "%d changed": {
       "one": "%d modifié",
       "other": "%d modifiés"
@@ -518,6 +522,7 @@
     "CPUs": "CPU",
     "CPUs must be a positive whole number.": "Le nombre de CPU doit être un entier positif.",
     "Cached": "En cache",
+    "Calls": "Appels",
     "Cancel": "Annuler",
     "Cancel checkpoint": "Annuler le point de contrôle",
     "Cancel cleanup": "Annuler le nettoyage",
@@ -833,6 +838,7 @@
     "Group sessions by attention (inbox)": "Regrouper les sessions par attention (réception)",
     "Group sessions by project": "Regrouper les sessions par projet",
     "Group sessions by target": "Regrouper les sessions par cible",
+    "Handoff summaries": "R?sum?s de passation",
     "Hidden · type to replace": "Masqué · saisissez pour remplacer",
     "Hide": "Masquer",
     "Hide %s": "Masquer %s",
@@ -970,6 +976,8 @@
     "Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.": "Mjolnir Desktop installera la mise à jour et se rouvrira. Vos sessions continuent de fonctionner dans Mjolnir.",
     "Mjolnir Documentation": "Documentation de Mjolnir",
     "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": "Mjolnir ne peut pas calculer la RAM restante sur cet hôte, car un conteneur actif n'a pas de taille enregistrée.",
+    "Mjolnir internal work": "Travail interne de Mjolnir",
+    "Mjolnir internal work · last 24h": "Travail interne de Mjolnir ? derni?res 24 h",
     "Mjolnir is not installed on this computer: no `mj` command was found.": "Mjolnir n'est pas installé sur cet ordinateur : aucune commande `mj` n'a été trouvée.",
     "Mjolnir is upgrading. Your requests will go through when it is back.": "Mjolnir est en cours de mise à niveau. Vos demandes seront transmises dès son retour.",
     "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": "Mjolnir a peut-être été mis à niveau depuis l'ouverture de cette page. Recharger la page charge la nouvelle version.",
@@ -984,6 +992,7 @@
     "Mjolnir was updated to %s.": "Mjolnir a été mis à jour vers %s.",
     "Mjolnir was updated to the latest release.": "Mjolnir a été mis à jour vers la dernière version.",
     "Model": "Modèle",
+    "Model calls Mjolnir makes for itself, such as permission reviews and handoff summaries.": "Appels de mod?les que Mjolnir effectue pour son propre compte, comme les relectures de permissions et les r?sum?s de passation.",
     "More actions": "Plus d'actions",
     "More configuration": "Autres paramètres",
     "More entries exist; keep typing to narrow them.": "Il existe d'autres entrées ; continuez à saisir pour les affiner.",
@@ -1127,6 +1136,7 @@
     "Orchestrators": "Orchestrateurs",
     "Other / Custom answer": "Autre / réponse personnalisée",
     "Other subagents": "Autres sous-agents",
+    "Other utility work": "Autres travaux utilitaires",
     "Output": "Sortie",
     "Override container size": "Remplacer la taille du conteneur",
     "Pace": "Rythme",
@@ -1136,6 +1146,7 @@
     "Paste and Match Style": "Coller et adapter le style",
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": "Supprimer définitivement cette session, son environnement et son archive de récupération. Le travail conservé uniquement dans l'environnement sera perdu. Ses sous-agents sont aussi détruits.",
     "Permission": "Autorisation",
+    "Permission Guardian": "Gardien des permissions",
     "Phone": "Téléphone",
     "Pick a prompt to put back in the composer": "Choisir un prompt à remettre dans la zone de saisie",
     "Pick one from the sidebar, or press J and K to move through them.": "Choisissez-en une dans la barre latérale, ou appuyez sur J et K pour les parcourir.",
@@ -1171,6 +1182,7 @@
     "Provider": "Fournisseur",
     "Provider unavailable · retrying in %s": "Fournisseur indisponible · nouvel essai dans %s",
     "Publication": "Publication",
+    "Purpose / Model / Profile": "But / Mod?le / Profil",
     "Push": "Push",
     "Push branch": "Faire un push de la branche",
     "Push branch…": "Faire un push de la branche…",

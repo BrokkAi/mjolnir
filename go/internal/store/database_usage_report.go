@@ -646,5 +646,8 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			CostUsdTicks: cost,
 		})
 	}
+	if err := loadInternalUsageIntoReport(tx, query, intervals, sinceMs, nowMs, graphStart, &report); err != nil {
+		return core.SessionUsageReport{}, err
+	}
 	return report, nil
 }
