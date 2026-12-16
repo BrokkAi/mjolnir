@@ -13,50 +13,39 @@ type CommandParser struct {
 	parser *syntax.Parser
 }
 
-// CommandPatternKey stops at the first complete command name. Later argv
-// entries in retained previews need not be valid shell syntax.
+// CommandPatternKey only attributes a complete first statement. A later
+// statement may be clipped without changing the identity of the first.
 func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
 	if p.parser == nil {
 		p.parser = syntax.NewParser(syntax.Variant(syntax.LangBash))
 	}
-	// OneLine separates words with spaces, including inside quoted paths.
-	// Let the shell grammar decide when a prefix contains a complete call.
-	for end := 0; end <= len(source); end++ {
-		if end < len(source) && source[end] != ' ' {
-			continue
-		}
-		// Include the separator so the parser can distinguish an escaped
-		// space inside a path from the space after the executable.
-		file, err := p.parser.Parse(strings.NewReader(source[:min(end+1, len(source))]), "")
-		if len(file.Stmts) == 0 {
-			if err != nil && !syntax.IsIncomplete(err) {
-				break
-			}
-			continue
-		}
-		stmt := file.Stmts[0]
-		for {
-			binary, ok := stmt.Cmd.(*syntax.BinaryCmd)
-			if !ok {
-				break
-			}
-			stmt = binary.X
-		}
-		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-			if int(call.Args[0].End().Offset()) > end {
-				continue
-			}
-			return executableWord(call.Args[0], source)
-		}
-		if stmt.Semicolon.IsValid() || len(file.Stmts) > 1 {
-			break
+	file, err := p.parser.Parse(strings.NewReader(source), "")
+	if len(file.Stmts) == 0 {
+		return "", false
+	}
+	stmt := file.Stmts[0]
+	if !stmt.Semicolon.IsValid() && (err != nil || strings.HasSuffix(source, "…")) {
+		return "", false
+	}
+	// Bash accepts an unfinished here-document at EOF. A one-line
+	// preview cannot contain the closing line, even in a pipeline.
+	for node := range syntax.Preorder(stmt) {
+		if r, ok := node.(*syntax.Redirect); ok && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && !r.ClosePos.IsValid() {
+			return "", false
 		}
 	}
-	return "", false
-}
-
-func executableWord(word *syntax.Word, source string) (string, bool) {
-	name, ok := shellExecutable(word, source)
+	for {
+		binary, ok := stmt.Cmd.(*syntax.BinaryCmd)
+		if !ok {
+			break
+		}
+		stmt = binary.X
+	}
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return "", false
+	}
+	name, ok := shellExecutable(call.Args[0], source)
 	if !ok || strings.HasSuffix(name, "…") || strings.Contains(name, "[redacted:") {
 		return "", false
 	}

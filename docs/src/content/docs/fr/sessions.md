@@ -1,7 +1,7 @@
 ---
 title: Cycle de vie des sessions
 description: Créer, mettre en file d'attente, détacher, sauvegarder par point de contrôle, arrêter, reprendre, importer et récupérer des sessions Mjolnir.
-sourceHash: "b41049da0a51"
+sourceHash: "5d259ddeeb21"
 ---
 
 Une session Mjolnir est une conversation durable associée à la cible sur laquelle s'exécute son harness de code. Le tableau de bord peut aller et venir : le worker côté cible détient la file d'attente durable des prompts et le journal des événements, tandis que le démon propre à chaque utilisateur détient l'orchestration des connexions, du cycle de vie et des points de contrôle, ainsi qu'une projection locale de cet état.
@@ -595,7 +595,7 @@ mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
 
-Le résumé regroupe les appels au shell selon le premier nom de commande visible dans l’aperçu enregistré. Les commandes `git status` et `git commit` comptent pour `git`, et `sudo git status` pour `sudo`. Si le nom est inconnu, le résumé utilise celui de l’outil.
+Le résumé regroupe les appels au shell selon le premier nom de commande visible dans l’aperçu enregistré. Les commandes `git status` et `git commit` comptent pour `git`, et `sudo git status` pour `sudo`. Si la première instruction est incomplète ou que l’exécutable est difficile à identifier, le résumé utilise le nom de l’outil.
 
 La commande de lecture affiche les demandes de l’utilisateur parmi les cinq derniers messages. La plage inclut `--begin` et exclut `--end`. Le filtre de rôle s’applique ensuite. Utilisez l’indice `i` du résultat ou de l’action pour lire son contexte. Par exemple, `--begin 12 --end 13` sélectionne le message 12. Ajoutez `--json` pour des résultats structurés.
 

@@ -592,7 +592,7 @@ mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
 
-The summary example groups shell calls by the first command name visible in the saved preview. Both `git status` and `git commit` count as `git`. A call to `sudo git status` counts as `sudo`. If the name is unknown, the summary uses the tool name.
+The summary example groups shell calls by the first command name visible in the saved preview. Both `git status` and `git commit` count as `git`. A call to `sudo git status` counts as `sudo`. If the first statement is incomplete or the executable is unclear, the summary uses the tool name.
 
 The read example shows user prompts among the last five messages. The range includes `--begin` and excludes `--end`. Role filtering happens after slicing. Use the snapshot index `i` from a search hit or action to read its context. For example, `--begin 12 --end 13` selects message 12. Add `--json` for structured results.
 

@@ -189,12 +189,14 @@ func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
 	for _, command := range []any{
 		"AWS_SECRET_ACCESS_KEY=supersecret", "Authorization: Bearer opaque123456", "Basic dXNlcjpwYXNz",
 		"https://user:pass@host/path", "--token supersecret", "curl -u user:pass",
+		[]string{"tool", "Basic", "dXNlcjpwYXNz"},
+		[]string{"tool", "--token=first'second"},
 		[]string{"tool", "--password", "first second"},
 	} {
 		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{"toolCallId": "shell", "title": "bash", "kind": "execute", "status": "completed", "rawInput": map[string]any{"cmd": command}}))})
 		CompactToolCallForRetention(&body)
 		p := body.(core.TranscriptBodyTool).Presentation
-		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") || strings.Contains(*p.CommandPreview, "second") {
+		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") || strings.Contains(*p.CommandPreview, "second") || strings.Contains(*p.CommandPreview, "dXNlcjpwYXNz") {
 			t.Errorf("%q: %#v", command, p)
 		}
 	}
@@ -315,23 +317,28 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 		t.Fatal("missing argv preview")
 	}
 	for source, want := range map[string]string{
-		OneLine("git commit -m '"+strings.Repeat("x", 300)+"'", 256): "git",
+		OneLine("git commit -m '"+strings.Repeat("x", 300)+"'", 256): "",
 		`LANG="$locale" git status`:                                  "git",
 		`/my\ tools/git status`:                                      "git",
 		`"/my tools/git" status`:                                     "git",
+		"helper () { git status; }":                                  "",
+		"git show; echo 'clipped…":                                   "git",
+		"git status &&":                                              "",
+		"git <<EOF":                                                  "",
+		"helper () { git status; }; helper":                          "",
 		"git|head":                                                   "git",
 		"LANG=C >log":                                                "",
 		"X=1; git status":                                            "",
-		`git log --grep=don't`:                                       "git",
+		`git log --grep=don't`:                                       "",
 		*argv:                                                        "git",
-		"git foo (bar)":                                              "git",
+		"git foo (bar)":                                              "",
 		`C:/tools\GIT.EXE status`:                                    "git",
 		`C:\tools/git.exe status`:                                    "git",
 		`FOO="word space" >"file name" git log`:                      "git",
 		*dsh:                                                         "cargo",
 		">/tmp/build.log make":                                       "make",
 		"LANG=C 2>log git status | cat":                              "git",
-		"2>log git commit -m 'clipped…":                              "git",
+		"2>log git commit -m 'clipped…":                              "",
 		"'incomplete…":                                               "",
 		"./build.exe status":                                         "build.exe",
 		"./Build.exe status":                                         "Build.exe",
@@ -358,7 +365,7 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 		"git.exe status":                                             "git.exe",
 		"go.exe test":                                                "go.exe",
 		"git…":                                                       "",
-		"git status…":                                                "git",
+		"git status…":                                                "",
 	} {
 		if got, ok := parser.CommandPatternKey(source); ok != (want != "") || got != want {
 			t.Errorf("%q: got %q, %t, want %q", source, got, ok, want)

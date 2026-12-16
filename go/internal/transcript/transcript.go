@@ -746,6 +746,38 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	return nil
 }
 
+// commandPreview quotes each literal after masking. Shell quoting can
+// otherwise hide a credential from the free-text redactor.
+func (source toolSummarySourceArgv) commandPreview() string {
+	argv := append([]string{source.executable}, source.arguments...)
+	for i, arg := range argv {
+		if i > 0 {
+			switch argv[i-1] {
+			case "--password", "--api-key", "--token", "-u":
+				arg = "[redacted:credential]"
+			}
+		}
+		argv[i] = core.RedactHistorySecrets(arg)
+	}
+	// If redaction spans arguments, retain the masked text as one unit.
+	flat := strings.Join(argv, " ")
+	if masked := core.RedactHistorySecrets(flat); masked != flat {
+		if rest, ok := strings.CutPrefix(masked, argv[0]+" "); ok {
+			argv = []string{argv[0], rest}
+		} else {
+			argv = []string{masked}
+		}
+	}
+	for i, arg := range argv {
+		quoted, err := syntax.Quote(arg, syntax.LangBash)
+		if err != nil {
+			return "" // NUL cannot occur in argv.
+		}
+		argv[i] = quoted
+	}
+	return strings.Join(argv, " ")
+}
+
 // ToolCommandPreview keeps one redacted line of command or target
 // identity. Protected Mjolnir calls never fall back to raw prose.
 func ToolCommandPreview(call *acp.ToolCall) *string {
@@ -767,20 +799,10 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 			case toolSummarySourceShell:
 				preview = source.script
 			case toolSummarySourceArgv:
-				argv := append([]string{source.executable}, source.arguments...)
-				for i := 1; i < len(argv); i++ {
-					switch argv[i-1] {
-					case "--password", "--api-key", "--token", "-u":
-						argv[i] = "[redacted:credential]"
-					}
+				preview = source.commandPreview()
+				if preview == "" {
+					return nil
 				}
-				// A literal executable can contain spaces or shell operators.
-				executable, err := syntax.Quote(argv[0], syntax.LangBash)
-				if err != nil {
-					return nil // NUL cannot occur in an executable name.
-				}
-				argv[0] = executable
-				preview = strings.Join(argv, " ")
 			}
 			break
 		}
@@ -1335,14 +1357,14 @@ func summarizeCall(call *syntax.CallExpr, source string, nesting int) (string, b
 func summarizeInvocation(executable string, arguments []string) (string, bool) {
 	literals := make([]invocationArgument, len(arguments))
 	for i, value := range arguments {
-		literals[i] = invocationArgument{value: stripMatchingQuotes(value), literal: true}
+		literals[i] = invocationArgument{value: value, literal: true}
 	}
 	return summarizeInvocationWithLiterals(executable, literals, 0)
 }
 
 func summarizeInvocationWithLiterals(executable string, arguments []invocationArgument, nesting int) (string, bool) {
-	executable, ok := normalizeCommandName(executable)
-	if !ok {
+	// Both the shell reader and argv input already supply a literal name.
+	if executable == "" {
 		return "", false
 	}
 	var words []string
@@ -1444,11 +1466,10 @@ invocations:
 		}
 
 		if basename == "nice" || basename == "timeout" {
-			inner, ok := normalizeCommandName(firstVerb)
-			if !ok {
+			if firstVerb == "" {
 				break invocations
 			}
-			executable = inner
+			executable = firstVerb
 			arguments = arguments[index+1:]
 			continue
 		}
@@ -1474,12 +1495,10 @@ invocations:
 				// `uv run` is followed by a program, which may be given as a
 				// path.
 				if basename == "uv" && firstVerb == "run" {
-					name := executableBasename(argument.value)
-					inner, ok := normalizeCommandName(name)
-					if !ok {
+					if argument.value == "" {
 						break invocations
 					}
-					executable = inner
+					executable = argument.value
 					arguments = arguments[index+2:]
 					continue
 				}
@@ -1832,18 +1851,6 @@ func stripMatchingQuotes(value string) string {
 		return value[1 : len(value)-1]
 	}
 	return value
-}
-
-func normalizeCommandName(text string) (string, bool) {
-	text = strings.TrimSpace(text)
-	if strings.ContainsAny(text, "$`") {
-		return "", false
-	}
-	text = stripMatchingQuotes(text)
-	if text == "" {
-		return "", false
-	}
-	return text, true
 }
 
 func joinShellTokens(tokens []string) string {

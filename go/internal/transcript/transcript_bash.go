@@ -7,6 +7,7 @@ package transcript
 import (
 	"strings"
 
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/pattern"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -37,8 +38,8 @@ func wordText(word *syntax.Word, source string) string {
 	return text
 }
 
-// shellExecutable reads a literal command word without expanding it. Check
-// unquoted parts before unescaping so quoted and escaped wildcards stay literal.
+// shellExecutable reads a literal command without running substitutions or
+// matching files. A bracket pattern can span several quoted and unquoted parts.
 func shellExecutable(word *syntax.Word, source string) (string, bool) {
 	raw := wordText(word, source)
 	if raw == "" || strings.HasPrefix(raw, "~") || isDynamicWord(word) {
@@ -49,13 +50,15 @@ func shellExecutable(word *syntax.Word, source string) (string, bool) {
 	if syntax.SplitBraces(&probe) {
 		return "", false
 	}
-	for _, part := range word.Parts {
-		if lit, ok := part.(*syntax.Lit); ok && pattern.HasMeta(lit.Value, 0) {
-			return "", false
-		}
-	}
 	name, ok := shellLiteralText(word, source)
-	return name, ok && name != ""
+	if !ok || name == "" {
+		return "", false
+	}
+	glob, err := expand.Pattern(nil, word)
+	if err != nil || pattern.HasMeta(glob, 0) {
+		return "", false
+	}
+	return name, true
 }
 
 // isNonCommandBuiltin reports shell builtins that tree-sitter-bash parses as

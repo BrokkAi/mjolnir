@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user selected complete first statements after the fifth executable review. Parse the saved preview once. If its first statement is incomplete, ambiguous or a definition, count the tool instead. A later clipped statement does not obscure an earlier complete call. Quote each argv entry at capture after redaction. Check shell patterns across the entire command word and never remove literal quotes from an already decoded executable.
+
 - The user chose shared shell and executable path rules after the third executable-grouping review. `shellExecutable` checks expansions with the pinned shell library before unescaping a literal name. `executableBasename` uses POSIX slash rules except for explicit Windows drive paths. Live summaries, history grouping, shell wrapper recognition and GitHub command scanning use the same helpers. This changes live summary rules and advances ToolSummaryVersion to 16. The normal cache reader recomputes stale summaries when source data is retained. Compacted rows keep their saved summary.
 
 - Public review confirmed that upgraded workers may receive an old read with an explicit `aggregate` boolean. Accept it through worker compatibility dispatch with the same value validation as other resumed calls. Keep HTTP strict and omit it from the advertised schema. Freeze unqualified archive memory names at the set the legacy writer could produce.
@@ -318,7 +320,7 @@ Work:
 
 ### Follow-up on this branch after publishing the five tools
 
-Add `command` to the public decoder, MCP schema and CLI choices together. Implement `(*CommandParser).CommandPatternKey(commandPreview string) (string, bool)` in `go/internal/transcript/command_key.go` with the existing shell parser. For command tools, group by the first visible literal executable basename after leading assignments. Normalize launcher suffixes only when the preview shows a Windows drive path. Preserve bare names and POSIX filenames literally. Preserve wrappers, leave arguments uninterpreted and use the tool name for unknown names. Key groups by the pair `(kind, key)` and return both fields so a command and a tool with the same name stay separate.
+Add `command` to the public decoder, MCP schema and CLI choices together. Implement `(*CommandParser).CommandPatternKey(commandPreview string) (string, bool)` in `go/internal/transcript/command_key.go` with the existing shell parser. For command tools, group by the literal executable basename that starts the first complete statement, after inline assignments. Fall back to the tool if the first statement is incomplete. Normalize launcher suffixes only when the preview shows a Windows drive path. Preserve bare names and POSIX filenames literally. Preserve wrappers, leave arguments uninterpreted and use the tool name for unknown names. Key groups by the pair `(kind, key)` and return both fields so a command and a tool with the same name stay separate.
 
 Test assignments, wrappers, paths with spaces, Windows launchers, dynamic names and truncated previews. Benchmark command grouping and run `mj history summary --group-by command --samples 2` against the isolated fixture across harnesses. Verify the fourth grouping under each sort order and update localized examples.
 
