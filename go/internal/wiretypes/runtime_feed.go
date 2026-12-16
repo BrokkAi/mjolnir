@@ -435,7 +435,9 @@ func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) 
 	operations := map[string]struct{}{}
 	if full.ActivityFeed != nil {
 		for _, entry := range full.ActivityFeed.Entries {
-			operations[entry.SessionID] = struct{}{}
+			if entry.Kind != core.ActivityLaunch {
+				operations[entry.SessionID] = struct{}{}
+			}
 		}
 	}
 	for _, operation := range full.Metadata.Lifecycles {
@@ -516,6 +518,21 @@ func keepsRelation(full *RuntimeProjection, id string, rowKept bool) bool {
 	return record != nil && !record.Archived
 }
 
+// Browser launch alerts never cross the terminal wire. Preserve gaps in
+// the shared sequence so both clients acknowledge the same session events.
+func terminalActivity(feed *core.ActivityFeed) *core.ActivityFeed {
+	if feed == nil {
+		return nil
+	}
+	launch := func(e core.ActivityFeedEntry) bool { return e.Kind == core.ActivityLaunch }
+	if !slices.ContainsFunc(feed.Entries, launch) {
+		return feed
+	}
+	terminal := *feed
+	terminal.Entries = slices.DeleteFunc(slices.Clone(feed.Entries), launch)
+	return &terminal
+}
+
 // NewScopedProjection scopes full to the families parents opened.
 func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) ScopedProjection {
 	if parents == nil {
@@ -523,6 +540,7 @@ func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) S
 	}
 	selection := scopeSelectionOf(full, parents)
 	result := *full
+	result.ActivityFeed = terminalActivity(full.ActivityFeed)
 	result.Records = full.Records.Filtered(func(id string, _ *core.SessionRecord) bool {
 		return selection.keeps(full, parents, id)
 	})
@@ -590,7 +608,9 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	}
 	result := s.Projection
 	result.Revision = after.Revision
-	result.ActivityFeed = after.ActivityFeed
+	if before.ActivityFeed != after.ActivityFeed {
+		result.ActivityFeed = terminalActivity(after.ActivityFeed)
+	}
 	result.Metadata = after.Metadata
 	result.DecisionCards = after.DecisionCards
 

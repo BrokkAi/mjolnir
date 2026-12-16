@@ -333,9 +333,22 @@ it('interleaves browser launch failures without reordering the shared FIFO by ti
       kind: 'completion' as const, seq: i + 1, session_id: 's', created_at_ms: 10 - i,
       completion: { completed_ordinal: i + 1, kind: 'important' as const, message: 'none' as const },
     } : { kind: 'launch' as const, launch_id: id, seq: i + 1, session_id: '', created_at_ms: 0 }) };
+  const { calls } = mockFetch({});
+  const current = cursor(3);
   useSessionStore.setState({ auth: 'signed_in', meta: metadata({ activity_feed: feed, launch_failures: launches }),
-    sessionsById: { s: liveRow('s') }, decisionCards: [] });
-  expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual([
-    'launch-failure:0', 'completion:s:2', 'launch-failure:1', 'launch-failure:2', 'completion:s:5', 'launch-failure:3',
-  ]);
+    sessionsById: { s: liveRow('s') }, decisionCards: [], cursor: current, decisionCardsCursor: current });
+  const stop = installActivitySinceViewed();
+  const { result } = renderHook(() => useActivitySinceViewed());
+  try {
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual([
+      'launch-failure:0', 'completion:s:2', 'launch-failure:1', 'launch-failure:2', 'completion:s:5', 'launch-failure:3',
+    ]);
+    // The terminal read through 5 but does not display browser alerts.
+    expect(result.current).toBe(4);
+    act(() => setActivityViewing(true, feed, current));
+    expect(result.current).toBe(0);
+    expect(calls).toHaveLength(0);
+  } finally {
+    act(() => { setActivityViewing(false); stop(); });
+  }
 });

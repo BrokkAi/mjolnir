@@ -56,7 +56,7 @@ func activityKey(e core.ActivityFeedEntry) string {
 		// A muted holder can route the same request through a different ancestor.
 		return fmt.Sprintf("%s:%q:%t:%q", e.Kind, e.Holder, e.Native, request)
 	case core.ActivityLaunch:
-		return prefix + e.LaunchID
+		return string(e.Kind) + ":" + e.LaunchID
 	case core.ActivityFailure:
 		return prefix
 	case core.ActivityWorkComplete:
@@ -82,7 +82,10 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 		result[key] = store.ActivityRow{ActivityFeedEntry: e, State: state}
 	}
 	for _, launch := range p.ActivityLaunches {
-		add(launch, false)
+		// Launches without a session (including a rolled-back provisional
+		// record) still belong in the browser. Muted launches use no slot.
+		record := p.Records.GetShared(launch.SessionID)
+		add(launch, record != nil && record.NotificationsIgnored)
 	}
 	for _, form := range p.ActivityForms {
 		if record := p.Records.GetShared(form.SessionID); record != nil && !record.Archived {
@@ -141,18 +144,23 @@ func activityCandidates(p *wiretypes.RuntimeProjection) (map[string]store.Activi
 }
 
 func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool {
-	if r.Kind == core.ActivityLaunch {
-		return true // absent from the complete list of live browser alerts
+	// A routed request belongs to the worker holding it. The display
+	// session may already be connected while the holder has no view yet.
+	id := r.SessionID
+	if r.Kind == core.ActivityForm {
+		id = r.Holder
 	}
-	record := p.Records.GetShared(r.SessionID)
+	record := p.Records.GetShared(id)
 	if record == nil || record.Archived {
 		return true
 	}
 	switch r.Kind {
+	case core.ActivityLaunch:
+		return true // absent from the complete list of live browser alerts
 	case core.ActivityDecision:
 		return !p.ActivityOpenCards.ContainsKey(r.DecisionID)
 	case core.ActivityWorkComplete:
-		return p.ActivityWork[r.SessionID].EpisodeID != r.EpisodeID
+		return p.ActivityWork[id].EpisodeID != r.EpisodeID
 	case core.ActivityCompletion:
 		return false
 	case core.ActivityFailure:
@@ -160,19 +168,14 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 			return true
 		}
 	case core.ActivityForm:
-		// All pending forms are collected before the row summary is selected.
-		if r.Holder != r.SessionID {
-			if holder := p.Sessions.GetShared(r.Holder); holder != nil && !holder.Connected {
-				return false
-			}
-		}
+		// Wait for the holder's authoritative publication below.
 	}
-	v := p.Sessions.GetShared(r.SessionID)
-	if record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked || p.Moves.ContainsKey(r.SessionID) {
+	v := p.Sessions.GetShared(id)
+	if record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked || p.Moves.ContainsKey(id) {
 		return false
 	}
 	for _, op := range p.Metadata.Lifecycles {
-		if op.SessionID == r.SessionID {
+		if op.SessionID == id {
 			return false
 		}
 	}
@@ -244,7 +247,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection) {
 			s.Rows[key] = r
 		} else if activityResolved(p, r) {
 			delete(s.Rows, key)
-		} else if record := p.Records.GetShared(r.SessionID); record.NotificationsIgnored {
+		} else if record := p.Records.GetShared(r.SessionID); record != nil && record.NotificationsIgnored {
 			r.State = store.ActivitySuppressed
 			s.Rows[key] = r
 		}

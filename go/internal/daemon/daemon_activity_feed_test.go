@@ -323,6 +323,14 @@ func TestActivityFeedRequestFollowsHolderWithoutReplaying(t *testing.T) {
 	advanceActivity(&s, 2)
 	p.DecisionCards.Insert("later", core.DecisionCard{SessionID: "parent", DecisionID: "later"})
 	publish("parent")
+	// The parent reattaches first. Neither the read nor a later eviction
+	// can be undone by an incomplete view of the holder.
+	child := p.Sessions.GetShared("child")
+	p.Sessions.Remove("child")
+	p.ActivityForms = nil
+	reconcileActivity(&s, &p)
+	p.Sessions.Insert("child", *child)
+	publish("parent")
 	publish("child")
 	if len(s.Rows) != 3 || s.HighWaterSeq != 3 || s.ReadThroughSeq != 2 {
 		t.Fatalf("routing changed read state: %+v", s)
@@ -337,6 +345,12 @@ func TestActivityFeedRequestFollowsHolderWithoutReplaying(t *testing.T) {
 		if s.Rows[activityKey(form)].State != store.ActivityEvicted {
 			t.Fatal("routing restored an evicted request")
 		}
+	}
+	p.Sessions.Remove("parent")
+	p.ActivityForms = nil
+	reconcileActivity(&s, &p)
+	if len(s.Rows) != activityWindow+1 {
+		t.Fatal("connected holder's resolution waited for the display session")
 	}
 }
 
@@ -368,9 +382,33 @@ func TestActivityFeedFailureAndLaunchShareArrivalOrder(t *testing.T) {
 		entries[4].LaunchID != "a" || entries[5].Kind != core.ActivityCompletion {
 		t.Fatalf("arrival order: %+v", entries)
 	}
+	p.ActivityFeed = owner.current.Load().feed
+	terminal := wiretypes.NewScopedProjection(&p, nil).Projection.ActivityFeed
+	if len(terminal.Entries) != 4 || terminal.Entries[3].Seq != 6 || len(p.ActivityFeed.Entries) != 6 {
+		t.Fatalf("terminal scope changed shared positions: %+v", terminal)
+	}
 	p.ActivityLaunches = nil
 	reconcileActivity(&s, &p)
 	if s.HighWaterSeq != 6 || len(s.Rows) != 4 {
 		t.Fatalf("retiring launches changed shared positions: %+v", s)
+	}
+}
+
+func TestActivityFeedMutedLaunchDoesNotEvict(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	for i := range activityWindow {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{SessionID: "parent", DecisionID: id})
+	}
+	reconcileActivity(&s, &p)
+	p.Records.GetMut("child").NotificationsIgnored = true
+	launch := core.ActivityFeedEntry{Kind: core.ActivityLaunch, LaunchID: "failure", SessionID: "child"}
+	p.ActivityLaunches = []core.ActivityFeedEntry{launch}
+	reconcileActivity(&s, &p)
+	p.Records.GetMut("child").NotificationsIgnored = false
+	reconcileActivity(&s, &p)
+	if s.EvictedThroughSeq != 0 || s.Rows[activityKey(launch)].State != store.ActivitySuppressed {
+		t.Fatal("a muted launch took a visible slot")
 	}
 }

@@ -900,9 +900,11 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	update(&history.attentionSource, &full, committed)
 	// The writer observes browser launches and session events in the same capture.
 	for _, failure := range *browser.launchFailures.Get() {
-		full.ActivityLaunches = append(full.ActivityLaunches, core.ActivityFeedEntry{
-			Kind: core.ActivityLaunch, LaunchID: failure.ID, CreatedAtMs: failure.CreatedAtMs,
-		})
+		launch := core.ActivityFeedEntry{Kind: core.ActivityLaunch, LaunchID: failure.ID, CreatedAtMs: failure.CreatedAtMs}
+		if failure.SessionID != nil {
+			launch.SessionID = *failure.SessionID
+		}
+		full.ActivityLaunches = append(full.ActivityLaunches, launch)
 	}
 	full.ActivityWork = history.openWorkComplete
 	stampWorkComplete(&full, history.openWorkComplete)
