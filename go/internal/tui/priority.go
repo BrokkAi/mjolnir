@@ -272,7 +272,7 @@ func (d *DashboardState) normalizeFocus() {
 			d.focus = FocusNotifications
 		}
 	case MainViewSession:
-		if d.focus == FocusNotifications {
+		if d.focus.tabStop() == FocusNotifications {
 			d.focus = FocusSessions
 		}
 	}
@@ -301,6 +301,9 @@ func (d *DashboardState) PriorityTab() PriorityTab {
 // SetPriorityTab shows a tab. Each tab keeps its own active card and scroll.
 func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
 	if d.notifications.priority.tab != tab {
+		if d.focus == FocusPriorityButton {
+			d.focus = FocusNotifications
+		}
 		d.notifications.scrollbar.Clear()
 		d.notifications.visiblePriorityEvents = nil
 	}

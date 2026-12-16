@@ -106,6 +106,13 @@ func typeDecisionText(dashboard *DashboardState, text string) {
 	}
 }
 
+func tabDecisionAction(d *DashboardState, tabs int) DashboardAction {
+	for range tabs {
+		d.HandleKey(key(tea.KeyTab))
+	}
+	return d.HandleKey(key(tea.KeyEnter))
+}
+
 func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
@@ -168,7 +175,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 		t.Fatalf("selected %v %d %v", option, index, chosen)
 	}
 
-	action, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	action, ok := tabDecisionAction(dashboard, 1).(DashboardActionRespondDecision)
 	if !ok {
 		t.Fatal("Enter confirms the chosen option")
 	}
@@ -243,7 +250,8 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 		t.Fatalf("draft after a refresh %q", got)
 	}
 
-	switch dashboard.HandleKey(key(tea.KeyEnter)).(type) {
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "Enter in the field")
+	switch tabDecisionAction(dashboard, 2).(type) {
 	case DashboardActionRespondDecision:
 	case DashboardActionNotificationReply:
 		t.Fatal("a card reply must not be a notification reply or startup prompt")
@@ -251,7 +259,7 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 		t.Fatal("Enter sends the note")
 	}
 	dashboard.DecisionResponseFinished("dec_1", dashboard.notifications.decisions.inFlight["dec_1"].commandID, fmt.Errorf("daemon unreachable"))
-	note, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	note, ok := tabDecisionAction(dashboard, 2).(DashboardActionRespondDecision)
 	if !ok || note.Kind != core.DecisionResponseKindNote || note.Note != "first" || note.OptionID != "" || note.DecisionID != "dec_1" || note.SessionID != "d1" {
 		t.Fatalf("note %#v", note)
 	}
@@ -413,7 +421,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 		if _, _, chosen := d.selectedDecisionOption(d.decisionCard("dec_1")); chosen {
 			t.Fatal("option selected")
 		}
-		action, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+		action, ok := tabDecisionAction(d, 2).(DashboardActionRespondDecision)
 		if !ok || action.Kind != core.DecisionResponseKindNote || action.OptionID != "" || action.Note != input {
 			t.Fatalf("action %#v", action)
 		}
@@ -439,7 +447,8 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 		t.Fatal("escape did not cancel")
 	}
 	d.HandleKey(altKey('2'))
-	action, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "Enter with an option and draft")
+	action, ok := tabDecisionAction(d, 3).(DashboardActionRespondDecision)
 	if !ok || action.OptionID != "redis" || action.Note != "note" {
 		t.Fatalf("action %#v", action)
 	}
@@ -593,22 +602,15 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 	}
 }
 
-// The Send button beside Quick Reply sends what was typed, as a note: it never
-// confirms an option that happens to be highlighted. Confirming is Enter or
-// the Confirm button.
+// Steer sends only the draft, even with a highlighted option.
 func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "d1", DecisionID: "dec_1"}
+	send := SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlSteer}
 	click := func() DashboardAction {
-		t.Helper()
-		gesture := dashboard.notificationGesture(CommandIdNotificationSend)
-		if gesture == nil {
-			t.Fatal("no Send gesture on the card")
-		}
-		return dashboard.activateNotification(*gesture)
+		return dashboard.activateSurfaceControl(send)
 	}
 	enabled := func(control SurfaceControl) bool {
 		t.Helper()
@@ -636,13 +638,13 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	}
 	dashboard.DecisionResponseFinished("dec_1", note.CommandID, fmt.Errorf("daemon unreachable"))
 
-	// Confirming the highlighted option is unchanged, by button and by Enter.
+	// Confirm the highlighted option by click or by tabbing to Confirm.
 	option, ok := dashboard.activateSurfaceControl(confirm).(DashboardActionRespondDecision)
 	if !ok || option.Kind != core.DecisionResponseKindOption || option.OptionID != "redis" {
 		t.Fatalf("Confirm: %#v", option)
 	}
 	dashboard.DecisionResponseFinished("dec_1", option.CommandID, fmt.Errorf("daemon unreachable"))
-	enter, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	enter, ok := tabDecisionAction(dashboard, 3).(DashboardActionRespondDecision)
 	if !ok || enter.Kind != core.DecisionResponseKindOption || enter.OptionID != "redis" {
 		t.Fatalf("Enter: %#v", enter)
 	}
@@ -701,7 +703,7 @@ func TestDecisionWrappedReviewActions(t *testing.T) {
 	const width = 22
 	rows := newRatatuiTestTerminal(width, 160).drawPriority(d, nil)
 	ask := SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}
-	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "d1", DecisionID: card.DecisionID}
+	send := SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlSteer}
 	for _, action := range []struct {
 		control SurfaceControl
 		label   string
@@ -762,14 +764,14 @@ func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
 		t.Fatal("pending edits created a second draft")
 	}
 	d.HandleKey(key(tea.KeyLeft))
-	retry := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	retry := tabDecisionAction(d, 1).(DashboardActionAskDecisionQuestion)
 	if first.RequestID == "" || retry.RequestID != first.RequestID || retry.Question != "why?" {
 		t.Fatalf("retry: %+v", retry)
 	}
 	d.DecisionResponseFinished("dec_1", retry.CommandID, fmt.Errorf("lost response"))
 	d.HandleKey(key(tea.KeyEnd))
 	d.pasteNotificationReply(" more")
-	next := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	next := tabDecisionAction(d, 1).(DashboardActionAskDecisionQuestion)
 	if next.RequestID == retry.RequestID || next.Question != "why? more" {
 		t.Fatalf("new question: %+v", next)
 	}
@@ -780,7 +782,7 @@ func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
 	if d.decisionBlocked(&card) || d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText() != "" {
 		t.Fatal("ask left flight or draft")
 	}
-	confirm := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	confirm := tabDecisionAction(d, 1).(DashboardActionRespondDecision)
 	if confirm.OptionID != "redis" {
 		t.Fatalf("option lost: %+v", confirm)
 	}
@@ -827,6 +829,33 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 	}
 }
 
+func TestPriorityDecisionButtonFocusDoesNotFollowReplacement(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("first", "d1")
+	second := decisionFixtureCard("second", "d1")
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.focus = FocusNotifications
+	typeDecisionText(d, "question")
+	d.HandleKey(altKey('1'))
+	for _, press := range []tea.KeyPressMsg{key(tea.KeyEnter), key(tea.KeyKpEnter), ctrlKey(tea.KeyEnter)} {
+		requireDashboardAction(t, d.HandleKey(press), DashboardActionNone{}, "Enter in Quick Reply")
+	}
+	d.HandleKey(key(tea.KeyTab))
+	d.HandleKey(key(tea.KeyTab))
+	lines := newRatatuiTestTerminal(23, 9).drawPriority(d, nil)
+	if d.Focus() != FocusPriorityButton || !anyLineContains(lines, "Steer") {
+		t.Fatalf("Tab did not reveal Steer in short Priority pane: %v", lines)
+	}
+	d.SetDecisionCards([]core.DecisionCard{second})
+	d.decisionReplyMut(second.DecisionID, second.SessionID).editor.SetSingleLinePromptText("another draft")
+	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "replacement must not inherit Steer")
+	if d.Focus() != FocusNotifications || d.decisionBlocked(&second) {
+		t.Fatal("replacement inherited the previous card's button")
+	}
+}
+
 func TestSessionDecisionPinnedDraftWithWrappedButtons(t *testing.T) {
 	session := runningSession()
 	d := dashboardWithSession(session)
@@ -852,7 +881,24 @@ func TestSessionDecisionPinnedDraftWithWrappedButtons(t *testing.T) {
 
 	// At minimum height the card has one scrolling row. The last line
 	// of Confirm must still be clickable without covering the editor.
+	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "Enter with highlighted option")
 	at := point(draw(16, 6), "note")
+	for _, label := range []string{"Ask", "Steer"} {
+		d.HandleKey(key(tea.KeyTab))
+		lines = draw(16, 6)
+		if !anyLineContains(lines, label) || point(lines, "note") != at {
+			t.Fatalf("Tab should reveal %s with the pinned draft: %v", label, lines)
+		}
+	}
+	for range 2 {
+		d.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	}
+	if d.Focus() != FocusDecisionReply {
+		t.Fatal("Shift+Tab did not return to the editor")
+	}
+	d.HandleKey(key(tea.KeyEscape))
+	d.HandleKey(key(tea.KeyHome))
+	componentEventsClick(d, point(draw(16, 6), "note"))
 	d.HandleKey(key(tea.KeyPgDown))
 	if point(draw(16, 6), "note") != at || d.inlineDecisions.top != 1 {
 		t.Fatal("Page Down should advance the body by one row and keep the draft fixed")
@@ -888,7 +934,7 @@ func TestSessionDecisionPinnedDraftWithWrappedButtons(t *testing.T) {
 	if !anyLineContains(lines, "Ask   Steer") || !anyLineContains(lines, "why") {
 		t.Fatalf("overflow displaced reply actions: %v", lines)
 	}
-	if _, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion); !ok {
+	if _, ok := tabDecisionAction(d, 1).(DashboardActionAskDecisionQuestion); !ok {
 		t.Fatal("could not ask on the second card")
 	}
 	d.HandleKey(key(tea.KeyLeft))
@@ -1018,7 +1064,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 		t.Fatalf("missing failure notice outside the scrolling card: %q", text)
 	}
 	d.ClearNotice()
-	retry, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	retry, ok := tabDecisionAction(d, 1).(DashboardActionAskDecisionQuestion)
 	if !ok || retry.RequestID != ask.RequestID || retry.Question != ask.Question {
 		t.Fatalf("inline retry %#v", retry)
 	}
@@ -1065,12 +1111,6 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if !anyLineContains(lines, "Quick reply: Why") || !anyLineContains(lines, checkin.Headline) {
 		t.Fatalf("saved draft missing at top of decision: %v", lines)
 	}
-	fromCard, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
-	if !ok || fromCard.Question != "Why" || d.Focus() != FocusSessionDecisions {
-		t.Fatalf("Ask from navigation changed focus or sent the wrong question: %#v", fromCard)
-	}
-	d.DecisionResponseFinished(checkin.DecisionID, fromCard.CommandID, nil)
-	lines = draw()
 	componentEventsClick(d, point(lines, "Quick reply:"))
 	d.HandleKey(ctrlKey('u'))
 	typeDecisionText(d, "Why?")
@@ -1085,7 +1125,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if point(draw(), "Quick reply: Why?") != draftAt || d.inlineDecisions.top != 0 {
 		t.Fatal("Up should scroll only the card body while editing")
 	}
-	questionAction, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	questionAction, ok := tabDecisionAction(d, 1).(DashboardActionAskDecisionQuestion)
 	if !ok || questionAction.Question != "Why?" || questionAction.DecisionID != checkin.DecisionID {
 		t.Fatalf("check-in question %#v", questionAction)
 	}
@@ -1099,7 +1139,9 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	}
 	draw()
 	// The input loop may deliver the entire round trip without drawing.
-	d.HandleKey(key(tea.KeyTab))
+	for range 3 {
+		d.HandleKey(key(tea.KeyTab))
+	}
 	if !d.PromptHasFocus() {
 		t.Fatalf("Tab from Quick Reply landed on %v", d.Focus())
 	}
@@ -1110,7 +1152,8 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if sent := d.HandleKey(key(tea.KeyEnter)); d.Focus() != FocusDecisionReply || d.decisionBlocked(&checkin) {
 		t.Fatalf("Enter after returning to the card sent the saved draft: %#v", sent)
 	}
-	instruction, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "Enter in the check-in field")
+	instruction, ok := tabDecisionAction(d, 2).(DashboardActionRespondDecision)
 	if !ok || instruction.Kind != core.DecisionResponseKindNote || instruction.Note != "Proceed" || instruction.DecisionID != checkin.DecisionID {
 		t.Fatalf("check-in instruction %#v", instruction)
 	}

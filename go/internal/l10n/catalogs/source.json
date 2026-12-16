@@ -4348,21 +4348,6 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
-    "Alt+k ask · Enter edit reply · Alt+1-9 choose": {
-      "in": [
-        "internal/tui/decision_cards.go"
-      ]
-    },
-    "Alt+k ask · Enter steer & resume · Alt+1-9 choose": {
-      "in": [
-        "internal/tui/decision_cards.go"
-      ]
-    },
-    "Alt+k ask · Enter steer · Alt+1-9 choose": {
-      "in": [
-        "internal/tui/decision_cards.go"
-      ]
-    },
     "Alt+q 1-9 context": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -8209,6 +8194,11 @@
     "Enter creates the workspace · Esc returns to the list": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Enter edit reply · Alt+1-9 choose": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Enter for repair details": {
@@ -12067,6 +12057,11 @@
     "Operator away: on": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Option %d chosen · Tab to actions · Alt+%d clears": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Option %d chosen — Enter or Confirm sends it.": {
@@ -16909,6 +16904,11 @@
     "Tab moves": {
       "in": [
         "internal/chat/components_dialog.go"
+      ]
+    },
+    "Tab to Ask or Steer · Alt+1-9 choose": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted": {

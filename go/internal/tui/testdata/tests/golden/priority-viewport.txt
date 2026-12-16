@@ -45,7 +45,7 @@
 │                                      ││┃ Context                                                                     ▐
 │                                      ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
 │                                      ││┃ ▾ ?2 Can we roll back?                                                      ▐
-│                                      ││┃ Alt+k ask · Enter steer · Alt+1-9 choose · Alt+q 1-9 context                ▐
+│                                      ││┃ Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 context                    ▐
 │                                      ││┃ Quick reply:                                                                ▐
 │                                      ││┃  Ask   Steer   Go to Session   Dismiss                                      ▐
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -58,7 +58,7 @@
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
+Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?4) · b panes · : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ?4                         ≡ ││ Activity (0)   Decisions (2)                                                 │
@@ -123,7 +123,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │                                      ││┃ Context                                                                     ▐
 │  ? Older question                  ⋯ ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
 │  Question  podman [5]  codex-1       ││┃ ▾ ?2 Can we roll back?                                                      ▐
-│  │ No messages yet                   ││┃ Alt+k ask · Enter steer · Alt+1-9 choose · Alt+q 1-9 context                │
+│  │ No messages yet                   ││┃ Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 context                    │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -134,7 +134,7 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?4) · : / ? palette
 === Decisions with nothing decided, other cards waiting (120x20) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ?2                         ≡ ││ Activity (0)   Decisions (0)                                                 │
@@ -182,7 +182,7 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │  │ No messages yet                   ││┃      Pause and simplify or redesign the approach.                           ▐
 │  │                                   ││┃   3  Push a clean subset                                                    ▐
 │                                      ││┃      Push a clean subset first while tricky pieces iterate.                 ▐
-│                                      ││┃ Alt+k ask · Enter steer & resume · Alt+1-9 choose                           ▐
+│                                      ││┃ Tab to Ask or Steer · Alt+1-9 choose                                        ▐
 │                                      ││┃ Quick reply:                                                                ▐
 │                                      ││┃  Ask (keep paused)   Steer & resume                                         ▐
 │                                      ││┃  Go to Session                                                              ▐
@@ -196,7 +196,7 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
+Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · : / ? palette
 === a conversation carries the waiting chip (120x24) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default ?2                         ≡ ││                                                                              │

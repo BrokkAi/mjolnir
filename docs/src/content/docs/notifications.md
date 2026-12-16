@@ -23,9 +23,13 @@ Top-level agents use `propose_decision` to present an immutable headline and one
 
 Choose an option, send an inline Quick Reply, or dismiss an eligible card. The reply enters the session's durable mailbox as trusted user input: it reaches a running agent at its next tool boundary when hooks are configured, or wakes an idle session immediately. Agents can continue independent work while you decide. Decision Cards work independently of the GLiDE turn classifier.
 
-In the terminal, a Decision Card shares its Quick Reply draft between Priority and the conversation. **Ask** (`Alt+k`) sends a question and keeps the card open. **Steer** sends your instructions and closes the card. Neither button selects an option. While editing, `Enter` steers unless you’ve highlighted an option, in which case it confirms that option with your note. In a conversation, Quick Reply stays visible as you scroll the decision. On short screens, scroll to the bottom for the buttons. Press `Esc` to leave the editor and use the left and right arrows to switch cards. With no option highlighted, `Enter` from card navigation focuses Quick Reply without sending the draft. The separate Prompt field stays available for messages unrelated to the decision.
+In the terminal, Priority and the conversation share the same Quick Reply draft for each decision. Pressing `Enter` in the text field does nothing. After typing, press `Tab` once to focus **Ask** or twice to focus **Steer**, then press `Enter`. Use `Shift+Tab` to move back. You can also click a button.
 
-On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. In the terminal, Alt+k asks even with an option highlighted. **Steer & resume** sends an instruction and unlocks the review.
+**Ask** sends a question and keeps the card open. **Steer** sends your instructions and closes the card. Neither button selects an option. If you highlighted an option, tab to **Confirm** to send it with your note.
+
+In a conversation, Quick Reply stays visible as you scroll the decision. On short screens, the buttons that don't fit scroll with the card. Press `Esc` to return from a button to the field or from the field to card navigation. In card navigation, use the left and right arrows to switch cards. `Enter` confirms a highlighted option without a note or focuses Quick Reply if no option is highlighted. The separate Prompt field stays available for messages unrelated to the decision.
+
+On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. **Steer & resume** sends an instruction and unlocks the review.
 
 ## Priority in the terminal and Web UI
 

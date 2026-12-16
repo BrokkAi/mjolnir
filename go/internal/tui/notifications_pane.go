@@ -569,15 +569,26 @@ func (d *DashboardState) canEditNotificationReply(entry *NotificationEntry) bool
 // handleNotificationKey returns nil (Rust's None) when the key is not the
 // Notifications pane's to handle.
 func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAction {
-	if d.focus != FocusNotifications {
+	if d.focus.tabStop() != FocusNotifications {
 		return nil
 	}
-	// Bubble Tea reports crossterm's BackTab as Tab with Shift.
+	entry := d.activeNotification()
+	if d.focus == FocusPriorityButton && (entry == nil || entry.decision == nil || entry.decision.DecisionID != d.notifications.decisions.button.DecisionID) {
+		d.focus = FocusNotifications
+		if readPaneKey(key).code == tea.KeyEnter {
+			return DashboardActionNone{}
+		}
+	}
+	if entry != nil && entry.decision != nil {
+		if action := d.handleDecisionKey(key, entry.decision, false); action != nil {
+			d.recordEventHandled()
+			return action
+		}
+	}
 	if key.Code == tea.KeyTab {
 		d.CycleFocus(key.Mod.Contains(tea.ModShift))
 		return DashboardActionNone{}
 	}
-	entry := d.activeNotification()
 	if entry == nil {
 		return nil
 	}
@@ -588,12 +599,6 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 			return d.runAvailableCommand(command)
 		}
 		return DashboardActionNone{}
-	}
-	if card := entry.decision; card != nil {
-		if action := d.handleDecisionKey(key, card, false); action != nil {
-			d.recordEventHandled()
-			return action
-		}
 	}
 	if !d.canEditNotificationReply(entry) {
 		d.recordEventHandled()
@@ -2081,7 +2086,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 	}
 	blank := strings.TrimSpace(text) == ""
 	if identity.key.decisionID != "" {
-		if action, handled := d.activateDecision(gesture, blank); handled {
+		if action, handled := d.activateDecision(gesture); handled {
 			return action
 		}
 	}

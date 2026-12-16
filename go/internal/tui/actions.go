@@ -2027,10 +2027,27 @@ func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 	if dashboard.NotificationFormOwnsKeyboard() {
 		return "", false
 	}
+	var card *core.DecisionCard
+	switch dashboard.focus {
+	case FocusNotifications, FocusPriorityButton:
+		if entry := dashboard.activeNotification(); entry != nil {
+			card = entry.decision
+		}
+	case FocusDecisionReply, FocusDecisionButton:
+		card = dashboard.sessionDecision()
+	}
+	if card != nil {
+		if _, ok := dashboard.nextDecisionControl(card, false); ok {
+			return l10n.T("actions"), true
+		}
+	}
 	return l10n.T("pane"), true
 }
 
 func notificationReplyAvailable(dashboard *DashboardState) Availability {
+	if entry := dashboard.activeNotification(); entry != nil && entry.decision != nil {
+		return AvailabilityHidden{}
+	}
 	if _, ok := dashboard.NotificationFormSession(); ok {
 		return AvailabilityHidden{}
 	}
@@ -2098,7 +2115,7 @@ func scopeApplies(scope Scope, focus Focus) bool {
 	case ScopeQuota:
 		return focus == FocusQuota
 	case ScopeNotifications:
-		return focus == FocusNotifications
+		return focus.tabStop() == FocusNotifications
 	}
 	return false
 }

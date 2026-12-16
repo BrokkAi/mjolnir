@@ -249,10 +249,9 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 	card := entry.decision
 	// Both surfaces edit the same draft. The conversation has its own
 	// navigation, so its controls must never change the Priority selection.
-	var input, steer SurfaceControl = c.cardReplyControl(entry), c.notificationControl(entry, CommandIdNotificationSend)
+	var input SurfaceControl = c.cardReplyControl(entry)
 	if c.conversation {
 		input = SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: true, Kind: decisionControlReply}
-		steer = SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: true, Kind: decisionControlSteer}
 	}
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		dashboard.surfaceForm.Register(input, chat.ControlKindButton{}, row, !blocked)
@@ -263,7 +262,7 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 			row.Min.X += labelWidth
 		}
 		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
-		editing := !c.conversation || dashboard.focus == FocusDecisionReply
+		editing := dashboard.focus == FocusNotifications || dashboard.focus == FocusDecisionReply
 		editor.DrawSingleLinePrompt(frame, row, editing && !blocked && active && c.focused && !dashboard.ModalOpen())
 	})
 	if card.Suspended {
@@ -283,8 +282,8 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 			steerLabel = l10n.T("Sending…")
 		}
 	}
-	reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]
-	canSend := !blocked && reply != nil && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
+	canSend := dashboard.decisionCanSend(card)
+	steer := SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: c.conversation, Kind: decisionControlSteer}
 	ask := SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: c.conversation, Kind: decisionControlAsk}
 	return []streamButton{{ask, askLabel, canSend}, {steer, steerLabel, canSend}}
 }
@@ -949,6 +948,9 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	body.Max.Y -= len(footer)
 	pane.rows, pane.height = len(stream.rows), body.Dy()
 	pane.top = min(max(0, pane.top), pane.rows-pane.height)
+	if d.focus == FocusDecisionButton {
+		pane.top = stream.revealButton(pane.top, pane.height, replyRow, pane.rows)
+	}
 	frame.RenderWidget(panel, area)
 	if len(cards) > 1 {
 		d.drawCardSteps(frame, area, cardStepLabel(index, len(cards)), index, len(cards), pane.active)

@@ -183,7 +183,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │  │                                   ││ Both pass the load test; they differ in what they cost to run.               │
 │                                      ││                                                                              │
 │                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
-│                                      ││ Alt+k ask · Enter edit reply · Alt+1-9 choose · Alt+q 1-9 context            │
+│                                      ││ Enter edit reply · Alt+1-9 choose · Alt+q 1-9 context                        │
 │                                      ││ Quick reply:                                                                 │
 │                                      ││  Ask   Steer   Dismiss                                                       │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -225,7 +225,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │  │                                   ││ Both pass the load test; they differ in what they cost to run.               │
 │                                      ││                                                                              │
 │                                      ││ Recommendation: Postgres, because it is one fewer service to operate.        │
-│                                      ││ Alt+k ask · Enter steer & resume · Alt+1-9 choose · Alt+q 1-9 context        │
+│                                      ││ Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 context                     │
 │                                      ││ Quick reply: Why?                                                            │
 │                                      ││  Ask (keep paused)   Steer & resume                                          │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -248,4 +248,4 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+Tab actions │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette

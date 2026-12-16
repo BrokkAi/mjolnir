@@ -1133,13 +1133,18 @@ const (
 	FocusPrompt
 	FocusSessionDecisions
 	FocusDecisionReply
+	FocusDecisionButton
+	FocusPriorityButton
 )
 
-// The conversation card and its reply share one Tab stop. Returning to
-// the card always lands on navigation, even before the next draw.
+// Decision controls live inside their pane's place in the dashboard
+// Tab ring. Re-entering the pane never re-arms a reply button.
 func (f Focus) tabStop() Focus {
-	if f == FocusDecisionReply {
+	switch f {
+	case FocusDecisionReply, FocusDecisionButton:
 		return FocusSessionDecisions
+	case FocusPriorityButton:
+		return FocusNotifications
 	}
 	return f
 }

@@ -145,7 +145,7 @@ func (d *DashboardState) PasteTarget() DashboardPasteTarget {
 		pane:     d.FocusedPane(),
 		focus:    d.focus,
 	}
-	if d.focus == FocusNotifications {
+	if d.focus.tabStop() == FocusNotifications {
 		if entry := d.activeNotification(); entry != nil && entry.decision != nil {
 			target.decisionID = entry.decision.DecisionID
 		}
@@ -201,7 +201,8 @@ func (d *DashboardState) HandlePaste(pasted string) {
 		}
 		return
 	}
-	if d.focus == FocusNotifications {
+	if d.focus.tabStop() == FocusNotifications {
+		d.focus = FocusNotifications
 		d.pasteNotificationReply(pasted)
 		return
 	}
@@ -342,7 +343,9 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	// Transfer the keyboard on press, before the scrollbar or a card button
 	// consumes the gesture. Enter must never send a draft after a choice.
 	if inputMouseLeftDown(mouse) && rectContains(d.inlineDecisions.area, column, row) {
-		if d.focus != FocusDecisionReply {
+		if d.focus == FocusDecisionButton {
+			d.focus = FocusDecisionReply
+		} else if d.focus != FocusDecisionReply {
 			d.focus = FocusSessionDecisions
 		}
 		d.recordEventHandled()
@@ -368,6 +371,9 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	case chat.ScrollbarPointerIgnored:
 	}
 	if wheel, ok := mouse.(tea.MouseWheelMsg); ok && uv.Pos(wheel.X, wheel.Y).In(d.inlineDecisions.area) {
+		if d.focus == FocusDecisionButton {
+			d.focus = FocusDecisionReply
+		}
 		switch {
 		case inputMouseWheel(mouse, tea.MouseWheelUp):
 			d.inlineDecisions.top = max(0, d.inlineDecisions.top-3)
