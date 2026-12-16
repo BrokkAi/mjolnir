@@ -902,6 +902,15 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 	if err = store.SaveSession(&lead); err != nil {
 		t.Fatal(err)
 	}
+	ask := store.AskDecisionQuestionInput{SessionID: lead.ID, DecisionID: card.DecisionID, RequestID: "ask", Question: "What changes?"}
+	asked, err := state.AskDecisionQuestion(t.Context(), ask)
+	if err != nil || asked.Duplicate || asked.Card.Status != core.DecisionCardStatusOpen || len(asked.Card.UserQuestions) != 1 {
+		t.Fatalf("ask: %#v %v", asked, err)
+	}
+	persisted, err := store.TurnReviewState(lead.ID)
+	if err != nil || len(persisted.ArmedRoots([]string{"/repo", "/other"})) != 2 {
+		t.Fatalf("question changed gate: %+v %v", persisted, err)
+	}
 	for _, in := range []store.RespondDecisionInput{
 		{Kind: core.DecisionResponseKindDismiss},
 		{Kind: core.DecisionResponseKindOption, OptionID: "missing"},
@@ -941,11 +950,19 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 		t.Fatalf("card not answered: %#v %v", card, err)
 	}
 	pending, err := store.PendingMailboxEvents(10)
-	if err != nil || len(pending) != 1 {
+	if err != nil || len(pending) != 2 {
 		t.Fatalf("mailbox: %#v %v", pending, err)
 	}
+	repeated, err := state.AskDecisionQuestion(t.Context(), ask)
+	if err != nil || !repeated.Duplicate || repeated.Card.Status != core.DecisionCardStatusAnswered {
+		t.Fatalf("retry after answer: %+v %v", repeated, err)
+	}
+	var question core.MailboxEvent
+	if err = json.Unmarshal([]byte(pending[0].EventJSON), &question); err != nil || question.Source != "decision-question" || question.IsDecisionResponse() || !question.Wake || !strings.Contains(core.RenderMailboxEvent(&question), ask.Question) {
+		t.Fatalf("question: %+v %v", question, err)
+	}
 	var event core.MailboxEvent
-	if err = json.Unmarshal([]byte(pending[0].EventJSON), &event); err != nil {
+	if err = json.Unmarshal([]byte(pending[1].EventJSON), &event); err != nil {
 		t.Fatal(err)
 	}
 	body, ok := event.Body.(core.MailboxEventBodySessionMessage)

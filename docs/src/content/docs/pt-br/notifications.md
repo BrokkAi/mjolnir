@@ -12,6 +12,8 @@ Os agentes de nível superior usam `propose_decision` para apresentar um título
 
 Escolha uma opção, envie uma Resposta rápida em linha ou dispense um cartão elegível. A resposta entra na caixa de correio durável da sessão como entrada confiável do usuário: ela chega a um agente em execução no próximo limite entre chamadas de ferramenta quando há hooks configurados, ou desperta imediatamente uma sessão ociosa. Os agentes podem continuar trabalhos independentes enquanto você decide. Os cartões de decisão funcionam independentemente do classificador de turnos GLiDE.
 
+Em uma consulta de revisão, **Perguntar (manter pausa)** envia sua resposta rápida como pergunta e mantém o cartão aberto. O agente pode adicionar a resposta ao cartão. No terminal, Alt+k pergunta mesmo com uma opção destacada. **Orientar e retomar** envia uma instrução e libera a revisão. Enter confirma a opção destacada no terminal ou, sem opção destacada, envia sua resposta e retoma a revisão.
+
 ## Prioridade no terminal e na interface web
 
 A Prioridade fica fixada no topo da lista Sessões do terminal, com uma contagem de itens em espera. A visualização de altura total dela permite rolar o fluxo Atividade ou Decisões, responder em linha ou ir para a sessão. No terminal, `Alt+a` alterna entre as abas e `Alt+[` / `Alt+]` percorrem as decisões. A navegação da interface web abre a **Prioridade** em `/#priority`; `/#notifications` e `/#notifications/<id>` continuam como aliases transparentes para favoritos e URLs do Web Push. Os formulários continuam pendentes até serem respondidos; as notificações elegíveis podem ser dispensadas. As confirmações de leitura dos clientes são separadas.

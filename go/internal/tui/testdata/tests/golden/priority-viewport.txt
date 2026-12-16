@@ -183,9 +183,9 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view �
 │  │                                   ││┃      Pause and simplify or redesign the approach.                           │
 │                                      ││┃   3  Push a clean subset                                                    │
 │                                      ││┃      Push a clean subset first while tricky pieces iterate.                 │
-│                                      ││┃ Alt+1-9 choose option, Enter confirms                                       │
-│                                      ││┃ Quick reply:                                                          Send  │
-│                                      ││┃  Go to Session                                                              │
+│                                      ││┃ Alt+k ask · Enter steer & resume · Alt+1-9 choose                           │
+│                                      ││┃ Quick reply:                                                Steer & resume  │
+│                                      ││┃  Ask (keep paused)   Go to Session                                          │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │

@@ -78,6 +78,21 @@ func (r *RuntimeState) WithdrawDecision(ctx context.Context, sessionID, decision
 		return out, err
 	})
 }
+func (r *RuntimeState) AskDecisionQuestion(ctx context.Context, in store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error) {
+	admission, err := core.UpgradeActivityUnlessDraining("decision card question")
+	if err != nil {
+		return store.AskDecisionQuestionOutcome{}, err
+	}
+	return apiBlocking(ctx, "ask decision question", func() (store.AskDecisionQuestionOutcome, error) {
+		defer admission.Release()
+		out, err := store.AskDecisionQuestion(in)
+		if err == nil && !out.Duplicate {
+			r.publishRevision()
+		}
+		return out, err
+	})
+}
+
 func (r *RuntimeState) RespondDecision(ctx context.Context, in store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
 	admission, err := core.UpgradeActivityUnlessDraining("decision card response")
 	if err != nil {

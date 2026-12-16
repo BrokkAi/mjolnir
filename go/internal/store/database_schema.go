@@ -6360,6 +6360,34 @@ PRAGMA user_version=%[1]d;`, reviewRunsRevision))
 		}
 	}
 
+	// Compatible: older clients ignore question history and existing appends omit this nullable column.
+	if version < decisionCardQuestionsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "decision_card_appends", "user_question")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE decision_card_appends ADD COLUMN user_question TEXT"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, decisionCardQuestionsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

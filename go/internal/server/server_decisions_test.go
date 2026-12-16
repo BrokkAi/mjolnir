@@ -29,10 +29,19 @@ func (b *decisionTestBackend) RespondDecision(_ context.Context, _ store.Respond
 	return b.result, b.err
 }
 
+func (b *decisionTestBackend) AskDecisionQuestion(_ context.Context, _ store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error) {
+	return b.result, b.err
+}
+func (decisionStoreBackend) AskDecisionQuestion(_ context.Context, in store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error) {
+	return store.AskDecisionQuestion(in)
+}
+
 func TestDecisionRoutesResponseStatus(t *testing.T) {
 	backend := &decisionTestBackend{}
 	app, _ := apiApp(t, &FakeBackend{dashboardBackend: backend}, nil)
 	for _, route := range []struct{ path, body string }{
+		{"/api/v1/sessions/s/decisions/dec_a/ask", `{"request_id":"key","question":"why?"}`},
+		{"/api/v1/actions", `{"action":"ask-decision-question","session_id":"s","decision_id":"dec_a","request_id":"key","question":"why?"}`},
 		{"/api/v1/sessions/s/decisions/dec_a/respond", `{"kind":"note","note":"yes"}`},
 		{"/api/v1/actions", `{"action":"respond-decision","session_id":"s","decision_id":"dec_a","kind":"note","note":"yes"}`},
 	} {
@@ -110,6 +119,23 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	askPath := "/api/v1/sessions/lead/decisions/" + checkin.DecisionID + "/ask"
+	for _, tc := range []struct {
+		path, body string
+		status     int
+		match      string
+	}{
+		{askPath, `{"request_id":"k","question":"Why?"}`, 200, `"duplicate":false`},
+		{"/api/v1/actions", fmt.Sprintf(`{"action":"ask-decision-question","session_id":"lead","decision_id":%q,"request_id":"k","question":"Why?"}`, checkin.DecisionID), 200, `"duplicate":true`},
+		{askPath, `{"request_id":"k","question":"Changed?"}`, 409, "conflict"},
+		{askPath, `{"request_id":"empty","question":" "}`, 400, "question"},
+		{"/api/v1/sessions/lead/decisions/dec_route/ask", `{"request_id":"k","question":"Why?"}`, 409, "conflict"},
+	} {
+		r := request(app, http.MethodPost, tc.path, jsonAPIHeaders, tc.body)
+		if r.Code != tc.status || !strings.Contains(r.Body.String(), tc.match) {
+			t.Fatalf("%s: %d %s", tc.path, r.Code, r.Body.String())
+		}
+	}
 	response := request(app, http.MethodPost, "/api/v1/sessions/lead/decisions/"+checkin.DecisionID+"/respond", jsonAPIHeaders, `{"kind":"dismiss"}`)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("dismiss check-in: %d %s", response.Code, response.Body.String())
@@ -131,6 +157,8 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 		status     int
 		text       string
 	}{
+		{askPath, `{"request_id":"new","question":"Why?"}`, 409, "resume"},
+		{"/api/v1/sessions/lead/decisions/dec_suspended/ask", `{"request_id":"q","question":"Why?"}`, 400, "review check-in"},
 		{"/api/v1/sessions/lead/decisions/dec_suspended/respond", `{"kind":"option","option_id":"a"}`, 409, "resume"},
 		{"/api/v1/sessions/lead/decisions/dec_missing/respond", `{"kind":"dismiss"}`, 404, "not found"},
 		{"/api/v1/sessions/lead/decisions/dec_suspended/respond", `{"kind":"note"}`, 400, "invalid"},

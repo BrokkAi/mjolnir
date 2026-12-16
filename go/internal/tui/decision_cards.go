@@ -41,6 +41,7 @@ const (
 	decisionControlOption decisionControlKind = iota
 	decisionControlQA
 	decisionControlConfirm
+	decisionControlAsk
 	decisionControlResume
 )
 
@@ -59,6 +60,7 @@ func (SurfaceControlDecision) isSurfaceControl() {}
 // decisionInFlight is a response the daemon has not confirmed, or one it
 // confirmed whose card the feed has not dropped yet.
 type decisionInFlight struct {
+	askID     string
 	commandID string
 	kind      core.DecisionResponseKind
 	// text is the note sent, so the draft is only cleared when it still
@@ -74,9 +76,10 @@ type decisionPaneState struct {
 	// submits.
 	selected map[string]string
 	// expanded are the context items opened inline.
-	expanded map[string]map[string]bool
-	inFlight map[string]decisionInFlight
-	errors   map[string]string
+	expanded  map[string]map[string]bool
+	inFlight  map[string]decisionInFlight
+	failedAsk map[string]decisionInFlight
+	errors    map[string]string
 	// replies are per-card draft editors, keyed decisionReplyKeyPrefix+id.
 	replies map[string]*QuickReply
 	// qaArmed names the decision whose next digit opens a context item.
@@ -105,6 +108,7 @@ func (s *decisionPaneState) ensure() {
 		s.selected = map[string]string{}
 		s.expanded = map[string]map[string]bool{}
 		s.inFlight = map[string]decisionInFlight{}
+		s.failedAsk = map[string]decisionInFlight{}
 		s.errors = map[string]string{}
 		s.replies = map[string]*QuickReply{}
 		s.bodyCache = map[string]decisionBodyCacheEntry{}
@@ -143,6 +147,11 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	for id := range state.errors {
 		if prune(id) {
 			delete(state.errors, id)
+		}
+	}
+	for id := range state.failedAsk {
+		if prune(id) {
+			delete(state.failedAsk, id)
 		}
 	}
 	for key := range state.replies {
@@ -426,11 +435,36 @@ func (d *DashboardState) submitDecision(
 	}
 }
 
+func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) DashboardAction {
+	if !card.IsReviewCheckin() || d.decisionBlocked(card) {
+		return DashboardActionNone{}
+	}
+	id := card.DecisionID
+	text := d.decisionReplyMut(id, card.SessionID).editor.SingleLinePromptText()
+	if strings.TrimSpace(text) == "" {
+		return DashboardActionNone{}
+	}
+	state := &d.notifications.decisions
+	cmd, err := client.NewCommandID("decision-question")
+	if err != nil {
+		state.errors[id] = l10n.F("Could not send: %v", err)
+		return DashboardActionNone{}
+	}
+	requestID := cmd
+	if retry, ok := state.failedAsk[id]; ok && retry.text == text {
+		requestID = retry.askID
+	}
+	state.inFlight[id] = decisionInFlight{commandID: cmd, askID: requestID, text: text}
+	delete(state.failedAsk, id)
+	delete(state.errors, id)
+	return DashboardActionAskDecisionQuestion{SessionID: card.SessionID, DecisionID: id, CommandID: cmd, RequestID: requestID, Question: text}
+}
+
 // activateDecisionControl runs a click on one of the card's own controls.
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
 	// The control names its card, which need not be the active one: a click
 	// on any card in the stream acts on that card, and gives it the keyboard.
-	if control.Kind == decisionControlConfirm && d.priorityScrollUnseen() {
+	if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk) && d.priorityScrollUnseen() {
 		d.notifications.priority.current().reveal = true
 		return DashboardActionNone{}
 	}
@@ -444,6 +478,8 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		d.toggleDecisionOption(card, control.Index)
 	case decisionControlQA:
 		d.toggleDecisionContext(card, control.Index)
+	case decisionControlAsk:
+		return d.submitDecisionQuestion(card)
 	case decisionControlConfirm:
 		option, _, chosen := d.selectedDecisionOption(card)
 		if !chosen {
@@ -459,7 +495,8 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 
 // DecisionResponseFinished applies the daemon's answer to a response this
 // pane sent. A failure keeps the draft and shows the reason on the card; a
-// success holds the card until the feed drops it. False when the response
+// successful answer holds the card until the feed drops it, while a question
+// leaves it open for another submission. False when the response
 // is not the one the card is waiting for.
 func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, result error) bool {
 	state := &d.notifications.decisions
@@ -470,6 +507,9 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 	reply := state.replies[decisionReplyKeyPrefix+decisionID]
 	if result != nil {
 		delete(state.inFlight, decisionID)
+		if flight.askID != "" {
+			state.failedAsk[decisionID] = flight
+		}
 		message := decisionFailureText(result)
 		state.errors[decisionID] = message
 		if reply != nil && flight.text != "" && reply.editor.SingleLinePromptText() != flight.text {
@@ -477,9 +517,16 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 		}
 		return true
 	}
-	flight.done = true
-	state.inFlight[decisionID] = flight
-	delete(state.selected, decisionID)
+	if flight.askID != "" {
+		delete(state.inFlight, decisionID)
+	} else {
+		flight.done = true
+		state.inFlight[decisionID] = flight
+		delete(state.selected, decisionID)
+	}
+	if reply != nil {
+		reply.recoverable = slices.DeleteFunc(reply.recoverable, func(unsent RecoverableReply) bool { return unsent.text == flight.text })
+	}
 	if reply != nil && flight.text != "" && reply.editor.SingleLinePromptText() == flight.text {
 		reply.editor.ClearDraft()
 	}
@@ -679,6 +726,9 @@ func decisionCardDigest(card *core.DecisionCard) uint64 {
 			hash.Write([]byte{0})
 		}
 	}
+	for _, q := range card.UserQuestions {
+		write(q.Question)
+	}
 	write(strconv.FormatInt(card.CreatedAtMs, 10), strconv.FormatInt(card.UpdatedAtMs, 10),
 		strconv.FormatBool(card.Suspended), card.Headline, card.Summary, card.Recommendation)
 	for _, option := range card.Options {
@@ -832,6 +882,13 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 			}
 		}
 	}
+	if len(card.UserQuestions) > 0 {
+		rows.blank()
+		rows.text(l10n.T("You asked"), bold, 0)
+		for _, q := range card.UserQuestions {
+			rows.text(q.Question, chat.Style{}, 2)
+		}
+	}
 	for index := range rows.rows {
 		row := &rows.rows[index]
 		if !row.continuation && row.selectable == nil {
@@ -898,6 +955,9 @@ func decisionStatusText(
 		return "", chat.Muted()
 	}
 	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
+	if card.IsReviewCheckin() {
+		hints[0] = l10n.T("Alt+k ask · Enter steer & resume · Alt+1-9 choose")
+	}
 	if len(card.ContextQA) > 0 {
 		hints = append(hints, l10n.T("Alt+q 1-9 context"))
 	}

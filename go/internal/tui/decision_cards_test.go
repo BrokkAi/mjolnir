@@ -473,6 +473,9 @@ func TestGoldenDecisionCards(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	now := decisionFixtureNow
 	primary := decisionFixtureCard("dec_1", "d1")
+	primary.Kind = core.DecisionCardKindReviewCheckin
+	primary.ReviewRound = 3
+	primary.UserQuestions = []core.DecisionUserQuestion{{Question: "What changes?"}}
 	primary.CreatedAtMs = now.Add(-5*time.Minute - 10*time.Second).UnixMilli()
 	suspended := decisionFixtureCard("dec_2", "d2")
 	suspended.CreatedAtMs = now.Add(-5*time.Minute - 20*time.Second).UnixMilli()
@@ -640,6 +643,42 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	enter, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
 	if !ok || enter.Kind != core.DecisionResponseKindOption || enter.OptionID != "redis" {
 		t.Fatalf("Enter: %#v", enter)
+	}
+}
+
+func TestDecisionAskRetryKeepsCardAndNewerDraft(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	d.HandleKey(altKey('2'))
+	typeDecisionText(d, "why?")
+	control := SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlAsk}
+	drawn(d, 120, 70)
+	if !d.surfaceForm.IsEnabled(control) {
+		t.Fatal("Ask disabled")
+	}
+	first := d.activateSurfaceControl(control).(DashboardActionAskDecisionQuestion)
+	d.DecisionResponseFinished("dec_1", first.CommandID, fmt.Errorf("lost response"))
+	retry := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if first.RequestID == "" || retry.RequestID != first.RequestID || retry.Question != "why?" {
+		t.Fatalf("retry: %+v", retry)
+	}
+	typeDecisionText(d, " more")
+	d.DecisionResponseFinished("dec_1", retry.CommandID, nil)
+	next := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
+	if next.RequestID == retry.RequestID || next.Question != "why? more" {
+		t.Fatalf("new question: %+v", next)
+	}
+	d.DecisionResponseFinished("dec_1", next.CommandID, nil)
+	if d.decisionBlocked(&card) || d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText() != "" {
+		t.Fatal("ask left flight or draft")
+	}
+	confirm := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if confirm.OptionID != "redis" {
+		t.Fatalf("option lost: %+v", confirm)
 	}
 }
 

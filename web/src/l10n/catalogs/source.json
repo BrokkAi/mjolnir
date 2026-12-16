@@ -1318,6 +1318,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Ask (keep paused)": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Asking %s what it can run…": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -2757,6 +2762,11 @@
     "Enter both CPUs and memory, or leave both empty for the target default.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Enter sends your reply and resumes review.": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": {
@@ -5980,6 +5990,11 @@
         "web/src/features/conversation/turnControls.ts"
       ]
     },
+    "Steer & resume": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Steering failed; the prompt remains queued.": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
@@ -7251,6 +7266,11 @@
     "You are signed out of this daemon.": {
       "in": [
         "desktop/src/terminal/main.ts"
+      ]
+    },
+    "You asked": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Zoom": {

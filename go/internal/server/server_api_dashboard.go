@@ -65,6 +65,7 @@ func dashboardRoutes() *Router {
 		Route(http.MethodGet, "/sessions/text-search", sessionTextSearch).
 		Route(http.MethodPost, "/sessions/{session_id}/notifications/dismiss", dismissNotification).
 		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/respond", respondDecision).
+		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/ask", askDecisionQuestion).
 		Route(http.MethodPost, "/decision-cards/stream", streamDecisionCards).
 		Route(http.MethodPost, "/operator/activity", recordOperatorActivity).
 		Route(http.MethodPut, "/operator/away", setOperatorAway).
@@ -111,6 +112,7 @@ func dashboardMutation(ctx context.Context, state *serverState, label string, wo
 // DashboardBackend is the dashboard operations owned by the daemon runtime.
 // It includes TerminalOperations (Rust's supertrait).
 type DashboardBackend interface {
+	AskDecisionQuestion(context.Context, store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error)
 	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	TerminalOperations
 	ProfileProviders(ctx context.Context) (map[string]core.QuotaProvider, error)

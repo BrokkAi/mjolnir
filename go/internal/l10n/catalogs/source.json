@@ -1799,6 +1799,12 @@
       ],
       "other": "%d days ago"
     },
+    "%d decision": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d decisions"
+    },
     "%d draft": {
       "in": [
         "internal/tui/workspaces.go"
@@ -4192,6 +4198,12 @@
         "internal/chat/chat_transcript_render.go"
       ]
     },
+    "Agent has finished its work": {
+      "in": [
+        "internal/tui/notifications_pane.go",
+        "internal/tui/priority.go"
+      ]
+    },
     "Agent permissions": {
       "in": [
         "internal/client/settings_schema.go"
@@ -4271,6 +4283,11 @@
     "Alt+1-9 or Space choose option · Enter confirms": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "Alt+k ask · Enter steer & resume · Alt+1-9 choose": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Alt+q 1-9 context": {
@@ -4522,6 +4539,11 @@
       "in": [
         "internal/cli/clapparse.go",
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "Ask (keep paused)": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Ask for approvals": {
@@ -15946,6 +15968,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Steer & resume": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Steering": {
       "in": [
         "internal/chat/chat_turn_control.go"
@@ -16177,7 +16204,9 @@
     },
     "Suspend": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/actions.go",
+        "internal/tui/dialogs_render.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Suspend (history only)…": {
@@ -16217,6 +16246,11 @@
         "internal/core/subagent.go"
       ],
       "other": "Suspend stopped %d working sub-agents: %s; %s."
+    },
+    "Suspend the session on this work-complete card.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
     },
     "Suspend with history only": {
       "in": [
@@ -18614,6 +18648,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Work complete": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Work in a folder using remembered account and target settings": {
       "in": [
         "internal/cli/root.go"
@@ -18651,7 +18690,8 @@
     },
     "Working": {
       "in": [
-        "internal/client/usage_format.go"
+        "internal/client/usage_format.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "Working directory for the resulting image; defaults to /": {
@@ -18820,6 +18860,11 @@
     "Yes": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "You asked": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "You can resume this session later.": {
@@ -20437,6 +20482,11 @@
     "decision not found": {
       "in": [
         "internal/server/server_decisions.go"
+      ]
+    },
+    "decision question could not be queued": {
+      "in": [
+        "internal/store/database_decisions.go"
       ]
     },
     "decode blocker remediation result: %w": {
@@ -24783,6 +24833,11 @@
     "the host did not report its boot ID": {
       "in": [
         "internal/controller/ec2_create.go"
+      ]
+    },
+    "the idle suspend reservation is no longer held": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "the image attachment is unavailable": {

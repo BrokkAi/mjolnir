@@ -509,6 +509,10 @@
       "one": "il y a %d jour",
       "other": "il y a %d jours"
     },
+    "%d decision": {
+      "one": "%d décision",
+      "other": "%d décisions"
+    },
     "%d draft": {
       "one": "%d brouillon",
       "other": "%d brouillons"
@@ -1118,6 +1122,7 @@
     "Advanced": "Avancé",
     "Agent Profiles": "Profils d'agent",
     "Agent ended": "Agent terminé",
+    "Agent has finished its work": "L’agent a terminé son travail",
     "Agent permissions": "Autorisations de l'agent",
     "Agent profile": "Profil d'agent",
     "Agent question": "Question de l'agent",
@@ -1134,6 +1139,7 @@
     "Also list workers created by other Mjolnir instances, or by builds that left no instance stamp": "Lister aussi les workers créés par d'autres instances de Mjolnir, ou par des builds qui n'ont laissé aucune marque d'instance",
     "Alt+1-9 choose option, Enter confirms": "Alt+1-9 choisir une option, Enter confirmer",
     "Alt+1-9 or Space choose option · Enter confirms": "Alt+1-9 ou Space choisir une option · Enter confirmer",
+    "Alt+k ask · Enter steer & resume · Alt+1-9 choose": "Alt+k demander · Entrée guider et reprendre · Alt+1-9 choisir",
     "Alt+q 1-9 context": "Alt+q 1-9 contexte",
     "Alt+←/→ steps": "Alt+←/→ étapes",
     "Amazon Bedrock usage billing": "facturation à l'usage d'Amazon Bedrock",
@@ -1186,6 +1192,7 @@
     "Arguments": "Arguments",
     "Arguments passed to the command, one per entry.": "Arguments passés à la commande, un par entrée.",
     "Arguments:": "Arguments :",
+    "Ask (keep paused)": "Demander (maintenir la pause)",
     "Ask for approvals": "Demander les approbations",
     "Ask session to fix": "Demander à la session de corriger",
     "Ask the daemon to probe again, and wait for the fresh cycle's readings": "Demander au démon de sonder à nouveau, et attendre les relevés du nouveau cycle",
@@ -3512,6 +3519,7 @@
     "StartupCleanup": "Nettoyage après échec",
     "Status": "État",
     "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.": "Serveurs MCP stdio que reçoit chaque nouvelle session, quel que soit le harness. Les sessions en cours gardent les serveurs avec lesquels elles ont démarré.",
+    "Steer & resume": "Guider et reprendre",
     "Steering": "Réorientation",
     "Steering request failed: %s": "La demande de réorientation a échoué : %s",
     "Steering turn…": "Réorientation du tour…",
@@ -3582,6 +3590,7 @@
       "one": "La suspension a arrêté %d sous-agent au travail : %s ; %s.",
       "other": "La suspension a arrêté %d sous-agents au travail : %s ; %s."
     },
+    "Suspend the session on this work-complete card.": "Suspendre la session de cette carte de travail terminé.",
     "Suspend with history only": "Suspendre avec l'historique seulement",
     "Suspend without checkpoint…": "Suspendre sans point de contrôle…",
     "Suspended %s": "Session %s suspendue",
@@ -4076,6 +4085,7 @@
     "With no --profile, include disabled profiles in the aggregate": "Sans --profile, inclure les profils désactivés dans l'agrégat",
     "Withhold GitHub credentials from this session and its children": "Ne pas fournir les identifiants GitHub à cette session ni à ses sessions enfants",
     "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files": "Sans chemins, afficher un diffstat et lister les fichiers non suivis. Avec des chemins, afficher un diff unifié des fichiers suivis sélectionnés, relatif à la racine de la copie de travail. Utilisez `mj fetch` pour lire les fichiers non suivis",
+    "Work complete": "Travail terminé",
     "Work in a folder using remembered account and target settings": "Travailler dans un dossier avec les paramètres de compte et de cible mémorisés",
     "Work interrupted: %s": "Travail interrompu : %s",
     "Work was interrupted": "Le travail a été interrompu",
@@ -4120,6 +4130,7 @@
     "Write the file, or the directory's zip archive, to standard output instead of the temporary directory": "Écrire le fichier, ou l'archive zip du répertoire, sur la sortie standard au lieu du répertoire temporaire",
     "YOLO (no approvals)": "YOLO (sans approbation)",
     "Yes": "Oui",
+    "You asked": "Votre question",
     "You can resume this session later.": "Vous pourrez reprendre cette session plus tard.",
     "You: ": "Vous : ",
     "Your GitHub repositories. Search by name or owner/repository.": "Vos dépôts GitHub. Recherchez par nom ou propriétaire/dépôt.",
@@ -4446,6 +4457,7 @@
     "dashboard startup task failed: %w": "la tâche de démarrage du tableau de bord a échoué: %w",
     "data lost": "données perdues",
     "decision not found": "décision introuvable",
+    "decision question could not be queued": "impossible de mettre la question de la carte en attente",
     "decode blocker remediation result: %w": "décoder le résultat de la correction des blocages: %w",
     "decode event stream; resume with --after-seq %d: %w": "décoder le flux d'événements ; reprenez avec --after-seq %d: %w",
     "decode import header: %v": "impossible de décoder l'en-tête d'import : %v",
@@ -5313,6 +5325,7 @@
     "the file attachment is unavailable": "le fichier joint est indisponible",
     "the following required arguments were not provided:": "les arguments obligatoires suivants n'ont pas été fournis :",
     "the host did not report its boot ID": "l'hôte n'a pas signalé son ID de démarrage",
+    "the idle suspend reservation is no longer held": "la réservation de suspension pour inactivité n’est plus active",
     "the image attachment is unavailable": "l'image jointe est indisponible",
     "the import was cancelled": "l'importation a été annulée",
     "the indexed session %s records no profile; name one with --profile": "la session indexée %s n'enregistre aucun profil ; indiquez-en un avec --profile",

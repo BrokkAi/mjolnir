@@ -1278,3 +1278,47 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 		t.Fatalf("gate: %#v", got)
 	}
 }
+
+func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	conn, err := open(path)
+	schemaTestMust(t, err)
+	defer conn.Close()
+	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
+	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, "finding")
+	schemaTestMust(t, err)
+	ask := AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Question: " Why? "}
+	schemaTestExec(t, conn, `CREATE TRIGGER refuse BEFORE INSERT ON mailbox_outbox BEGIN SELECT RAISE(ABORT,'injected');END`)
+	if _, err := askDecisionQuestionWith(conn, ask); err == nil || schemaTestInt(t, conn, "SELECT count(*) FROM decision_card_appends") != 0 {
+		t.Fatal("question survived mailbox failure")
+	}
+	schemaTestExec(t, conn, "DROP TRIGGER refuse;UPDATE sessions SET archived=1")
+	if _, err := askDecisionQuestionWith(conn, ask); err == nil {
+		t.Fatal("archived ask")
+	}
+	schemaTestExec(t, conn, "UPDATE sessions SET archived=0")
+	_, err = askDecisionQuestionWith(conn, ask)
+	schemaTestMust(t, err)
+	appended, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Simpler"}}}})
+	if err != nil || len(appended.ContextQA) != 1 || len(appended.UserQuestions) != 1 || appended.UserQuestions[0].Question != "Why?" {
+		t.Fatalf("context: %+v %v", appended, err)
+	}
+	_, err = withdrawReviewCheckinDecisionWith(conn, "lead", card.DecisionID, nil)
+	schemaTestMust(t, err)
+	replay, err := askDecisionQuestionWith(conn, ask)
+	if err != nil || !replay.Duplicate {
+		t.Fatalf("duplicate: %+v %v", replay, err)
+	}
+	ask.Question = "different"
+	for _, id := range []string{"same", "new"} {
+		ask.RequestID = id
+		if _, err := askDecisionQuestionWith(conn, ask); err == nil {
+			t.Fatal("accepted after withdrawal")
+		}
+	}
+	if schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 1 {
+		t.Fatal("extra question mail")
+	}
+}

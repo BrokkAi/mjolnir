@@ -29,8 +29,10 @@ Note on reviewer model configuration: this plan does not modify `[review].review
 - [x] (2026-12-15 23:35Z) Completed two-oracle review (`gpt-6.3-astra` and `fable`), verified every finding against HEAD `d6eb2877f8`, and revised this ExecPlan to: split delivery into 4 independent small commits; replace `AllowDirtyTracked` with `CaptureScopeOverrideTrees`; update all three reviewer output contracts and give leading blocked markers precedence; remove incorrect `baseline.sql` edits and move card linkage to `decision_cards.review_id`; settle every `ask-decision-question` wire, store, idempotency, TUI flight, and Web detail; and fix every test filter and schema/protocol numbering rule.
 - [x] Milestone 1: Blocked-reviewer verdict classification (`Review blocked:` / `Review incomplete:`) — implement, test, review, and push.
 - [x] Milestone 2: Dirty-tree `override_review` via `CaptureScopeOverrideTrees` — implement, test, review, and push.
-- [x] Milestone 3: Durable `review_runs` provenance table + `decision_cards.review_id` — implement, test, review, and push.
-- [ ] Milestone 4: Clarifying-question action (`Ask (keep paused)`) on open `review_checkin` cards — implement, test (including `l10ncheck`, `web` build/tests, and deterministic Playwright E2E), review, and push.
+- [x] Milestone 3: Implement, test and review durable `review_runs` and `decision_cards.review_id`.
+- [ ] Publish M3 after resolving the baseline validation decision.
+- [x] Milestone 4: Implement Ask, update translations, rebuild the web viewer and exercise the focused checks and deterministic browser suite.
+- [ ] Complete integrated validation and publish M4 after M3.
 
 ## Surprises & Discoveries
 
@@ -75,7 +77,9 @@ M1 classifies blocked reports before synthesis. The host test exercises the driv
 
 M2 uses the worker relay’s protocol boundary to limit committed-tree capture to new workers. Real Git fixtures cover staged and unstaged edits, same-tree amendments and push-hook enforcement.
 
-M3 reuses one per-root record for logging and storage. The acknowledged save carries override counts only after the worker records the ref. Both single-card and open-card reads already use readDecision.
+M3 passed review and the store and reviewhost suites. Publication awaits a decision on the existing TestTurnStatusCorpus failure ([#2165](https://github.com/BrokkAi/mjolnir/issues/2165)). All 90 discrepancies also occur on an unmodified archive of d78cffc678. M3 reuses one per-root record for logging and storage. The acknowledged save carries override counts only after the worker records the ref. Both single-card and open-card reads already use readDecision.
+
+M4 uses the existing card append sequence and mailbox transaction for questions. The terminal and web keep a stable request ID for retries. Web validation passed 624 component tests, 8 unit tests and 35 deterministic browser cases, including Ask on a phone viewport. The Priority browser expectations now include unanswered questions already counted in Decisions. The Go catalog refresh also required the missing Work Complete translations and marking the idle-suspend refusal for translation.
 
 ## Context and Orientation
 

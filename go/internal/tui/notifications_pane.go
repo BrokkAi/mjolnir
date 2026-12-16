@@ -605,6 +605,10 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
+	if card := entry.decision; card != nil && card.IsReviewCheckin() && key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
+		d.recordEventHandled()
+		return d.activateDecisionControl(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk})
+	}
 	if card := entry.decision; card != nil && d.handleDecisionKey(key, card) {
 		d.recordEventHandled()
 		return DashboardActionNone{}

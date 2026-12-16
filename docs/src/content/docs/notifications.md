@@ -19,6 +19,8 @@ Top-level agents use `propose_decision` to present an immutable headline and one
 
 Choose an option, send an inline Quick Reply, or dismiss an eligible card. The reply enters the session's durable mailbox as trusted user input: it reaches a running agent at its next tool boundary when hooks are configured, or wakes an idle session immediately. Agents can continue independent work while you decide. Decision Cards work independently of the GLiDE turn classifier.
 
+On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. In the terminal, Alt+k asks even with an option highlighted. **Steer & resume** sends an instruction and unlocks the review. Enter confirms a highlighted option in the terminal or sends your reply and resumes review when no option is highlighted.
+
 ## Priority in the terminal and Web UI
 
 Priority is pinned at the top of the terminal Sessions list. Click the update count to open **Activity** and clear the count. Click the decision preview below it to open **Decisions**. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between events on the current tab. The Web UI opens **Priority** at `/#priority`. Bookmarks and Web Push URLs using `/#notifications` and `/#notifications/<id>` still work. Forms stay open until answered. You can dismiss eligible notifications. Client read receipts are separate.

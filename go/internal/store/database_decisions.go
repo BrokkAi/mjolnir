@@ -74,15 +74,19 @@ func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 		return c, err
 	}
 	c.UpdatedAtMs = c.CreatedAtMs
-	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json FROM decision_card_appends WHERE decision_id=?1 ORDER BY append_seq ASC`, id)
+	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json,COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=?1 ORDER BY append_seq ASC`, id)
 	if err != nil {
 		return c, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var ms int64
-		if err = rows.Scan(&ms, &ev, &qa); err != nil {
+		var question string
+		if err = rows.Scan(&ms, &ev, &qa, &question); err != nil {
 			return c, err
+		}
+		if question != "" {
+			c.UserQuestions = append(c.UserQuestions, core.DecisionUserQuestion{Question: question, AskedAtMs: ms})
 		}
 		var blocks []core.DecisionEvidenceBlock
 		blocks, err = core.DecodeDecisionEvidence([]byte(ev))
@@ -234,6 +238,100 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 		return out, nil
 	})
 }
+
+type AskDecisionQuestionInput struct{ SessionID, DecisionID, RequestID, Question string }
+type AskDecisionQuestionOutcome = RespondDecisionOutcome
+
+func AskDecisionQuestion(in AskDecisionQuestionInput) (AskDecisionQuestionOutcome, error) {
+	out, err := submitDatabaseWrite("ask decision question", func(conn *Connection) (AskDecisionQuestionOutcome, error) {
+		return askDecisionQuestionWith(conn, in)
+	})
+	if err == nil && !out.Duplicate {
+		NotifyMailboxTargetChanged(in.SessionID)
+	}
+	return out, err
+}
+
+func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (AskDecisionQuestionOutcome, error) {
+	return decisionTx(conn, func(tx *Transaction) (AskDecisionQuestionOutcome, error) {
+		var out AskDecisionQuestionOutcome
+		id, question := strings.TrimSpace(in.RequestID), strings.TrimSpace(in.Question)
+		if id == "" || question == "" {
+			return out, core.InvalidDecisionResponse("request id and question required")
+		}
+		c, err := readDecision(tx, in.SessionID, in.DecisionID)
+		if err != nil {
+			return out, err
+		}
+		id = "ask:" + id
+		var previous string
+		err = tx.QueryRow(`SELECT COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=? AND request_id=?`, c.DecisionID, id).Scan(&previous)
+		if err == nil {
+			if previous != question {
+				return out, DecisionConflictError{c}
+			}
+			return AskDecisionQuestionOutcome{Card: c, Duplicate: true}, nil
+		}
+		if err != sql.ErrNoRows {
+			return out, err
+		}
+		if c.Status != core.DecisionCardStatusOpen {
+			return out, DecisionConflictError{c}
+		}
+		if err := checkDecisionRecipient(tx, c); err != nil {
+			return out, err
+		}
+		seq, err := nextDecisionAppendSeq(tx, c.DecisionID)
+		if err != nil {
+			return out, err
+		}
+		now := core.EpochMillis()
+		event, err := core.ValidateDecisionQuestion(c, question, seq, now)
+		if err != nil {
+			return out, err
+		}
+		encoded, err := core.SerdeJSON(event)
+		if err != nil {
+			return out, err
+		}
+		c.UserQuestions = append(c.UserQuestions, core.DecisionUserQuestion{Question: question, AskedAtMs: now})
+		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
+		if err := core.ValidateDecisionCardSize(c); err != nil {
+			return out, core.InvalidDecisionResponse(err.Error())
+		}
+		result, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json,user_question)
+ VALUES(?,?,?,?,?,'[]','[]',?)`, c.DecisionID, id, c.SessionID, now, seq, question)
+		if err != nil {
+			return out, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return out, err
+		} else if n != 1 {
+			return out, fmt.Errorf("decision question was not saved")
+		}
+		if err := stampDecisionChange(tx, c.DecisionID); err != nil {
+			return out, err
+		}
+		queued, err := EnqueueMailboxEventWith(tx, event.Key, c.SessionID, string(encoded), true, false)
+		if err != nil {
+			return out, err
+		}
+		if failed, ok := queued.(EnqueuedFailed); ok {
+			return out, core.RefusalPrecondition(failed.Value)
+		}
+		if !queued.Inserted() {
+			return out, core.RefusalPreconditionf("decision question could not be queued")
+		}
+		return AskDecisionQuestionOutcome{Card: c}, nil
+	})
+}
+
+func nextDecisionAppendSeq(tx *Transaction, id string) (int64, error) {
+	var seq int64
+	err := tx.QueryRow("SELECT COALESCE(MAX(append_seq), 0) + 1 FROM decision_card_appends WHERE decision_id=?1", id).Scan(&seq)
+	return seq, err
+}
+
 func AppendDecisionContext(in AppendDecisionContextInput) (core.DecisionCard, error) {
 	return submitDatabaseWrite("append decision context", func(c *Connection) (core.DecisionCard, error) { return appendDecisionContextWith(c, in) })
 }
@@ -263,8 +361,8 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if err != nil {
 			return c, err
 		}
-		var nextSeq int64
-		if err = tx.QueryRow("SELECT COALESCE(MAX(append_seq), 0) + 1 FROM decision_card_appends WHERE decision_id=?1", in.DecisionID).Scan(&nextSeq); err != nil {
+		nextSeq, err := nextDecisionAppendSeq(tx, c.DecisionID)
+		if err != nil {
 			return c, err
 		}
 		c.Evidence = append(c.Evidence, in.Append.Evidence...)
@@ -382,6 +480,19 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 	return decisionTx(conn, func(tx *Transaction) (RespondDecisionOutcome, error) { return respondDecisionInTx(tx, in) })
 }
 
+func checkDecisionRecipient(tx *Transaction, c core.DecisionCard) error {
+	if c.IsReviewCheckin() {
+		var archived bool
+		if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=?1", c.SessionID).Scan(&archived); err != nil {
+			return err
+		}
+		if archived {
+			return core.RefusalPreconditionf("target session is archived and cannot receive messages")
+		}
+	}
+	return nil
+}
+
 func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecisionOutcome, error) {
 	var out RespondDecisionOutcome
 	c, err := readDecision(tx, in.SessionID, in.DecisionID)
@@ -397,14 +508,8 @@ func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecis
 	if c.Status != core.DecisionCardStatusOpen {
 		return out, DecisionConflictError{c}
 	}
-	if c.IsReviewCheckin() {
-		var archived bool
-		if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=?1", in.SessionID).Scan(&archived); err != nil {
-			return out, err
-		}
-		if archived {
-			return out, core.RefusalPreconditionf("target session is archived and cannot receive messages")
-		}
+	if err := checkDecisionRecipient(tx, c); err != nil {
+		return out, err
 	}
 	now := core.EpochMillis()
 	event, err := core.ValidateDecisionResponse(c, in.Kind, in.OptionID, in.Note, now)

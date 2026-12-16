@@ -89,7 +89,7 @@ test('Activity orders notifications, expands the full message, offers Open, Dism
     // With attention outstanding, the implicit route lands on the inbox.
     await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Activity (0)' })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('tab', { name: 'Decisions (0)' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Decisions (1)' })).toBeVisible();
 
     // Existing notifications appear in chronological order.
     const cards = page.locator('article[data-testid^="notification-"]');
@@ -174,20 +174,30 @@ test('Priority interleaves decisions and notifications, groups decisions by sess
     await checkin.locator('summary').click();
     await expect(checkin).toContainText('Review check-in · Round 2 · feature-x');
     await expect(checkin.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
+    server.handle('POST', '/api/v1/actions', () => ({}));
+    const draft = checkin.getByRole('textbox', { name: 'Quick Reply' });
+    await draft.fill('Which files?');
+    await checkin.getByRole('button', { name: 'Ask (keep paused)' }).click();
+    await expect(draft).toHaveValue('');
+    expect(postedActions(server).filter(body => body.action === 'ask-decision-question')).toEqual([
+      { action: 'ask-decision-question', decision_id: 'newest', session_id: 's1', request_id: expect.any(String), question: 'Which files?' },
+    ]);
+    expect(postedActions(server).filter(body => body.action === 'respond-decision')).toHaveLength(0);
+    await expect(checkin.getByRole('button', { name: 'Steer & resume' })).toBeVisible();
     await items.nth(2).locator('summary').click();
     await expect(items.nth(2).getByRole('button', { name: 'Dismiss' })).toBeVisible();
 
-    // Decisions groups the cards by session and drops the notification;
+    // Decisions groups the cards by session and includes unanswered questions.
     // Previous and Next step through them in order.
-    await page.getByRole('tab', { name: 'Decisions (3)' }).click();
-    await expect(page.locator('article[data-testid^="notification-"]')).toHaveCount(0);
-    await expect(page.locator('[data-decision-session-group]')).toHaveCount(1);
+    await page.getByRole('tab', { name: 'Decisions (4)' }).click();
+    await expect(page.locator('[data-decision-session-group="n1"]')).toContainText('Question session');
+    await expect(page.locator('[data-decision-session-group]')).toHaveCount(2);
     await expect(page.locator('[data-decision-session-group="s1"]')).toContainText('3 decisions');
-    await expect(page.locator('[data-decision-id]')).toHaveCount(3);
-    await expect(page.getByText('1 / 3')).toBeVisible();
+    await expect(page.locator('[data-decision-id]')).toHaveCount(4);
+    await expect(page.getByText('1 / 4')).toBeVisible();
     await expect(page.getByRole('button', { name: '‹ Previous' })).toBeDisabled();
     await page.getByRole('button', { name: 'Next ›' }).click();
-    await expect(page.getByText('2 / 3')).toBeVisible();
+    await expect(page.getByText('2 / 4')).toBeVisible();
     await expect(page.locator('[data-decision-id="middle"] article')).toBeFocused();
 
     // Activity brings the notification back.

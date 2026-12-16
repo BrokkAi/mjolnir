@@ -536,7 +536,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							// while closing admission to new work.
 							state := controllerRelayLeaseConnectionMut(heldRelay).Operational.Get()
 							if !sessionruntime.CheckpointBarrierReadyOn(state, reservation.barrierCommandID) {
-								return core.RefusalPrecondition("the idle suspend reservation is no longer held")
+								return core.RefusalPreconditionf("the idle suspend reservation is no longer held")
 							}
 							request.BarrierCommandID = reservation.barrierCommandID
 							request.Expected = *state.CheckpointReady

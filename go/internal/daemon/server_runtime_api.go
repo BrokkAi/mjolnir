@@ -98,6 +98,7 @@ type ExportRuntime interface {
 	ProposeDecision(context.Context, store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error)
 	AppendDecisionContext(context.Context, store.AppendDecisionContextInput) (core.DecisionCard, error)
 	WithdrawDecision(context.Context, string, string) (store.WithdrawDecisionOutcome, error)
+	AskDecisionQuestion(context.Context, store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error)
 	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	// (Rust provides a default body.)
 	RecordSupervisorCheckin(sessionID string)

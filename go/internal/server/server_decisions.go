@@ -24,18 +24,29 @@ func respondDecision(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
+	return respondDecisionAction(ctx, state, ControllerActionRespondDecision{SessionID: r.PathValue("session_id"), DecisionID: r.PathValue("decision_id"), Kind: request.Kind, OptionID: request.OptionID, Note: request.Note})
+}
+
+func askDecisionQuestion(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[struct {
+		RequestID string `json:"request_id"`
+		Question  string `json:"question"`
+	}](r, true)
+	if err != nil {
+		return nil, err
+	}
+	return askDecisionQuestionAction(ctx, state, ControllerActionAskDecisionQuestion{SessionID: r.PathValue("session_id"), DecisionID: r.PathValue("decision_id"), RequestID: request.RequestID, Question: request.Question})
+}
+func askDecisionQuestionAction(ctx context.Context, state *serverState, action ControllerActionAskDecisionQuestion) (*Response, error) {
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
 	}
-	out, err := backend.RespondDecision(ctx, store.RespondDecisionInput{SessionID: r.PathValue("session_id"), DecisionID: r.PathValue("decision_id"), Kind: request.Kind, OptionID: request.OptionID, Note: request.Note})
+	out, err := backend.AskDecisionQuestion(ctx, store.AskDecisionQuestionInput(action))
 	if err != nil {
 		return nil, decisionResponseError(ctx, err)
 	}
-	return JSONResponse(http.StatusOK, struct {
-		Card      core.DecisionCard `json:"card"`
-		Duplicate bool              `json:"duplicate"`
-	}{out.Card, out.Duplicate}), nil
+	return JSONResponse(http.StatusOK, client.DecisionResponse(out)), nil
 }
 
 func decisionResponseError(ctx context.Context, err error) error {
@@ -72,10 +83,7 @@ func respondDecisionAction(ctx context.Context, state *serverState, action Contr
 	if err != nil {
 		return nil, decisionResponseError(ctx, err)
 	}
-	return JSONResponse(http.StatusOK, struct {
-		Card      core.DecisionCard `json:"card"`
-		Duplicate bool              `json:"duplicate"`
-	}{out.Card, out.Duplicate}), nil
+	return JSONResponse(http.StatusOK, client.DecisionResponse(out)), nil
 }
 
 // decisionCardsStreamRequest is the body of the Decision Card stream.

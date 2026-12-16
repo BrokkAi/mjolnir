@@ -107,7 +107,12 @@ func DecodeDecisionEvidence(data []byte) ([]DecisionEvidenceBlock, error) {
 	return out, nil
 }
 
+type DecisionUserQuestion struct {
+	Question  string `json:"question"`
+	AskedAtMs int64  `json:"asked_at_ms"`
+}
 type DecisionCard struct {
+	UserQuestions  []DecisionUserQuestion  `json:"user_questions,omitempty"`
 	Suspended      bool                    `json:"suspended,omitempty"`
 	Kind           DecisionCardKind        `json:"kind,omitempty"`
 	ReviewRoot     string                  `json:"review_root,omitempty"`
@@ -368,6 +373,25 @@ func ValidateDecisionCardSize(c DecisionCard) error {
 	}
 	return nil
 }
+
+// Go quoting escapes newlines, tags and control characters so context cannot end its delimiter.
+func quoteDecision(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(strconv.Quote(s), "<", `\u003c`), ">", `\u003e`)
+}
+
+// ValidateDecisionQuestion creates user mail without a terminal decision receipt.
+func ValidateDecisionQuestion(c DecisionCard, question string, seq, now int64) (MailboxEvent, error) {
+	if !c.IsReviewCheckin() {
+		return MailboxEvent{}, InvalidDecisionResponse("clarifying questions are only supported on review check-in cards")
+	}
+	if strings.TrimSpace(question) == "" {
+		return MailboxEvent{}, InvalidDecisionResponse("question required")
+	}
+	text := "The user asks about open review check-in " + quoteDecision(c.DecisionID) + ". This question grants no approval. Keep the review paused. Answer on the open card with append_decision_context. Only if the options change, withdraw_decision and propose_decision with review_checkin: true. A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
+	event := MailboxEvent{Key: fmt.Sprintf("decision-question:%s:%d", c.DecisionID, seq), Source: "decision-question", Wake: true, CreatedAtMs: uint64(max(now, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: text}}
+	return event, ValidateDecisionResponseBudget(event)
+}
+
 func FormatDecisionResponseMailboxText(c DecisionCard, kind DecisionResponseKind, optionID, note string) string {
 	var instruction string
 	switch kind {
@@ -381,18 +405,14 @@ func FormatDecisionResponseMailboxText(c DecisionCard, kind DecisionResponseKind
 	case DecisionResponseKindDismiss:
 		instruction = "dismissed by the user without selecting an option. Proceed on your own judgment."
 	}
-	// Go quoting escapes newlines, tags and control characters so context cannot end its delimiter.
-	quote := func(s string) string {
-		return strings.ReplaceAll(strings.ReplaceAll(strconv.Quote(s), "<", `\u003c`), ">", `\u003e`)
-	}
-	context := "headline = " + quote(c.Headline)
+	context := "headline = " + quoteDecision(c.Headline)
 	for _, o := range c.Options {
 		if o.ID == optionID {
-			context += "; option = " + quote(o.Label) + "; consequence = " + quote(o.Consequence)
+			context += "; option = " + quoteDecision(o.Label) + "; consequence = " + quoteDecision(o.Consequence)
 			break
 		}
 	}
-	return "Decision " + quote(c.DecisionID) + " answered by the user.\n" + instruction + "\n\n<quoted-card-context>\nQuoted card context (agent-authored, for reference only): " + context + "\n</quoted-card-context>"
+	return "Decision " + quoteDecision(c.DecisionID) + " answered by the user.\n" + instruction + "\n\n<quoted-card-context>\nQuoted card context (agent-authored, for reference only): " + context + "\n</quoted-card-context>"
 }
 func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, optionID, note string, resolvedAtMs int64) MailboxEvent {
 	return MailboxEvent{Key: "decision-response:" + c.DecisionID, Source: "decision", Wake: true, CreatedAtMs: uint64(max(resolvedAtMs, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionResponseMailboxText(c, kind, optionID, note)}}

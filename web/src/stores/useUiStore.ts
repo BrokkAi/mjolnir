@@ -47,6 +47,7 @@ export type Route =
  * the draft nor offers a second submission while the first is pending.
  */
 export interface DecisionDraft {
+  askId?: string;
   selected: string | null;
   draft: string;
   pending: boolean;

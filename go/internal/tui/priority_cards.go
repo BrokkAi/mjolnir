@@ -212,6 +212,9 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
 		canSend := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
 		sendLabel := " " + l10n.T("Send") + " "
+		if card.IsReviewCheckin() {
+			sendLabel = " " + l10n.T("Steer & resume") + " "
+		}
 		switch {
 		case inFlight && flight.done:
 			sendLabel = " " + l10n.T("Sent") + " "
@@ -242,6 +245,10 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	// dismiss, skip.
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		var buttons []streamButton
+		if card.IsReviewCheckin() {
+			reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
+			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""})
+		}
 		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
 			buttons = append(buttons, streamButton{
 				SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
