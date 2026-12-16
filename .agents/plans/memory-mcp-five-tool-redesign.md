@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user chose to reject mixed paging at new workers. Reject slice bounds combined with `start`, `before` or `limit` even at default values. Keep accepting older workers’ transmitted defaults under protocols 124 and 125. Legacy paging on its own remains available for resumed sessions.
+
 - The user split executable grouping into a separate review after the preview capture and five tools ship. The first version of the summary groups by tool, session or error. Command grouping below describes the follow-up on this branch.
 
 - 2026-12-16. The user selected grouping by the first literal command name visible in the preview. Keep arguments as text, including options and subcommands. Shell assignments before a command are separate syntax. Report wrappers such as env and sudo as written. If a command name is dynamic or unavailable, use the tool name. This supersedes the earlier plan to infer subcommands.
@@ -289,7 +291,7 @@ Work:
 1. Build runnable binaries with `go/scripts/build.sh`.
 2. Run a reproducible isolated end-to-end check (see `Concrete Steps`) with inherited `MJ_CONFIG_DIR`, `MJ_DATA_DIR`, and `MJ_SESSION_ID` unset and `SESSIONWIKI_DATA` pinned inside `$TMP`:
    - Start isolated daemon (`--instance memory-v4-smoke`).
-   - Seed both (a) a real managed session with a failing shell command, a retained `spawn_worker` call, and a child session ID, and (b) a polled Antigravity fixture (`agy-1.5.7-linux.jsonl` copied into the isolated `$HOME` Antigravity root). Wait/poll until `mj history sessions --json` reports both sessions and `index_state == "ready"`.
+   - Seed both (a) a real managed session with a failing shell command, a retained `spawn_worker` call, and a child session ID, and (b) a polled Antigravity fixture (`agy-1.5.7-linux.jsonl` copied into the isolated `$HOME` Antigravity root). Request the native scan with `POST /api/v1/wiki/sync?native=true`. Wait until `mj history sessions --json` reports both sessions and `index_state == "ready"`.
    - Exercise all 5 CLI subcommands (`mj history sessions`, `search`, `read`, `actions`, `summary --group-by tool --samples 2`), verifying HTTP 400 on malformed cursor/offset/blank query.
    - Connect directly to `go/bin/mj-worker worker memory-mcp --history-socket <worker-socket>` over stdio JSON-RPC to observe live `tools/list` (exact 5 names) and live `tools/call` across all 5 tools.
    - Destroy/archive the managed session and confirm `mj history sessions`, `search`, `read`, `summary`, and `actions --tool spawn_worker --input` all still return complete data while non-spawn warm output reports unavailable cleanly.

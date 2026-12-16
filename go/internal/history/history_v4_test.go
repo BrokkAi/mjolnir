@@ -48,6 +48,20 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 		}
 	}
 	// A v3 worker keeps using its role-relative continuation across daemon handoff.
+	for _, paging := range []string{`"limit":20`, `"start":0`, `"before":null`} {
+		wire := `{"tool":"read_session","arguments":{"session_id":"s","role":"assistant","slice_begin":1,"slice_end":2,` + paging + `}}`
+		mixed, err := core.DecodeHistoryQuery([]byte(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mixed.Validate() == nil {
+			t.Fatalf("worker accepted mixed paging: %s", wire)
+		}
+		req := core.HistoryRequest{Query: mixed}
+		if Execute(t.Context(), req, nil, 124).IsError || !Execute(t.Context(), req, nil, 126).IsError {
+			t.Fatalf("unexpected protocol acceptance for %s", wire)
+		}
+	}
 	const args = `{"session_id":"s","role":"assistant","slice_begin":0,"slice_end":2,"max_chars":1}`
 	legacy := queryAt(t, "read_session", args, 124)
 	after := legacy["following"].(object)

@@ -570,9 +570,22 @@ func (q HistoryQueryReadSession) DefaultReadSlice() bool {
 }
 
 func (q HistoryQueryReadSession) Validate() error {
+	return q.validateRead(false)
+}
+
+// ValidateHistoryRequest preserves default paging fields written alongside
+// slice bounds by older workers. New callers must choose one paging format.
+func ValidateHistoryRequest(query HistoryQuery, peerProtocol uint32) error {
+	if read, ok := query.(HistoryQueryReadSession); ok && peerProtocol < RelayHistoryV4Protocol {
+		return read.validateRead(true)
+	}
+	return query.Validate()
+}
+
+func (q HistoryQueryReadSession) validateRead(legacyPeer bool) error {
 	slice := q.SliceBegin != nil || q.SliceEnd != nil
 	customLimit := q.limitExplicit && q.Limit != PageDefault()
-	if slice && (q.Start != 0 || q.Before != nil || customLimit) {
+	if slice && (q.Start != 0 || q.Before != nil || customLimit || !legacyPeer && q.legacyReadArguments()) {
 		return errors.New("slice cannot be combined with start, before or limit")
 	}
 	if q.Aggregate && q.Role != nil {

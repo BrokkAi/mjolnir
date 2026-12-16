@@ -44,7 +44,7 @@ func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing
 }
 
 func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext, relay bool, peerProtocol uint32) (json.RawMessage, error) {
-	if err := query.Validate(); err != nil {
+	if err := core.ValidateHistoryRequest(query, peerProtocol); err != nil {
 		return nil, core.RefusalUnusable(err.Error())
 	}
 	ctx, cancel := context.WithTimeout(ctx, core.QueryTimeout)
