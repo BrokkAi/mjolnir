@@ -819,9 +819,25 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	for i := 0; i < 65; i++ {
 		s.Messages = append(s.Messages, store.HistoryMessage{Key: fmt.Sprint(i), Position: uint64(i + 1), Role: "tool", Text: "tool", Action: &store.HistoryAction{Name: "spawn_agent", Status: "completed", Params: json.RawMessage(`{"instructions":"do the work"}`)}})
 	}
+	// SQLite must preserve JSON scalars and distinguish absent parameters
+	// from explicit null when the action reader consumes the stored value.
+	s.Messages[0].Action.Params = json.RawMessage(`"brief"`)
+	s.Messages[1].Action.Params = json.RawMessage(`true`)
+	s.Messages[2].Action.Params = nil
+	s.Messages[3].Action.Params = json.RawMessage(`null`)
 	refresh := func() error { return store.UpsertPolledNativeSession(t.Context(), &s) }
 	if err := refresh(); err != nil {
 		t.Fatal(err)
+	}
+	for i, want := range []any{"brief", true, nil, nil} {
+		var key string
+		if err := db.QueryRow("SELECT action_key FROM history_actions a JOIN history_messages m ON m.id=a.message_id WHERE m.sort_pos=?", i+1).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		detail := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q,"include_input":true}`, key))
+		if got, ok := detail["input"]; ok != (i != 2) || got != want {
+			t.Fatalf("position %d: %v", i+1, detail)
+		}
 	}
 	exec(`CREATE TRIGGER keep_messages BEFORE UPDATE ON history_messages BEGIN SELECT RAISE(ABORT,'rewrote message'); END;
  CREATE TRIGGER keep_actions BEFORE DELETE ON history_actions BEGIN SELECT RAISE(ABORT,'deleted action'); END`)

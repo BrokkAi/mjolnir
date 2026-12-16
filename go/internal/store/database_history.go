@@ -113,7 +113,7 @@ type HistoryAction struct {
 	StableID, Name, Status, Preview, Snippet string
 	Exit, Duration                           *int64
 	Signal                                   *string
-	Params                                   json.RawMessage
+	Params                                   json.RawMessage `json:",omitempty"`
 }
 
 func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {

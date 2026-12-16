@@ -182,7 +182,7 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
  SELECT lower(hex(randomblob(16))),?1,m.id,d.value->>'$.Action.StableID',d.value->>'$.Action.Name',
  d.value->>'$.Action.Status',(d.value->>'$.Action.Status')='failed',d.value->>'$.Action.Exit',
  coalesce(d.value->>'$.Action.Signal',''),d.value->>'$.Action.Duration',m.created_at_ms,
- d.value->>'$.Action.Preview',d.value->>'$.Action.Snippet',d.value->>'$.Action.Params'
+ d.value->>'$.Action.Preview',d.value->>'$.Action.Snippet',d.value->'$.Action.Params'
  FROM json_each(?2) d CROSS JOIN history_messages m WHERE m.session_id=?1 AND m.item_key=d.value->>'Key'
  AND json_type(d.value,'$.Action')='object'`, s.ID, changes)
 		return err
