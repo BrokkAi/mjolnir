@@ -8,8 +8,8 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
 
-export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation = false, showSession = !conversation, showHeadline = true }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: boolean; showSession?: boolean; showHeadline?: boolean;
+export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation, showSession = !conversation, showHeadline = true }: {
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { releaseFollow: () => void }; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -19,7 +19,10 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const clearDecisionDraft = useUiStore(state => state.clearDecisionDraft);
   const selected = stored?.selected ?? undefined;
   const draft = stored?.draft ?? '';
-  const setSelected = (optionId: string) => setDecisionDraft(card.decision_id, { selected: optionId });
+  const setSelected = (optionId: string) => {
+    if (!selected) conversation?.releaseFollow();
+    setDecisionDraft(card.decision_id, { selected: optionId });
+  };
   const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text, askId: undefined });
   const [expanded, setExpanded] = useState<string[]>([]);
   const pending = stored?.pending ?? false;
@@ -63,7 +66,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{decisionSessionStatusLabel(row, card.suspended, t('Suspended — resume to answer'))}</span>
-      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>{t('Resume')}</button>}
+      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: conversation ? undefined : 'priority' })}>{t('Resume')}</button>}
     </div>
     {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>}
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}
@@ -77,7 +80,10 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
         {block.note && <p className="text-sm text-muted">{block.note}</p>}
       </>}
     </section>)}
-    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
+    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => {
+        if (!expanded.includes(qaKey)) conversation?.releaseFollow();
+        setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey]);
+      }}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
     {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
       <h3 className="font-semibold">{t('You asked')}</h3>
       <p className="whitespace-pre-wrap break-words">{item.question}</p>

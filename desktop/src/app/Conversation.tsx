@@ -248,7 +248,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
             {decisions.length > 0 && (
               <div className="mx-3 mt-3 space-y-3">
                 {decisions.map(card => (
-                  <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation />
+                  <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation={scroll} />
                 ))}
               </div>
             )}
