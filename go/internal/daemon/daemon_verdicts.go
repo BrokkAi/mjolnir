@@ -793,6 +793,11 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 						descendantBusy = descendantBusy || descendantDashboard.State == core.DashboardIdleBusy || descendantOwn.ReviewWorking || own[descendant].held
 						descendantUnknown = descendantUnknown || descendantDashboard.State == core.DashboardIdleUnknown
 						descendantAgentBusy = descendantAgentBusy || descendantDashboard.AgentBusy || descendantOwn.ReviewWorking || own[descendant].held
+					} else if descendantOwn.ReviewWorking {
+						// A stopped child's running review still holds the subtree,
+						// as it holds Working for the same family.
+						descendantBusy = true
+						descendantAgentBusy = true
 					}
 					branchWorking = branchWorking || descendantOwn.Working
 					branchUnfinished = branchUnfinished || descendantOwn.Unfinished

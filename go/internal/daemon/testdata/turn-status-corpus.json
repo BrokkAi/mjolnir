@@ -979,7 +979,7 @@
   },
   {
     "name": "native-settled-control",
-    "description": "Retained completed and disconnected native tasks do not keep their owner busy.",
+    "description": "Retained completed native tasks do not keep their owner busy. A disconnected one may still be working, so it leaves the owner's subtree idleness unknown.",
     "sessions": [
       {
         "id": "parent",
@@ -1012,13 +1012,13 @@
     "committed_subagent_holds": [],
     "expected": {
       "parent": {
-        "attention": "idle",
+        "attention": "working",
         "working": false,
         "idle": true,
         "working_children": 0,
         "working_descendants": 0,
         "unfinished_children": 0,
-        "subtree_idle": true,
+        "subtree_idle": false,
         "working_subagents": 0,
         "activity_kind": "idle"
       }
@@ -1886,7 +1886,7 @@
   },
   {
     "name": "child-suspending",
-    "description": "A managed child is suspending while its parent worker is idle.",
+    "description": "A managed child is suspending while its parent worker is idle. The parent's subtree is not idle until the child has stopped.",
     "sessions": [
       {
         "id": "parent",
@@ -1921,13 +1921,13 @@
     "committed_subagent_holds": [],
     "expected": {
       "parent": {
-        "attention": "idle",
+        "attention": "working",
         "working": false,
         "idle": true,
         "working_children": 0,
         "working_descendants": 0,
         "unfinished_children": 0,
-        "subtree_idle": true,
+        "subtree_idle": false,
         "working_subagents": 0,
         "activity_kind": "idle"
       },
@@ -1946,7 +1946,7 @@
   },
   {
     "name": "child-destroying",
-    "description": "A managed child is destroying while its parent worker is idle.",
+    "description": "A managed child is destroying while its parent worker is idle. The parent's subtree is not idle until the child is gone.",
     "sessions": [
       {
         "id": "parent",
@@ -1981,13 +1981,13 @@
     "committed_subagent_holds": [],
     "expected": {
       "parent": {
-        "attention": "idle",
+        "attention": "working",
         "working": false,
         "idle": true,
         "working_children": 0,
         "working_descendants": 0,
         "unfinished_children": 0,
-        "subtree_idle": true,
+        "subtree_idle": false,
         "working_subagents": 0,
         "activity_kind": "idle"
       },

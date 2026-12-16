@@ -213,6 +213,9 @@ func corpusBuild(t *testing.T, c *corpusCase) (wiretypes.RuntimeProjection, stor
 		var operational *core.SharedSnapshot[core.RelayOperationalState]
 		if session.Operational != nil {
 			defaults := runtimeTestOperational(id)
+			// A connected worker has reported its goal and execution state. The
+			// dashboard reads a Codex worker that has not as unknown, not idle.
+			defaults.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
 			encoded, err := json.Marshal(defaults)
 			if err != nil {
 				t.Fatal(err)
