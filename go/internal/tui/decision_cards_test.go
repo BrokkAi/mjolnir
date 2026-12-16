@@ -965,12 +965,26 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	checkin.ReviewRound = 3
 	d.SetDecisionCards([]core.DecisionCard{checkin})
 	draw()
-	d.HandleKey(key(tea.KeyEnd))
+	d.decisionReplyMut(checkin.DecisionID, session.ID).editor.SetSingleLinePromptText("Why")
+	if sent := d.HandleKey(altKey('k')); d.decisionBlocked(&checkin) {
+		t.Fatalf("sent a hidden inbox draft: %#v", sent)
+	}
 	lines = draw()
 	componentEventsClick(d, point(lines, "Quick reply:"))
-	typeDecisionText(d, "Why?")
+	typeDecisionText(d, "?")
 	lines = draw()
 	appendCombinedGolden(&output, "review question in the conversation", 120, 40, lines)
+	bottom := d.inlineDecisions.top
+	d.HandleKey(key(tea.KeyUp))
+	draw()
+	if d.inlineDecisions.top != bottom-1 {
+		t.Fatal("Up did not scroll the card while editing")
+	}
+	d.HandleKey(key(tea.KeyDown))
+	draw()
+	if d.inlineDecisions.top != bottom {
+		t.Fatal("Down did not scroll the card while editing")
+	}
 	questionAction, ok := d.HandleKey(altKey('k')).(DashboardActionAskDecisionQuestion)
 	if !ok || questionAction.Question != "Why?" || questionAction.DecisionID != checkin.DecisionID {
 		t.Fatalf("check-in question %#v", questionAction)

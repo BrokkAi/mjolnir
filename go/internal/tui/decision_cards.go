@@ -282,7 +282,7 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 		}
 	}
 	if key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
-		return d.activateDecisionControl(SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: conversation, Kind: decisionControlAsk})
+		return d.decisionActionKey(card, conversation, decisionControlAsk, key.IsRepeat)
 	}
 	if key.Mod == tea.ModAlt && isDigit {
 		if !card.Suspended && digit <= len(card.Options) {
@@ -993,6 +993,24 @@ func (pane *inlineDecisionPane) edit() {
 	pane.editing, pane.revealInput = true, true
 }
 
+// Keyboard actions can reach a draft outside the viewport, including one
+// written in Priority. Reveal it before a fresh press can submit it.
+func (d *DashboardState) decisionActionKey(card *core.DecisionCard, conversation bool, kind decisionControlKind, repeat bool) DashboardAction {
+	if repeat {
+		return DashboardActionNone{}
+	}
+	control := SurfaceControlDecision{Conversation: conversation, DecisionID: card.DecisionID, Kind: kind}
+	if conversation && !d.decisionBlocked(card) && (kind != decisionControlConfirm || d.inlineDecisions.editing) {
+		input := control
+		input.Kind = decisionControlReply
+		if _, visible := d.surfaceForm.ControlArea(input); !visible {
+			d.inlineDecisions.edit()
+			return DashboardActionNone{}
+		}
+	}
+	return d.activateDecisionControl(control)
+}
+
 func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
 	card := d.sessionDecision()
 	if card == nil {
@@ -1010,7 +1028,8 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 
 	// Once typing starts the single-line editor owns horizontal motion.
 	// Escape restores card navigation without discarding the draft.
-	if !d.decisionBlocked(card) && (pane.editing || chat.IsCharKeyCode(pressed.code) || key.Text != "") {
+	vertical := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown
+	if !vertical && !d.decisionBlocked(card) && (pane.editing || chat.IsCharKeyCode(pressed.code) || key.Text != "") {
 		reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
 		action := d.editQuickReply(reply, key)
 		if pressed.code == tea.KeyEscape {
@@ -1020,6 +1039,10 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		if action != nil {
 			pane.edit()
 			return action
+		}
+		// The editor applies repeats but reports them as unconsumed.
+		if key.IsRepeat {
+			return DashboardActionNone{}
 		}
 	}
 	if pressed.modifiers != 0 {
@@ -1048,17 +1071,13 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		if card.Suspended {
 			kind = decisionControlResume
 		} else if _, _, chosen := d.selectedDecisionOption(card); !chosen {
-			// Opening a long card must not send a hidden draft from Priority.
-			if !pane.editing && !d.decisionBlocked(card) {
-				pane.edit()
-				return DashboardActionNone{}
-			}
 			kind = decisionControlSteer
 		}
-		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: kind})
+		return d.decisionActionKey(card, true, kind, key.IsRepeat)
 	default:
 		return nil
 	}
+	pane.revealInput = false
 	pane.top = min(max(0, pane.top), pane.rows-height)
 	return DashboardActionNone{}
 }
