@@ -1234,6 +1234,55 @@ func TestSessionTerminalRequiresProtocol115AndLeavesOlderReservationsUnchanged(t
 	}
 }
 
+// A session terminal write's viewer attachment and sequence round-trip from
+// protocol 123, while an older worker receives the same write without them.
+func TestSessionTerminalInputIdentityRoundTripsAndIsStrippedForOlderWorkers(t *testing.T) {
+	request := RelayRequestSessionTerminal{
+		Operation: RelaySessionTerminalWrite, TerminalID: "t", Data: "eA==",
+		InputAttachment: "viewer-a", InputSequence: 7,
+	}
+	if got := RelayRequestMinimumProtocol(request); got != RelaySessionTerminalProtocol {
+		t.Fatalf("minimum protocol = %d, want %d", got, RelaySessionTerminalProtocol)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(encoded)
+	if err != nil || decoded != request {
+		t.Fatalf("decoded %#v, %v", decoded, err)
+	}
+	current := RelayRequestEnvelope{RequestID: "current", ProtocolVersion: RelaySessionTerminalInputProtocol, Request: request}
+	wire, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"input_attachment":"viewer-a"`) || !strings.Contains(string(wire), `"input_sequence":7`) {
+		t.Fatalf("current worker wire = %s", wire)
+	}
+	older := RelayRequestEnvelope{RequestID: "older", ProtocolVersion: RelaySessionTerminalInputProtocol - 1, Request: request}
+	wire, err = json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "input_attachment") || strings.Contains(string(wire), "input_sequence") {
+		t.Fatalf("older worker wire = %s", wire)
+	}
+	var envelope struct {
+		Request json.RawMessage `json:"request"`
+	}
+	if err := json.Unmarshal(wire, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := UnmarshalRelayRequestJSON(envelope.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := legacy.(RelayRequestSessionTerminal); !ok || got.InputAttachment != "" || got.InputSequence != 0 {
+		t.Fatalf("older worker decoded %#v", legacy)
+	}
+}
+
 // The unreadable-history flag rides the Desynchronized detail: present it
 // decodes true, absent (an older worker) it decodes false, and an older
 // build without the field still decodes the flagged detail.
@@ -1302,8 +1351,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayOverrideTreesProtocol || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 122, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelaySessionTerminalInputProtocol || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, override gate = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 123, 122, 120, 117, 118", RelayProtocolVersion, RelayOverrideTreesProtocol, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

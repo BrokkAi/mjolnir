@@ -2,8 +2,6 @@
 
 // A short-lived harness that discovers configuration without a prompt.
 
-//go:build unix
-
 package worker
 
 import (

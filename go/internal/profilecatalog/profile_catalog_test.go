@@ -770,7 +770,7 @@ func TestReEnablingAProfileRetriesItsFailedDiscovery(t *testing.T) {
 	})
 }
 
-// Hard-won: #1232: Windows has no local worker, so every probe failed and the owner retried forever.
+// Hard-won: #1232: a discovery no retry can fix was retried forever instead of waiting for a session to report choices.
 func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		ctx := context.Background()

@@ -132,8 +132,14 @@ type sessionTerminal struct {
 	pty     core.PTY
 	process *exec.Cmd
 	// writing serializes what viewers type, apart from mu: a write blocks
-	// while the shell is not reading, and must not hold up readers.
+	// while the shell is not reading, and must not hold up readers. It also
+	// guards appliedInputs, so a duplicate and the write it repeats cannot
+	// overtake each other.
 	writing sync.Mutex
+	// appliedInputs is the highest input sequence applied for each viewer
+	// document attachment. One entry is kept per document that has typed;
+	// the terminal's lifetime bounds the map, and the shell ends with it.
+	appliedInputs map[string]uint64
 
 	mu sync.Mutex
 	// output is the kept tail; start is the offset of its first byte in
@@ -288,6 +294,15 @@ func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestS
 		}
 		terminal.writing.Lock()
 		defer terminal.writing.Unlock()
+		if request.InputAttachment != "" {
+			if request.InputSequence == 0 {
+				return core.RelayResponsePayloadSessionTerminal{}, errors.New("a terminal input identity needs a sequence")
+			}
+			if applied := terminal.appliedInputs[request.InputAttachment]; applied >= request.InputSequence {
+				// A transport retry of a write this attachment already applied.
+				return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id}, nil
+			}
+		}
 		if terminal.hasExited() {
 			return core.RelayResponsePayloadSessionTerminal{}, errSessionTerminalGone
 		}
@@ -301,6 +316,12 @@ func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestS
 		defer release()
 		if _, err := terminal.pty.Write(data); err != nil {
 			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("write to the terminal: %w", err)
+		}
+		if request.InputAttachment != "" {
+			if terminal.appliedInputs == nil {
+				terminal.appliedInputs = map[string]uint64{}
+			}
+			terminal.appliedInputs[request.InputAttachment] = request.InputSequence
 		}
 		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id}, nil
 	case core.RelaySessionTerminalResize:
