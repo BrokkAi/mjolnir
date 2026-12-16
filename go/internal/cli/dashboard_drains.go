@@ -597,7 +597,10 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 }
 
 func (c *dashboardContext) workCompleteViewers() []string {
-	if c.terminalBlurred || c.shutdownRequestedAt != nil || c.dashboard.ModalOpen() {
+	if c.terminal != nil && c.terminal.input != nil && c.terminal.input.blurred.Load() {
+		return nil
+	}
+	if c.shutdownRequestedAt != nil || c.dashboard.ModalOpen() {
 		return nil
 	}
 	return slices.DeleteFunc(c.conversationsOnScreen(), func(id string) bool { return c.chats[id] == nil })

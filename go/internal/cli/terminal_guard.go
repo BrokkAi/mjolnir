@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -352,7 +353,10 @@ func (g *terminalGuard) close() {
 
 // terminalInput is what reads and decodes the terminal's input.
 type terminalInput struct {
-	reader interface {
+	// The reader sees focus reports even during startup or an overlay.
+	// Terminals without focus reporting start active.
+	blurred atomic.Bool
+	reader  interface {
 		Cancel() bool
 		Close() error
 	}
@@ -423,11 +427,18 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 	}()
 
 	done := make(chan struct{})
+	input := &terminalInput{reader: reader, stopReading: stopReading, done: done}
 	go func() {
 		defer close(done)
 		// The decoder's sends do not watch ctx, so every event is taken
 		// until it has ended.
 		for event := range decoded {
+			switch event.(type) {
+			case uv.BlurEvent:
+				input.blurred.Store(true)
+			case uv.FocusEvent:
+				input.blurred.Store(false)
+			}
 			if msg, ok := translateTerminalEvent(event); ok {
 				send(terminalEvent{msg: msg})
 			}
@@ -440,7 +451,7 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 		<-resizeDone
 		close(events)
 	}()
-	return &terminalInput{reader: reader, stopReading: stopReading, done: done}, events, nil
+	return input, events, nil
 }
 
 // kittyEscapeKey is the Escape key as the Kitty keyboard protocol reports it

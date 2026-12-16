@@ -315,6 +315,36 @@ func TestAFailedEntryRestoresRawModeAndReleasesTheNotices(t *testing.T) {
 	claimTerminalNotices().Close()
 }
 
+func TestWorkCompleteViewersFollowTerminalFocus(t *testing.T) {
+	fake := newFakeTerminal(t, 80, 24, true)
+	terminal := fake.enterGuard()
+	events, err := terminal.startInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another surface consumes the event before the dashboard starts.
+	fake.typed("\x1b[O")
+	if event := nextEvent(t, events).msg; event != (tea.BlurMsg{}) {
+		t.Fatalf("focus lost: %#v", event)
+	}
+	dashboard := populatedDashboard()
+	active := titledPaneChat()
+	c := &dashboardContext{
+		terminal: terminal, dashboard: dashboard, chats: focusedChats(dashboard, active),
+		drawnChatSessions: []string{active.SessionID()},
+	}
+	if viewers := c.workCompleteViewers(); len(viewers) != 0 {
+		t.Fatalf("unfocused work complete viewers = %v", viewers)
+	}
+	fake.typed("\x1b[I")
+	if event := nextEvent(t, events).msg; event != (tea.FocusMsg{}) {
+		t.Fatalf("focus regained: %#v", event)
+	}
+	if viewers := c.workCompleteViewers(); len(viewers) == 0 {
+		t.Fatal("focus did not restore work complete viewers")
+	}
+}
+
 func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 	terminal := newFakeTerminal(t, 80, 24, true)
 	guard := terminal.enterGuard()
@@ -344,13 +374,6 @@ func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 	keyPress("tea.KeyPressMsg ctrl+i")
 	terminal.typed("\x1b[27u")
 	keyPress("tea.KeyPressMsg esc")
-	terminal.typed("\x1b[O\x1b[I")
-	if event := nextEvent(t, events).msg; event != (tea.BlurMsg{}) {
-		t.Fatalf("focus lost: %#v", event)
-	}
-	if event := nextEvent(t, events).msg; event != (tea.FocusMsg{}) {
-		t.Fatalf("focus regained: %#v", event)
-	}
 	// The mouse, in the SGR encoding: columns and rows count from zero.
 	terminal.typed("\x1b[<0;10;5M")
 	click, ok := nextEvent(t, events).msg.(tea.MouseClickMsg)
