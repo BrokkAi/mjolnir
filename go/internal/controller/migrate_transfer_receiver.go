@@ -1398,6 +1398,11 @@ func (r *receiver) commit(ctx context.Context, request CommitPublication) (Commi
 	if joinErr != nil {
 		return nil, fmt.Errorf("join publication: %w", joinErr)
 	}
+	if errors.As(joined.err, new(store.CommitUnknown)) {
+		// No answer: the source must not start again while the destination may
+		// be the store.
+		return nil, joined.err
+	}
 	if joined.err != nil {
 		return CommitPublicationAckFailedBeforeCommit{Error: joined.err.Error()}, nil
 	}

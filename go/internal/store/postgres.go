@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -100,6 +101,8 @@ type Database struct {
 	location string
 	// writeLock is the advisory lock a writing transaction holds.
 	writeLock int64
+	// away is a server that did not come back in time, until it answers.
+	away atomic.Bool
 	// single is a store opened for one connection, which closes it.
 	single bool
 }

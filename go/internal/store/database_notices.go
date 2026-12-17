@@ -30,7 +30,7 @@ type SessionNotice struct {
 // EnqueueSessionNotice queues a sentence that is recorded in English only.
 func EnqueueSessionNotice(sessionID, text string) (SessionNotice, error) {
 	return submitDatabaseWrite("enqueue session notice", func(connection *Connection) (SessionNotice, error) {
-		return enqueueSessionNoticeWith(connection, sessionID, text)
+		return enqueueSessionNotice(connection, sessionID, text, nil)
 	})
 }
 
@@ -39,12 +39,26 @@ func EnqueueSessionNotice(sessionID, text string) (SessionNotice, error) {
 // delivers any other row.
 func EnqueueSessionNoticeOf(sessionID string, words l10n.Message) (SessionNotice, error) {
 	return submitDatabaseWrite("enqueue session notice", func(connection *Connection) (SessionNotice, error) {
-		return insertSessionNotice(connection, sessionID, words.English(), &words)
+		return enqueueSessionNotice(connection, sessionID, words.English(), &words)
 	})
 }
 
-func enqueueSessionNoticeWith(connection Queryer, sessionID, text string) (SessionNotice, error) {
-	return insertSessionNotice(connection, sessionID, text, nil)
+// enqueueSessionNotice is insertSessionNotice in a transaction: a row that a
+// query inserts is not checked like a write otherwise.
+func enqueueSessionNotice(connection *Connection, sessionID, text string, words *l10n.Message) (SessionNotice, error) {
+	transaction, err := connection.Begin()
+	if err != nil {
+		return SessionNotice{}, err
+	}
+	defer transaction.Rollback()
+	notice, err := insertSessionNotice(transaction, sessionID, text, words)
+	if err == nil {
+		err = transaction.Commit()
+	}
+	if err != nil {
+		return SessionNotice{}, err
+	}
+	return notice, nil
 }
 
 func insertSessionNotice(connection Queryer, sessionID, text string, words *l10n.Message) (SessionNotice, error) {

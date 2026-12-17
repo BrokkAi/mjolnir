@@ -48,6 +48,7 @@ var changedMailboxTargets struct {
 	deliveryIDs map[string]struct{}
 	deliveryAll bool
 	questions   bool
+	reloaded    bool
 }
 
 func recordDeliveryTargetLocked(id string) {
@@ -162,6 +163,25 @@ func DrainChangedMailboxTargets() []string {
 	changedMailboxTargets.ids = nil
 	changedMailboxTargets.Unlock()
 	return ids
+}
+
+// NotifyMailboxReloaded makes the mailbox look through everything again, as
+// at startup: a change may be stored that was never announced.
+func NotifyMailboxReloaded() {
+	changedMailboxTargets.Lock()
+	changedMailboxTargets.reloaded = true
+	changedMailboxTargets.Unlock()
+	NotifyMailboxOutboxChanged()
+}
+
+// DrainMailboxReloaded is whether NotifyMailboxReloaded was called since the
+// previous call.
+func DrainMailboxReloaded() bool {
+	changedMailboxTargets.Lock()
+	defer changedMailboxTargets.Unlock()
+	reloaded := changedMailboxTargets.reloaded
+	changedMailboxTargets.reloaded = false
+	return reloaded
 }
 
 func NotifySubagentQuestionsChanged() {

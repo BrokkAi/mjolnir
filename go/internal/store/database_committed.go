@@ -66,13 +66,22 @@ func (c *Connection) writerOperation() *writerOperation {
 }
 
 // changedRecords is what the transaction has changed so far, which the
-// store's triggers collected (captureChanges).
-func changedRecords(transaction *Transaction) ([][2]string, error) {
-	return valuesQueryMap(transaction, "SELECT kind, key FROM pg_temp.mj_changed", nil,
+// store's triggers collected (captureChanges), and the number the server gave
+// it, empty when it has written nothing.
+func changedRecords(transaction *Transaction) (changed [][2]string, number string, err error) {
+	changed, err = valuesQueryMap(transaction, `SELECT kind, key FROM pg_temp.mj_changed
+		UNION ALL SELECT '', coalesce(pg_current_xact_id_if_assigned()::text, '')`, nil,
 		func(rows *sql.Rows) (record [2]string, err error) {
 			err = rows.Scan(&record[0], &record[1])
 			return record, err
 		})
+	changed = slices.DeleteFunc(changed, func(record [2]string) bool {
+		if record[0] == "" {
+			number = record[1]
+		}
+		return record[0] == ""
+	})
+	return changed, number, err
 }
 
 // commitChecked commits transaction once the state it leaves is known to be
@@ -85,7 +94,7 @@ func (c *Connection) commitChecked(transaction *Transaction) error {
 	fail := func(err error) error {
 		return errors.Join(err, transaction.Tx.Rollback())
 	}
-	changed, err := changedRecords(transaction)
+	changed, number, err := changedRecords(transaction)
 	if err != nil {
 		return fail(fmt.Errorf("read what the transaction changed: %w", err))
 	}
@@ -119,7 +128,7 @@ func (c *Connection) commitChecked(transaction *Transaction) error {
 			return fail(fmt.Errorf("record what the transaction changed: %w", err))
 		}
 	}
-	if err := transaction.Tx.Commit(); err != nil {
+	if err := c.database.commitAnswered(transaction.Tx, number); err != nil {
 		return err
 	}
 	if checked {

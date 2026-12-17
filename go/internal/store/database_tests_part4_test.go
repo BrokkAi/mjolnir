@@ -541,9 +541,9 @@ func TestSessionNoticesWaitForDeliveryAndAreRemovedWithTheirSession(t *testing.T
 	dtOK(t, SaveSessionTo(database, &second))
 	connection := dtOpen(t, database)
 	tx := dtMust(connection.Begin())
-	firstNotice := dtMust(enqueueSessionNoticeWith(tx, "session-1", "Restart failed: nope"))
-	secondNotice := dtMust(enqueueSessionNoticeWith(tx, "session-1", "Suspend failed: nope"))
-	dtMust(enqueueSessionNoticeWith(tx, "session-2", "Move failed: nope"))
+	firstNotice := dtMust(insertSessionNotice(tx, "session-1", "Restart failed: nope", nil))
+	secondNotice := dtMust(insertSessionNotice(tx, "session-1", "Suspend failed: nope", nil))
+	dtMust(insertSessionNotice(tx, "session-2", "Move failed: nope", nil))
 	dtOK(t, tx.Commit())
 
 	dtNotEqual(t, firstNotice.CommandID, secondNotice.CommandID)

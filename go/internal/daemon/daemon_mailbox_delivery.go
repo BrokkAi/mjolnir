@@ -600,6 +600,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 	_ = store.DrainChangedMailboxTargets()
 	_, _ = store.DrainMailboxDeliveryWake()
 	_ = store.DrainSubagentQuestionsChanged()
+	_ = store.DrainMailboxReloaded()
 	startup := func() {
 		err := reconcileDurableState(ctx, state, stop)
 		if err != nil && ctx.Err() == nil && stop.Err() == nil {
@@ -678,7 +679,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			}
 		}
 		questions, unchecked, parents, retryStartup := state.mailboxWake.drainScopes(time.Now())
-		if retryStartup {
+		if store.DrainMailboxReloaded() || retryStartup {
 			startup()
 		}
 		if questions {

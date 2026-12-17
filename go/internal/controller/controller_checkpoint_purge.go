@@ -344,6 +344,10 @@ func commitReplacement(sessionID string, previous *core.CheckpointMetadata, dest
 		EventFrontier: previous.EventFrontier,
 	}
 	committed, err := store.ReplaceCheckpointArchiveIfCurrent(sessionID, previous.ArchivePath, previous.Sha256, &replacement)
+	if errors.As(err, new(store.CommitUnknown)) {
+		// The row names one of the two archives. Startup removes the other.
+		return nil, err
+	}
 	if err != nil {
 		return nil, discardUnreferenced(destination, err)
 	}

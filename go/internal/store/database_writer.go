@@ -696,7 +696,8 @@ func FlushUserPrompts(ctx context.Context) error {
 //
 // Nothing of a lost connection carries over. A transaction that had not
 // committed is undone. One whose commit got no answer may have committed, so
-// the records published to readers are loaded again.
+// the records published to readers are loaded again, and the mailbox looks for
+// messages that nobody announced.
 func (w *DatabaseWriter) prepare(connection *Connection, label string, observedRevision *int64) error {
 	var err error
 	if !connection.lost() {
@@ -705,8 +706,9 @@ func (w *DatabaseWriter) prepare(connection *Connection, label string, observedR
 			return err
 		}
 	}
+	// The job has not begun, so it can wait for a server that restarts.
 	started := time.Now()
-	if err := connection.reconnect(); err != nil {
+	if err := connection.database.untilAnswered(context.Background(), connection.reconnect); err != nil {
 		return err
 	}
 	if err := writerSchemaState(w.path, connection, label, observedRevision); err != nil {
@@ -720,7 +722,7 @@ func (w *DatabaseWriter) prepare(connection *Connection, label string, observedR
 		state.Sequence = published.Sequence + 1
 	}
 	w.committed.SendReplace(CommittedPublication{State: state})
-	NotifySubagentQuestionsChanged()
+	NotifyMailboxReloaded()
 	slog.Info("reconnected the store's writer to PostgreSQL", "elapsed", time.Since(started))
 	return nil
 }
