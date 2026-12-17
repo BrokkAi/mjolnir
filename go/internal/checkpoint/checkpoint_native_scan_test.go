@@ -5,6 +5,7 @@ package checkpoint
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,5 +60,55 @@ func TestAntigravityCaptureRequiresItsOwnConversationAndKeepsLegacyPayload(t *te
 	artifacts := checkpointMust(CollectNativeArtifacts(core.HarnessKindAntigravity, home, id, false))(t)
 	if got, want := nativeArtifactPaths(artifacts), []string{log, conversation}; !checkpointSamePaths(got, want) {
 		t.Fatalf("artifacts %q, want %q", got, want)
+	}
+}
+
+// Copilot CLI 1.0.128 keeps a session in `session-state/<ID>/`, writes its
+// conversation at the first prompt, and holds locks beside and inside that
+// directory that must not travel with the session.
+func TestCopilotCaptureTakesItsSessionDirectoryWithoutLocks(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	id := "bf74cccc-2449-4dd6-991a-c222afffde6c"
+	session := core.Join("session-state", id)
+	write := func(relative string) {
+		path := filepath.Join(home, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(relative), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := []string{
+		core.Join(session, "workspace.yaml"),
+		core.Join(session, "checkpoints/index.md"),
+		core.Join(session, "files/plan.md"),
+		core.Join(session, "rewind-file-snapshots/tracking.json"),
+	}
+	for _, relative := range append([]string{
+		core.Join(session, ".workspace-fork.lock"),
+		core.Join(session, "inuse.4242.lock"),
+		"session-state/.session-operation-locks/" + id + ".lock",
+		"session-state/7e755b9c-3153-4032-9117-4913e7e9c2b9/events.jsonl",
+		"session-store.db",
+		"logs/process-1797496364329-81997.log",
+	}, kept...) {
+		write(relative)
+	}
+	// `session/new` alone leaves no conversation to keep.
+	if _, err := CollectNativeArtifacts(core.HarnessKindCopilot, home, id, false); err == nil || !strings.Contains(err.Error(), NoSessionArtifacts) {
+		t.Fatalf("collect before the first prompt: %v", err)
+	}
+
+	events := core.Join(session, "events.jsonl")
+	write(events)
+	kept = append(kept, events)
+	artifacts := checkpointMust(CollectNativeArtifacts(core.HarnessKindCopilot, home, id, false))(t)
+	got := nativeArtifactPaths(artifacts)
+	slices.Sort(got)
+	slices.Sort(kept)
+	if !checkpointSamePaths(got, kept) {
+		t.Fatalf("artifacts %q, want %q", got, kept)
 	}
 }

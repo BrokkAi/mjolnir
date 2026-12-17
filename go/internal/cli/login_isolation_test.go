@@ -224,6 +224,8 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		loginIsolationInstallAgy(t, tools, script)
 		core.InstallFakeCommand(tools, "dsh",
 			"#!/bin/sh\necho \"dsh should never be invoked by login\" >&2\nexit 99\n")
+		core.InstallFakeCommand(tools, "copilot",
+			"#!/bin/sh\ntarget=\"${COPILOT_HOME:-$HOME/.copilot}\"\nmkdir -p \"$target\"\nprintf profile-account > \"$target/config.json\"\n")
 	}) {
 		return
 	}

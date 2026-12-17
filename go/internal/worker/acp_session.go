@@ -979,7 +979,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		}
 		// A saved mode counts only as evidence that Plan was on when policy
 		// owns it.
-		if mode == "plan" || !policyHasMode {
+		if mode == harness.PlanModeID() || !policyHasMode {
 			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, mode, &configOptions, modes); err != nil {
 				return nil, err
 			}
@@ -992,7 +992,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	// or restored context put Plan back above, through its saved mode or its
 	// saved selectors; a new session does not start in it.
 	sync := PolicySyncAlways
-	if current := currentSessionMode(configOptions, modes); (resumed || reset != nil) && current != nil && *current == "plan" {
+	if current := currentSessionMode(configOptions, modes); (resumed || reset != nil) && current != nil && *current == harness.PlanModeID() {
 		sync = PolicySyncIfDrifted
 	}
 	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, sync)
@@ -1476,7 +1476,7 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 	spec := s.spec
 	key, value := request.Key, request.Value
-	if !policyPermits(s.enforcement, s.configOptions, &key, value) {
+	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, &key, value) {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
 	}
 	previousModel, hadModel := sessionModel(s.configOptions)
@@ -1518,7 +1518,7 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 
 func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) error {
 	modeID := request.ModeID
-	if !policyPermits(s.enforcement, s.configOptions, nil, modeID) {
+	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, nil, modeID) {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
 	}
 	advertised := s.modes != nil && slices.ContainsFunc(s.modes.AvailableModes, func(mode schema.SessionMode) bool {

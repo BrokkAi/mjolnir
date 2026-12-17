@@ -175,6 +175,19 @@ func LoginBytes(kind core.HarnessKind, generation int64) []byte {
 		panic("DSH keeps no login; its key comes from DEEPSEEK_API_KEY")
 	case core.HarnessKindMcode:
 		panic("MiniMax Code uses MINIMAX_API_KEY")
+	case core.HarnessKindCopilot:
+		// Copilot's `config.json` opens with two comment lines, and its token
+		// carries no expiry or refresh.
+		login := map[string]any{
+			"authTokens":    map[string]any{"https://github.com:octocat": access},
+			"loggedInUsers": []any{map[string]any{"host": "https://github.com", "login": "octocat"}},
+		}
+		var buffer bytes.Buffer
+		buffer.WriteString("// User settings belong in settings.json.\n// This file is managed automatically.\n")
+		encoder := json.NewEncoder(&buffer)
+		encoder.SetEscapeHTML(false)
+		fixtureMust(encoder.Encode(login))
+		return bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	default:
 		panic(fmt.Sprintf("no login fixture for %s", kind))
 	}

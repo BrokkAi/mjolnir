@@ -45,14 +45,17 @@ const (
 	HarnessKindDsh         HarnessKind = "dsh"
 	HarnessKindAntigravity HarnessKind = "antigravity"
 	HarnessKindMcode       HarnessKind = "mcode"
+	// HarnessKindCopilot is GitHub Copilot CLI, which speaks ACP itself as
+	// `copilot --acp`.
+	HarnessKindCopilot HarnessKind = "copilot"
 )
 
 // HarnessKindAll is every harness, in declaration order (Rust's Ord order;
 // compare with HarnessKindOrdinal, not as strings).
-var HarnessKindAll = [10]HarnessKind{
+var HarnessKindAll = [11]HarnessKind{
 	HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
 	HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindDsh,
-	HarnessKindAntigravity, HarnessKindMcode,
+	HarnessKindAntigravity, HarnessKindMcode, HarnessKindCopilot,
 }
 
 // HarnessKindOrdinal is the position of kind in HarnessKindAll, which is the
@@ -146,7 +149,7 @@ func subagentChoiceQuotaPool(choice SubagentChoice) (key, label string, provider
 		}
 		return string(harness) + "/" + subagentProviderPoolKey(provider), provider.DisplayName(), provider, true
 	case HarnessKindClaude, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse,
-		HarnessKindMuseNative, HarnessKindDsh, HarnessKindMcode:
+		HarnessKindMuseNative, HarnessKindDsh, HarnessKindMcode, HarnessKindCopilot:
 		return string(harness), harness.DisplayName(), provider, true
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", harness))
@@ -790,6 +793,12 @@ func (k HarnessKind) ConfigureHomeEnvironmentForTarget(home string, targetOS Ssh
 		// keyring, so login and sessions both use file storage.
 		SetEnvironmentForTarget(environment, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1", targetOS)
 	}
+	if k == HarnessKindCopilot {
+		// A standalone Copilot CLI downloads newer versions in the
+		// background and runs them on its next launch, which would replace
+		// the pinned binary Mjolnir installed.
+		SetEnvironmentForTarget(environment, "COPILOT_AUTO_UPDATE", "false", targetOS)
+	}
 	if k == HarnessKindKimi {
 		// Kimi treats a session lock recorded under another hostname, or
 		// under a live process with the recorded PID, as held forever. A home
@@ -1054,6 +1063,10 @@ func (k HarnessKind) HomeEnv() string {
 		return "MJ_ANTIGRAVITY_HOME"
 	case HarnessKindMcode:
 		return "MINIMAX_DATA_DIR"
+	case HarnessKindCopilot:
+		// Copilot CLI's configuration, stored login, MCP servers, skills
+		// and session state all live under this one directory.
+		return "COPILOT_HOME"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1086,6 +1099,8 @@ func (k HarnessKind) DefaultHomeLeaf() string {
 		return ".gemini"
 	case HarnessKindMcode:
 		return ".minimax"
+	case HarnessKindCopilot:
+		return ".copilot"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1118,6 +1133,12 @@ func (k HarnessKind) CredentialFileName() string {
 		return "antigravity-cli/antigravity-oauth-token"
 	case HarnessKindMcode:
 		return "auth.json"
+	case HarnessKindCopilot:
+		// Copilot CLI keeps a stored login here, under `authTokens`
+		// (CopilotConfigHasLogin), when it does not use an OS credential
+		// store. The file also exists, without a login, from the first
+		// launch on, and opens with `//` comment lines (CredentialJSON).
+		return "config.json"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1147,7 +1168,7 @@ func (k HarnessKind) GhApproval() GhApproval {
 		// agy's Auto mode answers commands from its project's grant file,
 		// which the launch stages for the servers it registers.
 		return GhApprovalLaunchFile{Value: "config/projects/default-cli-project.json"}
-	case HarnessKindDsh, HarnessKindMcode, HarnessKindOpenCode:
+	case HarnessKindDsh, HarnessKindMcode, HarnessKindOpenCode, HarnessKindCopilot:
 		// The worker answers `gh` permission requests over ACP.
 		return GhApprovalAcpRequest{}
 	}
@@ -1170,10 +1191,29 @@ func (k HarnessKind) APIKeyVariable() (string, bool) {
 	case HarnessKindMcode:
 		return "MINIMAX_API_KEY", true
 	case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
-		HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindAntigravity:
+		HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindAntigravity,
+		HarnessKindCopilot:
 		return "", false
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
+}
+
+// OptionalTokenVariable is a variable this harness accepts a token from in
+// place of its own login. A profile that names it in its `environment`
+// authenticates with AuthSchemeApiKey; one that does not uses the harness's
+// login.
+//
+// Copilot CLI reads COPILOT_GITHUB_TOKEN (gh's OAuth token, or a
+// fine-grained personal access token with the "Copilot Requests"
+// permission) ahead of its stored login. It also reads GH_TOKEN and
+// GITHUB_TOKEN, which the worker strips from every harness: inside a
+// session those name the session's own GitHub token, which may be one
+// Copilot cannot use.
+func (k HarnessKind) OptionalTokenVariable() (string, bool) {
+	if k == HarnessKindCopilot {
+		return "COPILOT_GITHUB_TOKEN", true
+	}
+	return "", false
 }
 
 // LaunchOwnedVariable is a variable Mjolnir sets on every launch of a
@@ -1187,12 +1227,22 @@ type LaunchOwnedVariable struct {
 // this harness. A profile's `environment` cannot set them, because the launch
 // would silently replace the value.
 func (k HarnessKind) LaunchOwnedEnvironment() []LaunchOwnedVariable {
-	if k == HarnessKindDsh {
+	switch k {
+	case HarnessKindDsh:
 		return []LaunchOwnedVariable{
 			{Name: "DSH_ACP_DSH_HOME", Instead: "native DSH state lives under the profile home"},
 			{Name: "DSH_ACP_SYSTEM_PROMPT", Instead: "put DSH's instructions in AGENTS.md in the profile home"},
 			{Name: "DSH_ACP_PERMISSION_MODE", Instead: "the target's permission mode decides it"},
 		}
+	case HarnessKindCopilot:
+		// Copilot's launch-time allow-all survives turning its `allow_all`
+		// option off, and an update would replace the pinned binary.
+		return []LaunchOwnedVariable{
+			{Name: "COPILOT_ALLOW_ALL", Instead: "the target's permission mode decides it"},
+			{Name: "COPILOT_AUTO_UPDATE", Instead: "Mjolnir pins the Copilot CLI version it runs"},
+		}
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse,
+		HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode:
 	}
 	return nil
 }
@@ -1234,6 +1284,8 @@ func (k HarnessKind) CatalogInputPaths() []string {
 		return []string{DshSdkProfilePatchPath, "AGENTS.md"}
 	case HarnessKindMcode:
 		return []string{}
+	case HarnessKindCopilot:
+		return []string{"settings.json"}
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", k))
 }
@@ -1252,6 +1304,8 @@ func (k HarnessKind) CLIBinaryName() string {
 		return "agy"
 	case HarnessKindMcode:
 		return "mcode"
+	case HarnessKindCopilot:
+		return "copilot"
 	case HarnessKindMuseNative:
 		return "muse"
 	case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse:
@@ -1264,6 +1318,11 @@ func (k HarnessKind) CLIBinaryName() string {
 func (k HarnessKind) AgentInstructionsFile() string {
 	if k == HarnessKindClaude {
 		return "CLAUDE.md"
+	}
+	if k == HarnessKindCopilot {
+		// Copilot CLI's personal instructions, read from its home; it reads
+		// a workspace's AGENTS.md itself.
+		return "copilot-instructions.md"
 	}
 	// dsh-acp reads AGENTS.md from its data directory and workspace
 	// roots.
@@ -1301,7 +1360,8 @@ func (k HarnessKind) HarnessOwnedSkillPaths() []string {
 	case HarnessKindCodex:
 		return []string{"skills/.system"}
 	case HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
-		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
+		HarnessKindCopilot:
 		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
@@ -1339,6 +1399,8 @@ func (k HarnessKind) DisplayName() string { //l10n:ignore a product or provider 
 		return "Antigravity"
 	case HarnessKindMcode:
 		return "MiniMax Code"
+	case HarnessKindCopilot:
+		return "Copilot CLI"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1356,6 +1418,8 @@ func (k HarnessKind) InstallAdvice() string {
 		return "Mjolnir installs the managed @brokkai/dsh-acp package and its pinned DSH runtime"
 	case HarnessKindMuseNative:
 		return "Install Muse Code; the native ACP adapter is its `muse acp` subcommand"
+	case HarnessKindCopilot:
+		return "Install it with `npm install -g @github/copilot` (Node.js 22 or newer), `brew install --cask copilot-cli`, or `winget install GitHub.Copilot`"
 	default:
 		return fmt.Sprintf("Install the %s CLI", k.DisplayName())
 	}
@@ -1466,6 +1530,21 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 	// a permission request.
 	case k == HarnessKindDsh && !unconstrained:
 		return ExecutionEnforcement{label: "permission-ask", acpSetting: &[2]string{"permission_mode", "ask"}}, true
+	// Copilot CLI keeps each session's `allow_all` option across
+	// `session/load`, so the policy is selected on every open. `off` sends
+	// every tool, path and URL request to Hel as a permission request. Its
+	// `auto` value is an LLM review that Copilot says is not a security
+	// boundary, so it is never chosen.
+	//
+	// The policy also selects Copilot's Agent mode, so it owns the `mode`
+	// selector: only Agent and Plan pass. Copilot's Autopilot mode turns
+	// `allow_all` on by itself, which would skip the approvals.
+	case k == HarnessKindCopilot && !unconstrained:
+		return ExecutionEnforcement{
+			label:      "agent / allow-all-off",
+			acpMode:    staticString(CopilotAgentMode),
+			acpSetting: &[2]string{"allow_all", "off"},
+		}, true
 	// Every remaining harness keeps the configuration its user wrote.
 	case !unconstrained:
 		return ExecutionEnforcement{}, false
@@ -1502,6 +1581,10 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 			acpMode:    staticString("allowAll"),
 			launchFlag: staticString("--disable-sandbox"),
 		}, true
+	// Copilot's optional command sandbox is off unless a person turns it
+	// on; `on` approves every tool, path and URL request without asking.
+	case k == HarnessKindCopilot:
+		return ExecutionEnforcement{label: "allow-all-on", acpSetting: &[2]string{"allow_all", "on"}}, true
 	// dsh-acp has no sandbox to disable; `allow` stops it asking.
 	case k == HarnessKindDsh:
 		return ExecutionEnforcement{label: "permission-allow", acpSetting: &[2]string{"permission_mode", "allow"}}, true
@@ -1636,7 +1719,8 @@ func (k HarnessKind) MCPConfigFile() (string, bool) {
 	case HarnessKindKimi:
 		return "mcp.json", true
 	case HarnessKindCodex, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
-		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
+		HarnessKindCopilot:
 		return "", false
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
@@ -1650,7 +1734,8 @@ func (k HarnessKind) MCPConfigFile() (string, bool) {
 // AGENTS.md.
 func (k HarnessKind) SupportsDelegationTools() bool {
 	switch k {
-	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode, HarnessKindMuseNative:
+	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode, HarnessKindMuseNative,
+		HarnessKindCopilot:
 		return true
 	default:
 		return false
@@ -1704,6 +1789,10 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		// MiniMax Code's conversation directories, the database whose
 		// session records point mcode at them, and its per-session files.
 		return []string{"v2/sessions", "v2/sqlite", "sessions"}
+	case HarnessKindCopilot:
+		// One directory per session: `workspace.yaml`, `events.jsonl`,
+		// its files and checkpoints.
+		return []string{"session-state"}
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1725,6 +1814,8 @@ func (k HarnessKind) BridgeArgs(policy ExecutionPolicy) []string {
 		return []string{}
 	case HarnessKindKimi, HarnessKindOpenCode, HarnessKindMcode:
 		return []string{"acp"}
+	case HarnessKindCopilot:
+		return []string{"--acp"}
 	// `muse acp` reads project AGENTS.md and rules only in a trusted
 	// workspace; Mjolnir's own session instructions arrive through the
 	// staged home's user `AGENTS.md`.
@@ -2396,6 +2487,8 @@ func quotaProviderFor(kind HarnessKind, profile *HarnessProfile) (QuotaProvider,
 		return QuotaProviderGoogle{}, true
 	case HarnessKindMcode:
 		return QuotaProviderOther{Value: "MiniMax"}, true
+	case HarnessKindCopilot:
+		return QuotaProviderOther{Value: "GitHub Copilot"}, true
 	case HarnessKindGrok:
 		return QuotaProviderXAI{}, true
 	case HarnessKindKimi:
@@ -2626,6 +2719,9 @@ func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) 
 	if envKey, ok := h.Kind.APIKeyVariable(); ok {
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
+	if envKey, ok := h.optionalTokenKey(); ok {
+		return AuthSchemeApiKey{EnvKey: envKey}
+	}
 	if h.Kind == HarnessKindClaude {
 		if auth, ok := ClaudeEnvironmentAuthFrom(h.Environment.Resolved()); ok && auth.Kind == ClaudeEnvironmentAuthBedrock {
 			return AuthSchemeAwsCredentialChain{}
@@ -2659,6 +2755,24 @@ func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) 
 		return AuthSchemeInlineApiKey{}
 	}
 	return AuthSchemeNativeLogin{}
+}
+
+// optionalTokenKey is the token variable this profile supplies, when its
+// harness accepts one in place of its login
+// (HarnessKind.OptionalTokenVariable): an entry in its `environment`, or the
+// variable inherited from the environment Mjolnir started with
+// (InheritProviderKey). An entry as written counts, so a secret reference
+// that did not resolve still selects the token scheme and EnsureReady
+// reports it.
+func (h HarnessProfile) optionalTokenKey() (string, bool) {
+	envKey, ok := h.Kind.OptionalTokenVariable()
+	if !ok {
+		return "", false
+	}
+	if _, named := h.Environment.Sources()[envKey]; !named && !h.SuppliesAPIKey(envKey) {
+		return "", false
+	}
+	return envKey, true
 }
 
 // CodexProviderAPIKey is the API key this Codex profile's custom provider
@@ -2702,8 +2816,12 @@ func (h HarnessProfile) AuthenticationMarkerWithResolver(resolver *CodexProvider
 	switch h.AuthSchemeWithResolver(resolver).(type) {
 	case AuthSchemeApiKey:
 		// A harness that reads its key from its environment keeps no file
-		// that proves it; its kind's marker names where one would be.
+		// that proves it; its kind's marker names where one would be. The
+		// same holds for a token supplied in place of the harness's login.
 		if _, ok := h.Kind.APIKeyVariable(); ok {
+			return HarnessAuthenticationMarker(h.Kind, h.Home)
+		}
+		if _, ok := h.Kind.OptionalTokenVariable(); ok {
 			return HarnessAuthenticationMarker(h.Kind, h.Home)
 		}
 		return filepath.Join(h.Home, "config.toml")
@@ -2870,6 +2988,10 @@ func (h *HarnessProfile) InheritProviderKey() {
 		h.Environment.inherit(envKey)
 		return
 	}
+	if envKey, ok := h.Kind.OptionalTokenVariable(); ok {
+		h.Environment.inherit(envKey)
+		return
+	}
 	if h.Kind == HarnessKindOpenCode {
 		environment := openCodeEnvironmentRead(h.Home)
 		names := make(map[string]struct{}, len(environment.keys)+len(environment.references))
@@ -3007,6 +3129,8 @@ func (h HarnessProfile) ready(id string) error {
 	var source, envKey string
 	needsKey := false
 	if key, ok := h.Kind.APIKeyVariable(); ok {
+		source, envKey, needsKey = h.Kind.DisplayName(), key, true
+	} else if key, ok := h.optionalTokenKey(); ok {
 		source, envKey, needsKey = h.Kind.DisplayName(), key, true
 	} else if provider != nil {
 		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {

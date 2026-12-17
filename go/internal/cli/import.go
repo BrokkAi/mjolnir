@@ -321,6 +321,8 @@ func importLabel(harness core.HarnessKind) string {
 		return "Antigravity"
 	case core.HarnessKindMcode:
 		return "MiniMax Code"
+	case core.HarnessKindCopilot:
+		return "Copilot CLI"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
 }

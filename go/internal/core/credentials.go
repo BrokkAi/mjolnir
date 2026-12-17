@@ -48,6 +48,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/tailscale/hujson"
 )
 
 // MaxCredentialBytes bounds a credential file. Credential files are small
@@ -496,9 +497,10 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 			}
 		}
 		return latest, found
-	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode:
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode, HarnessKindCopilot:
 		// OpenCode's logins live in its database, which no copy orders, and DSH
-		// has no login.
+		// has no login. Copilot's `config.json` records a token with no
+		// refresh or expiry to order copies by.
 		return 0, false
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
@@ -526,7 +528,8 @@ func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 		return credentialCheckedMillis(seconds)
 	case HarnessKindMuse, HarnessKindMuseNative:
 		return museLoginExpiryMs(json)
-	case HarnessKindGrok, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+	case HarnessKindGrok, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
+		HarnessKindCopilot:
 		// None of the others has a proactive-refresh path, so none reports an
 		// expiry Hel would act on: each refreshes its own tokens on demand.
 		return 0, false
@@ -544,7 +547,8 @@ func (kind HarnessKind) NativeLoginCommand() (string, []string) {
 	switch kind {
 	case HarnessKindClaude, HarnessKindOpenCode:
 		arguments = []string{"auth", "login"}
-	case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative:
+	case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
+		HarnessKindCopilot:
 		arguments = []string{"login"}
 	case HarnessKindDsh, HarnessKindMcode:
 		// dsh-acp has no login; its profiles authenticate with an API key,
@@ -609,10 +613,49 @@ func ValidateCredentialPayload(kind HarnessKind, bytes []byte) error {
 	if !utf8.Valid(bytes) {
 		return errors.New("credential payload is not valid UTF-8")
 	}
-	if !json.Valid(bytes) {
+	if _, ok := credentialJSON(kind, bytes); !ok {
 		return errors.New("credential payload is not JSON")
 	}
 	return nil
+}
+
+// credentialJSON is a harness's credential file as plain JSON, or false when
+// it is not JSON. Copilot CLI's `config.json` opens with `//` comment lines
+// ("User settings belong in settings.json." and "This file is managed
+// automatically.") before its JSON object, so comments are dropped first for
+// Copilot. Every other harness's file is plain JSON.
+func credentialJSON(kind HarnessKind, bytes []byte) ([]byte, bool) {
+	if kind == HarnessKindCopilot {
+		standard, err := hujson.Standardize(slices.Clone(bytes))
+		if err != nil {
+			return nil, false
+		}
+		bytes = standard
+	}
+	return bytes, json.Valid(bytes)
+}
+
+// CredentialIsJSON reports whether bytes are a harness's credential file
+// parsed as that harness writes it (CopilotConfigHasLogin's comment lines
+// included).
+func CredentialIsJSON(kind HarnessKind, bytes []byte) bool {
+	_, ok := credentialJSON(kind, bytes)
+	return ok
+}
+
+// CopilotConfigHasLogin reports whether a Copilot CLI `config.json` holds a
+// stored login: a non-empty `authTokens` object, which `copilot login` writes
+// when it does not use an OS credential store. The file exists without one
+// from Copilot's first launch on.
+func CopilotConfigHasLogin(bytes []byte) bool {
+	standard, ok := credentialJSON(HarnessKindCopilot, bytes)
+	if !ok {
+		return false
+	}
+	var config struct {
+		AuthTokens map[string]json.RawMessage `json:"authTokens"`
+	}
+	return json.Unmarshal(standard, &config) == nil && len(config.AuthTokens) > 0
 }
 
 // LoginStatus is how a profile's harness login stands. It serializes as

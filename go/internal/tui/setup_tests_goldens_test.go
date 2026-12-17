@@ -232,7 +232,9 @@ func TestGoldenSettingsRoot(t *testing.T) {
 	// DSH signs in with its key only. Without the key exported, choosing it
 	// asks for the key, and Esc returns to the chooser.
 	t.Setenv("DEEPSEEK_API_KEY", "")
-	managed.HandleKey(key(tea.KeyUp))
+	for range len(managedSetupHarnesses) - 1 - slices.Index(managedSetupHarnesses[:], core.HarnessKindDsh) {
+		managed.HandleKey(key(tea.KeyUp))
+	}
 	managed.HandleKey(key(tea.KeyEnter))
 	appendSetupState(&output, "managed key page", managed, 100, 30)
 	managed.HandleKey(key(tea.KeyEscape))

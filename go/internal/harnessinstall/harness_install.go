@@ -103,6 +103,8 @@ var (
 	kimiRuntimeJSON []byte
 	//go:embed assets/grok/runtime.json
 	grokRuntimeJSON []byte
+	//go:embed assets/copilot/runtime.json
+	copilotRuntimeJSON []byte
 )
 
 type ManagedHarness struct {
@@ -582,6 +584,8 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 		return "dsh-acp", "dsh-acp", "dsh-acp"
 	case core.HarnessKindMcode:
 		return "mcode", "mcode", "mcode"
+	case core.HarnessKindCopilot:
+		return "copilot", "copilot", "copilot"
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
@@ -679,7 +683,8 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
 		}
-	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative:
+	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative,
+		core.HarnessKindCopilot:
 		command = bridge
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
@@ -692,6 +697,8 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		}
 	} else if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+	} else if harness == core.HarnessKindCopilot {
+		launchEnvironment["COPILOT_AUTO_UPDATE"] = "false"
 	}
 	// The Muse adapter looks `muse` up on PATH when it starts, after the
 	// project's tool shims have returned to the front, so name the image's
@@ -853,6 +860,8 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		command = "opencode"
 	case core.HarnessKindMuseNative:
 		command = "muse"
+	case core.HarnessKindCopilot:
+		command = "copilot"
 	default:
 		return false, nil
 	}
@@ -872,6 +881,9 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		homeSuffix = ".opencode/bin/opencode"
 	case core.HarnessKindMuseNative:
 		homeSuffix = ".local/bin/muse"
+	case core.HarnessKindCopilot:
+		// GitHub's install script puts `copilot` here.
+		homeSuffix = ".local/bin/copilot"
 	default:
 	}
 	if hasHome && homeSuffix != "" && EntrypointIsExecutable(filepath.Join(home, homeSuffix)) {
@@ -1188,6 +1200,8 @@ func windowsManagedProvider(install string, harness core.HarnessKind) string {
 		return filepath.Join(install, "bin", "kimi.exe")
 	case core.HarnessKindGrok:
 		return filepath.Join(install, "bin", "grok.exe")
+	case core.HarnessKindCopilot:
+		return filepath.Join(install, "bin", "copilot.exe")
 	case core.HarnessKindOpenCode:
 		return filepath.Join(install, "opencode.exe")
 	default:
@@ -1252,6 +1266,9 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 	if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
 	}
+	if harness == core.HarnessKindCopilot {
+		launchEnvironment["COPILOT_AUTO_UPDATE"] = "false"
+	}
 	// Muse launches its adapter the way the other npm bridges do: the target's
 	// own `muse-acp` when present, otherwise npx fetches the pinned package.
 	var command string
@@ -1280,7 +1297,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 			return nil, err
 		}
 		command, args = node, entrypoint.Argv(script, bridgeArgs...)
-	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode):
+	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindCopilot):
 		command = cliEntrypoint
 		var err error
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
@@ -1309,7 +1326,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		}
 	}
 	entrypoint := filepath.Join(install, selected.Entrypoint)
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode) {
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindCopilot) {
 		entrypoint = cliEntrypoint
 	}
 	return &ManagedHarness{
@@ -1485,6 +1502,8 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
 		err = installGrok(ctx, staging, environment)
+	case core.HarnessKindCopilot:
+		err = installCopilot(ctx, staging, environment)
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		err = installMuseBinary(ctx, staging, environment)
 		if err == nil && runtime.GOOS == "windows" && harness == core.HarnessKindMuse {
@@ -3386,20 +3405,89 @@ func installKimiFromMetadata(ctx context.Context, staging string, environment ma
 }
 
 func extractKimiZip(ctx context.Context, archive, destination string) error {
+	return extractSingleZipFile(ctx, archive, "kimi.exe", destination)
+}
+
+// installCopilot installs the pinned Copilot CLI release: one archive per
+// platform from GitHub, verified against the digest in
+// `assets/copilot/runtime.json`, holding the single `copilot` executable
+// (`copilot.exe` in the Windows zip). The archive is about 150 MB, so its
+// download may take as long as it keeps making progress.
+func installCopilot(ctx context.Context, staging string, environment map[string]string) error {
+	metadata, err := runtimeManifest("copilot")
+	if err != nil {
+		return err
+	}
+	return installCopilotFromMetadata(ctx, staging, environment, metadata)
+}
+
+func installCopilotFromMetadata(ctx context.Context, staging string, environment map[string]string, metadata any) error {
+	if !harnessMetadataString(metadata, "version", core.CopilotVersion) {
+		return errors.New("Copilot CLI download metadata does not match the managed runtime pin")
+	}
+	artifact, err := runtimeArtifactFromMetadata("copilot", metadata, harnessPlatformKey())
+	if err != nil {
+		return err
+	}
+	source := artifact.URL
+	if base, ok := core.LookupEnvironment(environment, "MJ_TEST_COPILOT_ARTIFACT_BASE"); ok && testing.Testing() {
+		source = strings.TrimRight(base, "/") + "/" + artifact.Filename
+	}
+	archive := filepath.Join(staging, artifact.Filename)
+	if err := downloadLargeVerifiedAsync(ctx, source, archive, artifact.Sha256, environment); err != nil {
+		return fmt.Errorf("download Copilot CLI %s: %w", core.CopilotVersion, err)
+	}
+	bin := filepath.Join(staging, "bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		return err
+	}
+	cancellation := core.PreparationCancellation(ctx)
+	if runtime.GOOS == "windows" {
+		entrypoint := filepath.Join(bin, "copilot.exe")
+		extracted, err := core.SpawnBlockingIn(ctx, func() error {
+			return extractSingleZipFile(cancellation, archive, "copilot.exe", entrypoint)
+		}).Join(ctx)
+		if err != nil {
+			return fmt.Errorf("Copilot CLI extraction task failed: %w", err)
+		}
+		if extracted != nil {
+			return extracted
+		}
+		return os.Remove(archive)
+	}
+	entrypoint := filepath.Join(bin, "copilot")
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
+		return extractArchiveFile(cancellation, archive, "copilot", entrypoint)
+	}).Join(ctx)
+	if err != nil {
+		return fmt.Errorf("Copilot CLI extraction task failed: %w", err)
+	}
+	if extracted != nil {
+		return extracted
+	}
+	if err := os.Remove(archive); err != nil {
+		return err
+	}
+	return os.Chmod(entrypoint, 0o755)
+}
+
+// extractSingleZipFile writes the one regular file name in the zip archive
+// to destination, refusing an archive that holds anything else.
+func extractSingleZipFile(ctx context.Context, archive, name, destination string) error {
 	z, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer z.Close() //nolint:errcheck // read-only archive
-	if len(z.File) != 1 || z.File[0].Name != "kimi.exe" || !z.File[0].Mode().IsRegular() {
-		return errors.New("Kimi archive does not contain exactly one regular kimi.exe")
+	if len(z.File) != 1 || z.File[0].Name != name || !z.File[0].Mode().IsRegular() {
+		return fmt.Errorf("archive %s does not contain exactly one regular %s", archive, name)
 	}
 	input, err := z.File[0].Open()
 	if err != nil {
 		return err
 	}
-	defer input.Close()
-	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	defer input.Close() //nolint:errcheck // read-only entry
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
 	if err != nil {
 		return err
 	}
@@ -3614,7 +3702,7 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 		}
 		return nil
 	}
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode) {
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindCopilot) {
 		provider := windowsManagedProvider(path, harness)
 		if !EntrypointIsExecutable(provider) {
 			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)

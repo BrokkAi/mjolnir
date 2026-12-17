@@ -150,6 +150,14 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 				}
 			}
 		}
+	case core.HarnessKindCopilot:
+		// The login is in config.json, copied above. settings.json can grant
+		// URLs without asking, run hooks, add plugin marketplaces and open
+		// other local sessions to this one.
+		if err := reviewerStageJSON(source, home, "settings.json",
+			"hooks", "allowedUrls", "extraKnownMarketplaces", "enabledPlugins", "sessionManagementTools"); err != nil {
+			return "", err
+		}
 	default:
 		panic("unreachable: OpenCode, DSH and MiniMax Code stage no reviewer home")
 	}
