@@ -41,10 +41,6 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
 	selected := d.selected()
-	// Leave an untouched worker policy to provider resolution at admission.
-	if d.chosenPolicy == nil && selected.WorkersEnabled() {
-		return nil
-	}
 	return &selected
 }
 
@@ -162,17 +158,13 @@ func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, confi
 		desired = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	} else if desired.UsesMjolnir() {
 		desired.NoWorkers = desired.NoWorkers || !d.workersConfigured
+		desired.NoOracle = desired.NoOracle || !d.oracleConfigured
 		desired.Orchestrators = desired.WorkersEnabled() && desired.Orchestrators && d.orchestratorsConfigured
-		if !desired.WorkersEnabled() && !(desired.OracleEnabled() && d.oracleConfigured) {
+		if desired.NoWorkers && desired.NoOracle {
 			desired = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 		}
 	}
 	d.policy = desired
-	// Submit a remembered choice explicitly when a missing primary pool
-	// removed its orchestrator grant. Admission would restore the old one.
-	if d.chosenPolicy == nil && remembered.OrchestratorsEnabled() && !desired.OrchestratorsEnabled() {
-		d.chosenPolicy = &desired
-	}
 }
 
 func (d *SubagentDraft) updateChoices(profile string, config *core.Config) {
@@ -207,7 +199,8 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 	}
 	draft := mode.subagents
 	draft.updateChoices(mode.destinationProfile(), d.config.Get())
-	if session := d.SessionRecord(mode.sessionID); session != nil && session.OracleChoice != nil {
+	session := d.SessionRecord(mode.sessionID)
+	if (mode.retrySelection != nil && mode.retrySelection.OracleChoice != nil) || (session != nil && session.OracleChoice != nil) {
 		draft.oracleConfigured = true
 	}
 	if d.state.Get().Subagents.ContainsKey(mode.sessionID) {
@@ -236,15 +229,19 @@ func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
 	return w.moving && !(isChild && !child.Orchestrator)
 }
 
-// subagentChange omits the override only when the stored policy matches.
+// Keep an explicit retry selection explicit, even if the user changes it
+// back to the source policy. Omission can restore the failed destination.
 func (w *ResumeWizard) subagentChange(dashboard *DashboardState) *core.SubagentPolicy {
+	selected := w.subagentSelection(dashboard)
+	if selected == nil || (w.retrySelection != nil && w.retrySelection.Subagents != nil) {
+		return selected
+	}
 	var stored core.SubagentPolicy
 	if session := dashboard.SessionRecord(w.sessionID); session != nil && session.Subagents != nil {
 		stored = *session.Subagents
 	}
-	selected := w.subagents.selected()
-	if !w.subagentChoiceApplies(dashboard) || selected.Equal(stored) {
+	if selected.Equal(stored) {
 		return nil
 	}
-	return &selected
+	return selected
 }

@@ -1743,7 +1743,7 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	configuration.Profiles["kimi-1"] = wzKimiProfile()
 	claudeKey := testProfileKey("claude-1", configuration.Profiles["claude-1"])
 	configuration.Subagents.Straightforward = slices.Clone(configuration.Subagents.Primary)
-	remembered := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	remembered := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true, NoOracle: true}
 	state := core.NewStateState()
 	if state.LastSubagentPolicies == nil {
 		state.LastSubagentPolicies = map[string]core.SubagentPolicy{}
@@ -1913,8 +1913,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.ProfileID != "codex-1" || create.Provider == nil ||
 		!wzEqual(*create.Provider, core.QuotaProvider(core.QuotaProviderOpenAI{})) ||
-		create.Subagents != nil {
-		t.Fatalf("action %s, want codex-1 leaving its provider's defaults to admission", wzDebug(action))
+		create.Subagents == nil || !create.Subagents.Equal(remembered) {
+		t.Fatalf("action %s, want codex-1 with its displayed delegation choices", wzDebug(action))
 	}
 }
 
@@ -6338,9 +6338,7 @@ func TestGoldenCreateDelegationAvailabilityAndSubmission(t *testing.T) {
 			wzPolicyIs(t, *wzCreateSubagents(t, dashboard), wzPolicyNone)
 			continue
 		}
-		if wzCreateSubagents(t, dashboard) != nil {
-			t.Fatal("unchanged worker defaults must be resolved at admission")
-		}
+		wzPolicyIs(t, *wzCreateSubagents(t, dashboard), wzPolicyMjolnir)
 		toggle := func(control WizardControl, want core.SubagentPolicy) {
 			t.Helper()
 			newWizard(dashboard).form.Focus(control)
@@ -6419,7 +6417,7 @@ func TestDelegationRejectsDisabledMjolnirOnCreateAndMove(t *testing.T) {
 // wzMjolnirWith is Mjolnir delegation with model as the straightforward
 // choice.
 func wzMjolnirWith(model string) core.SubagentPolicy {
-	return core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: model}}
+	return core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoOracle: true, Straightforward: &core.SubagentChoice{Model: model}}
 }
 
 // Hard-won: P2 review: changing Create's profile stranded remembered Mjolnir on an unsupported harness.
@@ -6469,16 +6467,17 @@ func TestCreateDelegationTracksConfigAvailabilityWithoutOverwritingExplicitChoic
 	wizard := newWizard(dashboard)
 	wizard.setProfileChoice(supported)
 	wizard.step = WizardStepReview
+	workersOnly := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoOracle: true}
 	choice := core.SubagentChoice{Model: "model"}
 	subagents := func() *core.SubagentConfig { return &dashboard.config.Mut().Subagents }
 	subagents().Straightforward = []core.SubagentChoice{choice}
 	subagents().Subtle = []core.SubagentChoice{choice}
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
-	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyMjolnir)
+	wzPolicyIs(t, newWizard(dashboard).subagents.policy, workersOnly)
 	// Subtle is optional: straightforward alone keeps Mjolnir available.
 	subagents().Subtle = nil
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
-	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyMjolnir)
+	wzPolicyIs(t, newWizard(dashboard).subagents.policy, workersOnly)
 	// Subtle alone is never enough.
 	subagents().Straightforward = nil
 	subagents().Subtle = []core.SubagentChoice{choice}
@@ -6491,10 +6490,15 @@ func TestCreateDelegationTracksConfigAvailabilityWithoutOverwritingExplicitChoic
 	subagents().Straightforward = []core.SubagentChoice{choice}
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
 	wizard = newWizard(dashboard)
-	wzPolicyIs(t, wizard.subagents.policy, wzPolicyMjolnir)
-	if selection := wizard.subagents.createSelection(); selection != nil {
-		t.Fatalf("selection %s, want none", wzDebugPolicy(*selection))
+	wzPolicyIs(t, wizard.subagents.policy, workersOnly)
+	created := wzCreateSubagents(t, dashboard)
+	wzPolicyIs(t, *created, workersOnly)
+	subagents().Oracle = []core.SubagentChoice{{Model: "later"}}
+	session := core.SessionRecord{Subagents: created, HarnessKind: core.HarnessKindCodex}
+	if len(session.EffectiveOracle(subagents())) != 0 {
+		t.Fatal("configuring an oracle later must not grant it to this session")
 	}
+	subagents().Oracle = nil
 	wizard.subagents.toggle(WizardControlWorkers)
 	wizard.subagents.toggle(WizardControlWorkers)
 	subagents().Straightforward = nil

@@ -501,6 +501,7 @@ export interface NativeAgent {
 
 /** `go/internal/sessiontypes/viewer_move_recovery.go` `ViewerMoveRecovery`. */
 export interface ViewerMoveRecovery {
+  subagents?: SubagentPolicy;
   failure_notice?: string;
   oracle_choice?: SubagentChoice;
   operation_id: string;

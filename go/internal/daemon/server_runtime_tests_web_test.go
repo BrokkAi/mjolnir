@@ -281,6 +281,7 @@ func TestDisablingDetectionKeepsTheViewerOnLoopback(t *testing.T) {
 
 func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	operation := moveRecoveryFixture()
+	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
 	recovery := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)
 	if recovery == nil {
 		t.Fatal("a cancelled move that is not resolved has no recovery projection")
@@ -309,6 +310,13 @@ func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	encoded, err := core.SerdeJSON(recovery)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var decoded sessiontypes.ViewerMoveRecovery
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Subagents == nil || !decoded.Subagents.Equal(*operation.Selection.Subagents) {
+		t.Fatalf("lost destination delegation policy: %+v", decoded.Subagents)
 	}
 	for _, private := range []string{"private-native-id", "private-fingerprint", "private path and token"} {
 		if strings.Contains(string(encoded), private) {

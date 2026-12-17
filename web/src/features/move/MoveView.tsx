@@ -165,14 +165,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     [meta, targetId],
   );
   const canDelegate = !eligibleProfiles.find(profile => profile.id === profileId)?.delegation_unavailable;
-  const oracleConfigured = !detail?.borrowed_workspace && !!(detail?.oracle_choice || (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
-  const saved = delegation(detail?.subagents ?? { mode: 'none' }, oracleConfigured);
+  const retry = detail?.move_recovery;
+  const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.oracle_choice || detail?.oracle_choice ||
+    (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
+  const policy = retry?.subagents ?? detail?.subagents ?? { mode: 'none' as const };
+  const saved = delegation(policy, oracleConfigured);
   const draft = delegationEdit ?? saved;
   const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
-  // A retry inherits the accepted selection unless the user edits it.
-  const clearNative = detail?.subagents.mode === 'native' && (!detail.move_recovery || !!delegationEdit);
-  const delegationChanged = showDelegation && (clearNative || draft.workers !== saved.workers ||
-    draft.orchestrators !== saved.orchestrators || draft.oracle !== saved.oracle);
+  const changed = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
+    draft.oracle !== saved.oracle || (policy.mode === 'native' && (!retry || !!delegationEdit));
+  // Reuse the exact accepted policy on an unchanged retry, including model overrides.
+  const subagents = showDelegation ? (changed ? delegationPolicy(draft) : retry?.subagents) : undefined;
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
 
   useEffect(() => {
@@ -274,7 +277,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
         additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
         resource_allocation: allocation,
-        ...(delegationChanged ? { subagents: delegationPolicy(draft) } : {}),
+        ...(subagents ? { subagents } : {}),
         skip_keep_paths: skip,
       };
     },
@@ -286,8 +289,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       clearAllocation,
       mounts,
       allocation,
-      delegationChanged,
-      draft,
+      subagents,
     ],
   );
 

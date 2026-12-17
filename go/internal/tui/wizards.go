@@ -910,7 +910,8 @@ func (PreparationIssueRecoveryHint) isPreparationIssue() {}
 
 // ResumeWizard is the resume and move wizard's draft.
 type ResumeWizard struct {
-	subagents *SubagentDraft
+	subagents      *SubagentDraft
+	retrySelection *core.MoveSelection
 	// sessionID is the Mjolnir session being resumed or moved, or, for an
 	// archive, the history index id being restored. source says which.
 	sessionID string

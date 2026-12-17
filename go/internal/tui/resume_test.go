@@ -364,7 +364,9 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		Straightforward: &core.SubagentChoice{Model: "gpt-6-luna", Effort: &effort},
 		Subtle:          &core.SubagentChoice{Model: "gpt-6-sol"},
 	}
-	for _, retained := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}} {
+	oracleOnly := policy
+	oracleOnly.NoWorkers = true
+	for _, retained := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, &oracleOnly} {
 		session := runningSession()
 		recorded := policy
 		session.Subagents = &recorded
@@ -390,6 +392,16 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		}
 		if change := wizard.subagentChange(dashboard); !reflect.DeepEqual(change, retained) {
 			t.Fatalf("change = %#v, want %#v", change, retained)
+		}
+		if retained == &oracleOnly {
+			wizard.subagents.updateChoices("codex-1", dashboard.config.Get())
+			wizard.subagents.oracleConfigured = true
+			if !wizard.subagents.toggle(WizardControlWorkers) {
+				t.Fatal("cannot restore the source session's worker grant")
+			}
+			if change := wizard.subagentChange(dashboard); change == nil || !change.Equal(policy) {
+				t.Fatalf("retry would restore the retained worker opt-out: %#v", change)
+			}
 		}
 		if retained == nil {
 			draft := *wizard.subagents

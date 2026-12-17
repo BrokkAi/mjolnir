@@ -169,6 +169,41 @@ describe('move session', () => {
     expect(selections[2]).not.toHaveProperty('subagents');
   });
 
+  it('starts a retry at the saved destination and can restore the source grants', async () => {
+    const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' } };
+    const retained = { ...source, no_workers: true };
+    const row = liveRow('s1', {
+      ...SESSION, subagents: source, oracle_choice: undefined,
+      move_recovery: {
+        operation_id: 'op', phase: 'failed', queue: 'discard',
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: 't2',
+        source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: false,
+        source_resource_allocation: null, destination_resource_allocation: null,
+        checkpoint_retained: true, environment_retained: true, destination_ready: false,
+        queue_admission_started: false, queue_admission_finished: false,
+        subagents: retained, oracle_choice: { model: 'advisor' },
+      },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t2', { oracle_configured: false })], bundles: [] },
+    }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        selections.push(JSON.parse(String(init?.body)));
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByLabelText('Workers')).not.toBeChecked();
+    expect(screen.getByLabelText('Oracle')).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections[0]?.subagents).toEqual(retained));
+    fireEvent.click(screen.getByLabelText('Workers'));
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections[1]?.subagents).toEqual(source));
+  });
+
   it('offers only eligible accounts in provider groups and defaults to an eligible profile', async () => {
     const targets = [viewerTarget('t1'), viewerTarget('t2')];
     const profiles = [

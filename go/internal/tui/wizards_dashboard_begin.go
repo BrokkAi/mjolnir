@@ -509,6 +509,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(mounts)),
 		resourceAllocation: allocation,
+		retrySelection:     &operation.Selection,
 		discardQueue:       operation.Queue == core.ResumeQueueDispositionDiscard,
 		form:               chat.NewDialog[WizardControl](),
 	}}
