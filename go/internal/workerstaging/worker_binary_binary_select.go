@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -491,7 +490,10 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 		return destination, nil
 	}
 	body, err := onDedicatedThread(func() ([]byte, error) {
-		client := &http.Client{Timeout: 120 * time.Second}
+		// No overall deadline: a worker takes minutes on a slow link, and the
+		// caller's cancellation ends a stalled request. The default transport
+		// still bounds the dial and TLS handshake and sends TCP keepalives.
+		client := http.DefaultClient
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, err
