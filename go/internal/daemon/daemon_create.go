@@ -57,7 +57,7 @@ type primarySelection struct {
 // without invoking catalog discovery. Inner creation still validates the
 // requested policy (including pinned overrides) and reports any downgrade.
 func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core.SubagentPolicy {
-	if requested != nil && requested.UsesMjolnir() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
+	if requested.WorkersEnabled() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
 		return &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	}
 	return requested

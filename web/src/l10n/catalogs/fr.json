@@ -92,10 +92,6 @@
       "Low": "Presque plein",
       "OK": "OK"
     },
-    "sub-agent policy": {
-      "Native": "Natifs",
-      "None": "Aucun"
-    },
     "sub-agent state": {
       "cancelled": "annulé",
       "completed": "terminé",
@@ -586,7 +582,6 @@
     "Committed RAM": "RAM engagée",
     "Completed sessions": "Sessions terminées",
     "Configuration": "Configuration",
-    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": "Configurez les modèles d'orchestrateur dans le terminal de mj, Paramètres → Sous-agents.",
     "Confirm": "Confirmer",
     "Confirm move": "Confirmer le déplacement",
     "Confirm selection": "Confirmer la sélection",
@@ -1446,7 +1441,6 @@
     "Streaming": "Réponse en cours",
     "Sub-agent disconnected": "Sous-agent déconnecté",
     "Sub-agent of %s": "Sous-agent de %s",
-    "Sub-agent policy": "Politique des sous-agents",
     "Sub-agents": "Sous-agents",
     "Sub-agents & reviewers": "Sous-agents & relecteurs",
     "Sub-agents (%d)": "Sous-agents (%d)",
@@ -1654,9 +1648,7 @@
     "Usage by Role": "Utilisation par rôle",
     "Use Mjolnir on another computer…": "Utiliser Mjolnir sur un autre ordinateur…",
     "Use Mjolnir's language": "Utiliser la langue de Mjolnir",
-    "Use saved choice (%s)": "Utiliser le choix enregistré (%s)",
     "Use the destination's default resource sizing": "Utiliser le dimensionnement des ressources par défaut de la destination",
-    "Use the launch default": "Utiliser la valeur par défaut du lancement",
     "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": "La version %s est prête à être installée. Redémarrez Mjolnir ou choisissez Installer et redémarrer lorsque vous quittez.",
     "Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.": "La version %s de cette application est téléchargée. Redémarrer l'installe et rouvre Mjolnir. Vos sessions continuent de fonctionner.",
     "Virtual machines": "Machines virtuelles",
@@ -1674,6 +1666,8 @@
     "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": "Pendant votre absence, un agent qui pose une question ou a besoin d'une autorisation est informé que vous êtes absent et invité à faire d'abord un autre travail utile. S'il redemande la même chose, la demande vous attend.",
     "Withhold GitHub credentials": "Ne pas fournir les identifiants GitHub",
     "Work complete": "Travail terminé",
+    "Worker models": "Modèles des agents exécutants",
+    "Workers": "Agents exécutants",
     "Working": "Au travail",
     "Working tree": "Arbre de travail",
     "Working tree changes": "Modifications de la copie de travail",

@@ -385,7 +385,7 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		if retained != nil {
 			want = *retained
 		}
-		if !wizardSubagentPolicyEqual(wizard.subagents.policy, want) {
+		if !wizard.subagents.policy.Equal(want) {
 			t.Fatalf("policy = %#v, want %#v", wizard.subagents.policy, want)
 		}
 		if change := wizard.subagentChange(dashboard); !reflect.DeepEqual(change, retained) {
@@ -393,15 +393,17 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		}
 		if retained == nil {
 			draft := *wizard.subagents
-			draft.selectPolicy(0)
-			if !draft.selectPolicy(1) {
+			draft.updateChoices("codex-1", dashboard.config.Get())
+			draft.oracleConfigured = true
+			draft.toggle(WizardControlWorkers)
+			if !draft.toggle(WizardControlWorkers) {
 				t.Fatal("the Mjolnir policy can be chosen again")
 			}
-			if !wizardSubagentPolicyEqual(draft.policy, policy) {
+			if !draft.policy.Equal(policy) {
 				t.Fatalf("policy = %#v, want %#v", draft.policy, policy)
 			}
 		}
-		if stored := dashboard.state.Get().Sessions.Index("session-1").Subagents; stored == nil || !wizardSubagentPolicyEqual(*stored, policy) {
+		if stored := dashboard.state.Get().Sessions.Index("session-1").Subagents; stored == nil || !stored.Equal(policy) {
 			t.Fatalf("the record's policy changed: %#v", stored)
 		}
 	}

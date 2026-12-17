@@ -79,7 +79,7 @@ export interface SubagentChoice {
 /** Internally tagged on `mode`. */
 export type SubagentPolicy =
   | { mode: 'native' }
-  | { mode: 'mjolnir'; straightforward?: SubagentChoice; subtle?: SubagentChoice; orchestrators?: boolean }
+  | { mode: 'mjolnir'; straightforward?: SubagentChoice; subtle?: SubagentChoice; orchestrators?: boolean; no_workers?: boolean; no_oracle?: boolean }
   | { mode: 'none' };
 
 /** Viewer `review` field on `new`: `deserialize_session_review`. */
@@ -644,6 +644,7 @@ export interface ViewerSession {
   subagent_parent_id?: string;
   subagent_task_name?: string;
   subagent_orchestrator?: boolean;
+  borrowed_workspace?: boolean;
   subagent_session_ids?: string[];
   reviewer_session_ids?: string[];
   harness_kind: string;
@@ -825,6 +826,7 @@ export interface ViewerProfile {
   availability: AvailabilityVerdict;
   capabilities_key: string;
   harness_kind: string;
+  delegation_unavailable?: boolean;
   quota_pools?: string[];
   quota?: ViewerQuota;
 }

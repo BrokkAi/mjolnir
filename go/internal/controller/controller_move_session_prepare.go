@@ -61,7 +61,14 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			policy := *prepareClonePolicy(base)
 			policy.Straightforward = prepareCloneChoice(base.Straightforward)
 			policy.Subtle = prepareCloneChoice(base.Subtle)
-			policy.Orchestrators = policy.Orchestrators || selection.Subagents.Orchestrators
+			if selection.Subagents.Orchestrators {
+				policy.Orchestrators = true
+				policy.NoWorkers = false
+			}
+			// An explicit CLI oracle override re-enables the advisor.
+			if selection.OracleChoice != nil {
+				policy.NoOracle = false
+			}
 			selection.Subagents = &policy
 		}
 	}
@@ -879,24 +886,8 @@ func prepareUnwrapOrDefaultPolicy(value *core.SubagentPolicy) core.SubagentPolic
 	return *value
 }
 
-// SubagentPolicy's derived `PartialEq`: the zero mode is native, and only
-// the Mjolnir policy carries choices.
 func preparePolicyEqual(left core.SubagentPolicy, right core.SubagentPolicy) bool {
-	if left.Mode == "" {
-		left.Mode = core.SubagentPolicyNative
-	}
-	if right.Mode == "" {
-		right.Mode = core.SubagentPolicyNative
-	}
-	if left.Mode != right.Mode {
-		return false
-	}
-	if left.Mode != core.SubagentPolicyMjolnir {
-		return true
-	}
-	return left.Orchestrators == right.Orchestrators &&
-		prepareChoiceEqual(left.Straightforward, right.Straightforward) &&
-		prepareChoiceEqual(left.Subtle, right.Subtle)
+	return left.Equal(right)
 }
 
 // `Option<SubagentPolicy>` equality.

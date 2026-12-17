@@ -859,17 +859,6 @@ type ReviewWizardView struct {
 	conversion *core.RawConversionPreview
 }
 
-// wizardsReviewCombo is a sub-agent selector drawn again on top after the rest of
-// the review, because its popup is open.
-type wizardsReviewCombo struct {
-	id       WizardControl
-	field    uv.Rectangle
-	value    string
-	options  []chat.Line
-	selected int
-	enabled  bool
-}
-
 // wizardsContentRaw is a materialized entry's content as the raw JSON values
 // core.MaterializedContentText reads.
 func wizardsContentRaw(content []any) []json.RawMessage {
@@ -1039,24 +1028,19 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		), blank)
 	}
 
-	subagents := view.subagents
-	subagentRow, orchestratorsRow := -1, -1
-	if subagents != nil {
-		lines = append(lines, blank)
-		subagentRow = len(lines)
-		lines = append(lines, blank)
-		if reason, ok := subagents.unavailableReason(); ok {
-			lines = append(lines, chat.RawLine(reason))
-		}
-		if subagents.orchestratorsAvailable() {
-			orchestratorsRow = len(lines)
+	var boxes []delegationCheckbox
+	var rows []int
+	lastControlRow := worktreeRow + 1
+	if subagents := view.subagents; subagents != nil {
+		lines = append(lines, chat.StyledLine(l10n.T("Sub-agents"), muted))
+		boxes = subagents.boxes()
+		for range boxes {
+			rows = append(rows, len(lines))
 			lines = append(lines, blank)
 		}
-	}
-	lastControlRow := 0
-	for _, row := range []int{worktreeRow, subagentRow, orchestratorsRow} {
-		if row >= 0 {
-			lastControlRow = max(lastControlRow, row+1)
+		lastControlRow = len(lines)
+		if reason, ok := subagents.unavailableReason(); ok {
+			lines = append(lines, chat.RawLine(reason))
 		}
 	}
 	if len(mounts.mounts) == 0 || !canAttach {
@@ -1079,8 +1063,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		return offsets[row]
 	}
 	worktreeRow = mapRow(worktreeRow)
-	subagentRow = mapRow(subagentRow)
-	orchestratorsRow = mapRow(orchestratorsRow)
+	for i := range rows {
+		rows[i] = mapRow(rows[i])
+	}
 	summaryHeight := min(len(wrapped), dialogsMaxU16)
 	listHeight := 0
 	if canAttach {
@@ -1100,10 +1085,12 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		switch focused {
 		case WizardControlCreateManagedWorktree:
 			focusedRow = worktreeRow
-		case WizardControlSubagents:
-			focusedRow = subagentRow
-		case WizardControlOrchestrators:
-			focusedRow = orchestratorsRow
+		case WizardControlWorkers, WizardControlOrchestrators, WizardControlOracle:
+			for i, box := range boxes {
+				if box.id == focused {
+					focusedRow = rows[i]
+				}
+			}
 		case WizardControlReviewAttachments:
 			focusedRow = summaryHeight + min(mounts.selectedMount, max(len(mounts.mounts)-1, 0))
 		case WizardControlDiscardQueue:
@@ -1130,86 +1117,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			WizardControlCreateManagedWorktree,
 		)
 	}
-	if subagents != nil && orchestratorsRow >= 0 {
-		chat.CheckboxRender(
-			frame,
-			viewport.Row(orchestratorsRow, 1),
-			l10n.T("Orchestrators"),
-			subagents.policy.OrchestratorsEnabled(),
-			true,
-			&form.Form,
-			WizardControlOrchestrators,
-		)
-	}
-	var expandedSubagentCombo *wizardsReviewCombo
-	if subagents != nil && subagentRow >= 0 {
-		type selector struct {
-			id        WizardControl
-			label     string
-			row       int
-			values    []string
-			committed int
-			enabled   bool
-		}
-		selectors := []selector{{
-			id:        WizardControlSubagents,
-			label:     l10n.T("Sub-agents"),
-			row:       subagentRow,
-			values:    subagents.policies(),
-			committed: subagents.policyIndex(),
-			enabled:   true,
-		}}
-		_, unavailable := subagents.unavailableReason()
-		// The label column fits the widest label in this language.
-		selectorLabelWidth := 11
-		for _, selector := range selectors {
-			selectorLabelWidth = max(selectorLabelWidth, chat.RawLine(selector.label).Width()+1)
-		}
-		for _, selector := range selectors {
-			row := viewport.Row(selector.row, 1)
-			labelWidth := min(selectorLabelWidth, row.Dx())
-			frame.RenderWidget(chat.RawLine(selector.label), uv.Rect(row.Min.X, row.Min.Y, labelWidth, row.Dy()))
-			field := uv.Rect(row.Min.X+labelWidth, row.Min.Y, row.Dx()-labelWidth, row.Dy())
-			selected := subagents.combo.Selection(selector.id, selector.committed)
-			value := ""
-			if selected >= 0 && selected < len(selector.values) {
-				value = selector.values[selected]
-			}
-			options := make([]chat.Line, 0, len(selector.values))
-			for index, option := range selector.values {
-				if subagents.isMjolnirIndex(index) && unavailable {
-					options = append(options, chat.StyledLine(option, chat.Muted()))
-				} else {
-					options = append(options, chat.RawLine(option))
-				}
-			}
-			chat.ComboBoxRender(
-				frame,
-				inner,
-				field,
-				value,
-				options,
-				selected,
-				false,
-				selector.enabled,
-				l10n.T(" Values "),
-				chat.PopupSideBelow,
-				chat.ComboBoxDefaultMaxVisibleRows,
-				&form.Form,
-				selector.id,
-			)
-			form.SetRowEnabled(selector.id, subagents.enabledPolicies())
-			if subagents.combo.IsOpen(selector.id) {
-				expandedSubagentCombo = &wizardsReviewCombo{
-					id:       selector.id,
-					field:    field,
-					value:    value,
-					options:  options,
-					selected: selected,
-					enabled:  selector.enabled,
-				}
-			}
-		}
+	for i, box := range boxes {
+		chat.CheckboxRender(frame, viewport.Row(rows[i], 1), box.label, box.checked, box.enabled, &form.Form, box.id)
 	}
 	if canAttach && len(mounts.mounts) > 0 {
 		listArea := viewport.Row(summaryHeight, listHeight)
@@ -1307,26 +1216,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			(view.allocation != nil || !ec2),
 	})
 	form.RenderActions(frame, chat.DialogShellLayout(inner, 1).Actions, buttons)
-	// Paint the active popup last so it overlays the remaining review fields.
-	if combo := expandedSubagentCombo; combo != nil {
-		chat.ComboBoxRender(
-			frame,
-			inner,
-			combo.field,
-			combo.value,
-			combo.options,
-			combo.selected,
-			true,
-			combo.enabled,
-			l10n.T(" Values "),
-			chat.PopupSideBelow,
-			chat.ComboBoxDefaultMaxVisibleRows,
-			&form.Form,
-			combo.id,
-		)
-		_, unavailable := subagents.unavailableReason()
-		form.SetRowEnabled(combo.id, []bool{true, !unavailable})
-	}
 }
 
 // accessMarker is the suffix that shows an attached directory's access mode

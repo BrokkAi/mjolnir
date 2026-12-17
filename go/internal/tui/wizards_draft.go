@@ -140,9 +140,6 @@ type WizardDraft interface {
 	// recompute the size at once. Creation always does; a resume only does
 	// for a target the session can use.
 	PreparesTargetOnSelect(dashboard *DashboardState) bool
-	// RouteExtraInteraction may take or rewrite an interaction first. nil
-	// is no interaction.
-	RouteExtraInteraction(interaction chat.Interaction[WizardControl]) chat.Interaction[WizardControl]
 	// ApplyExtraInteraction handles an interaction with a control that only
 	// one wizard has.
 	ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl])
@@ -346,9 +343,6 @@ func (w *NewWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
 // ActivateExtra: the bundle creator and the project directory belong to
 // creation alone. Back is handed back so the shared step machine runs it.
 func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
-	if w.step == WizardStepReview && w.subagents.activate(id) {
-		return dashboard.keep(w), true
-	}
 	if w.step == WizardStepNewBundle {
 		return dashboard.activateNewBundleControl(w, id), true
 	}
@@ -442,10 +436,6 @@ func (w *NewWizard) PreparesTargetOnSelect(dashboard *DashboardState) bool {
 	return true
 }
 
-func (w *NewWizard) RouteExtraInteraction(interaction chat.Interaction[WizardControl]) chat.Interaction[WizardControl] {
-	return w.subagents.combo.Route(interaction)
-}
-
 func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl]) {
 	if w.step == WizardStepTarget {
 		if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlRememberContainerSize {
@@ -455,7 +445,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 		}
 	}
 	if w.step == WizardStepReview {
-		if _, applied := w.subagents.apply(interaction); applied {
+		if w.subagents.apply(interaction) {
 			dashboard.recordEventHandled()
 			return
 		}
@@ -935,9 +925,6 @@ func (w *ResumeWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
 }
 
 func (w *ResumeWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
-	if w.step == WizardStepReview && w.subagents.activate(id) {
-		return dashboard.keep(w), true
-	}
 	return nil, false
 }
 
@@ -959,16 +946,10 @@ func (w *ResumeWizard) PreparesTargetOnSelect(dashboard *DashboardState) bool {
 	return !rejected
 }
 
-func (w *ResumeWizard) RouteExtraInteraction(interaction chat.Interaction[WizardControl]) chat.Interaction[WizardControl] {
-	return w.subagents.combo.Route(interaction)
-}
-
 func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl]) {
 	if w.subagentChoiceApplies(dashboard) {
-		if changed, applied := w.subagents.apply(interaction); applied {
-			if changed {
-				invalidateMovePreparation(w)
-			}
+		if w.subagents.apply(interaction) {
+			invalidateMovePreparation(w)
 			dashboard.recordEventHandled()
 			return
 		}

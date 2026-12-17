@@ -11,12 +11,12 @@ import {
   type MoveSelection,
   type ResumeQueueDisposition,
   type RoutePreview,
-  type SubagentPolicy,
   type SessionResourceAllocation,
 } from '../../api/types';
-import { t, tc, tf, tfc, tn } from '../../l10n';
+import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -27,8 +27,6 @@ export type MoveViewProps = { workspaceId: string; sessionId: string };
 
 const MIN_CPUS = 2;
 const MIN_MEMORY = 4 * GIB;
-
-type SubagentMode = 'native' | 'mjolnir' | 'none';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -80,10 +78,6 @@ function checkpointSummary(checkpoint: ExistingCheckpointSummary): string {
       );
 }
 
-function normalizeSubagents(policy: SubagentPolicy | undefined): SubagentMode {
-  return policy?.mode === 'mjolnir' ? 'mjolnir' : policy?.mode === 'none' ? 'none' : 'native';
-}
-
 export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const row = useSessionStore(state => selectSessionRow(state, sessionId));
   const meta = useSessionStore(state => state.meta);
@@ -120,7 +114,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
-  const [subagentMode, setSubagentMode] = useState<SubagentMode>('native');
+  const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
   const [preparation, setPreparation] = useState<MovePreparation | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -162,7 +156,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         : (profiles[0]?.id ?? ''),
     );
     setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
-    setSubagentMode(normalizeSubagents(detail.subagents));
+    setDelegationEdit(undefined);
     setQueueChoice('discard');
   }, [detail, meta, profiles]);
 
@@ -170,6 +164,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     () => meta?.targets.find(target => target.id === targetId),
     [meta, targetId],
   );
+  const canDelegate = !eligibleProfiles.find(profile => profile.id === profileId)?.delegation_unavailable;
+  const oracleConfigured = !detail?.borrowed_workspace && !!(detail?.oracle_choice || (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
+  const saved = delegation(detail?.subagents ?? { mode: 'none' }, oracleConfigured);
+  const draft = delegationEdit ?? saved;
+  const delegationChanged = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
+    draft.oracle !== saved.oracle || (delegationEdit !== undefined && detail?.subagents.mode === 'native');
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
 
   useEffect(() => {
@@ -271,7 +271,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
         additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
         resource_allocation: allocation,
-        ...(subagentMode !== normalizeSubagents(detail?.subagents) ? { subagents: { mode: subagentMode } } : {}),
+        ...(delegationChanged ? { subagents: delegationPolicy(draft) } : {}),
         skip_keep_paths: skip,
       };
     },
@@ -283,8 +283,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       clearAllocation,
       mounts,
       allocation,
-      subagentMode,
-      detail,
+      delegationChanged,
+      draft,
     ],
   );
 
@@ -612,23 +612,20 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               </div>
             </details>
 
-            <div className="grid gap-2 border-t border-line pt-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>{t('Sub-agent policy')}</span>
-                <select
-                  value={subagentMode}
-                  onChange={event => {
-                    setSubagentMode(event.target.value as SubagentMode);
+            {(!detail.subagent_parent_id || detail.subagent_orchestrator) && (
+              <div className="border-t border-line pt-3">
+                <DelegationCheckboxes
+                  value={draft}
+                  onChange={next => {
+                    setDelegationEdit(next);
                     invalidate();
                   }}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  <option value="native">{tc('sub-agent policy', 'Native')}</option>
-                  <option value="mjolnir">Mjolnir</option> {/* l10n-ignore: the product name */}
-                  <option value="none">{tc('sub-agent policy', 'None')}</option>
-                </select>
-              </label>
-            </div>
+                  workers={canDelegate && !!(draft.straightforward || (destinationTarget?.subagents_configured ?? meta?.subagents_configured))}
+                  orchestrators={!detail.subagent_parent_id && !!meta?.orchestrators_configured}
+                  oracle={canDelegate && oracleConfigured}
+                />
+              </div>
+            )}
 
             {prepareError && (
               <p className="text-sm text-danger" role="alert">

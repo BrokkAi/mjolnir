@@ -231,11 +231,11 @@ action: None
 │Creat  │                                                                                  │       │
 │       │ Attached directories: 0                                                          │       │
 │       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │ Sub-agents Native ▾                                                              │       │
-│       │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │  ─────╮
+│       │ Sub-agents                                                                       │       │
+│       │ ☐ Workers                                                                        │       │
+│       │ ☐ Orchestrators                                                                  │       │
+│       │ ☐ Oracle                                                                         │  ─────╯
+│       │ Set up workers in Settings → Sub-agents.                                         │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  d    │
 ╰─────  │                                                                                  │  ─────╯

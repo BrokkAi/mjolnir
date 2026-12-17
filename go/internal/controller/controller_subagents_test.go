@@ -264,12 +264,12 @@ func TestAParentUsingNativeDelegationCannotSpawnMjolnirChildren(t *testing.T) {
 	}
 	no, yes := false, true
 	for _, choice := range []*bool{&no, nil} {
-		err := ensureParentMayDelegate(parent(choice))
+		err := ensureParentMayDelegate(parent(choice), false)
 		if err == nil || err.Error() != "this session does not allow Mjolnir sub-agents" {
 			t.Fatalf("%v", err)
 		}
 	}
-	requireNoError(t, ensureParentMayDelegate(parent(&yes)))
+	requireNoError(t, ensureParentMayDelegate(parent(&yes), false))
 }
 
 func subagentWorkerRecord(id string, parentID string, title string, requestKey string, createdAt string, orchestrator bool) core.SubagentRecord {

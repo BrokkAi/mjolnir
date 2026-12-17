@@ -39,6 +39,9 @@ type SubagentPolicy struct {
 	Subtle          *SubagentChoice
 	// Orchestrators: the parent may spawn orchestrators. Mjolnir mode only.
 	Orchestrators bool
+	// Older Mjolnir policies grant workers and the configured oracle.
+	NoWorkers bool
+	NoOracle  bool
 }
 
 func (p SubagentPolicy) MarshalJSON() ([]byte, error) {
@@ -47,7 +50,9 @@ func (p SubagentPolicy) MarshalJSON() ([]byte, error) {
 			Straightforward *SubagentChoice `json:"straightforward,omitempty"`
 			Subtle          *SubagentChoice `json:"subtle,omitempty"`
 			Orchestrators   bool            `json:"orchestrators,omitempty"`
-		}{p.Straightforward, p.Subtle, p.Orchestrators})
+			NoWorkers       bool            `json:"no_workers,omitempty"`
+			NoOracle        bool            `json:"no_oracle,omitempty"`
+		}{p.Straightforward, p.Subtle, p.Orchestrators, p.NoWorkers, p.NoOracle})
 	}
 	if p.Mode == "" {
 		return transcriptMarshalTagged("mode", string(SubagentPolicyNative), nil)
@@ -75,6 +80,8 @@ func (p *SubagentPolicy) UnmarshalJSON(data []byte) error {
 			Straightforward *SubagentChoice `json:"straightforward"`
 			Subtle          *SubagentChoice `json:"subtle"`
 			Orchestrators   bool            `json:"orchestrators" serde:"default"`
+			NoWorkers       bool            `json:"no_workers" serde:"default"`
+			NoOracle        bool            `json:"no_oracle" serde:"default"`
 			Model           *string         `json:"model"`
 			Effort          *string         `json:"effort"`
 		}
@@ -94,7 +101,9 @@ func (p *SubagentPolicy) UnmarshalJSON(data []byte) error {
 			Mode:            SubagentPolicyMjolnir,
 			Straightforward: wire.Straightforward,
 			Subtle:          wire.Subtle,
-			Orchestrators:   wire.Orchestrators,
+			Orchestrators:   wire.Orchestrators && !wire.NoWorkers,
+			NoWorkers:       wire.NoWorkers,
+			NoOracle:        wire.NoOracle,
 		}
 		if wire.Model != nil {
 			if policy.Straightforward == nil {
@@ -198,8 +207,36 @@ func (p *SubagentPolicy) IsNative() bool {
 
 func (p *SubagentPolicy) UsesMjolnir() bool { return p != nil && p.Mode == SubagentPolicyMjolnir }
 
-func (p *SubagentPolicy) OrchestratorsEnabled() bool {
-	return p.Mode == SubagentPolicyMjolnir && p.Orchestrators
+func (p *SubagentPolicy) WorkersEnabled() bool { return p.UsesMjolnir() && !p.NoWorkers }
+
+func (p *SubagentPolicy) OracleEnabled() bool { return p.UsesMjolnir() && !p.NoOracle }
+
+func (p *SubagentPolicy) OrchestratorsEnabled() bool { return p.WorkersEnabled() && p.Orchestrators }
+
+// Equal compares the choices persisted by MarshalJSON, including the native zero value.
+func (p SubagentPolicy) Equal(other SubagentPolicy) bool {
+	if p.IsNative() || other.IsNative() {
+		return p.IsNative() && other.IsNative()
+	}
+	if !p.UsesMjolnir() || !other.UsesMjolnir() {
+		return p.Mode == other.Mode
+	}
+	choice := func(x, y *SubagentChoice) bool {
+		if x == nil || y == nil {
+			return x == y
+		}
+		return x.Equal(*y)
+	}
+	return p.Orchestrators == other.Orchestrators && p.NoWorkers == other.NoWorkers &&
+		p.NoOracle == other.NoOracle && choice(p.Straightforward, other.Straightforward) && choice(p.Subtle, other.Subtle)
+}
+
+// AllowsSpawn gates both model selection and registration of a new child.
+func (p *SubagentPolicy) AllowsSpawn(orchestrator bool) bool {
+	if orchestrator {
+		return p.OrchestratorsEnabled()
+	}
+	return p.WorkersEnabled()
 }
 
 func (p *SubagentPolicy) OverrideChoice(taskType SubagentTaskType) *SubagentChoice {
@@ -220,7 +257,7 @@ func (p *SubagentPolicy) OverrideChoice(taskType SubagentTaskType) *SubagentChoi
 func (p *SubagentPolicy) SuppressesNative() bool { return !p.IsNative() }
 
 func (p *SubagentPolicy) ParentRole() (SubagentMcpRole, bool) {
-	if p.UsesMjolnir() {
+	if p.WorkersEnabled() {
 		return SubagentMcpRoleParent, true
 	}
 	return "", false
@@ -271,12 +308,13 @@ func (p *SubagentPolicy) ForLaunch(harness HarnessKind, subagent *SubagentRecord
 	return *p
 }
 
-// ForWorkerLaunch removes choices the worker never reads. Relay protocol 119
-// workers strictly reject the harness field those choices can now carry.
+// ForWorkerLaunch projects the policy onto the fields understood by strict
+// relay 119 workers. Oracle and orchestrator grants travel separately.
 func (p SubagentPolicy) ForWorkerLaunch() SubagentPolicy {
-	p.Straightforward = nil
-	p.Subtle = nil
-	return p
+	if p.UsesMjolnir() && !p.WorkersEnabled() {
+		return SubagentPolicy{Mode: SubagentPolicyNone}
+	}
+	return SubagentPolicy{Mode: p.Mode, Orchestrators: p.Orchestrators}
 }
 
 // DeserializeOptionalPolicy is upgrade compatibility for persisted records
@@ -1915,7 +1953,9 @@ func (r SubagentMcpRole) ToolNames(oracle bool, orchestratorsEnabled bool) []str
 	if r == SubagentMcpRoleParent || r == SubagentMcpRoleMessageOnly || r == "" {
 		tools = append(tools, "propose_decision", "append_decision_context", "withdraw_decision")
 	}
-	if oracle && r != SubagentMcpRoleChild {
+	// Only workspace owners get this launch grant. An owning orchestrator
+	// with workers turned off uses the handback-only child role.
+	if oracle {
 		tools = append(tools, "ask_oracle")
 	}
 	if r == SubagentMcpRoleOrchestrator {

@@ -645,6 +645,14 @@ func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testi
 	if restored.SubagentKind == nil || *restored.SubagentKind != core.SubagentKindWorker {
 		t.Fatalf("restored sub-agent kind = %v, want worker", restored.SubagentKind)
 	}
+	state.Sessions.GetMut(childID).Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+	oracleOnly, _, _, err := SessionLaunchConfig(&config, &state, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	role, _ := oracleOnly.SubagentMCPRole()
+	tools := role.ToolNames(oracleOnly.Oracle, false)
+	if !slices.Contains(tools, "handback") || !slices.Contains(tools, "ask_oracle") || slices.Contains(tools, "spawn_worker") {
+		t.Fatalf("owning child with only Oracle enabled got %v", tools)
+	}
 	state = workerLaunchValue[core.StateState](t)(store.LoadState())
 	launch, _, _, err = SessionLaunchConfig(&config, &state, childID, &backend, workerstaging.LaunchHistoryStored{})
 	workerLaunchMust(t, err)

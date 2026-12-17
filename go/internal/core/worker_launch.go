@@ -1093,7 +1093,7 @@ func ReviewMcpDeliveryForHarness(harness HarnessKind) ReviewMcpDelivery {
 // launch values that control whether its durable request queue exists in the
 // worker.
 func ResolveSubagentMCPRole(subagents *SubagentPolicy, managedSubagent, orchestrator, handbackTool, legacyAgentMailboxesEnabled, messageMCPGranted bool) (SubagentMcpRole, bool) {
-	if managedSubagent && orchestrator {
+	if managedSubagent && orchestrator && subagents.WorkersEnabled() {
 		return SubagentMcpRoleOrchestrator, true
 	}
 	if role, ok := subagents.ParentRole(); ok {
@@ -1159,7 +1159,7 @@ func (c *WorkerLaunchConfig) SubagentMCPRole() (SubagentMcpRole, bool) {
 		c.Orchestrator,
 		c.HandbackTool,
 		c.AgentMailboxesEnabled,
-		messageGrant == "1" || c.ReviewGate(),
+		messageGrant == "1" || c.ReviewGate() || c.Oracle,
 	)
 }
 

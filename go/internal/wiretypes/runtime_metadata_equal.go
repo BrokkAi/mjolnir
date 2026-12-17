@@ -199,34 +199,7 @@ func notificationDismissalEqual(a, b *core.NotificationDismissal) bool {
 }
 
 func launchPreferencesEqual(a, b *core.LaunchPreferences) bool {
-	return maps.EqualFunc(a.LastSubagentPolicies, b.LastSubagentPolicies, func(x, y core.SubagentPolicy) bool {
-		return subagentPolicyEqual(&x, &y)
-	})
-}
-
-// subagentPolicyEqual compares policies as SubagentPolicy.MarshalJSON writes
-// them: the unset mode is native, and only Mjolnir mode writes its choices.
-func subagentPolicyEqual(a, b *core.SubagentPolicy) bool {
-	mode := func(p *core.SubagentPolicy) core.SubagentPolicyMode {
-		if p.Mode == "" {
-			return core.SubagentPolicyNative
-		}
-		return p.Mode
-	}
-	if mode(a) != mode(b) {
-		return false
-	}
-	if mode(a) != core.SubagentPolicyMjolnir {
-		return true
-	}
-	choice := func(x, y *core.SubagentChoice) bool {
-		if x == nil || y == nil {
-			return x == y
-		}
-		return x.Equal(*y)
-	}
-	return a.Orchestrators == b.Orchestrators &&
-		choice(a.Straightforward, b.Straightforward) && choice(a.Subtle, b.Subtle)
+	return maps.EqualFunc(a.LastSubagentPolicies, b.LastSubagentPolicies, core.SubagentPolicy.Equal)
 }
 
 func runtimeLifecycleEqual(a, b *RuntimeLifecycleView) bool {

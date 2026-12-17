@@ -81,8 +81,9 @@ const (
 	WizardControlMountAccess
 	WizardControlMountHistory
 	WizardControlReviewAttachments
-	WizardControlSubagents
+	WizardControlWorkers
 	WizardControlOrchestrators
+	WizardControlOracle
 	WizardControlCreateManagedWorktree
 	WizardControlDiscardQueue
 	WizardControlCancel
@@ -679,36 +680,7 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.orchestratorsConfigured == right.orchestratorsConfigured &&
-		wizardSubagentPoliciesEqual(&left.policy, &right.policy) &&
-		wizardOptionalSubagentPoliciesEqual(left.chosenPolicy, right.chosenPolicy) &&
-		wizardOptionalSubagentPoliciesEqual(left.lastMjolnirPolicy, right.lastMjolnirPolicy) &&
-		left.combo == right.combo &&
-		reflect.DeepEqual(left.discovery, right.discovery) &&
-		wizardOptionalEqual(left.harness, right.harness) &&
-		wizardOptionalStringsEqual(left.profileID, right.profileID) &&
-		wizardOptionalStringsEqual(left.providerKey, right.providerKey)
-}
-
-func wizardSubagentChoicesEqual(left, right *core.SubagentChoice) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return left.Equal(*right)
-}
-
-func wizardSubagentPoliciesEqual(left, right *core.SubagentPolicy) bool {
-	return left.Mode == right.Mode &&
-		wizardSubagentChoicesEqual(left.Straightforward, right.Straightforward) &&
-		wizardSubagentChoicesEqual(left.Subtle, right.Subtle) &&
-		left.Orchestrators == right.Orchestrators
-}
-
-func wizardOptionalSubagentPoliciesEqual(left, right *core.SubagentPolicy) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return wizardSubagentPoliciesEqual(left, right)
+	return reflect.DeepEqual(left, right)
 }
 
 // MountWizard is the attachment editor shared by both wizards.

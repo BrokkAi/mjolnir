@@ -1,0 +1,69 @@
+# Choose delegation tools in New and Move
+
+Maintain this living plan according to .agents/PLANS.md.
+
+## Purpose / Big Picture
+
+The person creating or moving a session should be able to check Oracle alone and ask a read-only advisor for help without granting permission to start workers. New and Move must show Workers, Orchestrators and Oracle in the terminal and in the React screens shared by the browser and desktop.
+
+## Progress
+
+- [x] (2026-12-17 04:34Z) Traced dialog state, persisted preferences, admission and worker tool registration.
+- [x] (2026-12-17 04:50Z) Carry separate choices from the saved session through admission and tool listing.
+- [x] (2026-12-17 04:50Z) Replace dialog controls and check request bodies, keyboard input, translations and builds.
+
+## Surprises & Discoveries
+
+The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
+
+## Decision Log
+
+- 2026-12-17, User. Checking Orchestrators checks Workers. Clearing Workers clears Orchestrators. Oracle works independently. Remove Native from the dialogs.
+- 2026-12-17, Codex. Keep existing policy modes and encode exceptions to Mjolnir defaults as optional flags. Old sessions retain their behavior and model overrides survive a checkbox edit.
+
+## Outcomes & Retrospective
+
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. Workers receive the existing relay fields, so the two new preferences require no worker wire change. The focused web tests (39), TUI suite, worker launch tests and policy checks passed.
+
+## Context and Orientation
+
+A policy is the choice saved on a session and remembered by provider. go/internal/core/subagent.go reads and writes that JSON and lists the tools available to the coding agent. go/internal/core/state.go resolves the oracle model. The daemon accepts requests and the worker exposes tools over Model Context Protocol (MCP), including spawn_worker and ask_oracle.
+
+## Plan of Work
+
+First, give core.SubagentPolicy shared equality and capability queries. Use them in go/internal/profilecatalog/profile_config.go for validation and in go/internal/controller/controller_subagents.go and go/internal/server/server_api_subagents.go for child registration and selection. Check the advertised tools and stored JSON with Go tests.
+
+Next, share the terminal checkbox definitions in go/internal/tui/wizards_subagents.go with go/internal/tui/wizards_render.go. Use one React component in web/src/features/new-session/NewSessionView.tsx and web/src/features/move/MoveView.tsx. Start with remembered choices for New and the session policy for Move. Omit unchanged overrides. Check the requests in the existing dialog tests.
+
+## Concrete Steps
+
+Run from the checkout root.
+
+    go/scripts/go-dev test ./internal/core ./internal/profilecatalog ./internal/workermcp ./internal/tui -run 'Subagent|Oracle|Wizard'
+    npm --prefix web ci
+    npm --prefix web test -- src/features/new-session src/features/move
+    npm --prefix web run typecheck
+    npm --prefix web run build
+    go -C go/scripts/l10ncheck run . -update ../..
+    npm --prefix web run l10n -- --update
+    (cd go && golangci-lint run ./...)
+
+Fill in new catalog translations and run both checkers without update flags. Expect passing suites and no lint findings.
+
+## Validation and Acceptance
+
+In New with an Oracle configured, clear Workers and Orchestrators and select Oracle. The session must advertise ask_oracle and neither spawn tool. Move should show those choices and changing a box should invalidate any earlier preview. Reopening an existing session should preserve its worker model overrides.
+
+## Idempotence and Recovery
+
+Re-run tests and catalog generation after edits. No live installation or database rewrite is needed. Use only isolated test data.
+
+## Artifacts and Notes
+
+The original failing example had a stored policy of {"mode":"none"} and no ask_oracle tool.
+
+## Interfaces and Dependencies
+
+Keep the existing Go and TypeScript SubagentPolicy contract for unedited choices. Use the existing chat checkbox, React input and localization helpers. No new dependencies.
+
+Updated after implementation to record the dependency decision and focused test results.

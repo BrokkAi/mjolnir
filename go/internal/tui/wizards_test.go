@@ -222,18 +222,18 @@ func wzEqualValues(a, b reflect.Value) bool {
 // wzPolicyValuesEqual is SubagentPolicy's derived PartialEq on values that
 // reflection may have reached through unexported fields. Go spells Native
 // as the zero mode as well as "native", and only Mjolnir carries choices,
-// so the variant decides first (subagentPolicyEqual) and Mjolnir's fields
+// so the variant decides first (SubagentPolicy.Equal) and Mjolnir's fields
 // compare after.
 func wzPolicyValuesEqual(a, b reflect.Value) bool {
 	left := core.SubagentPolicy{Mode: core.SubagentPolicyMode(a.FieldByName("Mode").String())}
 	right := core.SubagentPolicy{Mode: core.SubagentPolicyMode(b.FieldByName("Mode").String())}
-	if !subagentPolicyEqual(&left, &right) {
+	if !left.Equal(right) {
 		return false
 	}
 	if !left.UsesMjolnir() {
 		return true
 	}
-	for _, field := range []string{"Straightforward", "Subtle", "Orchestrators"} {
+	for _, field := range []string{"Straightforward", "Subtle", "Orchestrators", "NoWorkers", "NoOracle"} {
 		if !wzEqualValues(a.FieldByName(field), b.FieldByName(field)) {
 			return false
 		}
@@ -1634,6 +1634,7 @@ func TestBareSshNewSessionSelectsTargetThenRawProjectWithoutAttachments(t *testi
 		CreateManagedWorktree: wzPtr(true),
 		WorkspaceID:           core.DefaultWorkspaceID,
 		ProfileID:             "claude-1",
+		Subagents:             wzPtr(wzPolicyNone),
 		BundleID:              core.RawProjectContextID("/srv/repaired"),
 		ProjectDirectory:      wzPtr("/srv/repaired"),
 		TargetTemplateID:      "machine",
@@ -1776,8 +1777,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	dashboard.quotaProviders.settle()
 	readyOpenNewWizard(dashboard)
 	if create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); !ok ||
-		create.ProfileID != "" || create.Subagents != nil {
-		t.Fatalf("Auto Primary submits its own defaults: %#v", create)
+		create.ProfileID != "" || create.Subagents == nil || !create.Subagents.Equal(wzPolicyNone) {
+		t.Fatalf("Auto Primary shows all boxes clear: %#v", create)
 	}
 
 	terminal := newWizardsTerminal(120, 30)
@@ -2307,8 +2308,8 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 		t.Fatal("target check")
 	}
 	dashboard.ApplyProviderProfileSelection(check.Generation, "codex-1", nil)
-	if got := newWizard(dashboard).subagents.selected(); !wzEqual(got, core.SubagentPolicy{Mode: core.SubagentPolicyNative}) {
-		t.Fatalf("delegation %s, want Native", wzDebugPolicy(got))
+	if got := newWizard(dashboard).subagents.selected(); !wzEqual(got, wzPolicyNone) {
+		t.Fatalf("delegation %s, want no managed tools", wzDebugPolicy(got))
 	}
 	if step := newWizard(dashboard).step; step == WizardStepTarget {
 		t.Fatal("the target page advanced after the check")
@@ -2483,6 +2484,7 @@ func TestRawLocalhostUsesLocalProjectHistory(t *testing.T) {
 		CreateManagedWorktree: wzPtr(true),
 		WorkspaceID:           core.DefaultWorkspaceID,
 		ProfileID:             "kimi",
+		Subagents:             wzPtr(wzPolicyNone),
 		BundleID:              core.RawProjectContextID("/home/me/project"),
 		ProjectDirectory:      wzPtr("/home/me/project"),
 		TargetTemplateID:      "localhost",
@@ -3780,7 +3782,7 @@ func TestRemovingAMoveAttachmentInvalidatesAndRepreparesTheReview(t *testing.T) 
 	// Submit wraps to the attachment list; removing the selected directory
 	// changes the move selection and immediately starts a fresh preparation.
 	readyKey(dashboard, key(tea.KeyTab))
-	readyKey(dashboard, key(tea.KeyTab))
+	wzFocusIs(t, &resumeWizard(dashboard).form, WizardControlReviewAttachments)
 	newRequestID := wzPreparationRequest(t, readyKey(dashboard, key(tea.KeyDelete)), "removing an attachment should reprepare")
 	if newRequestID == oldRequestID {
 		t.Fatal("the removal reused the old request")
@@ -5932,9 +5934,9 @@ func TestRawResumeFastPathFailureWaitsForExplicitRetry(t *testing.T) {
 	}
 }
 
-func TestMoveComboboxMouseSelectionPreservesRecordUntilExplicitCommitAndReprepares(t *testing.T) {
+func TestMoveCheckboxMouseSelectionPreservesRecordAndReprepares(t *testing.T) {
 	mjolnir := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	native := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	workersOnly := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoOracle: true}
 	for _, size := range [][2]int{{120, 40}, {80, 32}, {60, 24}} {
 		width, height := size[0], size[1]
 		session := runningSession()
@@ -5943,6 +5945,9 @@ func TestMoveComboboxMouseSelectionPreservesRecordUntilExplicitCommitAndReprepar
 		session.Subagents = wzPtr(mjolnir)
 		dashboard := dashboardWithSession(session)
 		dashboard.config.Set(singleRawConfig())
+		config := &dashboard.config.Mut().Subagents
+		config.Straightforward = []core.SubagentChoice{{Model: "worker"}}
+		config.Oracle = []core.SubagentChoice{{Model: "advisor"}}
 		move, ok := dashboard.beginMove().(DashboardActionMoveSession)
 		if !ok || move.PreparationRequestID == nil || move.Subagents != nil {
 			t.Fatal("prepare")
@@ -5951,39 +5956,16 @@ func TestMoveComboboxMouseSelectionPreservesRecordUntilExplicitCommitAndReprepar
 		preparation.Selection.ProfileID = wzPtr("claude-1")
 		preparation.Selection.TargetTemplateID = wzPtr("local")
 		dashboard.ApplyMovePreparation(*move.PreparationRequestID, preparation)
-		resumeWizard(dashboard).form.Focus(WizardControlSubagents)
+		dashboard.takeSubagentDiscovery()
+		resumeWizard(dashboard).form.Focus(WizardControlOracle)
 		lines := capturedDrawn(dashboard, width, height)
-		label := point(lines, "Sub-agents")
-		for _, kind := range []tea.MouseMsg{tea.MouseClickMsg{Button: tea.MouseLeft}, tea.MouseReleaseMsg{Button: tea.MouseLeft}} {
-			dashboard.HandleMouse(mouseAt(kind, uv.Pos(label.X+12, label.Y)))
-			capturedDrawn(dashboard, width, height)
-		}
-		if !resumeWizard(dashboard).subagents.combo.IsOpen(WizardControlSubagents) {
-			t.Fatalf("%d: the combobox opens: %q", width, lines)
-		}
-		dashboard.HandleKey(key(tea.KeyUp))
-		capturedDrawn(dashboard, width, height)
-		dashboard.HandleKey(key(tea.KeyEscape))
-		if policy := resumeWizard(dashboard).subagents.policy; !wzEqual(policy, mjolnir) {
-			t.Fatalf("policy %s, want the recorded one", wzDebugPolicy(policy))
-		}
-		if resumeWizard(dashboard).preparation == nil {
-			t.Fatal("dismissing preview keeps preparation")
-		}
-		lines = capturedDrawn(dashboard, width, height)
-		label = point(lines, "Sub-agents")
-		for _, kind := range []tea.MouseMsg{tea.MouseClickMsg{Button: tea.MouseLeft}, tea.MouseReleaseMsg{Button: tea.MouseLeft}} {
-			dashboard.HandleMouse(mouseAt(kind, uv.Pos(label.X+12, label.Y)))
-			capturedDrawn(dashboard, width, height)
-		}
-		lines = capturedDrawn(dashboard, width, height)
-		choice := point(lines, "Native")
+		choice := point(lines, "Oracle")
 		for _, kind := range []tea.MouseMsg{tea.MouseClickMsg{Button: tea.MouseLeft}, tea.MouseReleaseMsg{Button: tea.MouseLeft}} {
 			dashboard.HandleMouse(mouseAt(kind, uv.Pos(choice.X+1, choice.Y)))
 			capturedDrawn(dashboard, width, height)
 		}
-		if policy := resumeWizard(dashboard).subagents.policy; !wzEqual(policy, native) {
-			t.Fatalf("policy %s, want Native", wzDebugPolicy(policy))
+		if policy := resumeWizard(dashboard).subagents.policy; !wzEqual(policy, workersOnly) {
+			t.Fatalf("policy %s, want worker-only", wzDebugPolicy(policy))
 		}
 		if resumeWizard(dashboard).preparation != nil {
 			t.Fatal("the committed choice drops the preparation")
@@ -5993,10 +5975,10 @@ func TestMoveComboboxMouseSelectionPreservesRecordUntilExplicitCommitAndReprepar
 		}
 		check, _ := dashboard.TakePrerequisiteCheck()
 		prepare, ok := check.(DashboardActionMoveSession)
-		if !ok || prepare.Subagents == nil || !wzEqual(*prepare.Subagents, native) || prepare.PreparationRequestID == nil {
-			t.Fatal("the committed Native choice must reach preparation")
+		if !ok || prepare.Subagents == nil || !wzEqual(*prepare.Subagents, workersOnly) || prepare.PreparationRequestID == nil {
+			t.Fatal("the committed worker-only choice must reach preparation")
 		}
-		// Hard-won: 5390a50d: the displayed Native choice was sealed as an omitted override.
+		// Hard-won: 5390a50d: the displayed delegation choice was sealed as an omitted override.
 		wrong := movePreparation()
 		wrong.Selection.ProfileID = wzPtr("claude-1")
 		wrong.Selection.TargetTemplateID = wzPtr("local")
@@ -6007,10 +5989,10 @@ func TestMoveComboboxMouseSelectionPreservesRecordUntilExplicitCommitAndReprepar
 			mode.form.Focus(WizardControlSubmit)
 		}
 		retry, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
-		if !ok || retry.Subagents == nil || !wzEqual(*retry.Subagents, native) || retry.PreparationRequestID == nil {
-			t.Fatal("a preparation that lost Native must be prepared again")
+		if !ok || retry.Subagents == nil || !wzEqual(*retry.Subagents, workersOnly) || retry.PreparationRequestID == nil {
+			t.Fatal("a preparation that lost worker-only must be prepared again")
 		}
-		wrong.Selection.Subagents = wzPtr(native)
+		wrong.Selection.Subagents = wzPtr(workersOnly)
 		if !dashboard.ApplyMovePreparation(*retry.PreparationRequestID, wrong) {
 			t.Fatal("the corrected preparation applies")
 		}
@@ -6018,8 +6000,8 @@ func TestMoveComboboxMouseSelectionPreservesRecordUntilExplicitCommitAndReprepar
 			mode.form.Focus(WizardControlSubmit)
 		}
 		executed, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
-		if !ok || executed.Subagents == nil || !wzEqual(*executed.Subagents, native) || executed.PreparationRequestID != nil {
-			t.Fatal("the move executes with Native")
+		if !ok || executed.Subagents == nil || !wzEqual(*executed.Subagents, workersOnly) || executed.PreparationRequestID != nil {
+			t.Fatal("the move executes with worker-only")
 		}
 	}
 }
@@ -6284,11 +6266,6 @@ func TestGoldenSingleChoiceFastPaths(t *testing.T) {
 	})
 }
 
-// wzCommit is a combobox commit of index on id.
-func wzCommit(id WizardControl, index int) chat.Interaction[WizardControl] {
-	return chat.InteractionComboBoxCommit[WizardControl]{ID: id, Index: index}
-}
-
 var (
 	wzPolicyNative  = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	wzPolicyMjolnir = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
@@ -6346,94 +6323,37 @@ func TestGoldenCreateDelegationAvailabilityAndSubmission(t *testing.T) {
 		dashboard.beginNewWizard()
 		newWizard(dashboard).step = WizardStepReview
 		dashboard.takeSubagentDiscovery()
-		want := wzPolicyNative
-		if configured {
-			want = wzPolicyMjolnir
-		}
-		wzPolicyIs(t, newWizard(dashboard).subagents.policy, want)
 		screen := strings.Join(drawn(dashboard, 140, 40), "\n")
-		wzContains(t, screen, "Sub-agents")
-		if !configured {
-			wzContains(t, screen, "Set up Mjolnir sub-agents")
-		}
 		fmt.Fprintf(&output, "=== configured=%t ===\n%s\n", configured, screen)
-		if subagents := wzCreateSubagents(t, dashboard); subagents != nil {
-			t.Fatalf("an untouched draft submits no delegation, got %s", wzDebugPolicy(*subagents))
+		if !configured {
+			wzPolicyIs(t, *wzCreateSubagents(t, dashboard), wzPolicyNone)
+			continue
 		}
-		if configured {
-			newWizard(dashboard).form.Focus(WizardControlOrchestrators)
+		if wzCreateSubagents(t, dashboard) != nil {
+			t.Fatal("unchanged worker defaults must be resolved at admission")
+		}
+		toggle := func(control WizardControl, want core.SubagentPolicy) {
+			t.Helper()
+			newWizard(dashboard).form.Focus(control)
 			drawn(dashboard, 140, 40)
 			dashboard.HandleKey(key(' '))
 			dashboard.takeSubagentDiscovery()
-			policy := wzCreateSubagents(t, dashboard)
-			if policy == nil {
-				t.Fatal("orchestrator opt-in must submit the delegation policy")
+			got := wzCreateSubagents(t, dashboard)
+			if got == nil || !got.Equal(want) {
+				t.Fatalf("submitted %+v, want %+v", got, want)
 			}
-			if !policy.OrchestratorsEnabled() {
-				t.Fatalf("policy %s enables no orchestrators", wzDebugPolicy(*policy))
-			}
-			screen := strings.Join(drawn(dashboard, 140, 40), "\n")
-			wzContains(t, screen, "Orchestrators")
-			fmt.Fprintf(&output, "=== orchestrators enabled ===\n%s\n", screen)
 		}
-		// None is available even without configured Mjolnir models.
-		newWizard(dashboard).form.Focus(WizardControlSubagents)
-		drawn(dashboard, 140, 40)
-		dashboard.HandleKey(key(tea.KeyEnter))
-		dashboard.HandleKey(key(tea.KeyEnd))
-		screen = strings.Join(drawn(dashboard, 140, 40), "\n")
-		fmt.Fprintf(&output, "=== configured=%t, selecting None ===\n%s\n", configured, screen)
-		dashboard.HandleKey(key(tea.KeyEnter))
-		dashboard.takeSubagentDiscovery()
-		action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
-		if create, ok := action.(DashboardActionCreateSession); !ok || create.Subagents == nil || !wzEqual(*create.Subagents, wzPolicyNone) {
-			t.Fatalf("action %s, want a creation with None", wzDebug(action))
-		}
-		fmt.Fprintf(&output, "action: %s\n", wzDebug(action))
-		// The remembered selection must survive opening another draft.
-		wzRememberPolicy(dashboard, "", wzPolicyNone)
+		oracleOnly := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+		toggle(WizardControlWorkers, oracleOnly)
+		fmt.Fprintf(&output, "=== oracle only ===\n%s\n", strings.Join(drawn(dashboard, 140, 40), "\n"))
+		toggle(WizardControlOrchestrators, core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true})
+		fmt.Fprintf(&output, "=== orchestrators enabled ===\n%s\n", strings.Join(drawn(dashboard, 140, 40), "\n"))
+		toggle(WizardControlWorkers, oracleOnly)
+		toggle(WizardControlOracle, wzPolicyNone)
+		wzRememberPolicy(dashboard, "", oracleOnly)
 		dashboard.beginNewWizard()
 		dashboard.takeSubagentDiscovery()
-		wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyNone)
-	}
-	// DSH has sub-agents of its own, so Native is offered. Create starts on
-	// the remembered choice, falls back to Native when a remembered Mjolnir
-	// is unconfigured, and submits what it shows.
-	for _, scenario := range []struct {
-		remembered core.SubagentPolicy
-		configured bool
-		expected   core.SubagentPolicy
-	}{
-		{wzPolicyNative, true, wzPolicyNative},
-		{wzPolicyMjolnir, true, wzPolicyMjolnir},
-		{wzPolicyMjolnir, false, wzPolicyNative},
-	} {
-		dashboard := dashboardWithSession(stoppedSession())
-		wzSetProfileKind(dashboard, "codex-1", core.HarnessKindDsh)
-		if scenario.configured {
-			dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "model"}}
-		}
-		wzRememberPolicy(dashboard, "", scenario.remembered)
-		dashboard.beginNewWizard()
-		dsh := profileChoiceProfile("codex-1")
-		wizard := newWizard(dashboard)
-		wizard.setProfileChoice(dsh)
-		wizard.step = WizardStepReview
-		dashboard.takeSubagentDiscovery()
-		wzPolicyIs(t, newWizard(dashboard).subagents.selected(), scenario.expected)
-		if policies := newWizard(dashboard).subagents.policies(); !slices.Equal(policies, []string{"Native", "Mjolnir", "None"}) {
-			t.Fatalf("policies %q", policies)
-		}
-		newWizard(dashboard).form.Focus(WizardControlSubagents)
-		drawn(dashboard, 140, 40)
-		dashboard.HandleKey(key(tea.KeyEnter))
-		screen := strings.Join(drawn(dashboard, 140, 40), "\n")
-		fmt.Fprintf(&output, "=== DSH, remembered %s, configured=%t ===\n%s\n",
-			wzDebugPolicy(scenario.remembered), scenario.configured, screen)
-		dashboard.HandleKey(key(tea.KeyEnter))
-		if subagents := wzCreateSubagents(t, dashboard); subagents == nil || !wzEqual(*subagents, scenario.expected) {
-			t.Fatalf("submitted %v, want %s", subagents, wzDebugPolicy(scenario.expected))
-		}
+		wzPolicyIs(t, newWizard(dashboard).subagents.policy, oracleOnly)
 	}
 	core.AssertGolden(t, "testdata", "create-delegation", output.String())
 }
@@ -6452,74 +6372,31 @@ func TestMoveUnconfiguredDelegationRetainsNoneUntilChanged(t *testing.T) {
 	if reason, ok := wizard.subagents.unavailableReason(); !ok || !strings.Contains(reason, "Settings") {
 		t.Fatalf("reason %q (%t)", reason, ok)
 	}
-	if wizard.subagents.selectPolicy(1) {
+	if wizard.subagents.toggle(WizardControlWorkers) {
 		t.Fatal("unconfigured Mjolnir cannot be chosen")
 	}
 	if change := resumeWizard(dashboard).subagentChange(dashboard); change != nil {
 		t.Fatalf("change %s, want none", wzDebugPolicy(*change))
 	}
-	wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), "Set up Mjolnir sub-agents")
+	wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), "Set up workers")
 }
 
 func TestDelegationRejectsDisabledMjolnirOnCreateAndMove(t *testing.T) {
-	draft := newSubagentDraft(wzPolicyNative)
+	draft := newSubagentDraft(wzPolicyNone)
 	configuration := config()
+	configuration.Subagents.Oracle = []core.SubagentChoice{{Model: "advisor"}}
 	draft.updateChoices("claude-1", &configuration)
-	if draft.selectPolicy(1) {
-		t.Fatal("unconfigured Mjolnir cannot be chosen")
+	if draft.toggle(WizardControlWorkers) || !draft.toggle(WizardControlOracle) {
+		t.Fatal("the oracle should work without a worker pool")
 	}
-	if reason, ok := draft.unavailableReason(); !ok || !strings.Contains(reason, "Settings") {
-		t.Fatalf("reason %q (%t)", reason, ok)
-	}
-	setKind := func(kind core.HarnessKind) {
-		profile := configuration.Profiles["claude-1"]
-		profile.Kind = kind
-		configuration.Profiles["claude-1"] = profile
-	}
-	setKind(core.HarnessKindKimi)
+	wzPolicyIs(t, draft.selected(), core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true})
+	profile := configuration.Profiles["claude-1"]
+	profile.Kind = core.HarnessKindKimi
+	configuration.Profiles["claude-1"] = profile
 	draft.updateChoices("claude-1", &configuration)
-	if draft.selectPolicy(1) {
+	if draft.toggle(WizardControlWorkers) || draft.toggle(WizardControlOracle) {
 		t.Fatal("Kimi cannot use Mjolnir")
 	}
-	if reason, ok := draft.unavailableReason(); !ok || !strings.Contains(reason, "Claude, Codex, DSH, or OpenCode") {
-		t.Fatalf("reason %q (%t)", reason, ok)
-	}
-	// DSH has native sub-agents now, so it lists all three and keeps
-	// Native. Unconfigured Mjolnir stays disabled.
-	setKind(core.HarnessKindDsh)
-	draft.updateChoices("claude-1", &configuration)
-	if policies := draft.policies(); !slices.Equal(policies, []string{"Native", "Mjolnir", "None"}) {
-		t.Fatalf("policies %q", policies)
-	}
-	if enabled := draft.enabledPolicies(); !slices.Equal(enabled, []bool{true, false, true}) {
-		t.Fatalf("enabled %v", enabled)
-	}
-	wzPolicyIs(t, draft.selected(), wzPolicyNative)
-	if draft.selectPolicy(1) {
-		t.Fatal("unconfigured Mjolnir cannot be chosen")
-	}
-	if !draft.selectPolicy(2) {
-		t.Fatal("None can be chosen")
-	}
-	wzPolicyIs(t, draft.selected(), wzPolicyNone)
-	// Antigravity has no native sub-agents of its own, so Native reads as
-	// None.
-	setKind(core.HarnessKindAntigravity)
-	draft.updateChoices("claude-1", &configuration)
-	if policies := draft.policies(); !slices.Equal(policies, []string{"Mjolnir", "None"}) {
-		t.Fatalf("policies %q", policies)
-	}
-	if enabled := draft.enabledPolicies(); !slices.Equal(enabled, []bool{false, true}) {
-		t.Fatalf("enabled %v", enabled)
-	}
-	wzPolicyIs(t, draft.selected(), wzPolicyNone)
-	if draft.selectPolicy(0) {
-		t.Fatal("unconfigured Mjolnir cannot be chosen")
-	}
-	if draft.selectPolicy(1) {
-		t.Fatal("Native shown as None is already None")
-	}
-	wzPolicyIs(t, draft.selected(), wzPolicyNone)
 }
 
 // wzMjolnirWith is Mjolnir delegation with model as the straightforward
@@ -6545,7 +6422,7 @@ func TestCreateDelegationTracksProfileAvailabilityInBothDirections(t *testing.T)
 		expected core.SubagentPolicy
 	}{
 		{supported, wzMjolnirWith("codex-model")},
-		{unsupported, wzPolicyNative},
+		{unsupported, wzPolicyNone},
 		{supported, wzMjolnirWith("codex-model")},
 	} {
 		newWizard(dashboard).setProfileChoice(step.profile)
@@ -6561,7 +6438,7 @@ func TestCreateDelegationTracksProfileAvailabilityInBothDirections(t *testing.T)
 	newWizard(dashboard).setProfileChoice(unsupported)
 	dashboard.takeSubagentDiscovery()
 	wizard := newWizard(dashboard)
-	wizard.subagents.apply(wzCommit(WizardControlSubagents, 0))
+	wizard.subagents.toggle(WizardControlWorkers)
 	wizard.setProfileChoice(supported)
 	dashboard.takeSubagentDiscovery()
 	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzMjolnirWith("codex-model"))
@@ -6589,13 +6466,11 @@ func TestCreateDelegationTracksConfigAvailabilityWithoutOverwritingExplicitChoic
 	subagents().Straightforward = nil
 	subagents().Subtle = []core.SubagentChoice{choice}
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
-	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyNative)
+	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyNone)
 	if message, ok := newWizard(dashboard).subagents.error(); ok {
 		t.Fatalf("error %q", message)
 	}
-	if selection := newWizard(dashboard).subagents.createSelection(); selection != nil {
-		t.Fatalf("selection %s, want none", wzDebugPolicy(*selection))
-	}
+	wzPolicyIs(t, *newWizard(dashboard).subagents.createSelection(), wzPolicyNone)
 	subagents().Straightforward = []core.SubagentChoice{choice}
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
 	wizard = newWizard(dashboard)
@@ -6603,15 +6478,16 @@ func TestCreateDelegationTracksConfigAvailabilityWithoutOverwritingExplicitChoic
 	if selection := wizard.subagents.createSelection(); selection != nil {
 		t.Fatalf("selection %s, want none", wzDebugPolicy(*selection))
 	}
-	wizard.subagents.apply(wzCommit(WizardControlSubagents, 1))
+	wizard.subagents.toggle(WizardControlWorkers)
+	wizard.subagents.toggle(WizardControlWorkers)
 	subagents().Straightforward = nil
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
-	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyNative)
+	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyNone)
 	subagents().Straightforward = []core.SubagentChoice{choice}
 	wzRememberPolicy(dashboard, "", wzPolicyNative)
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{})
-	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyMjolnir)
-	if selection := newWizard(dashboard).subagents.createSelection(); selection == nil || !wzEqual(*selection, wzPolicyMjolnir) {
+	wzPolicyIs(t, newWizard(dashboard).subagents.policy, core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoOracle: true})
+	if selection := newWizard(dashboard).subagents.createSelection(); selection == nil || !selection.WorkersEnabled() || selection.OracleEnabled() {
 		t.Fatalf("selection %v, want Mjolnir", selection)
 	}
 }
@@ -6844,7 +6720,7 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		}
 		dashboard.takeSubagentDiscovery()
 		wizard := resumeWizard(dashboard)
-		if wizard.subagents.orchestratorsAvailable() {
+		if wizard.subagents.orchestratorsConfigured {
 			t.Fatal("a sub-agent cannot add another orchestrator level")
 		}
 		if wizard.step != WizardStepReview {

@@ -287,7 +287,7 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 			} else if record := d.SessionRecord(wizard.sessionID); record != nil && record.Subagents != nil {
 				prepared = *record.Subagents
 			}
-			if !wizardSubagentPolicyEqual(wizard.subagents.shown(&prepared), *drafted) {
+			if !wizard.subagents.shown(&prepared).Equal(*drafted) {
 				wizard.preparation = nil
 				return d.startMovePreparation(wizard)
 			}

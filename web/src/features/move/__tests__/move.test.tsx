@@ -135,12 +135,12 @@ afterEach(() => {
 });
 
 describe('move session', () => {
-  it('inherits an unchanged saved policy and sends an explicitly changed mode', async () => {
+  it('preserves pinned models, applies checkbox dependencies and omits a reverted edit', async () => {
     const row = liveRow('s1', { ...SESSION, subagents: {
       mode: 'mjolnir', straightforward: { model: 'pinned' }, orchestrators: true,
     } });
     useSessionStore.getState().applySnapshot(snapshot([row], {
-      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [], orchestrators_configured: true },
     }));
     const selections: MoveSelection[] = [];
     mockFetch({
@@ -155,12 +155,15 @@ describe('move session', () => {
     await waitFor(() => expect(selections).toHaveLength(1));
     expect(selections[0]).not.toHaveProperty('subagents');
 
-    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'native' } });
+    fireEvent.click(screen.getByLabelText('Workers'));
+    expect(screen.getByLabelText('Orchestrators')).not.toBeChecked();
+    expect(screen.getByLabelText('Oracle')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections).toHaveLength(2));
-    expect(selections[1].subagents).toEqual({ mode: 'native' });
+    expect(selections[1].subagents).toEqual({ mode: 'mjolnir', no_workers: true, straightforward: { model: 'pinned' } });
 
-    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'mjolnir' } });
+    fireEvent.click(screen.getByLabelText('Orchestrators'));
+    expect(screen.getByLabelText('Workers')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections).toHaveLength(3));
     expect(selections[2]).not.toHaveProperty('subagents');
@@ -810,7 +813,7 @@ describe('move session', () => {
 
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     expect(screen.getByText('Move me')).toBeInTheDocument();
-    expect(screen.queryByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
     expect(screen.getByText(/2 CPUs · 8 GiB RAM/)).toBeInTheDocument();
 
     const prepare = screen.getByRole('button', { name: 'Prepare move' });

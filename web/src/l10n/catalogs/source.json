@@ -293,20 +293,6 @@
         ]
       }
     },
-    "sub-agent policy": {
-      "Native": {
-        "in": [
-          "web/src/features/move/MoveView.tsx",
-          "web/src/features/new-session/NewSessionView.tsx"
-        ]
-      },
-      "None": {
-        "in": [
-          "web/src/features/move/MoveView.tsx",
-          "web/src/features/new-session/NewSessionView.tsx"
-        ]
-      }
-    },
     "sub-agent state": {
       "cancelled": {
         "in": [
@@ -1976,11 +1962,6 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
-    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Confirm": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
@@ -2539,7 +2520,7 @@
     },
     "Delegation": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/Delegation.tsx"
       ]
     },
     "Delete": {
@@ -4765,6 +4746,7 @@
     },
     "Oracle": {
       "in": [
+        "web/src/features/Delegation.tsx",
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
@@ -4775,7 +4757,7 @@
     },
     "Orchestrators": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/Delegation.tsx",
         "web/src/features/usage/usageMath.ts"
       ]
     },
@@ -6408,12 +6390,6 @@
         "desktop/src/app/Conversation.tsx"
       ]
     },
-    "Sub-agent policy": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Sub-agents": {
       "in": [
         "web/src/components/shell/routeMeta.ts",
@@ -7469,19 +7445,9 @@
         "desktop/src/app/DesktopTriageSettings.tsx"
       ]
     },
-    "Use saved choice (%s)": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Use the destination's default resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
-      ]
-    },
-    "Use the launch default": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": {
@@ -7570,6 +7536,16 @@
       "in": [
         "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/stores/activityFeed.ts"
+      ]
+    },
+    "Worker models": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Workers": {
+      "in": [
+        "web/src/features/Delegation.tsx"
       ]
     },
     "Working": {

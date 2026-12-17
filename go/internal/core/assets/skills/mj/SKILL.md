@@ -148,8 +148,8 @@ child sessions in the same target and filesystem:
   marked as an error when some or all recipients fail, so check every entry and
   resend only to recipients whose entry has `accepted: false`.
 - `close` — stop a child and keep its conversation.
-- `ask_oracle` — available to workspace owners with Mjolnir delegation and a
-  configured oracle. Both `native` and `none` disable it. Consult a
+- `ask_oracle` — available to workspace owners with Oracle checked and a
+  configured oracle. Workers are optional. Both `native` and `none` disable it. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,
   facts, explicit constraints, and file:line evidence (for open design choices
   and review check-ins, consult blind first without pitching a preferred fix

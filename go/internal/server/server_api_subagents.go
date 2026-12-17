@@ -288,7 +288,7 @@ func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend
 	if taskType == core.SubagentTaskTypeOracle {
 		return SubagentSelection{}, ApiFailureBadRequestf("task_type `oracle` is reserved for the read-only oracle and cannot be spawned as a sub-agent")
 	}
-	if !policy.UsesMjolnir() {
+	if !policy.AllowsSpawn(taskType == core.SubagentTaskTypeOrchestrator) {
 		return SubagentSelection{}, ApiFailureConflictf("this session does not allow Mjolnir sub-agents")
 	}
 	config, err := backend.SubagentConfig(ctx)

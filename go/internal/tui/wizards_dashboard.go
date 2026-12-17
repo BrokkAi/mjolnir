@@ -173,8 +173,7 @@ func (d *DashboardState) handleWizardEvent(event tea.Msg, wizard WizardDraft) Da
 		d.mode = wizard.IntoMode()
 		return action
 	}
-	interaction := wizard.RouteExtraInteraction(rest)
-	if interaction = wizard.MountsMut().accessCombo.Route(interaction); interaction != nil {
+	if interaction := wizard.MountsMut().accessCombo.Route(rest); interaction != nil {
 		toggleProvider := false
 		if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft {
 			if area, ok := wizard.Form().ControlArea(WizardControlProfileList); ok && release.X < area.Min.X+4 {
