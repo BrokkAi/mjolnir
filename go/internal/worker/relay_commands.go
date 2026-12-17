@@ -391,16 +391,20 @@ func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) er
 	return err
 }
 
-func (r *DurableRelay) cancellableAutonomousTurn() (uint64, bool) {
-	if r.snapshot.ActivePrompt != nil ||
-		(r.harnessTurns != HarnessTurnPolicyClaudeAdapter && r.harnessTurns != HarnessTurnPolicyAntigravity) {
-		return 0, false
+// Goal controls govern continuation. Esc interrupts the running turn, even
+// when Codex started it inside a prompt that has since finished.
+func (r *DurableRelay) cancellableHarnessTurn() *core.StoredHarnessTurn {
+	if r.snapshot.ActivePrompt != nil {
+		return nil
 	}
-	turn := r.snapshot.AutonomousHarnessTurn()
-	if turn == nil {
-		return 0, false
+	switch r.harnessTurns {
+	case HarnessTurnPolicyCodexAdapter:
+		return r.snapshot.HarnessTurn
+	case HarnessTurnPolicyClaudeAdapter, HarnessTurnPolicyAntigravity:
+		return r.snapshot.AutonomousHarnessTurn()
+	default:
+		return nil
 	}
-	return turn.FirstOrdinal, true
 }
 
 func goalResumeInFlight(dispatch core.RelayDispatchRecord) bool {
@@ -417,9 +421,9 @@ func (r *DurableRelay) OwnsUnpromptedInterrupt(target core.TurnInterruptTarget) 
 	}
 	switch target := target.(type) {
 	case core.TurnInterruptTargetAutonomous:
-		ordinal, ok := r.cancellableAutonomousTurn()
+		turn := r.cancellableHarnessTurn()
 		stop := r.snapshot.CancellingHarnessTurn
-		return ok && ordinal == target.StartOrdinal &&
+		return turn != nil && turn.FirstOrdinal == target.StartOrdinal &&
 			stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied
 	case core.TurnInterruptTargetGoalResume:
 		dispatch, ok := r.snapshot.Dispatches[target.CommandID]
@@ -452,8 +456,8 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 			return core.TurnInterruptTargetQueuedRestart{CommandID: queued.CommandID}
 		}
 	}
-	if ordinal, ok := r.cancellableAutonomousTurn(); ok {
-		return core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal}
+	if turn := r.cancellableHarnessTurn(); turn != nil {
+		return core.TurnInterruptTargetAutonomous{StartOrdinal: turn.FirstOrdinal}
 	}
 	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
 		if goalResumeInFlight(r.snapshot.Dispatches[commandID]) {
@@ -1335,11 +1339,6 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	if refusal != nil {
 		return invalidState(refusal.Error())
 	}
-	// Claude and Antigravity can cancel a cycle they started on their own.
-	// Codex native goals have their own controls. An in-flight native resume
-	// is also cancellable without a prompt.
-	cancellableHarnessTurn := (r.harnessTurns == HarnessTurnPolicyClaudeAdapter || r.harnessTurns == HarnessTurnPolicyAntigravity) &&
-		r.snapshot.HarnessTurn != nil
 	if _, cancel := command.(core.RelayCommandCancel); cancel {
 		recovery := r.snapshot.Continuation.QuotaRecovery
 		resumeInFlight := false
@@ -1353,7 +1352,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		if (recovery == nil || recovery.Submitted) &&
 			r.snapshot.ActivePrompt == nil &&
 			!resumeInFlight &&
-			!cancellableHarnessTurn &&
+			r.cancellableHarnessTurn() == nil &&
 			(retry == nil || retry.Submitted) {
 			message := "there is no active prompt to cancel"
 			if r.snapshot.HarnessTurn != nil {

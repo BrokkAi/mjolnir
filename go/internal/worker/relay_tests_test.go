@@ -2908,26 +2908,40 @@ func TestCodexGoalTurnsBlockReplacementAfterThePromptFinishes(t *testing.T) {
 	if state.SafeForCheckpoint(core.HarnessKindCodex) {
 		t.Fatal("a running goal is not safe for a checkpoint")
 	}
-	submitRelay(relay, "stop-tail", core.RelayCommandCancelTurn{})
-	rtMust(relay.ClaimPendingCommands(true))
-	rtMust(relay.RecordCommandCompleted("stop-tail", core.RelayCommandOutcomeCancelled{}))
-	if relay.snapshot.CancellingHarnessTurn != nil {
-		t.Fatal("the cancel completed")
+	stop := func(id string) {
+		t.Helper()
+		// A native turn can start before or after the prompt finishes.
+		target := core.TurnInterruptTargetAutonomous{StartOrdinal: relay.snapshot.HarnessTurn.FirstOrdinal}
+		command := core.RelayCommandCancelTurnTarget{Target: target}
+		controls := relay.OperationalState().TurnControls
+		rtEqual(t, controls.Interrupt, core.RelayCommand(command))
+		rtEqual(t, controls.Primary.Command, controls.Interrupt)
+		submitRelay(relay, id, controls.Interrupt)
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		rtEqual(t, len(claimed), 1)
+		rtEqual(t, claimed[0].CommandID, id)
+		if !relay.OwnsUnpromptedInterrupt(target) {
+			t.Fatal("the ACP loop must accept the stop")
+		}
+		rtMust(relay.RecordCommandCompleted(id, core.RelayCommandOutcomeCancelled{}))
+		rtEqual(t, relay.OperationalState().TurnControls.Status, core.TurnControlStatusPending)
 	}
+	stop("stop-tail")
 	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"execution":{"version":1,"status":"idle","turnId":"autonomous"}}`)))
 	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateIdle)
 	rtEqual(t, relay.OperationalState().TurnCompletion, completion)
 	if settled, ok := rtLastObservation(t, relay).(core.RelayObservationHarnessTurnSettled); !ok || settled.Autonomous != nil {
 		t.Fatalf("unexpected last observation %#v", rtLastObservation(t, relay))
 	}
+	if relay.OperationalState().TurnControls.Interrupt != nil {
+		t.Fatal("an active goal between turns has nothing to interrupt")
+	}
 	if state := relay.OperationalState(); state.SafeToReplace(core.HarnessKindCodex) {
 		t.Fatal("between goal turns is not safe to kill")
 	}
 	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"execution":{"version":1,"status":"running","turnId":"next"}}`)))
 	start := relay.snapshot.AutonomousHarnessTurn().FirstOrdinal
-	submitRelay(relay, "stop-goal", core.RelayCommandCancelTurn{})
-	rtMust(relay.ClaimPendingCommands(true))
-	rtMust(relay.RecordCommandCompleted("stop-goal", core.RelayCommandOutcomeCancelled{}))
+	stop("stop-goal")
 	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"execution":{"version":1,"status":"idle","turnId":"next"}}`)))
 	settled, ok := rtLastObservation(t, relay).(core.RelayObservationHarnessTurnSettled)
 	if !ok || settled.Autonomous == nil || settled.Autonomous.StartOrdinal != start || settled.Autonomous.StopReason != "cancelled" {
@@ -3381,8 +3395,7 @@ func TestAClaudeHarnessTurnSettlesOnItsResultAndNotOnTheOriginMarker(t *testing.
 
 // Stop while Claude Code works on its own after a background task sends
 // `session/cancel`; an unanswered Stop ends even an announced turn after
-// the grace period. With nothing running, or during a Codex goal turn,
-// Stop is still refused.
+// the grace period. With nothing running, Stop is refused.
 //
 // Hard-won: 4c379acf: Stop was unavailable while Claude ran a cycle started by a completed background task.
 // Hard-won: #1530: an announced Claude turn whose task never ended ignored Stop and blocked the queue for hours.
@@ -3498,14 +3511,6 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 	if replay.snapshot.HarnessTurn != nil {
 		t.Fatal("the ended turn stays ended")
 	}
-
-	codex := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
-	codex.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
-	rtMust(codex.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
-	if codex.OperationalState().HarnessTurn == nil {
-		t.Fatal("the Codex goal turn is open")
-	}
-	rtEqual(t, refused(codex, "cancel-codex"), "the agent is working on its own after a background task; there is no prompt to cancel")
 }
 
 // rtStringSet is a BTreeSet<String> of the given members.
@@ -7274,7 +7279,31 @@ func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
 	}
 }
 
-func TestAutonomousInterruptIsWithheldForCodexAndRevalidatedBeforeSend(t *testing.T) {
+func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	update := func(status, id string) {
+		rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(fmt.Sprintf(
+			`{"execution":{"version":1,"status":%q,"turnId":%q}}`, status, id))))
+	}
+	update("running", "first")
+	submitRelay(relay, "queued-prompt", prompt("run next"))
+	stop := relay.OperationalState().TurnControls.Interrupt
+	submitRelay(relay, "interrupt", stop)
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt")
+	update("running", "second")
+	update("idle", "first")
+	if relay.OwnsUnpromptedInterrupt(stop.(core.RelayCommandCancelTurnTarget).Target) {
+		t.Fatal("the old interrupt still targets the successor")
+	}
+	rtMust(relay.RecordCommandRejected("interrupt", core.OutcomeReasonAdmissionRejected, core.PublicRefusalTurnChanged))
+	rtRefused(t, relay, "stale-interrupt", stop)
+	rtNoClaims(t, relay)
+	update("idle", "second")
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "queued-prompt")
+}
+
+func TestAutonomousInterruptIsRevalidatedBeforeSend(t *testing.T) {
 	for _, policy := range []HarnessTurnPolicy{
 		HarnessTurnPolicyClaudeAdapter,
 		HarnessTurnPolicyAntigravity,
@@ -7288,13 +7317,6 @@ func TestAutonomousInterruptIsWithheldForCodexAndRevalidatedBeforeSend(t *testin
 			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
 		}
 		published := relay.OperationalState().TurnControls.Interrupt
-		if policy == HarnessTurnPolicyCodexAdapter {
-			if published != nil {
-				t.Fatalf("%#v", published)
-			}
-			rtRefused(t, relay, "autonomous-interrupt", command)
-			continue
-		}
 		rtEqual(t, published, command)
 		submitRelay(relay, "autonomous-interrupt", command)
 		rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "autonomous-interrupt")

@@ -2544,7 +2544,11 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	}
 	resumedNative := resumeRunning && slices.ContainsFunc(r.pendingNativeResumes, resumesGoal)
 	codex := r.harnessTurns == HarnessTurnPolicyCodexAdapter
-	if (codex && !nativeBefore && nativeAfter.Running()) || (resumedNative && r.snapshot.HarnessTurn == nil) {
+	// A new native turn can be reported before the old idle update. Give it
+	// its own ordinal so an interrupt in transit cannot follow it.
+	codexStart := codex && nativeAfter.Running() &&
+		(!nativeBefore || !relayOptionalStringEqual(r.snapshot.Goal.Execution.TurnID, nativeAfter.Execution.TurnID))
+	if codexStart || (resumedNative && r.snapshot.HarnessTurn == nil) {
 		if _, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()}); err != nil {
 			return 0, err
 		}
