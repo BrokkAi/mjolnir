@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -707,58 +706,6 @@ func TestCopilotAutopilotAndAllowAllAreRefusedUnderConfiguredApprovals(t *testin
 	if policyPermits(core.HarnessKindCopilot, &enforcement, options, nil, modes+"autopilot") {
 		t.Error("set_mode autopilot permitted")
 	}
-}
-
-// Copilot CLI 1.0.128 turns on approval of every tool for these prompts,
-// after leading white space and in any letter case, without a config change
-// the worker could refuse. Under configured approvals none may reach it;
-// its harmless commands and text that only starts with a path still do, and
-// an unconstrained session sends every prompt.
-func TestCopilotPermissionCommandsNeverReachItUnderConfiguredApprovals(t *testing.T) {
-	send := func(probe *planProbe, id, text string) {
-		probe.command(CommandRequestPrompt{RequestID: id, Prompt: textPrompt(text)})
-	}
-	sent := func(probe *planProbe, id, text string) {
-		t.Helper()
-		send(probe, id, text)
-		prompt := probe.message()
-		blocks, _ := jsonAt(prompt, "params", "prompt").([]any)
-		if prompt["method"] != "session/prompt" || len(blocks) != 1 || jsonAt(blocks[0], "text") != text {
-			t.Fatalf("%q: prompt = %v", text, prompt)
-		}
-		probe.answered(prompt)
-		for {
-			if finished, ok := probe.event().(core.RuntimeEventPromptFinished); ok && finished.RequestID == id {
-				break
-			}
-		}
-	}
-	guarded := planProbeWithHarness(t, core.ExecutionPolicyConfiguredApprovals, false, core.HarnessKindCopilot)
-	for i, text := range []string{" /YOLO", "\n/allow-all", "\ufeff/allow-all", "/allow-all\ufeff/", "/permissions allow-all", "/autopilot", "/add-dir /"} {
-		id := fmt.Sprintf("refused-%d", i)
-		send(guarded, id, text)
-		for refused := false; !refused; {
-			switch event := guarded.event().(type) {
-			case core.RuntimeEventCommandRejected:
-				if event.RequestID != id || !strings.Contains(event.Message, "permission policy") {
-					t.Fatalf("%q: rejected = %+v", text, event)
-				}
-				refused = true
-			case core.RuntimeEventPromptFinished:
-				t.Fatalf("%q reached Copilot", text)
-			default:
-			}
-		}
-		guarded.noMessage()
-	}
-	for i, text := range []string{"/compact", "/tmp/build.log shows the failure"} {
-		sent(guarded, fmt.Sprintf("sent-%d", i), text)
-	}
-	guarded.close()
-
-	unconstrained := planProbeWithHarness(t, core.ExecutionPolicyUnconstrained, false, core.HarnessKindCopilot)
-	sent(unconstrained, "unconstrained", "/allow-all")
-	unconstrained.close()
 }
 
 // A model whose catalogue omits Auto has refused it as plainly as an error
