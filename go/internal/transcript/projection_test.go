@@ -2522,6 +2522,20 @@ func TestARejectedCommandNoticeDoesNotShowTheCommandID(t *testing.T) {
 	}
 }
 
+func TestStaleInterruptExplainsTheHandoffInTheConversation(t *testing.T) {
+	session := core.MaterializedSessionEmpty("stale-stop")
+	projectionApplyObservation(t, &session, core.RelayObservationCommandRejected{
+		CommandID: "old-stop", Command: core.RelayCommandKindCancelTurn, Message: core.InterruptTurnChanged,
+	})
+	if len(session.Transcript) != 1 {
+		t.Fatalf("expected one notice, got %v", session.Transcript)
+	}
+	line, ok := session.Transcript[0].Body.(core.TranscriptBodySystem)
+	if !ok || line.Text != core.InterruptTurnChanged || line.Words == nil || line.Words.In(l10n.For("fr")) == line.Text {
+		t.Fatalf("expected a translated interrupt notice, got %+v", line)
+	}
+}
+
 func TestControlCommandOutcomesDoNotEndAnActivePrompt(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	session.AppliedEventOrdinal = 2

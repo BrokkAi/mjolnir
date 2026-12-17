@@ -988,3 +988,58 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		t.Fatalf("steering does not fail the runtime: %v", err)
 	}
 }
+
+// Codex can announce the next turn before the prompt RPC answers. The Stop
+// for the original prompt arrives after the handoff, with no permission wait.
+func TestCodexInterruptCannotAdoptASuccessorBeforePromptReply(t *testing.T) {
+	probe := planProbeWithHarness(t, core.ExecutionPolicyConfiguredApprovals, false, core.HarnessKindCodex)
+	announce := func(status, id string) {
+		t.Helper()
+		probe.send(map[string]any{
+			"jsonrpc": "2.0", "method": "session/update",
+			"params": map[string]any{"sessionId": "plan-session", "update": map[string]any{
+				"sessionUpdate": "session_info_update", "_meta": map[string]any{
+					"execution": map[string]any{"version": 1, "status": status, "turnId": id},
+				},
+			}},
+		})
+		waitForRuntimeEvent(t, probe.events, func(event core.RuntimeEvent) bool {
+			update, ok := acpTestsUpdateValue(t, event)
+			return ok && acpTestsGet(update, "_meta", "execution", "turnId") == id
+		})
+	}
+	start := func(id string) map[string]any {
+		probe.command(acpTestsPromptRequest(id, "go"))
+		prompt := probe.message()
+		if prompt["method"] != "session/prompt" {
+			t.Fatalf("expected prompt, got %v", prompt)
+		}
+		return prompt
+	}
+	prompt := start("original-prompt")
+	announce("running", "first")
+	announce("running", "second")
+	probe.command(CommandRequestCancelTurnFor{RequestID: "old-stop", ActivePromptID: "original-prompt"})
+	event := probe.event()
+	if rejected, ok := event.(core.RuntimeEventCommandRejected); !ok || rejected.RequestID != "old-stop" || rejected.Message != core.InterruptTurnChanged {
+		t.Fatalf("expected a visible refusal for the stale stop, got %+v", event)
+	}
+	probe.noMessage()
+	probe.answered(prompt)
+	probe.finished()
+	announce("idle", "second")
+
+	// The next prompt owns its own native execution.
+	next := start("next-prompt")
+	announce("running", "third")
+	probe.command(CommandRequestCancelTurnFor{RequestID: "new-stop", ActivePromptID: "next-prompt"})
+	if msg := probe.message(); msg["method"] != "session/cancel" {
+		t.Fatalf("expected cancel for the new turn, got %v", msg)
+	}
+	probe.result(next, map[string]any{"stopReason": "cancelled"})
+	waitForRuntimeEvent(t, probe.events, func(event core.RuntimeEvent) bool {
+		finished, ok := event.(core.RuntimeEventPromptFinished)
+		return ok && finished.RequestID == "next-prompt"
+	})
+	probe.close()
+}

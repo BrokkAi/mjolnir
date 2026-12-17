@@ -450,6 +450,19 @@ type GoalRecoveryContext struct {
 	State   GoalState
 	Request *string
 	Journal GoalJournal
+	// The first execution announced since the prompt was sent. Apply
+	// replaces execution records, so this stays bound across a handoff.
+	PromptExecution *GoalExecution
+}
+
+// Apply updates the live bridge state before the relay receives the update.
+func (c *GoalRecoveryContext) Apply(update *acp.SessionUpdate) error {
+	previous := c.State.Execution
+	_, err := c.State.Apply(update)
+	if c.State.Execution != previous && c.PromptExecution == nil && c.State.Running() {
+		c.PromptExecution = c.State.Execution
+	}
+	return err
 }
 
 func (c *GoalRecoveryContext) Asking() bool {

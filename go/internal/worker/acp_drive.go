@@ -1313,7 +1313,7 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	}
 	suppressCodexSandboxWarning(harness, spec.ExecutionPolicy, &update)
 	goal, unlockGoal := spec.GoalRecovery.Lock()
-	_, err = goal.State.Apply(&update)
+	err = goal.Apply(&update)
 	unlockGoal()
 	if err != nil {
 		return rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", err.Error())
@@ -1710,20 +1710,17 @@ func (s *servedSession) tryBeginCancel(active ActivePrompt) (bool, <-chan struct
 	return started, writing
 }
 
-var errPromptEnded = errors.New("the requested turn is no longer running")
+var errPromptEnded = errors.New(core.InterruptTurnChanged)
 
 func (s *servedSession) cancelPromptTurn(active ActivePrompt) error {
 	// A prompt reply can be queued while we wait. Codex may also announce
 	// a successor before the prompt RPC has delivered its answer.
-	var before *core.GoalState
 	attempt := func() (bool, <-chan struct{}) {
 		if active != nil && s.spec.Harness == core.HarnessKindCodex {
 			live, unlock := s.spec.GoalRecovery.Lock()
 			defer unlock()
-			if before == nil {
-				state := live.State
-				before = &state
-			} else if (before.Running() || live.State.Running()) && !sameRunningCodexTurn(before, &live.State) {
+			first := core.GoalState{Execution: live.PromptExecution}
+			if (first.Running() || live.State.Running()) && !sameRunningCodexTurn(&first, &live.State) {
 				return false, nil
 			}
 		}

@@ -34,6 +34,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
+// InterruptTurnChanged is the notice for an accepted stop whose target
+// ended before the worker could act on it.
+const InterruptTurnChanged = "The turn changed before it could be stopped. To stop the current turn, try again."
+
 // Fixed worker admission outcomes safe to show to a person (Rust's
 // `relay::public_refusal` module).
 const (

@@ -1394,10 +1394,10 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestSetSessionMode:
 		return nil, false, s.setSessionMode(request)
 	case CommandRequestCancelTurnFor:
-		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 	case CommandRequestCancelUnpromptedTurn:
 		if !s.beginUnpromptedCancel(request) {
-			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 		}
 		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
 		s.pending.endWithdrawal()
@@ -1656,6 +1656,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	if err := recordPromptUse(ctx, s.opened, s.events); err != nil {
 		return nil, true, err
 	}
+	if harness == core.HarnessKindCodex {
+		live, unlock := spec.GoalRecovery.Lock()
+		live.PromptExecution = nil
+		unlock()
+	}
 	promptStartedAt := time.Now()
 	active, dropActive := acpStartCall[promptAnswer](ctx, connection, "session/prompt",
 		schema.PromptRequest{SessionID: s.sessionID, Prompt: prompt})
@@ -1718,7 +1723,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	cancelRunningPrompt := func(cancelID string, target ActivePrompt) error {
 		outcome := s.cancelPromptTurn(target)
 		if errors.Is(outcome, errPromptEnded) {
-			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, "The requested turn is no longer running")
+			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, core.InterruptTurnChanged)
 		}
 		clearImplementation()
 		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
@@ -2159,8 +2164,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			switch command := command.(type) {
 			case CommandRequestCancelTurnFor:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil {
-					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-						"The requested turn is no longer available for cancellation"); err != nil {
+					message := core.InterruptTurnChanged
+					if cancelDeadline != nil {
+						message = core.PublicRefusalCancelPending
+					}
+					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, message); err != nil {
 						return nil, true, err
 					}
 					continue
@@ -2169,8 +2177,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 			case CommandRequestCancelUnpromptedTurn:
-				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-					"The requested turn is no longer running"); err != nil {
+				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, core.InterruptTurnChanged); err != nil {
 					return nil, true, err
 				}
 			case CommandRequestSteer:

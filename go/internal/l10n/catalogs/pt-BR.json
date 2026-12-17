@@ -3917,6 +3917,7 @@
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": "As configurações de conexão do destino mudaram desde que a sessão foi suspensa; restaure-as para retomá-la ou destrua a sessão",
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": "A política de permissões do destino define esta configuração. Use o modo de planejamento para entrar em Plan ou sair dele.",
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": "A política de permissões do destino define esta configuração; use /plan para mudar para o modo de planejamento",
+    "The turn changed before it could be stopped. To stop the current turn, try again.": "O turno mudou antes que pudesse ser interrompido. Para interromper o turno atual, tente novamente.",
     "The unsent text is in the session composer; open the session to retry.": "O texto não enviado está na caixa de mensagem da sessão; abra a sessão para tentar novamente.",
     "The worker is closing; the goal command was not sent": "O worker está encerrando; o comando de objetivo não foi enviado",
     "The worker is closing; this attachment was not processed": "O worker está encerrando; este anexo não foi processado",
