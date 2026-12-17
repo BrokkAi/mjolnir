@@ -1100,7 +1100,7 @@ func TestASessionTheDatabaseRejectsIsNeverLeftInMemory(t *testing.T) {
 	if _, err := controller.RegisterSessionWithResources("codex", "project", "podman", "first", launchOptions(nil)); err != nil {
 		t.Fatalf("a healthy store registers a session: %v", err)
 	}
-	execDatabase(t, "DROP TABLE sessions")
+	execDatabase(t, "ALTER TABLE sessions RENAME TO unusable_sessions")
 
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "unpersistable", launchOptions(nil))
 	if err == nil {

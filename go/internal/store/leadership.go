@@ -55,6 +55,9 @@ type leadership struct {
 	holder *pgx.Conn
 }
 
+// leadershipKey is the advisory lock of the store in the schema $1.
+const leadershipKey = "hashtextextended('mjolnir daemon ' || $1::text, 0)"
+
 // lead takes the store for this process. When another holds it, waiting is
 // told who, and lead waits for it to end; with a nil waiting, lead refuses
 // with StoreLedElsewhere.
@@ -97,7 +100,7 @@ func (l *leadership) connect(ctx context.Context) (*pgx.Conn, error) {
 		return nil, fmt.Errorf("connect to PostgreSQL at %s: %w", postgresAddress(config), err)
 	}
 	if err := connection.QueryRow(ctx,
-		"SELECT hashtextextended('mjolnir daemon ' || $1::text, 0)", l.database.schema).Scan(&l.key); err != nil {
+		"SELECT "+leadershipKey, l.database.schema).Scan(&l.key); err != nil {
 		closeConnection(connection)
 		return nil, err
 	}

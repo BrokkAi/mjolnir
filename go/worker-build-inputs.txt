@@ -18,10 +18,12 @@ go/internal/l10n
 go/internal/launchfence
 go/internal/logfmt
 go/internal/microvm
+go/internal/pglocal
 go/internal/review
 go/internal/serdejson
 go/internal/sqlitedb
 go/internal/store
+go/internal/store/sqliteimport
 go/internal/targets
 go/internal/telemetry
 go/internal/transcript

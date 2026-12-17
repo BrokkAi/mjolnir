@@ -91,7 +91,7 @@ type StoreIdentity struct {
 // UnfinishedImport is a store whose records have not all arrived.
 type UnfinishedImport struct{}
 
-func (UnfinishedImport) Error() string { //l10n:ignore names a state for the log; a daemon finishes it before it serves
+func (UnfinishedImport) Error() string {
 	return "the PostgreSQL store is still waiting for the records of the store it replaces; start the Mjolnir daemon to finish the conversion"
 }
 

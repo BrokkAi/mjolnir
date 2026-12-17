@@ -58,6 +58,9 @@ const (
 	inUseLock        = "in-use.lock"
 	portFile         = "port"
 	serverLog        = "server.log"
+	// stoppingMark is there from before a server is told to stop until the
+	// next one starts.
+	stoppingMark = "stopping"
 
 	settingsFile = "mjolnir.conf"
 	// unfinished marks the directory of a server that is being made.
@@ -233,8 +236,14 @@ func (s *Server) Ensure(ctx context.Context) error {
 }
 
 // Close ends this process's use of the server and stops it when no other
-// process uses it. The caller has closed its connections.
-func (s *Server) Close() error {
+// process uses it. The caller has closed its connections. It waits until the
+// server has stopped, so that its files are at rest.
+func (s *Server) Close() error { return s.close(true) }
+
+// Leave is Close without the wait, for a process that has to end soon.
+func (s *Server) Leave() error { return s.close(false) }
+
+func (s *Server) close(wait bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -249,32 +258,46 @@ func (s *Server) Close() error {
 	}
 	defer control.Drop()
 	s.inUse.Drop()
-	return s.stopUnused()
+	return s.stopUnused(wait)
 }
 
 // stopUnused stops the server unless a process uses it. The caller holds the
 // control lock and not the in-use lock.
-func (s *Server) stopUnused() error {
+func (s *Server) stopUnused(wait bool) error {
 	unused, alone, err := core.TryAcquireFileLock(filepath.Join(s.directory, inUseLock))
 	if err != nil || !alone {
 		return err
 	}
 	defer unused.Drop()
-	return s.stop()
+	// A server that is stopping still takes connections, to refuse them. The
+	// mark tells the next user to wait for its end.
+	mark := filepath.Join(s.directory, stoppingMark)
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		return err
+	}
+	return s.stop(wait)
 }
 
-func (s *Server) stop() error {
-	started := time.Now()
-	// "fast" ends the connections and writes everything out. How long that
-	// takes depends on how much there is.
-	output, err := s.run(context.Background(), "pg_ctl", "stop", "--wait", "--mode=fast", "--timeout="+noTimeout, "--pgdata="+s.cluster())
+// stop tells the server to stop and, with wait, waits until it has. It writes
+// out everything first, and how long that takes depends on how much there is:
+// a process that is done with the server does not have to stay for it.
+func (s *Server) stop(wait bool) error {
+	started, waiting := time.Now(), "--no-wait"
+	if wait {
+		waiting = "--wait"
+	}
+	output, err := s.run(context.Background(), "pg_ctl", "stop", waiting, "--mode=fast", "--timeout="+noTimeout, "--pgdata="+s.cluster())
 	if err != nil {
 		return fmt.Errorf("stop the private PostgreSQL server: %w", err)
 	}
 	if !output.Status.Success() && s.answers(context.Background()) {
 		return fmt.Errorf("stop the private PostgreSQL server: %s", programFailure(output))
 	}
-	slog.Info("stopped the private PostgreSQL server", "elapsed", time.Since(started))
+	if wait {
+		slog.Info("stopped the private PostgreSQL server", "elapsed", time.Since(started))
+	} else {
+		slog.Info("told the private PostgreSQL server to stop")
+	}
 	return nil
 }
 
@@ -463,6 +486,20 @@ func (s *Server) answers(ctx context.Context) bool {
 
 // start starts the server unless it runs. The caller holds the control lock.
 func (s *Server) start(ctx context.Context) error {
+	mark := filepath.Join(s.directory, stoppingMark)
+	if _, err := os.Stat(mark); err == nil {
+		// Its number may be another program's since, which must not be told
+		// to stop.
+		if err := s.removeStalePidFile(ctx); err != nil {
+			return err
+		}
+		if err := s.stop(true); err != nil {
+			return err
+		}
+		if err := os.Remove(mark); err != nil {
+			return err
+		}
+	}
 	if s.answers(ctx) {
 		if s.runsTheseFiles() {
 			return nil
@@ -473,7 +510,7 @@ func (s *Server) start(ctx context.Context) error {
 		if err != nil || !alone {
 			return err
 		}
-		err = s.stop()
+		err = s.stop(true)
 		if err := errors.Join(err, unused()); err != nil {
 			return err
 		}
@@ -696,5 +733,5 @@ func StopUnused(ctx context.Context, dataDir string) error {
 		return err
 	}
 	defer control.Drop()
-	return s.stopUnused()
+	return s.stopUnused(true)
 }

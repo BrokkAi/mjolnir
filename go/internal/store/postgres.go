@@ -203,10 +203,17 @@ func postgresAddress(connection *pgx.ConnConfig) string {
 func (d *Database) Schema() string { return d.schema }
 
 // Close releases every connection.
-func (d *Database) Close() error {
+func (d *Database) Close() error { return d.close(true) }
+
+// close is Close, and waits for a private server to stop only with wait.
+func (d *Database) close(wait bool) error {
 	err := errors.Join(d.pool.Close(), d.writers.Close(), d.readers.Close())
-	if d.private != nil {
+	switch {
+	case d.private == nil:
+	case wait:
 		err = errors.Join(err, d.private.Close())
+	default:
+		err = errors.Join(err, d.private.Leave())
 	}
 	return err
 }

@@ -11,6 +11,7 @@ Commandes :
   update             Installer la dernière version de Mjolnir sans poser de question, de la façon dont ce mj a été installé
   workspaces         Ouvrir le sélecteur d'espaces de travail même lorsque Mjolnir pourrait se rattacher automatiquement, ou lister et créer des espaces de travail sans terminal
   daemon             Inspecter ou contrôler le démon persistant propre à chaque utilisateur
+  database           Inspecter la base de données PostgreSQL qui contient les sessions, ou les déplacer vers une autre
   migrate            Déplacer ce stockage Mjolnir vers un autre hôte Unix
   acp                Servir l'Agent Client Protocol sur l'entrée et la sortie standard, en exécutant chaque session qu'il crée via ce démon
   doctor             Diagnostiquer les prérequis de la plateforme et de la configuration

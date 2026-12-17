@@ -1,0 +1,13 @@
+Copy the sessions to another PostgreSQL database and use that one from then on. Stops the daemon meanwhile, and leaves the old database as it is, marked as moved
+
+Usage: mj database move [OPTIONS] <TO>
+
+Arguments:
+  <TO>  The database, as postgres://user@host:5432/database, or `private` for the server that Mjolnir runs itself
+
+Options:
+  -i, --instance <NAME>  Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --schema <NAME>    The PostgreSQL schema to use there, when an administrator set one aside
+      --no-splash        Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --password-stdin   Read the database password from standard input. It is kept in secrets.toml
+  -h, --help             Print help

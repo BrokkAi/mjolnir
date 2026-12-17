@@ -65,6 +65,9 @@ type commandWorkspaces struct{ args workspacesArgs }
 // commandDaemon is `mj daemon`.
 type commandDaemon struct{ args daemonArgs }
 
+// commandDatabase is `mj database`.
+type commandDatabase struct{ args databaseArgs }
+
 // commandDaemonRun is the hidden `mj daemon-run`, the persistent controller
 // process.
 type commandDaemonRun struct{ args daemonRunArgs }
@@ -263,6 +266,7 @@ func (commandApp) isCommand()              {}
 func (commandUpdate) isCommand()           {}
 func (commandWorkspaces) isCommand()       {}
 func (commandDaemon) isCommand()           {}
+func (commandDatabase) isCommand()         {}
 func (commandDaemonRun) isCommand()        {}
 func (commandDaemonWaitExit) isCommand()   {}
 func (commandBuildInfo) isCommand()        {}
@@ -401,6 +405,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	daemonCmd := subcommand("daemon", "Inspect or control the persistent per-user daemon")
 	add(daemonCmd)
 	daemon.bind(daemonCmd, func() error { return done(commandDaemon{daemon})() })
+
+	var database databaseArgs
+	databaseCmd := subcommand("database", "Inspect the PostgreSQL database that holds the sessions, or move them to another one")
+	add(databaseCmd)
+	database.bind(databaseCmd, func() error { return done(commandDatabase{database})() })
 
 	var daemonRunArguments daemonRunArgs
 	daemonRun := subcommand("daemon-run", "Internal persistent controller process")

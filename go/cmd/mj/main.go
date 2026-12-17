@@ -33,7 +33,7 @@ func main() {
 	status := cli.Main(os.Args[1:], os.Stdout, os.Stderr, cli.DaemonHooks{RunDaemonProcess: daemon.RunDaemonProcess, SpawnRemoteDashboardWorkerPoller: daemon.SpawnRemoteDashboardWorkerPoller})
 	// Stops the private database server when no other mj uses it. One that is
 	// left running does no harm: the next mj uses it, and stops it.
-	if err := store.CloseAll(); err != nil {
+	if err := store.CloseAll(true); err != nil {
 		slog.Warn("could not close the store", "error", err)
 	}
 	os.Exit(status)

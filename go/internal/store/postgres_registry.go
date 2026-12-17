@@ -124,6 +124,10 @@ func schemaAt(key string) string {
 	return "mj_dir_" + hex.EncodeToString(digest[:8])
 }
 
+// privateSchema is the schema in a private server. The server goes where its
+// data directory goes, so the name does not come from where that is.
+func privateSchema() string { return PostgresSchemaFor("") }
+
 // TestSchema is the schema of a test's store in the data directory, for the
 // programs the test starts.
 func TestSchema(directory string) string {
@@ -221,9 +225,7 @@ func connectTo(ctx context.Context, location, key string, progress func(l10n.Mes
 		if chosen.url, err = private.URL(); err != nil {
 			return nil, err
 		}
-		// The server goes where its directory goes, so the name must not
-		// come from where that is.
-		chosen.schema = PostgresSchemaFor("")
+		chosen.schema = privateSchema()
 	}
 	schema := chosen.schema
 	if schema == "" {
@@ -238,8 +240,9 @@ func connectTo(ctx context.Context, location, key string, progress func(l10n.Mes
 }
 
 // CloseAll closes every store this process has open, and stops a private
-// server that nothing else uses. A process calls it last.
-func CloseAll() error {
+// server that nothing else uses. A process calls it last. With wait, the
+// server's files are at rest when it returns.
+func CloseAll(wait bool) error {
 	registry.Lock()
 	entries := registry.byKey
 	registry.byKey = nil
@@ -248,7 +251,7 @@ func CloseAll() error {
 	for _, entry := range entries {
 		entry.opening.Lock()
 		if entry.database != nil {
-			failures = append(failures, entry.database.Close())
+			failures = append(failures, entry.database.close(wait))
 			entry.database = nil
 		}
 		entry.opening.Unlock()

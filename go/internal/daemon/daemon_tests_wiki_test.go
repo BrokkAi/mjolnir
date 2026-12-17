@@ -227,12 +227,15 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct{ id, native, ended string }{
-		{"projected-adopted", projectedNative, "2028-01-01"},
-		{"still-importable", "0a000000-0000-4000-8000-000000000011", "2027-01-01"},
+	for _, row := range []struct {
+		id, native string
+		ended      int64
+	}{
+		{"projected-adopted", projectedNative, 2_000},
+		{"still-importable", "0a000000-0000-4000-8000-000000000011", 1_000},
 	} {
 		if _, err := index.Exec(`INSERT INTO history_sessions(native_id, source, harness,tool,session_id, project,title, ended_at_ms)
- VALUES ($1, 'native','codex','codex', $2, '/native','projectionunique',mj_time($3))`, row.native, row.id, row.ended); err != nil {
+ VALUES ($1, 'native','codex','codex', $2, '/native','projectionunique',$3)`, row.native, row.id, row.ended); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := index.Exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES($1,'1',1,'user','hello')", row.id); err != nil {
@@ -274,8 +277,8 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	for _, row := range []struct {
 		id       string
 		archived any
-	}{{"muse-projected", nil}, {"muse-retained", "2026-01-01"}} {
-		if _, err := index.Exec(`INSERT INTO history_sessions(source, harness,tool,session_id,project,title,native_id,archived_at_ms) VALUES ('native','muse','muse', $1, '/native', 'museprojectionunique', $2, mj_time($3))`, row.id, museID, row.archived); err != nil {
+	}{{"muse-projected", nil}, {"muse-retained", 1_000}} {
+		if _, err := index.Exec(`INSERT INTO history_sessions(source, harness,tool,session_id,project,title,native_id,archived_at_ms) VALUES ('native','muse','muse', $1, '/native', 'museprojectionunique', $2, $3)`, row.id, museID, row.archived); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := index.Exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES($1,'1',1,'user','hello')", row.id); err != nil {

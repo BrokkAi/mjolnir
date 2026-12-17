@@ -6,10 +6,13 @@ package cli
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // The 128-CPU live profile used 3.40 cores, with 35.8% GC CPU:
@@ -49,5 +52,11 @@ func limitDaemonGCPercent() {
 func runDaemonRun(ctx context.Context, args daemonRunArgs, logFile *string, hooks DaemonHooks) error {
 	limitDaemonRuntimeThreads()
 	limitDaemonGCPercent()
-	return hooks.RunDaemonProcess(ctx, args.launchID, logFile)
+	err := hooks.RunDaemonProcess(ctx, args.launchID, logFile)
+	// A daemon has a few seconds to end, so it does not wait for a private
+	// database server. The command that stops the daemon does.
+	if err := store.CloseAll(false); err != nil {
+		slog.Warn("could not close the store", "error", err)
+	}
+	return err
 }

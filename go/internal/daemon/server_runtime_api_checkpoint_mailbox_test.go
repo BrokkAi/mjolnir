@@ -13,8 +13,7 @@ import (
 )
 
 func TestCrossStoreCheckpointMailboxKeyWithoutSidecarIsUnknown(t *testing.T) {
-	dir := t.TempDir()
-	source, destination := filepath.Join(dir, "source.sqlite3"), filepath.Join(dir, "destination.sqlite3")
+	source, destination := filepath.Join(t.TempDir(), "mj.sqlite3"), filepath.Join(t.TempDir(), "mj.sqlite3")
 	record := store.CheckpointTestSession("child")
 	for _, path := range []string{source, destination} {
 		if err := store.SaveSessionTo(path, &record); err != nil {

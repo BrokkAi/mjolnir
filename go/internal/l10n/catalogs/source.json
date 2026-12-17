@@ -2790,6 +2790,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s has no PostgreSQL store yet; the Mjolnir daemon makes one when it starts": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "%s has no default subnet; trying the next placement": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -6263,6 +6268,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Copy the sessions to another PostgreSQL database and use that one from then on. Stops the daemon meanwhile, and leaves the old database as it is, marked as moved": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "Copy to the system clipboard failed: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -6271,6 +6281,16 @@
     "Copy to the terminal clipboard failed: %s": {
       "in": [
         "internal/cli/dashboard_surface.go"
+      ]
+    },
+    "Copying the sessions to another PostgreSQL database: %d%%": {
+      "in": [
+        "internal/store/store_move.go"
+      ]
+    },
+    "Copying the sessions to the PostgreSQL database %s.": {
+      "in": [
+        "internal/store/store_move.go"
       ]
     },
     "Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.": {
@@ -7189,6 +7209,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Database password: ": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "Decision": {
       "in": [
         "internal/tui/notifications_pane.go"
@@ -8084,6 +8109,11 @@
     "Emit exactly one JSON object containing control credentials": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Emit one JSON object": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "Empty keeps the target's value.": {
@@ -9640,6 +9670,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Inspect the PostgreSQL database that holds the sessions, or move them to another one": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Inspect the port to see which process is using it.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10749,6 +10784,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Mjolnir keeps its sessions in %s from now on.": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "Mjolnir left these in repositories it does not own: %s.": {
       "in": [
         "internal/setup/doctor.go"
@@ -10837,6 +10877,16 @@
     "Mjolnir's local Podman target requires Linux or WSL2.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Mjolnir's own PostgreSQL server in %s": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
+    "Mjolnir's own server takes no --schema and no --password-stdin": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "Mjolnir's utility work is using the %s profile (not this session's %s profile) with model %s. Change its internal-use permission under Agent Profiles in Settings.": {
@@ -11464,6 +11514,11 @@
     "No conversation open.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "No daemon is using it.": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "No decisions or questions are waiting": {
@@ -12619,6 +12674,16 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "PostgreSQL %s; schema %s; store revision %d; %s": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
+    "PostgreSQL database %s, set by %s": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "PostgreSQL does not run as root, and this computer has no user \"nobody\" to run it as. Run Mjolnir as another user, or name a PostgreSQL server under [database] in config.toml.": {
       "in": [
         "internal/pglocal/server_unix.go"
@@ -13491,6 +13556,11 @@
     "Read the JSON response from this file instead": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Read the database password from standard input. It is kept in secrets.toml": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "Read the first prompt from this file instead": {
@@ -16108,6 +16178,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Show which PostgreSQL database holds the sessions, and the daemon that uses it": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "Show work completions in Decisions": {
       "in": [
         "internal/tui/actions.go"
@@ -17404,6 +17479,11 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "The PostgreSQL schema to use there, when an administrator set one aside": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "The `container` command is not installed: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -17588,6 +17668,16 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The database %s already has these sessions, and a daemon has used them there, so nothing was changed. Choose an empty database, or drop the schema %s there if you do not need that copy.": {
+      "in": [
+        "internal/store/store_move.go"
+      ]
+    },
+    "The database, as postgres://user@host:5432/database, or `private` for the server that Mjolnir runs itself": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "The drafts were discarded, but the list could not be refreshed.": {
@@ -17937,6 +18027,21 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "The sessions are in %s already.": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
+    "The sessions are now in %s, and no daemon will start on the old database. Set %s to the new one before you start Mjolnir again.": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
+    "The sessions are now in %s. The old database is left as it was, and no daemon will start on it.": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "The sessions of %s are in another PostgreSQL database: the configured one is empty. Set [database] in config.toml, or MJ_DATABASE_URL, back to the database it used before. `mj database move` moves them to another one.": {
       "in": [
         "internal/store/store_record.go"
@@ -17964,6 +18069,7 @@
     },
     "The store is fenced. %s": {
       "in": [
+        "internal/cli/database.go",
         "internal/cli/main.go"
       ]
     },
@@ -18886,6 +18992,11 @@
     "Use the selected directory directly.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Used by the Mjolnir daemon %s.": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "User messages only": {
@@ -24020,6 +24131,11 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "read the password: %w": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "read the prompt from standard input: %w": {
       "in": [
         "internal/cli/api_commands.go"
@@ -24968,6 +25084,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "start the Mjolnir daemon again: %w": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "starting": {
       "in": [
         "internal/client/daemon.go"
@@ -25596,6 +25717,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "the destination is neither `private` nor a PostgreSQL URL such as postgres://user@host:5432/database": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "the destruction did not finish": {
       "in": [
         "internal/core/state.go"
@@ -25864,6 +25990,11 @@
     "this instance runs its daemon in a container, so its store is in the container's volume and `mj daemon fence` cannot mark it": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "this instance runs its daemon in a container, so its store is in the container's volume and `mj database move` cannot reach it": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "this is a page of settings; name one of the settings on it": {

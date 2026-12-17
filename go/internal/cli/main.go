@@ -1084,6 +1084,8 @@ func commandName(parsed command) string {
 		return "workspaces"
 	case commandDaemon:
 		return "daemon"
+	case commandDatabase:
+		return "database"
 	case commandDaemonRun:
 		return "daemon-run"
 	case commandDaemonWaitExit:
@@ -1262,6 +1264,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandGo, commandSimple:
 	case commandDaemon:
 		return runDaemonCommand(ctx, parsed.args)
+	case commandDatabase:
+		return runDatabaseCommand(ctx, parsed.args)
 	case commandDaemonRun:
 		return runDaemonRun(ctx, parsed.args, logFile, hooks)
 	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin, commandBuildInfo:

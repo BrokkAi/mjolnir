@@ -108,7 +108,16 @@ func TestThePrivateServerRunsWhileAnyProcessUsesItAndSurvivesACrash(t *testing.T
 			if got := query(t, second, "SELECT pg_postmaster_start_time()::text"); got == started {
 				t.Fatal("the crashed server was not started again")
 			}
-			if err := second.Close(); err != nil {
+			// Whoever comes while it stops waits for that, and it stops for
+			// good once nobody comes.
+			if err := second.Leave(); err != nil {
+				t.Fatal(err)
+			}
+			third := openForTest(t, dataDir)
+			if got := query(t, third, "SELECT 'ready'"); got != "ready" {
+				t.Fatalf("got %q", got)
+			}
+			if err := third.Close(); err != nil {
 				t.Fatal(err)
 			}
 			if second.answers(t.Context()) {

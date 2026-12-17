@@ -109,6 +109,9 @@ func seedHistory(t *testing.T, id, text string) {
 	if _, err = db.Exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES($1,'1',1,'user',$2)", id, text); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.RebuildHistoryWords(db, id); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // smAwaitHistoryResult runs the worker's sync until the relay stand-in has
