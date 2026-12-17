@@ -639,6 +639,10 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 					winner = work
 				case "input":
 					winner = input
+				case "answer":
+					winner = "no"
+				case "importance":
+					winner = "one"
 				case "failure", "attention":
 					winner = "none"
 				case "background":

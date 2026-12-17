@@ -119,6 +119,8 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 	var through *uint64
 	var commandOrdinal *uint64
 	switch target := target.(type) {
+	case core.NotificationDismissalAnswer:
+		return 0, r.dismissAnswer(sessionID, target)
 	case core.NotificationDismissalWorkComplete:
 		verdict := runtimeArg.Verdicts.GetShared(sessionID)
 		if verdict == nil || verdict.WorkComplete == nil || verdict.WorkComplete.EpisodeID != target.EpisodeID {

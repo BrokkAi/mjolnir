@@ -260,7 +260,7 @@ func activityReferences(snapshot *ViewerSnapshot) map[string]int {
 		}
 	}
 	if snapshot.ActivityFeed != nil {
-		for _, entry := range snapshot.ActivityFeed.Entries {
+		for entry := range snapshot.ActivityFeed.References() {
 			refs[entry.SessionID]++
 		}
 	}

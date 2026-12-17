@@ -1366,3 +1366,42 @@ func TestActivityReviewAnswerOnMutedSession(t *testing.T) {
 		t.Fatalf("review on muted session: %+v", deck)
 	}
 }
+
+func TestPriorityAnswersRetainTheirOwnMessageAndSkipIdentity(t *testing.T) {
+	d := decisionCardOnlyDashboard()
+	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 3}
+	for i, id := range []string{"first", "update", "second"} {
+		seq := uint64(i + 1)
+		entry := core.NotificationStackEntry{CompletedOrdinal: seq, CompletedAtMs: int64(seq), Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: id}, Relevance: &core.TurnRelevance{Answer: id != "update", Importance: 1}}
+		if id == "update" {
+			entry.Relevance.Importance = 4
+		}
+		feed.Entries = append(feed.Entries, core.ActivityFeedEntry{Seq: seq, SessionID: "d1", CreatedAtMs: int64(seq), Kind: core.ActivityCompletion, Completion: &entry})
+	}
+	feed.Answers = []core.ActivityFeedEntry{feed.Entries[0], feed.Entries[2]}
+	d.SetActivityFeed(&feed)
+	d.SetPriorityTab(PriorityTabDecisions)
+	if all, decisions := d.priorityCounts(); all != 3 || decisions != 2 {
+		t.Fatalf("Activity %d, Decisions %d", all, decisions)
+	}
+	deck := d.priorityDeck()
+	if len(deck) != 2 || deck[1].event.ordinal != 3 || deck[0].event.ordinal != 1 {
+		t.Fatalf("answers = %+v", deck)
+	}
+	if request := d.notificationReadRequest(&deck[1]); request == nil || request.Source != (NotificationReadSourceItem{Value: "second"}) {
+		t.Fatalf("read = %+v", request)
+	}
+	d.focusPriorityCard(deck[1].key())
+	d.notificationSkip()
+	if deck := d.priorityDeck(); deck[1].event.ordinal != 1 {
+		t.Fatal("skipping the newest answer also skipped the older one")
+	}
+	d.focusPriorityCard(deck[0].key())
+	action, ok := d.notificationClear().(DashboardActionDismissNotification)
+	if !ok || action.SessionID != "d1" || action.Target != (core.NotificationDismissalAnswer{CompletedOrdinal: 1}) {
+		t.Fatalf("dismiss action = %+v", action)
+	}
+	if d.TakeDrawnActivity() != 0 {
+		t.Fatal("Decisions marked Activity read")
+	}
+}

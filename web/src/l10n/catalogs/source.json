@@ -1292,6 +1292,12 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Answer": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "Answer sent.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx",

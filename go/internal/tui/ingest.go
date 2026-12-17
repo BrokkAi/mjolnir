@@ -79,6 +79,7 @@ type SessionDetail struct {
 	legacyAwaitingInput              bool
 	notificationDismissal            NotificationDismissalState
 	workCompleteDismissal            NotificationDismissalState
+	answerDismissals                 map[uint64]bool
 	lastActivityAtMs                 *uint64
 	lastAgentMessage                 *string
 	lastUserMessage                  *string
@@ -1555,7 +1556,12 @@ func (d *DashboardState) beginDismissNotificationFor(sessionID string) (Dashboar
 
 func (d *DashboardState) submitNotificationTarget(sessionID string, target core.NotificationDismissal) {
 	detail := d.sessionDetailEntry(sessionID)
-	if _, work := target.(core.NotificationDismissalWorkComplete); work {
+	if answer, ok := target.(core.NotificationDismissalAnswer); ok {
+		if detail.answerDismissals == nil {
+			detail.answerDismissals = make(map[uint64]bool)
+		}
+		detail.answerDismissals[answer.CompletedOrdinal] = true
+	} else if _, work := target.(core.NotificationDismissalWorkComplete); work {
 		detail.workCompleteDismissal = NotificationDismissalStateSubmitting{Value: target}
 	} else {
 		detail.notificationDismissal = NotificationDismissalStateSubmitting{Value: target}
@@ -1582,6 +1588,11 @@ func (d *DashboardState) applyNotificationDismissal(sessionID string, target cor
 	detail, ok := (*d.sessionDetails.Mut())[sessionID]
 	if !ok {
 		return nil, false
+	}
+	if answer, ok := target.(core.NotificationDismissalAnswer); ok {
+		pending := detail.answerDismissals[answer.CompletedOrdinal]
+		delete(detail.answerDismissals, answer.CompletedOrdinal)
+		return err, pending
 	}
 	if work, isWork := target.(core.NotificationDismissalWorkComplete); isWork {
 		current, ok := notificationDismissalTarget(detail.workCompleteDismissal)

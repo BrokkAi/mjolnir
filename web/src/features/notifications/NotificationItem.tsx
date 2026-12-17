@@ -158,6 +158,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
   const navigate = useUiStore(state => state.navigate);
   const { row, timestamp } = item;
   const badge = completion?.kind ?? (part === 'form' ? 'needs_input' : item.badge);
+  const label = completion?.relevance?.answer ? t('Answer') : badgeLabel(badge);
   const card = row.notification_card;
   const target = part === 'fallback' ? failureDismissalTarget(row) : null;
   const [busy, setBusy] = useState<'dismiss' | 'mute' | null>(null);
@@ -208,12 +209,12 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
         <button type="button" data-priority-session-name onClick={open} className="min-w-0 break-words text-left text-sm font-semibold text-fg hover:text-accent">{row.title || row.id}</button>
         {workspaceName && <span>{workspaceName}</span>}
         {row.project_label && <span>{row.project_label}</span>}
-        <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeTone(badge)}`}>{badgeLabel(badge)}</span>
+        <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeTone(badge)}`}>{label}</span>
         <span>{relativeTime(timestamp, now)}</span>
       </div>}
 
       <div className="mt-1 flex min-w-0 items-start gap-2">
-        {!showHeader && <span className={`shrink-0 rounded px-1 text-[11px] font-semibold ${badgeTone(badge)}`}>{badgeLabel(badge)}</span>}
+        {!showHeader && <span className={`shrink-0 rounded px-1 text-[11px] font-semibold ${badgeTone(badge)}`}>{label}</span>}
         <div className="min-w-0 flex-1 space-y-1">
           {part === 'entry' && completion && (
             <StackEntryRow row={row} entry={completion} expanded={expanded} onToggle={toggle} />

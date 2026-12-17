@@ -612,7 +612,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			return ok && selector == byMessage && *expected.MessageID == message.Value
 		}
 		if feed := snapshot.ActivityFeed; feed != nil {
-			for _, ref := range feed.Entries {
+			for ref := range feed.References() {
 				if ref.SessionID == sessionID && ref.Completion != nil && matches(ref.Completion) {
 					entry = ref.Completion
 					break

@@ -1922,7 +1922,8 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 		want            int
 	}{
 		{"answer with question", "await_input", true, true, core.ImportanceScores{Zero: 1}, 0},
-		{"routine with inferred question", "await_input", false, false, core.ImportanceScores{One: 1}, 1},
+		{"routine with inferred question", "await_input", false, true, core.ImportanceScores{One: 1}, 1},
+		{"suppressed", "finished", true, true, core.ImportanceScores{One: 1}, 1},
 		{"important delivery", "finished", false, true, core.ImportanceScores{Five: 1}, 5},
 		{"ordinary update", "finished", false, false, core.ImportanceScores{Two: 1}, 2},
 	} {
@@ -1944,7 +1945,11 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 			}
 			glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: answers}
 			glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: tc.scores}
-			verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+			generation := verdictPending(t, relay).Generation
+			if tc.name == "suppressed" {
+				relay.snapshot.AssessmentQuestions = []string{"pending-question"}
+			}
+			verdictApplyGlide(t, relay, generation, glide)
 			if tc.action == "await_input" {
 				if ok, err := relay.finishQuestionLocator(relay.snapshot.Assessment.CompletedOrdinal, settledID("agent:question")); !ok || err != nil {
 					t.Fatalf("locator = %v, %v", ok, err)
@@ -1963,12 +1968,19 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 					t.Fatalf("request = %+v", open)
 				}
 			}
+			if tc.name == "suppressed" && a.Status != core.StatusSuperseded {
+				t.Fatalf("automation was not suppressed: %+v", a)
+			}
+			message := "agent:final"
+			if tc.action == "await_input" && !tc.answer {
+				message = "agent:question"
+			}
 			entries := relay.snapshot.NotificationStack.Entries
 			if !tc.publish {
 				if len(entries) != 0 {
 					t.Fatalf("unexpected update: %+v", entries)
 				}
-			} else if len(entries) != 1 || entries[0].Relevance == nil || *entries[0].Relevance != want || entries[0].Message != (core.EntryMessageFound{Value: "agent:final"}) {
+			} else if len(entries) != 1 || entries[0].Relevance == nil || *entries[0].Relevance != want || entries[0].Message != (core.EntryMessageFound{Value: message}) {
 				t.Fatalf("feed entries = %+v", entries)
 			}
 		})

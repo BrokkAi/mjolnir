@@ -100,14 +100,7 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 			}
 			key.event = episode.event
 		case core.ActivityCompletion:
-			if ref.Completion == nil {
-				continue
-			}
-			card := &wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: ref.CreatedAtMs, Entries: []core.NotificationStackEntry{*ref.Completion}}
-			if entry := d.notificationEntry(id, AttentionLevelImportant, nil, card); entry != nil {
-				entry.activitySeq = ref.Seq
-				entry.event = priorityEventKey{kind: priorityEventCompletion, ordinal: ref.Completion.CompletedOrdinal}
-				entry.unstamped = ref.CreatedAtMs <= 0
+			if entry := d.completionEntry(ref, nil); entry != nil {
 				result = append(result, *entry)
 			}
 			continue
@@ -120,4 +113,32 @@ func (d *DashboardState) daemonActivityDeck(live map[priorityCardKey]Notificatio
 		}
 	}
 	return result
+}
+
+func (d *DashboardState) completionEntry(ref core.ActivityFeedEntry, target core.NotificationDismissal) *NotificationEntry {
+	if ref.Completion == nil {
+		return nil
+	}
+	card := &wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: ref.CreatedAtMs, Entries: []core.NotificationStackEntry{*ref.Completion}}
+	entry := d.notificationEntry(ref.SessionID, AttentionLevelImportant, target, card)
+	if entry != nil {
+		entry.activitySeq = ref.Seq
+		entry.answer = ref.Completion.Relevance != nil && ref.Completion.Relevance.Answer
+		entry.event = priorityEventKey{kind: priorityEventCompletion, ordinal: ref.Completion.CompletedOrdinal}
+		entry.unstamped = ref.CreatedAtMs <= 0
+	}
+	return entry
+}
+
+func (d *DashboardState) pendingAnswers() []NotificationEntry {
+	var entries []NotificationEntry
+	if feed := d.activity.feed; feed != nil {
+		for _, ref := range feed.Answers {
+			target := core.NotificationDismissalAnswer{CompletedOrdinal: ref.Completion.CompletedOrdinal}
+			if entry := d.completionEntry(ref, target); entry != nil {
+				entries = append(entries, *entry)
+			}
+		}
+	}
+	return entries
 }

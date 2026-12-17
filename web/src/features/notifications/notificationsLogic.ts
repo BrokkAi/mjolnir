@@ -2,6 +2,7 @@
 // The daemon publishes the facts; this module only orders and addresses them.
 
 import type {
+  ActivityFeed,
   ActivityResponseContent,
   DecisionCard,
   FailureIdentity,
@@ -342,9 +343,10 @@ export function activityEntries(
   return retainActivity(projectActivity(rows, cards, failures)).entries;
 }
 
-/** One thing the Decisions tab asks the person to answer, newest first. */
+/** A request, follow-up or delivered answer in Decisions. */
 export type DecisionEntry =
   | { kind: 'decision'; id: string; key: string; timestampMs: number; card: DecisionCard }
+  | { kind: 'answer'; id: string; key: string; timestampMs: number; row: SessionRow; completion: NotificationStackEntry }
   | { kind: 'elicitation' | 'native' | 'work_complete'; id: string; key: string; timestampMs: number; row: SessionRow };
 
 export interface DecisionSessionGroup {
@@ -376,6 +378,7 @@ export function decisionSessionGroups(
   elicitationRows: readonly SessionRow[] = [],
   acceptedWork: Record<string, string> = {},
   skipped: readonly string[] = [],
+  answers: ActivityFeed['entries'] = [],
 ): DecisionSessionGroup[] {
   const skipRank = (key: string) => skipped.indexOf(key);
   const bySession = new Map<string, DecisionSessionGroup>();
@@ -419,6 +422,12 @@ export function decisionSessionGroups(
       groupFor(row.id, row).entries.push({ kind: 'work_complete', id: key, key, row, timestampMs: work.idle_since_ms });
     }
   }
+  for (const { session_id, completion, created_at_ms } of answers) {
+    const row = rowById.get(session_id);
+    if (!row || notificationsIgnored(row) || !completion) continue;
+    const key = `completion:${row.id}:${completion.completed_ordinal}`;
+    groupFor(row.id, row).entries.push({ kind: 'answer', id: key, key, row, timestampMs: created_at_ms, completion });
+  }
   const groups = Array.from(bySession.values());
   for (const group of groups) {
     group.cards.sort(
@@ -443,7 +452,7 @@ export function decisionSessionGroups(
         row: group.elicitation,
       });
     }
-    const rank = { decision: 0, elicitation: 1, native: 2, work_complete: 3 };
+    const rank = { decision: 0, elicitation: 1, native: 2, answer: 3, work_complete: 4 };
     entries.sort(
       (left, right) =>
         skipRank(left.key) - skipRank(right.key) ||

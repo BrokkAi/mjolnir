@@ -1183,6 +1183,7 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": "Un envoi d'image a été interrompu. Collez de nouveau la pièce jointe en échec pour réessayer.",
     "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": "Une autre opération est en cours sur cet espace de travail. Attendez qu’elle se termine, puis supprimez l’espace de travail.",
     "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": "Une autre opération subsiste ; supprimez-la avec mj ec2 destroy %s --region %s.",
+    "Answer": "Réponse",
     "Answer failed: %s": "La réponse a échoué : %s",
     "Answer failed: see daemon log reference %s": "La réponse a échoué : voir la référence %s du journal du démon",
     "Answer sent; follow-up failed: %s": "Réponse envoyée ; la suite a échoué : %s",

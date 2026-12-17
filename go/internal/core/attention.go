@@ -173,6 +173,10 @@ type NotificationDismissal interface {
 	isNotificationDismissal()
 }
 
+type NotificationDismissalAnswer struct {
+	CompletedOrdinal uint64 `json:"completed_ordinal"`
+}
+
 type NotificationDismissalWorkComplete struct {
 	EpisodeID string `json:"episode_id"`
 }
@@ -187,11 +191,17 @@ type NotificationDismissalStack struct {
 	Revision uint64 `json:"revision"`
 }
 
+func (NotificationDismissalAnswer) isNotificationDismissal()       {}
 func (NotificationDismissalWorkComplete) isNotificationDismissal() {}
 func (NotificationDismissalFailure) isNotificationDismissal()      {}
 func (NotificationDismissalQuestion) isNotificationDismissal()     {}
 func (NotificationDismissalReadThrough) isNotificationDismissal()  {}
 func (NotificationDismissalStack) isNotificationDismissal()        {}
+
+func (v NotificationDismissalAnswer) MarshalJSON() ([]byte, error) {
+	type plain NotificationDismissalAnswer
+	return stateMarshalExternal("answer", plain(v))
+}
 
 func (v NotificationDismissalWorkComplete) MarshalJSON() ([]byte, error) {
 	type plain NotificationDismissalWorkComplete
@@ -224,6 +234,10 @@ func unmarshalNotificationDismissal(data []byte) (NotificationDismissal, error) 
 		return nil, fmt.Errorf("unknown variant `%s`", tag)
 	}
 	switch tag {
+	case "answer":
+		var value NotificationDismissalAnswer
+		err := json.Unmarshal(content, &value)
+		return value, err
 	case "work_complete":
 		type plain NotificationDismissalWorkComplete
 		var value plain

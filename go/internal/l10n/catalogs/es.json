@@ -1183,6 +1183,7 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": "Se interrumpió la carga de una imagen. Vuelve a pegar el archivo adjunto fallido para reintentar.",
     "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": "Hay otra operación en curso en este espacio de trabajo. Espera a que termine y luego elimina el espacio de trabajo.",
     "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": "Queda otra operación; elimínala con mj ec2 destroy %s --region %s.",
+    "Answer": "Respuesta",
     "Answer failed: %s": "La respuesta falló: %s",
     "Answer failed: see daemon log reference %s": "La respuesta falló: consulta la referencia %s del registro del daemon",
     "Answer sent; follow-up failed: %s": "Respuesta enviada; el seguimiento falló: %s",

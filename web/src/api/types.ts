@@ -219,6 +219,7 @@ export interface InferredQuestion {
 
 /** Externally tagged, snake_case. */
 export type NotificationDismissal =
+  | { answer: { completed_ordinal: number } }
   | { work_complete: { episode_id: string } }
   | { failure: FailureIdentity }
   | { question: InferredQuestion }
@@ -229,6 +230,7 @@ export type NotificationDismissal =
 export type EntryMessage = 'locating' | { found: string } | 'none';
 
 export interface NotificationStackEntry {
+  relevance?: { answer: boolean; importance: number };
   completed_ordinal: number;
   completed_at_ms?: number;
   kind: NotificationKind;
@@ -978,6 +980,7 @@ export interface ActivityResponseContent {
 }
 
 export interface ActivityFeed {
+  answers?: ActivityFeed['entries'];
   incarnation: string;
   revision: number;
   read_through_seq: number;

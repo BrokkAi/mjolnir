@@ -4458,6 +4458,12 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "Answer": {
+      "in": [
+        "internal/tui/notifications_pane.go",
+        "internal/tui/priority.go"
+      ]
+    },
     "Answer failed: %s": {
       "in": [
         "internal/daemon/server_runtime_phone_actions.go"

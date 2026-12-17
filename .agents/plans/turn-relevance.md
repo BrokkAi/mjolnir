@@ -11,7 +11,7 @@ A person watching many sessions should see important new results in Activity and
 - [x] (2026-12-17) Trace the completed-turn assessment, notification stack and Activity feed. Split 278 real examples by session and obtain blind Sol 6.2 labels.
 - [x] (2026-12-17) Compare the original rule and new judgments on development sessions with autoresearch, then evaluate the selected policy on untouched sessions.
 - [x] (2026-12-17) Persist the independent judgments and carry them into Activity. Verify provider compatibility, replay and control actions.
-- [ ] Show the same answer in both clients' Decisions lists and verify its lifetime and text.
+- [x] (2026-12-17) Show the same answer in both clients' Decisions lists and verify its lifetime and text.
 
 ## Surprises & Discoveries
 
@@ -20,6 +20,8 @@ The old attention question conflates advice and importance, excluding mixed answ
 ## Decision Log
 
 Keep the control questions and their thresholds intact. Add optional distributions to the same request for compatibility with older hosted services. Keep the result of the first classification on a background-only refresh. Treat 3 (substantial result) as the initial Activity threshold, with answers independently qualifying. Score 0 for no news, 1 for routine progress, 2 for interim findings, 4 for major changes or blockers and 5 for urgent danger.
+
+The user chose to keep each answer in Decisions until Dismiss. Persist that fact in its existing Activity row. Both clients use the same session and completion ordinal for that action and the same transcript selector for the text. Reading or evicting the Activity item does not dismiss it. After review, keep the initial alert when the worker starts waiting for input, independently of relevance. Further turns while it waits require an answer or a score of at least 3. Keep reporting relevant replies even when another open form prevents automatic control actions.
 
 ## Context and Orientation
 
@@ -51,10 +53,15 @@ Use GLiDE choice distributions for answer and importance. Expose the selected va
 
 ## Outcomes & Retrospective
 
-The selection objective assigned 40 points to answer F1, 25 to importance at 3, 20 to combined feed F1 and 15 to one minus mean absolute error divided by five. Each percentage point of answer or feed false positives above 3% cost one point. Use only the new relevance signals to decide on updates. The old inferred request rule let repeated pending decisions through even after a turn scored low. Explicit requests have their own publications.
+The selection objective assigned 40 points to answer F1, 25 to importance at 3, 20 to combined feed F1 and 15 to one minus mean absolute error divided by five. Each percentage point of answer or feed false positives above 3% cost one point. Measure relevance independently of control actions. The old inferred request rule let repeated pending decisions through even after a turn scored low. Explicit requests have their own publications.
 
 Autoresearch on development cases measured combined F1 of 0.670 on master, 0.800 with two simple questions, 0.901 after removing the separate inferred-input trigger, 0.888 after adding detailed novelty guidance, 0.902 with explicit old-versus-fresh answer wording, and 0.908 after using cumulative probability 0.40 instead of the most likely individual score. The last two retained the novelty guidance. Use 0.50 for the binary answer. Neither the evidence nor the worker control policy changed.
 
-On 101 held-out turns from 52 other sessions, Activity went from 43 true alerts, 13 false, 22 missed to 58 true, 2 false, 7 missed (F1 0.711 to 0.928). Answers had 34 hits, 1 false, 7 missed, F1 0.895. Importance at 3 had 42 hits, 6 false, 12 missed, F1 0.824. Mean absolute score error was 0.376. The two feed errors among 36 negative turns exceed the 3% target. The sample has no level 5 labels. It cannot establish production rates. On the 54 logged cases alone feed F1 rose from 0.679 to 0.870. The other cases used reconstructed conversation windows and empty runtime observations. Rerunning GLiDE also changed five held-out control outcomes near thresholds, none involving retries or quota. Frozen control-policy tests pass on identical probabilities.
+On 101 held-out turns from 52 other sessions, the relevance rule went from 43 true alerts, 13 false, 22 missed to 58 true, 2 false, 7 missed (F1 0.711 to 0.928). Answers had 34 hits, 1 false, 7 missed, F1 0.895. Importance at 3 had 42 hits, 6 false, 12 missed, F1 0.824. Mean absolute score error was 0.376. The two feed errors among 36 negative turns exceed the 3% target. The sample has no level 5 labels. It cannot establish production rates. On the 54 logged cases alone relevance F1 rose from 0.679 to 0.870. The other cases used reconstructed conversation windows and empty runtime observations. Rerunning GLiDE also changed five held-out control outcomes near thresholds, none involving retries or quota. Frozen control-policy tests pass on identical probabilities.
 
 Use the private study directory for the prompts, per-case probabilities, labels and benchmark. Run python3 bench.py dev fresh 0.5 0.4 with MJ_KEEP_DIR set to that directory to rescore the chosen cut. The bundled questions are the exact selected wording. Worker journal tests cover mixed, silent and ordinary outcomes. Proxy tests, type checking and dry run passed.
+
+
+The relevance numbers exclude the separate initial waiting alert. The study windows omit the open request state before each turn. Counting every inferred request as new would add 13 alerts on the held-out sample, 1 relevant and 12 below the relevance threshold, for F1 0.855. Even counting only the 12 extra negatives would give F1 0.847. These estimates exclude explicit forms and other separately published events. A request can legitimately be worth seeing without being an important update or an answer.
+
+The daemon retention test covers individual dismissal, refresh, read, eviction, and restart. Both clients have regression tests for two answers with an unrelated important update in between. The worker tests cover the locator, automatic action suppression and replay. The user authorized deploying the shared questions after validation and push, with synthetic verification only.

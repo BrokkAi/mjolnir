@@ -299,8 +299,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     [trackedActivity, rows, decisionCards, launchFailures, acceptedDismissals]);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
-    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedWork, skipped),
-    [elicitationRows, rowMap, visibleCards, acceptedWork, skipped],
+    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows, acceptedWork, skipped, feed?.answers),
+    [elicitationRows, rowMap, visibleCards, acceptedWork, skipped, feed?.answers],
   );
   const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
   const orderedDecisionKey = orderedDecisions.map(entry => entry.id).join("\n");
@@ -642,7 +642,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                             <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} />
                           </li>
                         ) : (
-                          <li key={entry.id} role="listitem" data-priority-entry={entry.key} data-decision-id={entry.id} onClickCapture={() => claimActive(entry.id)} onFocusCapture={() => claimActive(entry.id)}><FollowUpCard row={entry.row} entryKey={entry.key} kind={entry.kind} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} /></li>
+                          <li key={entry.id} role="listitem" data-priority-entry={entry.key} data-decision-id={entry.id} onClickCapture={() => claimActive(entry.id)} onFocusCapture={() => claimActive(entry.id)}><FollowUpCard row={entry.row} entryKey={entry.key} kind={entry.kind} answer={entry.kind === 'answer' ? entry.completion : undefined} workspaceName={workspaceName} now={now} active={entry.id === activeId} onSkip={() => skip(entry.key)} /></li>
                         ),
                       )}
                     </ul>

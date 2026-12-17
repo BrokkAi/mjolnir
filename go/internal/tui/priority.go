@@ -7,7 +7,7 @@
 // conversation, or by its command, and it is left by choosing a session.
 //
 // Activity interleaves summaries by event time. Decisions keeps open
-// Decision Cards and questions together by session.
+// Decision Cards, questions and answers together by session.
 
 package tui
 
@@ -366,6 +366,17 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 			newest, newestRec, newestKey = candidate, rec, key
 		}
 	}
+	answers := d.pendingAnswers()
+	var answer *NotificationEntry
+	for i := range answers {
+		e := &answers[i]
+		if answer == nil || e.recency > answer.recency {
+			answer = e
+		}
+	}
+	if answer != nil && (newest == nil || newest.workComplete != nil || answer.recency > newestRec) {
+		return l10n.T("Answer") + " · " + answer.title, int64(answer.recency), true
+	}
 	if newest == nil {
 		return "", 0, false
 	}
@@ -696,6 +707,7 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 		entries = slices.DeleteFunc(entries, func(entry NotificationEntry) bool {
 			return !d.entryIsDecision(&entry)
 		})
+		entries = append(entries, d.pendingAnswers()...)
 		for index := range entries {
 			if d.entryIsElicitation(&entries[index]) || nativeInput(entries[index].published) {
 				entries[index].recency = d.elicitationRecency(entries[index].sessionID, nil, entries[index].published)

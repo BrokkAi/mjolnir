@@ -140,3 +140,30 @@ func TestAReminderWithProcessesNeedsProtocol67AndWithoutThemStaysOld(t *testing.
 		t.Fatalf("minimum protocol = %d", RelayCommandMinimumProtocol(named))
 	}
 }
+
+func TestScoredWaitingAlertsOnceUntilPersonResponds(t *testing.T) {
+	s := NewRelaySnapshot("waiting")
+	waiting := AssessmentActionAwaitInput
+	ask := func(id string, completed uint64) {
+		t.Helper()
+		s.applyPromptCompletionAssessment(id, "end_turn", nil, completed, 1)
+		a := *s.Assessment
+		a.Action, a.Status = &waiting, StatusAssessed
+		a.Relevance = &TurnRelevance{Importance: 1}
+		for _, ordinal := range []uint64{completed + 1, completed + 2} {
+			if err := s.ApplyTurnAssessmentUpdated(&a, ordinal, 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ask("first", 1)
+	ask("reminder", 4)
+	if entries := s.NotificationStack.Entries; len(entries) != 1 || entries[0].CompletedOrdinal != 1 || s.OpenRequest().Question.CompletedOrdinal != 4 {
+		t.Fatalf("alerts = %+v, request = %+v", entries, s.OpenRequest())
+	}
+	clearNotifications(&s, 7)
+	ask("next", 8)
+	if entries := s.NotificationStack.Entries; len(entries) != 1 || entries[0].CompletedOrdinal != 8 {
+		t.Fatalf("next request = %+v", entries)
+	}
+}

@@ -31,14 +31,23 @@ type activityPublication struct {
 	feed  *core.ActivityFeed
 }
 
+func pendingAnswer(r store.ActivityRow) bool {
+	return !r.AnswerDismissed && r.Completion != nil && r.Completion.Relevance != nil && r.Completion.Relevance.Answer
+}
+
 func (o *activityOwner) publish(s *store.ActivityState) {
 	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
 	for _, r := range s.Rows {
 		if r.State == store.ActivityRetained {
 			f.Entries = append(f.Entries, r.ActivityFeedEntry)
 		}
+		if pendingAnswer(r) {
+			f.Answers = append(f.Answers, r.ActivityFeedEntry)
+		}
 	}
-	slices.SortFunc(f.Entries, func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) })
+	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
+	slices.SortFunc(f.Entries, bySeq)
+	slices.SortFunc(f.Answers, bySeq)
 	o.current.Store(&activityPublication{s, f})
 }
 
@@ -302,6 +311,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			}
 			delete(fresh, key)
 			current.Seq = r.Seq
+			current.AnswerDismissed = r.AnswerDismissed
 			if current.State != store.ActivitySuppressed {
 				current.State = r.State
 			}
@@ -400,6 +410,11 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 	})
 	for _, key := range keys {
 		r := fresh[key]
+		// Muting hides existing answers with their session. Do not enqueue
+		// new ones while muted.
+		if r.State == store.ActivitySuppressed && pendingAnswer(r) {
+			r.AnswerDismissed = true
+		}
 		s.HighWaterSeq++
 		r.Seq = s.HighWaterSeq
 		if r.Historical {
@@ -450,13 +465,66 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 		if !blocked[r.SessionID] {
 			s.Cutoffs[r.SessionID] = max(s.Cutoffs[r.SessionID], r.Completion.CompletedOrdinal)
 		}
-		if r.State != store.ActivityRetained && r.Completion.CompletedOrdinal <= s.Cutoffs[r.SessionID] {
+		if r.State != store.ActivityRetained && !pendingAnswer(r) && r.Completion.CompletedOrdinal <= s.Cutoffs[r.SessionID] {
 			delete(s.Rows, activityKey(r.ActivityFeedEntry))
 		}
 	}
 }
 
 func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through uint64, pending ...wiretypes.RuntimeProjection) (*core.ActivityFeed, error) {
+	return r.editActivity(p, func(after *store.ActivityState) error {
+		if p != nil {
+			for i := 0; i <= len(pending); i++ {
+				snapshot := p
+				if i < len(pending) {
+					snapshot = &pending[i]
+				}
+				var arrivals []core.ActivityFeedEntry
+				if snapshot.ActivityDecisionSeq > after.DecisionSeq {
+					var err error
+					arrivals, err = store.LoadDecisionActivity(after.DecisionSeq, snapshot.ActivityDecisionSeq)
+					if err != nil {
+						return err
+					}
+					after.DecisionSeq = snapshot.ActivityDecisionSeq
+				}
+				if snapshot.ActivityNativeSeq > after.NativeSeq {
+					native, err := store.LoadNativeArrivals(after.NativeSeq, snapshot.ActivityNativeSeq)
+					if err != nil {
+						return err
+					}
+					for _, a := range native {
+						form := wiretypes.CardFormNative(a.Source, a.Generation, a.Request, a.Raised, a.Message)
+						arrivals = append(arrivals, core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: nativeFormRoute(snapshot, a.Owner, nil), Holder: a.Owner, Native: true, RequestID: form.RequestID, CreatedAtMs: a.Raised, FormMessage: &form.Message})
+					}
+					after.NativeSeq = snapshot.ActivityNativeSeq
+				}
+				reconcileActivity(after, snapshot, arrivals...)
+			}
+		}
+		advanceActivity(after, through)
+		return nil
+	})
+}
+
+func (r *RuntimeState) dismissAnswer(sessionID string, target core.NotificationDismissalAnswer) error {
+	_, err := r.editActivity(nil, func(after *store.ActivityState) error {
+		key := activityKey(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: sessionID, Completion: &core.NotificationStackEntry{CompletedOrdinal: target.CompletedOrdinal}})
+		row, ok := after.Rows[key]
+		if !ok || !pendingAnswer(row) {
+			return core.RefusalPreconditionf("notification is no longer current")
+		}
+		row.AnswerDismissed = true
+		after.Rows[key] = row
+		advanceActivity(after, 0)
+		return nil
+	})
+	return err
+}
+
+// All writers serialize against the same publication, including a dismissal
+// racing a pending capture of the worker's original notification.
+func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*store.ActivityState) error) (*core.ActivityFeed, error) {
 	o := &r.activity
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -471,36 +539,9 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through ui
 	after := *before
 	after.Rows = maps.Clone(before.Rows)
 	after.Cutoffs = maps.Clone(before.Cutoffs)
-	if p != nil {
-		for i := 0; i <= len(pending); i++ {
-			snapshot := p
-			if i < len(pending) {
-				snapshot = &pending[i]
-			}
-			var arrivals []core.ActivityFeedEntry
-			if snapshot.ActivityDecisionSeq > after.DecisionSeq {
-				var err error
-				arrivals, err = store.LoadDecisionActivity(after.DecisionSeq, snapshot.ActivityDecisionSeq)
-				if err != nil {
-					return nil, err
-				}
-				after.DecisionSeq = snapshot.ActivityDecisionSeq
-			}
-			if snapshot.ActivityNativeSeq > after.NativeSeq {
-				native, err := store.LoadNativeArrivals(after.NativeSeq, snapshot.ActivityNativeSeq)
-				if err != nil {
-					return nil, err
-				}
-				for _, a := range native {
-					form := wiretypes.CardFormNative(a.Source, a.Generation, a.Request, a.Raised, a.Message)
-					arrivals = append(arrivals, core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: nativeFormRoute(snapshot, a.Owner, nil), Holder: a.Owner, Native: true, RequestID: form.RequestID, CreatedAtMs: a.Raised, FormMessage: &form.Message})
-				}
-				after.NativeSeq = snapshot.ActivityNativeSeq
-			}
-			reconcileActivity(&after, snapshot, arrivals...)
-		}
+	if err := edit(&after); err != nil {
+		return nil, err
 	}
-	advanceActivity(&after, through)
 	if reflect.DeepEqual(before, &after) {
 		return current.feed, nil
 	}

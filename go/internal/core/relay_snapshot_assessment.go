@@ -274,8 +274,9 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 		completed := assessment.CompletedOrdinal
 		question := assessment.InferredQuestion()
 		waiting := !snapshot.ManagedSubagent && question != nil
+		open := snapshot.OpenRequest()
 		if waiting {
-			if open := snapshot.OpenRequest(); open == nil || open.Question.CompletedOrdinal < completed {
+			if open == nil || open.Question.CompletedOrdinal < completed {
 				message := assessment.QuestionMessage
 				if message == nil {
 					message = snapshot.CompletedReplyMessage
@@ -287,17 +288,24 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 			snapshot.Request = nil
 		}
 
-		// Scored replies have one feed item, independent of the control action.
-		// The locator may point to an older question, never the answer's text.
+		// Alert when a session starts waiting, even for a routine question.
+		// Further automatic turns while waiting need news of their own.
+		// A background refresh preserves the original publication decision.
+		_, published := notificationIndex(snapshot.NotificationStack.Entries, completed)
+		requestAlert := waiting && (assessment.Relevance == nil || !assessment.Relevance.Answer &&
+			(open == nil || published || assessment.Attention != nil))
+		// A form or queued command can veto automation without invalidating
+		// the reply. Use the final message for answers even on mixed turns.
+		report := assessment.Current() || assessment.Relevance != nil && assessment.Reason == "automatic_action_suppressed"
 		entry := NotificationStackEntry{CompletedOrdinal: completed, CompletedAtMs: completedAtMs, Relevance: assessment.Relevance}
 		switch {
-		case waiting && assessment.Relevance == nil:
+		case requestAlert:
 			entry.Kind, entry.Message = NotificationKindNeedsInput, EntryMessageLocating{}
 			if assessment.QuestionMessage != nil {
 				entry.Message = EntryMessageFound{Value: *assessment.QuestionMessage}
 			}
 			recordNotification(snapshot, entry, ordinal)
-		case assessment.Current() && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant &&
+		case report && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant &&
 			completed > snapshot.NotificationsReadThrough:
 			entry.Kind, entry.Message = NotificationKindImportant, EntryMessageNone{}
 			if snapshot.CompletedReplyMessage != nil {

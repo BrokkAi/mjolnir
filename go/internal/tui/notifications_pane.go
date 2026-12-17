@@ -299,7 +299,7 @@ type SkippedCard interface {
 	isSkippedCard()
 }
 
-type SkippedCardPublished struct{ Value string }
+type SkippedCardPublished struct{ key priorityCardKey }
 
 type SkippedCardLegacy struct{ Value NotificationCard }
 
@@ -334,11 +334,14 @@ func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
 	if c.key.decisionID != "" {
 		return SkippedCardDecision{Value: c.key.decisionID}
 	}
+	if c.key.event.kind == priorityEventCompletion {
+		return SkippedCardPublished{key: c.key}
+	}
 	if reqID, ok := d.inputRequestID(c.action.SessionID, AttentionLevelWaiting, c.published); ok {
 		return SkippedCardRequest{SessionID: c.action.SessionID, RequestID: reqID}
 	}
 	if c.published != nil {
-		return SkippedCardPublished{Value: c.action.SessionID}
+		return SkippedCardPublished{key: c.key}
 	}
 	return SkippedCardLegacy{Value: c.action}
 }
@@ -351,7 +354,10 @@ func (d *DashboardState) pruneSkippedCards() {
 			notice := d.verdict(skipped.SessionID).WorkComplete
 			return notice == nil || notice.EpisodeID != skipped.EpisodeID
 		case SkippedCardPublished:
-			return published == nil || published.GetShared(skipped.Value) == nil
+			if skipped.key.event.kind == priorityEventCompletion {
+				return !slices.ContainsFunc(d.pendingAnswers(), func(e NotificationEntry) bool { return e.key() == skipped.key })
+			}
+			return published == nil || published.GetShared(skipped.key.sessionID) == nil
 		case SkippedCardRequest:
 			if published != nil {
 				card := published.GetShared(skipped.SessionID)
@@ -381,6 +387,7 @@ type NotificationGesture struct {
 }
 
 type NotificationEntry struct {
+	answer      bool
 	activitySeq uint64
 	history     *core.ActivityFeedEntry
 	event       priorityEventKey
@@ -430,7 +437,7 @@ func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped Skip
 	case SkippedCardWorkComplete:
 		return entry.sessionID == skipped.SessionID && entry.workComplete != nil && entry.workComplete.EpisodeID == skipped.EpisodeID
 	case SkippedCardPublished:
-		return entry.published != nil && entry.sessionID == skipped.Value
+		return entry.published != nil && entry.key() == skipped.key
 	case SkippedCardLegacy:
 		return entry.published == nil && entry.decision == nil &&
 			entry.sessionID == skipped.Value.SessionID &&
@@ -519,7 +526,10 @@ func nativeInput(card *wiretypes.NotificationCard) bool {
 // Inferred needs-input turns belong only in Activity. A waiting badge alone
 // does not establish that the agent has an explicit request open.
 func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
-	return entry.history == nil && entry.event.kind != priorityEventCompletion && d.candidateIsDecision(&priorityCandidate{
+	if entry.event.kind == priorityEventCompletion {
+		return entry.answer
+	}
+	return entry.history == nil && d.candidateIsDecision(&priorityCandidate{
 		id: entry.sessionID, level: entry.level, published: entry.published,
 		decision: entry.decision, workComplete: entry.workComplete,
 	})
@@ -969,6 +979,7 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 	d.reconcileActivity()
 	deck := d.activity.events
 	counts.activity = len(deck)
+	counts.decisions += len(d.pendingAnswers())
 	for i := range deck {
 		if f := d.activity.feed; f != nil {
 			if deck[i].activitySeq > max(f.ReadThroughSeq, d.activity.optimistic) {
@@ -1052,6 +1063,8 @@ func activityHistoryLabel(h *core.ActivityFeedEntry) string {
 // for an update, and the failure glyph for a session that broke.
 func (e *NotificationEntry) marker() string {
 	switch {
+	case e.answer:
+		return l10n.T("Answer") + " ·"
 	case e.history != nil:
 		return activityHistoryLabel(e.history) + " ·"
 	case e.isFailure():
@@ -2137,7 +2150,9 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	case command == CommandIdNotificationClear:
 		target := card.Target
-		if _, work := target.(core.NotificationDismissalWorkComplete); !work || d.notificationTargetPending(card.SessionID, target) {
+		_, work := target.(core.NotificationDismissalWorkComplete)
+		_, answer := target.(core.NotificationDismissalAnswer)
+		if (!work && !answer) || d.notificationTargetPending(card.SessionID, target) {
 			return DashboardActionNone{}
 		}
 		d.submitNotificationTarget(card.SessionID, target)
@@ -2296,6 +2311,10 @@ func (d *DashboardState) priorityScrollUnseen() bool {
 }
 
 func (d *DashboardState) notificationTargetPending(id string, target core.NotificationDismissal) bool {
+	if answer, ok := target.(core.NotificationDismissalAnswer); ok {
+		detail, exists := (*d.sessionDetails.Get())[id]
+		return exists && detail.answerDismissals[answer.CompletedOrdinal]
+	}
 	if _, work := target.(core.NotificationDismissalWorkComplete); work {
 		detail := (*d.sessionDetails.Get())[id]
 		if detail == nil {

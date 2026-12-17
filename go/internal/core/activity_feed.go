@@ -1,5 +1,7 @@
 package core
 
+import "iter"
+
 // ActivityFeed is immutable once published. Entries are oldest first.
 type ActivityFeed struct {
 	Incarnation    string              `json:"incarnation"`
@@ -7,6 +9,23 @@ type ActivityFeed struct {
 	ReadThroughSeq uint64              `json:"read_through_seq"`
 	HighWaterSeq   uint64              `json:"high_water_seq"`
 	Entries        []ActivityFeedEntry `json:"entries"`
+	// Answers remain in Decisions until individually dismissed, even after
+	// their Activity entries fall outside the recent history window.
+	Answers []ActivityFeedEntry `json:"answers,omitempty"`
+}
+
+// References includes the selectors authorized by either tab. An answer
+// can occur in both.
+func (f *ActivityFeed) References() iter.Seq[ActivityFeedEntry] {
+	return func(yield func(ActivityFeedEntry) bool) {
+		for _, items := range [][]ActivityFeedEntry{f.Entries, f.Answers} {
+			for _, item := range items {
+				if !yield(item) {
+					return
+				}
+			}
+		}
+	}
 }
 
 type ActivityKind string
@@ -31,6 +50,7 @@ type ActivityResponseContent struct {
 // Completions keep a transcript selector. A live form carries its prompt
 // so it stays readable while the worker reconnects after a restart.
 type ActivityFeedEntry struct {
+	AnswerDismissed   bool                     `json:"answer_dismissed,omitempty"`
 	Seq               uint64                   `json:"seq"`
 	Kind              ActivityKind             `json:"kind"`
 	SessionID         string                   `json:"session_id"`

@@ -565,7 +565,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       dismissedLaunchFailureIds,
       snapshotIncarnation: incarnation,
-      ...derived({ ...state, acceptedWorkCompleteDismissals: sameIncarnation ? pruneAcceptedWorkCompleteDismissals(state.acceptedWorkCompleteDismissals, rows) : {} }, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
+      ...derived({ ...state, meta, acceptedWorkCompleteDismissals: sameIncarnation ? pruneAcceptedWorkCompleteDismissals(state.acceptedWorkCompleteDismissals, rows) : {} }, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
       details,
       onDemandOrder: state.onDemandOrder.filter(id => Boolean(details[id]?.row)),
       interned,
@@ -747,7 +747,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const needsDerived =
         changes.length > 0 ||
         frame.metadata.decision_cards !== undefined ||
+        frame.metadata.activity_feed !== undefined ||
         frame.metadata.launch_failures !== undefined;
+      const meta = { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) };
       const nextFailures = frame.metadata.launch_failures ?? current.meta?.launch_failures;
       const dismissedLaunchFailureIds = frame.metadata.launch_failures !== undefined
         ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures)
@@ -758,11 +760,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         acceptedWorkCompleteDismissals: pruneAcceptedWorkCompleteDismissals(current.acceptedWorkCompleteDismissals, sessionsById),
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
-          ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
+          ? derived({ ...current, meta }, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
           : {}),
         conversationVersions,
         interned,
-        meta: { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) },
+        meta,
         decisionCards: frame.metadata.decision_cards !== undefined ? sortDecisionCards(frame.metadata.decision_cards) : current.decisionCards,
         decisionCardsCursor: frame.metadata.decision_cards !== undefined || (!frame.decision_cards_changed && sameCursor(current.decisionCardsCursor, frame.from))
           ? frame.cursor : current.decisionCardsCursor,
@@ -982,6 +984,10 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
     if (countsDecisionCard(card, row)) counted.add(row.id);
   }
   for (const row of Object.values(rows)) if (visibleWorkComplete(row, 'decisions', counted.has(row.id) && cards.some(card => card.session_id === row.id && countsDecisionCard(card, row)), state.acceptedWorkCompleteDismissals)) counted.add(row.id);
+  for (const { session_id } of state.meta?.activity_feed?.answers ?? []) {
+    const row = rows[session_id];
+    if (row && !row.notifications_ignored) counted.add(session_id);
+  }
   return { attentionRowIds, elicitationRowIds, attentionCount: counted.size + (failures?.length ?? 0) };
 }
 

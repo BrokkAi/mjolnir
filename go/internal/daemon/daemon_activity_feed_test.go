@@ -750,3 +750,73 @@ func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
 		t.Fatalf("consumed native requests: %+v %v", pending, err)
 	}
 }
+
+func TestActivityAnswerDismissalIsIndependentOfReadAndEviction(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	p := attnRuntime()
+	record := *p.Records.GetShared("parent")
+	record.WorkspaceID = core.DefaultWorkspaceID
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	restart := func() *core.ActivityFeed {
+		s, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.activity.publish(s)
+		return state.activity.current.Load().feed
+	}
+	p.ActivityFeed = restart()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	var card wiretypes.NotificationCard
+	for _, id := range []uint64{12, 15} {
+		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: id, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: fmt.Sprint(id)}, Relevance: &core.TurnRelevance{Answer: true}})
+	}
+	cards.Insert("parent", card)
+	update := func(through uint64) *core.ActivityFeed {
+		t.Helper()
+		p.ActivityFeed = state.activity.current.Load().feed
+		f, err := state.updateActivity(&p, through)
+		if err != nil || f == nil {
+			t.Fatalf("update: %v, %v", f, err)
+		}
+		return f
+	}
+	if f := update(0); len(f.Answers) != 2 || len(f.Entries) != 2 {
+		t.Fatalf("capture: %+v", f)
+	}
+	dismiss := func(ordinal uint64) error {
+		_, err := state.dismissNotification(t.Context(), "parent", core.NotificationDismissalAnswer{CompletedOrdinal: ordinal})
+		return err
+	}
+	if err := dismiss(15); err != nil {
+		t.Fatal(err)
+	}
+	if f := update(0); len(f.Answers) != 1 || len(f.Entries) != 2 || f.ReadThroughSeq != 0 {
+		t.Fatalf("dismiss changed Activity or refresh restored answer: %+v", f)
+	}
+	if err := dismiss(15); err == nil {
+		t.Fatal("accepted a stale dismissal")
+	}
+	cards.Remove("parent")
+	update(2)
+	for i := range activityWindow {
+		id := fmt.Sprint(i)
+		p.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: "parent", CreatedAtMs: int64(i)})
+	}
+	update(0)
+	if f := restart(); len(f.Answers) != 1 || f.Answers[0].Completion.CompletedOrdinal != 12 || f.Entries[0].Seq != 3 {
+		t.Fatalf("after read, eviction and restart: %d pending, oldest seq %d", len(f.Answers), f.Entries[0].Seq)
+	}
+	if err := dismiss(12); err != nil {
+		t.Fatal(err)
+	}
+	if f := restart(); len(f.Answers) != 0 || len(f.Entries) != activityWindow {
+		t.Fatalf("after dismissal: %d pending, %d in Activity", len(f.Answers), len(f.Entries))
+	}
+}

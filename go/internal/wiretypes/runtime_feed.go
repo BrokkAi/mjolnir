@@ -438,7 +438,7 @@ func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scop
 func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
 	operations := map[string]struct{}{}
 	if full.ActivityFeed != nil {
-		for _, entry := range full.ActivityFeed.Entries {
+		for entry := range full.ActivityFeed.References() {
 			if entry.Kind != core.ActivityLaunch {
 				operations[entry.SessionID] = struct{}{}
 			}
