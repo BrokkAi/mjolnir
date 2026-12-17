@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func isolatedCommand(t testing.TB, root string, args ...string) *exec.Cmd {
@@ -35,6 +36,9 @@ func isolatedCommand(t testing.TB, root string, args ...string) *exec.Cmd {
 	unsetEnv(command, "MJ_CONFIG_DIR")
 	unsetEnv(command, "MJ_DATA_DIR")
 	unsetEnv(command, "MJ_INSTANCE")
+	// A usual data directory keeps its store in the instance's own schema,
+	// which every run on the tests' server would share.
+	setEnv(command, "MJ_DATABASE_SCHEMA", store.TestSchema(root))
 	return command
 }
 

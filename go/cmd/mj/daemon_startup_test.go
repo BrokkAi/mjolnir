@@ -185,7 +185,7 @@ func TestRedirectedBareMjLeavesFirstLaunchPlacementUnset(t *testing.T) {
 	if exists(filepath.Join(data, "daemon.json")) {
 		t.Fatal("bare mj started a daemon")
 	}
-	if exists(filepath.Join(data, "mj.sqlite3")) {
+	if exists(filepath.Join(data, "store.json")) {
 		t.Fatal("bare mj created the store")
 	}
 }

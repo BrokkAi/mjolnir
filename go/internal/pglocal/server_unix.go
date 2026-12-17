@@ -133,9 +133,42 @@ func (s *Server) prepareSockets() error {
 	return nil
 }
 
+// adoptCluster gives the databases the owner and mode PostgreSQL insists on.
+// A data directory restored from a backup, or copied, may have lost both.
+func (s *Server) adoptCluster() error {
+	cluster := s.cluster()
+	info, err := os.Stat(cluster)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 {
+		if err := os.Chmod(cluster, 0o700); err != nil {
+			return err
+		}
+	}
+	status, ok := info.Sys().(*syscall.Stat_t)
+	if !s.user.dropped || !ok || status.Uid == uint32(s.user.uid) {
+		return nil
+	}
+	// The cluster itself is last: while it has the old owner, a start that
+	// was cut short begins again.
+	if err := filepath.WalkDir(cluster, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || path == cluster {
+			return err
+		}
+		return s.user.own(path)
+	}); err != nil {
+		return err
+	}
+	return s.user.own(cluster)
+}
+
 // launch starts the server and waits until it answers or has ended.
 func (s *Server) launch(ctx context.Context, log string) error {
 	if err := s.prepareSockets(); err != nil {
+		return err
+	}
+	if err := s.adoptCluster(); err != nil {
 		return err
 	}
 	// pg_ctl puts the server in a session of its own, so it outlives this

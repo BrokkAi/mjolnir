@@ -23,15 +23,19 @@ type DatabaseConfig struct {
 	// leaves it to the server's other methods: a client certificate, peer
 	// authentication, or ~/.pgpass.
 	Password EnvironmentValue `json:"password" toml:"password"`
+	// Schema is the PostgreSQL schema to use, where an administrator gives
+	// each application one. Empty is the instance's own.
+	Schema string `json:"schema" toml:"schema"`
 }
 
 // IsDefault reports that no server is configured.
-func (d DatabaseConfig) IsDefault() bool { return d.URL == "" && d.Password == nil }
+func (d DatabaseConfig) IsDefault() bool { return d == DatabaseConfig{} }
 
 func (d DatabaseConfig) MarshalJSON() ([]byte, error) {
 	var object serdeObject
 	object.fieldUnless(d.URL == "", "url", d.URL)
 	object.fieldUnless(d.Password == nil, "password", d.Password)
+	object.fieldUnless(d.Schema == "", "schema", d.Schema)
 	return object.finish()
 }
 
@@ -39,11 +43,12 @@ func (d *DatabaseConfig) UnmarshalJSON(data []byte) error {
 	var stored struct {
 		URL      string          `json:"url"`
 		Password json.RawMessage `json:"password"`
+		Schema   string          `json:"schema"`
 	}
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return err
 	}
-	value := DatabaseConfig{URL: stored.URL}
+	value := DatabaseConfig{URL: stored.URL, Schema: stored.Schema}
 	if len(stored.Password) > 0 && string(stored.Password) != "null" {
 		password, err := UnmarshalEnvironmentValueJSON(stored.Password)
 		if err != nil {
@@ -116,7 +121,7 @@ func DatabaseConfigLoad(path string) (DatabaseConfig, error) {
 	if keys, ok := table.(map[string]any); ok {
 		var unread []string
 		for key := range keys {
-			if key != "url" && key != "password" {
+			if key != "url" && key != "password" && key != "schema" {
 				unread = append(unread, "database."+key)
 			}
 		}

@@ -83,6 +83,9 @@ type StoreIdentity struct {
 	// Importing makes a new store that nobody can use before another store's
 	// records are in it.
 	Importing bool
+	// revision is where to stop, for records that another store had at an
+	// earlier revision; 0 is this build's.
+	revision int64
 }
 
 // UnfinishedImport is a store whose records have not all arrived.
@@ -134,6 +137,9 @@ func (d *Database) Migrate(ctx context.Context, identity StoreIdentity) (err err
 	for _, migration := range postgresMigrations {
 		if migration.revision <= state.revision {
 			continue
+		}
+		if identity.revision != 0 && migration.revision > identity.revision {
+			break
 		}
 		started := time.Now()
 		if err := d.apply(ctx, connection, migration, identity); err != nil {

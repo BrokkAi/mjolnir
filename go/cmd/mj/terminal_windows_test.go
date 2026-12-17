@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/charmbracelet/x/xpty"
 	"golang.org/x/sys/windows"
 )
@@ -147,7 +149,10 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 	// This installation has run a daemon before, so no first-launch question
 	// is asked.
 	mustMkdirAll(t, dataDirectory)
-	mustWrite(t, filepath.Join(dataDirectory, "mj.sqlite3"), nil, 0o666)
+	state := core.NewStateState()
+	if err := store.SaveStateTo(filepath.Join(dataDirectory, "mj.sqlite3"), &state); err != nil {
+		t.Fatal(err)
+	}
 
 	pty, err := xpty.NewPty(ptyColumns, ptyRows)
 	if err != nil {

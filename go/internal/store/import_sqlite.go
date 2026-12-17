@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,7 +74,9 @@ func (d *Database) importSQLite(ctx context.Context, path string, identity Store
 		return err
 	}
 	defer transaction.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // nothing to undo after Commit
-	copied := &sqliteCopy{ctx: ctx, old: old, to: transaction, progress: progress}
+	copied := &sqliteCopy{old: old, bulkLoad: bulkLoad{ctx: ctx, to: transaction, progress: func(percent int64) {
+		progress(l10n.Msg("Converting the session store to PostgreSQL: %d%%", percent))
+	}}}
 	if err := copied.run(); err != nil {
 		return err
 	}
@@ -86,10 +87,7 @@ func (d *Database) importSQLite(ctx context.Context, path string, identity Store
 	if err := transaction.Commit(ctx); err != nil {
 		return err
 	}
-	// The planner knows nothing about tables filled in one go until this.
-	if _, err := connection.Exec(ctx, "ANALYZE "+strings.Join(copied.filled, ", ")); err != nil {
-		slog.Warn("could not gather statistics on the converted store; PostgreSQL does it by itself later", "error", err)
-	}
+	copied.analyze(connection)
 	slog.Info("converted the SQLite store to PostgreSQL", "path", path, "rows", copied.done, "elapsed", time.Since(started))
 	return nil
 }
@@ -187,16 +185,9 @@ func fenceConvertedSQLite(path string) error {
 
 // sqliteCopy is one copy of every table, inside one transaction.
 type sqliteCopy struct {
-	ctx      context.Context
-	old      *sqlitedb.Connection
-	to       pgx.Tx
-	progress func(l10n.Message)
-	// total is about how many rows there are to write, and done how many are.
-	total, done int64
-	reported    time.Time
-	orphans     []orphanRule
-	// filled is the tables' names as SQL writes them.
-	filled []string
+	bulkLoad
+	old     *sqlitedb.Connection
+	orphans []orphanRule
 }
 
 type copiedTable struct {
@@ -217,13 +208,6 @@ type copiedCounter struct {
 	sequence string
 }
 
-func (c *sqliteCopy) exec(query string, args ...any) error {
-	_, err := c.to.Exec(c.ctx, query, args...)
-	return err
-}
-
-func quoted(name string) string { return pgx.Identifier{name}.Sanitize() }
-
 func (c *sqliteCopy) run() error {
 	tables, err := c.tables()
 	if err != nil {
@@ -236,7 +220,11 @@ func (c *sqliteCopy) run() error {
 	if c.orphans, err = c.orphanRules(); err != nil {
 		return err
 	}
-	restore, err := c.takeDown(tables)
+	names := []string{"history_message_words"}
+	for _, table := range tables {
+		names = append(names, table.name)
+	}
+	restore, err := c.takeDown(names)
 	if err != nil {
 		return fmt.Errorf("prepare the new store's tables: %w", err)
 	}
@@ -261,10 +249,8 @@ func (c *sqliteCopy) run() error {
 	if err := c.dropOrphans(); err != nil {
 		return fmt.Errorf("look for records whose owner is gone: %w", err)
 	}
-	for _, statement := range restore {
-		if err := c.exec(statement); err != nil {
-			return fmt.Errorf("finish the new store's tables: %s: %w", statement, err)
-		}
+	if err := c.restore(restore); err != nil {
+		return err
 	}
 	for _, table := range tables {
 		if err := c.continueCounters(table); err != nil {
@@ -316,54 +302,6 @@ func (c *sqliteCopy) tables() ([]copiedTable, error) {
 		table.columns = append(table.columns, column)
 	}
 	return tables, rows.Err()
-}
-
-// takeDown drops what a bulk copy does without, empties the tables, and
-// returns the statements that put everything back.
-func (c *sqliteCopy) takeDown(tables []copiedTable) (restore []string, err error) {
-	rows, err := c.to.Query(c.ctx, `
-		SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', conrelid::regclass, conname),
-			format('ALTER TABLE %s ADD CONSTRAINT %I %s', conrelid::regclass, conname, pg_get_constraintdef(oid)), 1
-		FROM pg_constraint WHERE connamespace = current_schema()::regnamespace AND contype = 'f'
-		UNION ALL
-		SELECT format('DROP INDEX %s', i.indexrelid::regclass), pg_get_indexdef(i.indexrelid), 0
-		FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
-		WHERE t.relnamespace = current_schema()::regnamespace AND t.relname NOT LIKE 'mj\_%'
-			AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conindid = i.indexrelid)
-		ORDER BY 3, 2`)
-	if err != nil {
-		return nil, err
-	}
-	var drop []string
-	for rows.Next() {
-		var down, up string
-		var order int
-		if err := rows.Scan(&down, &up, &order); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		drop, restore = append(drop, down), append(restore, up)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// A foreign key may rest on an index, so the keys go first. They are last
-	// in the list, as they come back.
-	slices.Reverse(drop)
-	for _, statement := range drop {
-		if err := c.exec(statement); err != nil {
-			return nil, err
-		}
-	}
-	c.filled = []string{"history_message_words"}
-	for _, table := range tables {
-		c.filled = append(c.filled, quoted(table.name))
-		if err := c.exec("ALTER TABLE " + quoted(table.name) + " DISABLE TRIGGER USER"); err != nil {
-			return nil, err
-		}
-		restore = append(restore, "ALTER TABLE "+quoted(table.name)+" ENABLE TRIGGER USER")
-	}
-	return restore, c.exec("TRUNCATE " + strings.Join(c.filled, ", "))
 }
 
 func (c *sqliteCopy) copy(table copiedTable) error {
@@ -476,20 +414,6 @@ func asColumn(value any, oid uint32) (any, error) {
 	}
 	// The value may be private; its type is not.
 	return nil, fmt.Errorf("a %T does not fit", value)
-}
-
-// advance counts rows and says now and then how far the copy is.
-func (c *sqliteCopy) advance(rows int64) {
-	c.done += rows
-	if time.Since(c.reported) < time.Second {
-		return
-	}
-	c.reported = time.Now()
-	percent := int64(0)
-	if c.total > 0 {
-		percent = min(100*c.done/c.total, 100)
-	}
-	c.progress(l10n.Msg("Converting the session store to PostgreSQL: %d%%", percent))
 }
 
 // indexHistory computes the words of the retained messages.

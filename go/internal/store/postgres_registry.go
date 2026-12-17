@@ -33,6 +33,8 @@ import (
 const (
 	databaseURLEnv     = "MJ_DATABASE_URL"
 	databaseURLFileEnv = "MJ_DATABASE_URL_FILE"
+	// databaseSchemaEnv goes with either.
+	databaseSchemaEnv  = "MJ_DATABASE_SCHEMA"
 	testDatabaseURLEnv = "MJ_TEST_DATABASE_URL"
 )
 
@@ -45,6 +47,8 @@ type server struct {
 	// url is how to connect to a server that someone else runs, and empty for
 	// Mjolnir's private one.
 	url string
+	// schema is the PostgreSQL schema it was given too, or empty.
+	schema string
 	// setting names where url was read, for a person.
 	setting string
 }
@@ -71,7 +75,7 @@ func serverFor(directory string) (server, error) {
 		return server{}, fmt.Errorf("%s is not set; run store tests through go/scripts/with-test-postgres.sh", testDatabaseURLEnv)
 	}
 	if url := strings.TrimSpace(os.Getenv(databaseURLEnv)); url != "" {
-		return server{url: url, setting: databaseURLEnv}, nil
+		return server{url: url, schema: os.Getenv(databaseSchemaEnv), setting: databaseURLEnv}, nil
 	}
 	if path := os.Getenv(databaseURLFileEnv); path != "" {
 		contents, err := os.ReadFile(path)
@@ -82,7 +86,7 @@ func serverFor(directory string) (server, error) {
 		if url == "" {
 			return server{}, fmt.Errorf("the file named by %s is empty: %s", databaseURLFileEnv, path)
 		}
-		return server{url: url, setting: databaseURLFileEnv}, nil
+		return server{url: url, schema: os.Getenv(databaseSchemaEnv), setting: databaseURLFileEnv}, nil
 	}
 	config, err := core.DatabaseConfigLoad(core.ConfigPath())
 	if err != nil {
@@ -90,7 +94,7 @@ func serverFor(directory string) (server, error) {
 	}
 	if !config.IsDefault() {
 		url, err := config.ConnectionURL(core.ConfigPath())
-		return server{url: url, setting: "[database]"}, err
+		return server{url: url, schema: config.Schema, setting: "[database]"}, err
 	}
 	record, err := readStoreRecord(directory)
 	if err != nil {
@@ -112,11 +116,18 @@ func DatabasePath() string {
 // a process given another MJ_DATA_DIR gets another store.
 func schemaAt(key string) string {
 	instance, _ := core.InstanceName()
-	if key == locationKey(core.DataLayoutAt(core.UsualDataDir()).Database()) {
+	// A test's home directory is the test's own, and its server is not.
+	if !inTestProcess() && key == locationKey(core.DataLayoutAt(core.UsualDataDir()).Database()) {
 		return PostgresSchemaFor(instance)
 	}
 	digest := sha256.Sum256([]byte(key))
 	return "mj_dir_" + hex.EncodeToString(digest[:8])
+}
+
+// TestSchema is the schema of a test's store in the data directory, for the
+// programs the test starts.
+func TestSchema(directory string) string {
+	return schemaAt(locationKey(core.DataLayoutAt(directory).Database()))
 }
 
 // registered is the open store of one location.
@@ -210,8 +221,15 @@ func connectTo(ctx context.Context, location, key string, progress func(l10n.Mes
 		if chosen.url, err = private.URL(); err != nil {
 			return nil, err
 		}
+		// The server goes where its directory goes, so the name must not
+		// come from where that is.
+		chosen.schema = PostgresSchemaFor("")
 	}
-	database, err := OpenDatabase(ctx, PostgresConfig{URL: chosen.url, Schema: schemaAt(key)})
+	schema := chosen.schema
+	if schema == "" {
+		schema = schemaAt(key)
+	}
+	database, err := OpenDatabase(ctx, PostgresConfig{URL: chosen.url, Schema: schema})
 	if err != nil {
 		return nil, err
 	}

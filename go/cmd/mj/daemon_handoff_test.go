@@ -34,7 +34,7 @@ func TestOrdinaryStartupMigratesAnOldStoreWithoutADaemon(t *testing.T) {
 func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *testing.T) {
 	t.Parallel()
 	storage := upgradeStorage(t)
-	path := currentStore(t, storage)
+	path := lastSQLiteStore(t, storage)
 	connection := openSQLite(t, path)
 	executeBatch(t, connection, `PRAGMA foreign_keys=ON;
          INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('kept','project','now');
@@ -63,15 +63,19 @@ func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *t
 	if err := transaction.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	output := runCaptured(t, ordinaryStartupCommand(t, storage))
 	if !output.Status.Success() {
 		t.Fatalf("%s", output.Stderr)
 	}
+	connection = openStore(t, filepath.Dir(path))
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		activity := queryInt64(t, connection,
-			"SELECT count(*) FROM api_events WHERE json_extract(body,'$.type')='activity_changed'")
+			"SELECT count(*) FROM api_events WHERE body::jsonb->>'type'='activity_changed'")
 		if activity == 0 {
 			break
 		}
@@ -88,7 +92,7 @@ func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *t
 	if transcript != `{"kind":"user","content":[]}` {
 		t.Fatalf("the transcript item is now %q", transcript)
 	}
-	if frontier := queryInt64(t, connection, "SELECT seq FROM sqlite_sequence WHERE name='api_events'"); frontier != 2_004 {
+	if frontier := queryInt64(t, connection, "SELECT value FROM mj_sequences WHERE name='api_events'"); frontier != 2_004 {
 		t.Fatalf("the event frontier is %d, want 2004", frontier)
 	}
 }
@@ -633,6 +637,9 @@ func fenceCommand(t testing.TB, storage *daemonStorage, data, config string, arg
 	// `AgentIsolation` points the XDG directories at the shared fixture root;
 	// this test's stores are the explicit directories above.
 	agentIsolationUnder(t, storage.path()).apply(command)
+	if storage.privateServer {
+		unsetEnv(command, "MJ_DATABASE_URL")
+	}
 	return command
 }
 
@@ -682,6 +689,8 @@ func storedDaemonPID(t testing.TB, data string) uint32 {
 func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 	t.Parallel()
 	storage := upgradeStorage(t)
+	// The copy of a data directory has the records only when they are in it.
+	storage.privateServer = true
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")
 
@@ -839,7 +848,7 @@ func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T)
 	// The fence lands while the client is waiting.
 	// Written as the store writes it: a path is a blob in the platform's
 	// own encoding (UTF-16 on Windows), which raw UTF-8 bytes are not.
-	connection := openSQLite(t, filepath.Join(data, "mj.sqlite3"))
+	connection := openStore(t, data)
 	if err := store.SetStoreFence(connection, &store.StoreFenceRecord{
 		Destination:   "ssh://b",
 		FencedAt:      "2026-11-25T00:00:00Z",

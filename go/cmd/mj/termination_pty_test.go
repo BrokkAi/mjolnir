@@ -527,7 +527,10 @@ image = "ubuntu:24.04"
 	// alone does not: `mj setup` writes one without starting a daemon.
 	dataDirectory = filepath.Join(root, "data/hel")
 	mustMkdirAll(t, dataDirectory)
-	mustWrite(t, filepath.Join(dataDirectory, "mj.sqlite3"), nil, 0o666)
+	state := core.NewStateState()
+	if err := store.SaveStateTo(filepath.Join(dataDirectory, "mj.sqlite3"), &state); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(configRoot, "hel/config.toml")
 	editConfig := func(edit func(config *core.Config)) {
 		t.Helper()
@@ -921,15 +924,13 @@ func TestEmptyWorkspaceWaitsForExplicitNewBeforeCreatingASession(t *testing.T) {
 	var session core.SessionRecord
 	for {
 		drain(t, master, output)
-		if exists(database) {
-			if state, err := store.LoadStateFrom(database); err == nil {
-				if first := firstSession(&state, ""); first != nil {
-					if state.Sessions.Len() != 1 {
-						t.Fatalf("%d sessions", state.Sessions.Len())
-					}
-					session = *first
-					break
+		if state, err := store.LoadStateFrom(database); err == nil {
+			if first := firstSession(&state, ""); first != nil {
+				if state.Sessions.Len() != 1 {
+					t.Fatalf("%d sessions", state.Sessions.Len())
 				}
+				session = *first
+				break
 			}
 		}
 		if !time.Now().Before(deadline) {

@@ -1,16 +1,36 @@
-// SQLite access of the integration tests: Rust opens the store with
-// rusqlite; here it is database/sql over the driver the store itself uses.
+// Direct access of the integration tests to a fixture's records: to the store,
+// which is in PostgreSQL, and to SQLite files (the store of a release before
+// that, and session history).
 
 package main
 
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
+
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// openStore connects to the store of the data directory, past the checks of
+// the store's own code.
+func openStore(t testing.TB, directory string) *sql.DB {
+	t.Helper()
+	config, err := pgx.ParseConfig(os.Getenv("MJ_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["search_path"] = store.TestSchema(directory)
+	database := stdlib.OpenDB(*config)
+	t.Cleanup(func() { _ = database.Close() })
+	return database
+}
 
 // busyTimeout is rusqlite's default busy timeout: a connection that finds the
 // database locked by a running daemon waits for it rather than failing at once.

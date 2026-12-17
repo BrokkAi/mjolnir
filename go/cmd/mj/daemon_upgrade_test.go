@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/sqliteimport"
 )
 
 func TestTheLoopbackAPIIsReadyWithPhoneAccessDisabled(t *testing.T) {
@@ -308,7 +309,7 @@ func TestDaemonWorkingDirectorySurvivesRemovalOfTheLaunchingCheckout(t *testing.
 // oldStore is the fixture's store in the shape release 2.15.0 had it.
 func oldStore(t testing.TB, storage *daemonStorage) string {
 	t.Helper()
-	path := currentStore(t, storage)
+	path := lastSQLiteStore(t, storage)
 	connection := openSQLite(t, path)
 	// 2.15.0's actual shape, not only a changed PRAGMA: migration 44 must
 	// create the missing cache and advance the compatibility floor.
@@ -462,13 +463,30 @@ func currentStore(t testing.TB, storage *daemonStorage) string {
 	return path
 }
 
+// lastSQLiteStore is the fixture's store as the last release that kept it in
+// SQLite left it.
+func lastSQLiteStore(t testing.TB, storage *daemonStorage) string {
+	t.Helper()
+	path := filepath.Join(storage.path(), "data/mj.sqlite3")
+	connection, err := sqliteimport.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`INSERT INTO workspaces(workspace_id, name, name_key, created_at, last_opened_at)
+		VALUES ('0192f0c1-2d3e-7a4b-8c5d-6e7f8091a2b3', 'Keep my workspace', 'keep my workspace',
+			'2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func assertUpgraded(t testing.TB, path string) {
 	t.Helper()
-	connection := openSQLite(t, path)
+	connection := openStore(t, filepath.Dir(path))
 	defer connection.Close()
-	if revision := queryInt64(t, connection, "PRAGMA user_version"); revision < 44 {
-		t.Fatalf("the store is at revision %d, want at least 44", revision)
-	}
 	if count := queryInt64(t, connection, "SELECT count(*) FROM quota_reset_cache"); count != 0 {
 		t.Fatalf("quota_reset_cache holds %d rows", count)
 	}
@@ -705,9 +723,7 @@ func TestARecordWhoseDaemonDiedDoesNotBlockTheUpgrade(t *testing.T) {
 			if !strings.HasPrefix(started.BuildVersion, mjExecutable(t).buildID()) {
 				t.Fatal(started.BuildVersion)
 			}
-			if !exists(path) {
-				t.Fatal("the store is gone")
-			}
+			assertUpgraded(t, path)
 		}()
 	}
 }
@@ -1019,10 +1035,8 @@ func TestADifferentSameVersionBuildCannotReplaceAnIncompatibleStoreOwner(t *test
 	}
 	storage := upgradeStorage(t)
 	path := currentStore(t, storage)
-	db := openSQLite(t, path)
-	executeBatch(t, db, `UPDATE schema_compatibility SET minimum_compatible_version = 900;
-         INSERT INTO schema_migrations VALUES (900, 'test');
-         PRAGMA user_version = 900;`)
+	db := openStore(t, filepath.Dir(path))
+	executeBatch(t, db, "UPDATE mj_metadata SET revision = 900, minimum_compatible_revision = 900")
 	_ = db.Close()
 	old := startOldDaemon(t, storage, core.PackageVersion, client.ProtocolVersion)
 	metadataPath := filepath.Join(storage.path(), "data/daemon.json")
@@ -1174,14 +1188,13 @@ func TestANewerCompatibleDaemonAndStoreAreReusedWithoutDowngrading(t *testing.T)
 	if err := core.AtomicWrite(metadataPath, body); err != nil {
 		t.Fatal(err)
 	}
-	connection := openSQLite(t, path)
-	executeBatch(t, connection, "PRAGMA busy_timeout = 5000")
-	revision := queryInt64(t, connection, "PRAGMA user_version")
-	executeBatch(t, connection, fmt.Sprintf(`BEGIN IMMEDIATE;
+	connection := openStore(t, filepath.Dir(path))
+	revision := queryInt64(t, connection, "SELECT revision FROM mj_metadata")
+	executeBatch(t, connection, fmt.Sprintf(`BEGIN;
         CREATE TABLE future_feature(value TEXT);
         INSERT INTO future_feature VALUES ('preserved');
-        INSERT INTO schema_migrations VALUES (%d, 'test');
-        PRAGMA user_version = %d;
+        INSERT INTO mj_schema_migrations(revision, name) VALUES (%d, 'test');
+        UPDATE mj_metadata SET revision = %d;
         COMMIT;`, revision+1, revision+1))
 	output = runCaptured(t, ordinaryStartupCommand(t, storage))
 	if !output.Status.Success() {
@@ -1194,7 +1207,7 @@ func TestANewerCompatibleDaemonAndStoreAreReusedWithoutDowngrading(t *testing.T)
 	if value := queryString(t, connection, "SELECT value FROM future_feature"); value != "preserved" {
 		t.Fatalf("future_feature holds %q", value)
 	}
-	if now := queryInt64(t, connection, "PRAGMA user_version"); now != revision+1 {
+	if now := queryInt64(t, connection, "SELECT revision FROM mj_metadata"); now != revision+1 {
 		t.Fatalf("revision %d, want %d", now, revision+1)
 	}
 }

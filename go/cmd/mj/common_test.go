@@ -39,6 +39,17 @@ const daemonOwnerEnv = "MJ_DAEMON_OWNER_PID"
 var ambientVariables = []string{
 	"MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_NO_SPLASH",
 	"SESSIONWIKI_DATA",
+	"MJ_DATABASE_URL", "MJ_DATABASE_URL_FILE", "MJ_DATABASE_SCHEMA",
+}
+
+// testDatabase gives a child the tests' PostgreSQL server, which the test's
+// own store calls use too: a fixture's data directory then names the same
+// store in both processes. A child without it keeps a private server.
+func testDatabase(environment []string) []string {
+	if url := os.Getenv("MJ_TEST_DATABASE_URL"); url != "" {
+		return append(environment, "MJ_DATABASE_URL="+url)
+	}
+	return environment
 }
 
 // newCommand is exec.Command with this process's environment minus the
@@ -50,7 +61,7 @@ var ambientVariables = []string{
 // language sets LC_ALL itself with setEnv.
 func newCommand(program string, args ...string) *exec.Cmd {
 	command := exec.Command(program, args...)
-	command.Env = append(slicesWithout(os.Environ(), append([]string{"LC_ALL"}, ambientVariables...)...), "LC_ALL=C.UTF-8")
+	command.Env = testDatabase(append(slicesWithout(os.Environ(), append([]string{"LC_ALL"}, ambientVariables...)...), "LC_ALL=C.UTF-8"))
 	return command
 }
 
@@ -177,6 +188,9 @@ type daemonStorage struct {
 	config string
 	data   string
 	closed bool
+	// privateServer has the fixture's commands keep the store in Mjolnir's
+	// own PostgreSQL server, in the data directory, not in the tests'.
+	privateServer bool
 	// retain is why root must outlive the daemon's stop: something outside the
 	// storage still uses it.
 	retain string
@@ -387,6 +401,9 @@ func (s *daemonStorage) requestStop() error {
 	command := ownTestDaemons(mjCommand(s.t, "daemon", "stop"))
 	setEnv(command, "MJ_CONFIG_DIR", s.config)
 	setEnv(command, "MJ_DATA_DIR", s.data)
+	if s.privateServer {
+		unsetEnv(command, "MJ_DATABASE_URL")
+	}
 	output, err := core.RunWithInput(command, nil)
 	if err != nil {
 		return err

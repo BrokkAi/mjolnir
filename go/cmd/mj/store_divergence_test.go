@@ -146,16 +146,14 @@ func TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne(t *testin
 
 	// What another Mjolnir build's migration ladder does to a store this daemon
 	// has open.
-	store := filepath.Join(dataDirectory, "mj.sqlite3")
-	connection := openSQLite(t, store)
-	version := queryInt64(t, connection, "PRAGMA user_version")
-	executeBatch(t, connection, "PRAGMA busy_timeout = 5000")
-	executeBatch(t, connection, fmt.Sprintf(`BEGIN IMMEDIATE;
+	connection := openStore(t, dataDirectory)
+	revision := queryInt64(t, connection, "SELECT revision FROM mj_metadata")
+	executeBatch(t, connection, fmt.Sprintf(`BEGIN;
          CREATE TABLE future_feature(value TEXT NOT NULL);
          INSERT INTO future_feature VALUES ('preserve me');
-         INSERT INTO schema_migrations(version, applied_at) VALUES (%d, 'test');
-         PRAGMA user_version = %d;
-         COMMIT;`, version+1, version+1))
+         INSERT INTO mj_schema_migrations(revision, name) VALUES (%d, 'test');
+         UPDATE mj_metadata SET revision = %d;
+         COMMIT;`, revision+1, revision+1))
 
 	// Exercise both the queued production writer and strict reader, without
 	// starting a replacement daemon if this process incorrectly shuts down.
@@ -208,11 +206,10 @@ func TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne(t *testin
 		t.Fatalf("future_feature holds %q", value)
 	}
 
-	executeBatch(t, connection, fmt.Sprintf(`BEGIN IMMEDIATE;
-         UPDATE schema_compatibility SET minimum_compatible_version = %d;
-         INSERT INTO schema_migrations(version, applied_at) VALUES (%d, 'test');
-         PRAGMA user_version = %d;
-         COMMIT;`, version+2, version+2, version+2))
+	executeBatch(t, connection, fmt.Sprintf(`BEGIN;
+         INSERT INTO mj_schema_migrations(revision, name) VALUES (%d, 'test');
+         UPDATE mj_metadata SET revision = %d, minimum_compatible_revision = %d;
+         COMMIT;`, revision+2, revision+2, revision+2))
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)
 	}
