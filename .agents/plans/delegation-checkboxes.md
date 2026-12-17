@@ -27,11 +27,15 @@ The person creating or moving a session should be able to check Oracle alone and
 
 - [x] (2026-12-17 15:41Z) Send accepted launch notices to the web and desktop viewer and show them after New closes.
 
+- [x] (2026-12-17 16:01Z) Reproduced incorrect locked grants on unsupported profiles in the TUI and shared web and desktop view. Verified the corrected display and unchanged Move request on both supported and unsupported profiles.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
 
 ## Decision Log
+
+- 2026-12-17, User. Apply the existing availability check to each locked checkbox in both clients. Keep the accepted Move selection intact.
 
 - 2026-12-17, User. Checking Orchestrators checks Workers. Clearing Workers clears Orchestrators. Oracle works independently. Remove Native from the dialogs.
 - 2026-12-17, Codex. Keep existing policy modes and encode exceptions to Mjolnir defaults as optional flags. Old sessions retain their behavior and model overrides survive a checkbox edit.

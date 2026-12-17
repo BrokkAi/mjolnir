@@ -187,13 +187,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     () => meta?.targets.find(target => target.id === targetId),
     [meta, targetId],
   );
-  const canDelegate = !eligibleProfiles.find(profile => profile.id === profileId)?.delegation_unavailable;
+  const canDelegate = !meta?.profiles.find(profile => profile.id === profileId)?.delegation_unavailable;
   const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.selection.oracle_choice || detail?.oracle_choice ||
     (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
   const policy = retry?.selection.subagents ?? detail?.subagents ?? { mode: 'none' as const };
   const saved = delegation(policy);
   const desired = retry?.delegation_locked ? saved : (delegationEdit ?? saved);
-  const draft = { ...desired, oracle: desired.oracle && oracleConfigured && (!retry?.delegation_locked || canDelegate) };
+  const draft = { ...desired, oracle: desired.oracle && oracleConfigured };
   const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
   const editableDelegation = showDelegation && !retry?.delegation_locked;
   const workersConfigured = !!(draft.straightforward || (destinationTarget?.subagents_configured ?? meta?.subagents_configured));
@@ -657,8 +657,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             </>}
 
             {showDelegation && (
-              <fieldset disabled={retry?.delegation_locked} className="border-t border-line pt-3">
+              <div className="border-t border-line pt-3">
                 <DelegationCheckboxes
+                  locked={retry?.delegation_locked}
                   value={draft}
                   onChange={next => {
                     setDelegationEdit(next);
@@ -671,7 +672,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {delegationError && (
                   <p role="alert" className="text-sm text-danger">{delegationError}</p>
                 )}
-              </fieldset>
+              </div>
             )}
 
             {prepareError && (

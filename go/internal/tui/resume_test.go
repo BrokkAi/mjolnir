@@ -358,6 +358,10 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 
 func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	session := runningSession()
+	session.Subagents = &core.SubagentPolicy{
+		Mode: core.SubagentPolicyMjolnir, Orchestrators: true,
+		Straightforward: &core.SubagentChoice{Model: "worker"},
+	}
 	session.AdditionalMounts = []core.AdditionalMount{{Source: "/src", Destination: "/dest", Access: core.MountAccessRo}}
 	state := resumeStateWith([]core.SessionRecord{session})
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -392,6 +396,26 @@ func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	move, ok := dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
 	if !ok || !core.MoveSelectionEqual(&move.MoveSelection, &operation.Selection) {
 		t.Fatalf("retry must inherit the saved destination, got %+v", move)
+	}
+
+	// An omitted policy inherits the original grants, even on a harness
+	// where none of them can take effect.
+	operation.Selection.Subagents = nil
+	dashboard.config.Mut().Subagents.Primary = []core.SubagentChoice{{Model: "primary"}}
+	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi} {
+		wzSetProfileKind(dashboard, "codex-1", kind)
+		dashboard.BeginMoveRecovery(operation)
+		dashboard.takeSubagentDiscovery()
+		wizard = resumeWizard(dashboard)
+		for _, box := range wizard.subagents.boxes() {
+			if box.enabled || box.checked != (kind == core.HarnessKindCodex) {
+				t.Fatalf("locked grants on %v: %+v", kind, box)
+			}
+		}
+		move, ok = dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
+		if !ok || !core.MoveSelectionEqual(&move.MoveSelection, &operation.Selection) {
+			t.Fatalf("retry changed the inherited selection on %v: %+v", kind, move)
+		}
 	}
 }
 

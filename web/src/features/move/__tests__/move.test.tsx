@@ -157,6 +157,7 @@ describe('move session', () => {
 
     fireEvent.click(screen.getByLabelText('Workers'));
     expect(screen.getByLabelText('Orchestrators')).not.toBeChecked();
+    expect(screen.getByLabelText('Orchestrators')).toBeEnabled();
     expect(screen.getByLabelText('Oracle')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections).toHaveLength(2));
@@ -249,15 +250,16 @@ describe('move session', () => {
     expect(prepare).toBeEnabled();
   });
 
-  it.each(['editable', 'locked', 'configured', 'borrowed', 'queue'])('replays the accepted Move selection (%s)', async phase => {
+  it.each(['editable', 'locked', 'configured', 'borrowed', 'queue', 'inherited', 'unsupported'])('replays the accepted Move selection (%s)', async phase => {
     const locked = phase !== 'editable';
     const queued = phase === 'queue';
-    const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' } };
+    const inherited = phase === 'inherited' || phase === 'unsupported';
+    const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' }, orchestrators: inherited || undefined };
     const accepted: MoveSelection = {
       session_id: 's1', profile_id: 'p2', target_template_id: 't2', skip_keep_paths: ['out'],
       consent: { discard_untracked: 'Any', abort_operations: 'Any' },
       additional_mounts: null, resource_allocation: null,
-      subagents: queued ? { mode: 'native' } : { ...source, no_workers: true },
+      subagents: inherited ? undefined : queued ? { mode: 'native' } : { ...source, no_workers: true },
       oracle_choice: phase === 'locked' || queued ? null : { model: 'advisor' },
     };
     const row = liveRow('s1', {
@@ -274,7 +276,11 @@ describe('move session', () => {
       },
     });
     useSessionStore.getState().applySnapshot(snapshot([row], {
-      meta: { profiles: [viewerProfile('p1'), viewerProfile('p2')], targets: [viewerTarget('t1'), viewerTarget('t2', { oracle_configured: false })], bundles: [] },
+      meta: {
+        profiles: [viewerProfile('p1'), { ...viewerProfile('p2'), delegation_unavailable: phase === 'unsupported' }],
+        targets: [viewerTarget('t1'), viewerTarget('t2', { oracle_configured: false })],
+        orchestrators_configured: true, bundles: [],
+      },
     }));
     const selections: MoveSelection[] = [];
     mockFetch({
@@ -284,8 +290,9 @@ describe('move session', () => {
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
-    expect(screen.getByLabelText('Workers')).not.toBeChecked();
-    expect(screen.getByLabelText('Oracle')).toHaveProperty('checked', !locked || phase === 'configured');
+    expect(screen.getByLabelText('Workers')).toHaveProperty('checked', phase === 'inherited');
+    expect(screen.getByLabelText('Orchestrators')).toHaveProperty('checked', phase === 'inherited');
+    expect(screen.getByLabelText('Oracle')).toHaveProperty('checked', !locked || phase === 'configured' || phase === 'inherited');
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections[0]).toEqual(accepted));
     expect(screen.getByText(/Container: 3 CPUs/)).toBeVisible();

@@ -40,7 +40,7 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 }
 
 func (d *SubagentDraft) oracleChecked() bool {
-	return d.oracleConfigured && d.policy.OracleEnabled() && (!d.locked || d.supported())
+	return d.oracleConfigured && d.policy.OracleEnabled()
 }
 
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
@@ -75,7 +75,11 @@ type delegationCheckbox struct {
 func (d *SubagentDraft) boxes() []delegationCheckbox {
 	// A move to a less capable profile must still let the user clear any grant.
 	box := func(id WizardControl, label string, checked, available bool) delegationCheckbox {
-		return delegationCheckbox{id, label, checked, !d.locked && (checked || d.supported() && available)}
+		available = d.supported() && available
+		if d.locked {
+			return delegationCheckbox{id, label, checked && available, false}
+		}
+		return delegationCheckbox{id, label, checked, checked || available}
 	}
 	return []delegationCheckbox{
 		box(WizardControlWorkers, l10n.T("Workers"), d.policy.WorkersEnabled(), d.workersConfigured),
