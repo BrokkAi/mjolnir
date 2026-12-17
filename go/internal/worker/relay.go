@@ -516,9 +516,6 @@ type DurableRelay struct {
 	// The last targeted stop that passed the ACP inbox's ownership check.
 	// Only relevant while that command is in flight on this worker.
 	acpStopID string
-	// The coordinator has seen this turn end, but may still be observing
-	// its work before journaling the result. Ordinals are never reused.
-	endedCodexTurn uint64
 	// backgroundWork is where commands the agent left running are read from.
 	backgroundWork BackgroundWorkPolicy
 	// foregroundTools are tool calls that still report pending or
@@ -554,7 +551,7 @@ type DurableRelay struct {
 	// task identity (airTaskKey).
 	airTasks map[string]*AirTaskEntry
 	// pendingSettleFacts are work facts the coordinator observed for the
-	// runtime event it is about to apply (see prepareHarnessTurnEnd).
+	// runtime event it is about to apply (see needsAutonomousTurnCapture).
 	// Only a settlement of a turn the harness started on its own takes them;
 	// every event application replaces them, so a stale observation never
 	// reaches a later turn.
@@ -2549,7 +2546,8 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	}
 	resumedNative := resumeRunning && slices.ContainsFunc(r.pendingNativeResumes, resumesGoal)
 	codex := r.harnessTurns == HarnessTurnPolicyCodexAdapter
-	codexEnd := r.codexTurnEnds(&nativeAfter)
+	codexEnd := codex && r.snapshot.HarnessTurn != nil && r.snapshot.Goal.Running() &&
+		!sameRunningCodexTurn(&r.snapshot.Goal, &nativeAfter)
 	codexStart := codex && nativeAfter.Running() && (!r.snapshot.Goal.Running() || codexEnd)
 	// A successor can arrive before the old idle update. Close the old
 	// transcript and interrupt target before recording the new start.
@@ -2623,10 +2621,8 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	return ordinal, nil
 }
 
-func (r *DurableRelay) codexTurnEnds(after *core.GoalState) bool {
-	before := &r.snapshot.Goal
-	return r.harnessTurns == HarnessTurnPolicyCodexAdapter && r.snapshot.HarnessTurn != nil &&
-		before.Running() && (!after.Running() || !relayOptionalStringEqual(before.Execution.TurnID, after.Execution.TurnID))
+func sameRunningCodexTurn(before, after *core.GoalState) bool {
+	return before.Running() && after.Running() && relayOptionalStringEqual(before.Execution.TurnID, after.Execution.TurnID)
 }
 
 func (r *DurableRelay) settleCodexTurn() error {
@@ -2645,12 +2641,10 @@ func (r *DurableRelay) claudeResultSettlesTurn() bool {
 		!r.announcedHarnessTurn()
 }
 
-// Retire the same turn that Stop targets, including native work that
-// outlives its prompt. Only an autonomous settlement at idle needs a scan:
-// a successor is already doing its own work.
-func (r *DurableRelay) prepareHarnessTurnEnd(event core.RuntimeEvent) bool {
-	turn := r.cancellableHarnessTurn()
-	if turn == nil {
+// Capture work at the end of an autonomous turn. A successor that is
+// already running would contribute its own work to the observation.
+func (r *DurableRelay) needsAutonomousTurnCapture(event core.RuntimeEvent) bool {
+	if r.snapshot.ActivePrompt != nil || r.snapshot.AutonomousHarnessTurn() == nil {
 		return false
 	}
 	switch event := event.(type) {
@@ -2668,11 +2662,7 @@ func (r *DurableRelay) prepareHarnessTurnEnd(event core.RuntimeEvent) bool {
 		}
 		after := r.snapshot.Goal
 		_, err := after.Apply(&update)
-		if err != nil || !r.codexTurnEnds(&after) {
-			return false
-		}
-		r.endedCodexTurn = turn.FirstOrdinal
-		return turn.Autonomous && !after.Running()
+		return err == nil && !after.Running()
 	default:
 	}
 	return false

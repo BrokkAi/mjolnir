@@ -1627,10 +1627,8 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	}
 	_, observe := event.(core.RuntimeEventPromptFinished)
 	if capture != nil && !observe {
-		// Retire the outgoing Codex target in the same writer operation
-		// that recognizes the boundary, before any slow work can start.
-		observe = RelayWriteValue(relay, func(guard *DurableRelay) bool {
-			return guard.prepareHarnessTurnEnd(event)
+		observe = RelayReadValue(relay, func(guard *DurableRelay) bool {
+			return guard.needsAutonomousTurnCapture(event)
 		})
 	}
 	var workFacts *core.WorkFacts

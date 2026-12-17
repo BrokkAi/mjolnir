@@ -8981,8 +8981,6 @@ func runtimeRelayWaitForOutcome(relay *RelayCell) {
 	})
 }
 
-// A successor is already doing its own work. Observing it as the previous
-// turn's work would also leave the previous interrupt live during the scan.
 func TestCodexInterruptMovesToSuccessorWithoutWaitingForCapture(t *testing.T) {
 	durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
 	durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)

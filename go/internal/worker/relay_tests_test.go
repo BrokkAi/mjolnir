@@ -7299,26 +7299,6 @@ func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
 	}
 }
 
-func TestCodexInterruptRetiresAtHandoffEvenWhenTheTurnBeganUnderAPrompt(t *testing.T) {
-	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
-	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
-	submitRelay(relay, "goal-prompt", prompt("/goal finish"))
-	rtMust(relay.ClaimPendingCommands(true))
-	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"execution":{"version":1,"status":"running","turnId":"first"}}`)))
-	rtMust(relay.RecordCommandCompleted("goal-prompt", rtPromptOutcome("end_turn")))
-	stop := relay.OperationalState().TurnControls.Interrupt.(core.RelayCommandCancelTurnTarget)
-	submitRelay(relay, "interrupt", stop)
-	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt")
-	if !relay.OwnsUnpromptedInterrupt(stop.Target) {
-		t.Fatal("the first turn must be interruptible after the prompt returns")
-	}
-	successor := core.RuntimeEventSessionUpdate{Update: json.RawMessage(
-		`{"sessionUpdate":"session_info_update","_meta":{"execution":{"version":1,"status":"running","turnId":"second"}}}`)}
-	if relay.prepareHarnessTurnEnd(successor) || relay.OwnsUnpromptedInterrupt(stop.Target) {
-		t.Fatal("the prompt's native turn cannot keep its interrupt after handoff")
-	}
-}
-
 func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) {
 	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
@@ -7333,11 +7313,6 @@ func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) 
 	stop := relay.OperationalState().TurnControls.Interrupt
 	submitRelay(relay, "interrupt", stop)
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt")
-	successor := core.RuntimeEventSessionUpdate{Update: json.RawMessage(
-		`{"sessionUpdate":"session_info_update","_meta":{"execution":{"version":1,"status":"running","turnId":"second"}}}`)}
-	if relay.prepareHarnessTurnEnd(successor) || relay.OwnsUnpromptedInterrupt(stop.(core.RelayCommandCancelTurnTarget).Target) {
-		t.Fatal("the coordinator must retire the old target as soon as it sees the successor")
-	}
 	update("running", "second")
 	update("idle", "first")
 	if !slices.ContainsFunc(projectedTranscript(t, relay), func(item core.TranscriptItem) bool {
@@ -7842,7 +7817,7 @@ func TestAnAutonomousHarnessTurnSettlingRecordsWorkFactsAndLiveness(t *testing.T
 	relay := relayTestsClaudeRelay(t, temp)
 	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
 	result := core.RuntimeEventClaudeTurnResult{ClaudeTurnResult: cycleResult(t, "task-notification")}
-	if !relay.prepareHarnessTurnEnd(result) {
+	if !relay.needsAutonomousTurnCapture(result) {
 		t.Fatal("the cycle result settles the autonomous turn")
 	}
 	identity := core.ProcessIdentity{Pid: 4242, Start: "boot-1"}
