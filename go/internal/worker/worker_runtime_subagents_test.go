@@ -1114,7 +1114,10 @@ func TestTheClaudeProfileAllowsItsOwnSubAgentTools(t *testing.T) {
 	}
 	configure := func(root string, role core.SubagentMcpRole, subtle bool) (map[string]any, map[string]any, []string) {
 		home := filepath.Join(root, "profile")
-		_, err := configureClaudeSubagentMCP(root, "session", home, &role, true, true, subtle, false)
+		// Only a session that owns its workspace is granted the oracle
+		// (OracleLaunchEnabled), which an ordinary child does not.
+		oracle := role != core.SubagentMcpRoleChild
+		_, err := configureClaudeSubagentMCP(root, "session", home, &role, oracle, true, subtle, false)
 		subagentsMust(t, err)
 		settings := subagentsJSONFile(t, filepath.Join(home, "settings.json"))
 		config := subagentsJSONFile(t, filepath.Join(home, ".claude.json"))
