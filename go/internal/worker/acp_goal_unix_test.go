@@ -844,7 +844,7 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 					return rtMust(r.ClaimPendingCommands(true))
 				})
 				rtEqual(t, len(claimed), 1)
-				request := acpCommand(&claimed[0]).(CommandRequestCancelUnpromptedTurn)
+				request := acpCommand(&claimed[0], nil).(CommandRequestCancelUnpromptedTurn)
 				withdrawn, finish := pending.approvals().beginReview().settleAllow(t.Context())
 				t.Cleanup(finish)
 				rtEqual(t, withdrawn, false)

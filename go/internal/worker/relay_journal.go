@@ -271,7 +271,7 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 		// CancellingHarnessTurn survives a successful write until the
 		// stopped turn ends. A failed command also releases its claim.
 		if r.acpStop != nil && nextSnapshot.CancellingHarnessTurn == nil {
-			r.acpStop.approvals.end()
+			r.acpStop.end()
 			r.acpStop = nil
 		}
 		r.retireToolsAtBoundary(nextSnapshot, event.Observation)

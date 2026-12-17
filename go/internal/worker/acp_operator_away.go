@@ -341,8 +341,52 @@ func (t *PendingReviewTicket) settleAllow(ctx context.Context) (withdrawn bool, 
 // escalation. A stopped turn stays stopped for its callers even if the
 // bridge accepts requests for a new execution meanwhile.
 type approvalTurn struct {
-	bridge *PendingBridge
-	stop   *approvalWithdrawal
+	bridge   *PendingBridge
+	stop     *approvalWithdrawal
+	boundary *approvalBoundary
+}
+
+// Claude reports both task completions and model results. Only the
+// relay knows which one ends a stopped turn. On the ordered reader,
+// remember that a possible boundary precedes the next permission.
+// The relay supplies the resulting owner before applying another event.
+type approvalBoundary struct {
+	done chan struct{}
+	turn *approvalTurn
+}
+
+func (p PendingElicitations) claudeBoundary() func() {
+	state := p.bridge.owner.lockState()
+	defer p.bridge.owner.mu.Unlock()
+	turn := state.bridges[p.bridge.id]
+	if turn == nil {
+		return nil
+	}
+	boundary := &approvalBoundary{done: make(chan struct{})}
+	turn.boundary = boundary
+	return func() {
+		boundary.turn = p.approvals()
+		close(boundary.done)
+	}
+}
+
+// Only the request goroutine waits. The reader remains free to deliver
+// the result and any further task notifications.
+func (p PendingElicitations) approvalAfterBoundary(ctx context.Context) *approvalTurn {
+	state := p.bridge.owner.lockState()
+	turn := state.bridges[p.bridge.id]
+	if turn == nil || turn.stop == nil || turn.boundary == nil {
+		p.bridge.owner.mu.Unlock()
+		return turn
+	}
+	boundary := turn.boundary
+	p.bridge.owner.mu.Unlock()
+	select {
+	case <-boundary.done:
+		return boundary.turn
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func (p PendingElicitations) approvals() *approvalTurn {

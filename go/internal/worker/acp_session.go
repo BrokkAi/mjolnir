@@ -1304,7 +1304,7 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 				return nil
 			}
 			if _, autonomous := request.Target.(core.TurnInterruptTargetAutonomous); autonomous {
-				relay.acpStop = &autonomousStop{requestID: request.RequestID, approvals: withdrawal}
+				relay.acpStop = withdrawal
 			}
 			return withdrawal
 		})

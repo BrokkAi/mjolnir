@@ -137,6 +137,70 @@ func (p *claudeRelayPeer) holdGuardianReply(t *testing.T) (PendingElicitations, 
 	return pending, finish
 }
 
+func TestClaudeLifecycleStopOrdersApprovalsAcrossPendingResults(t *testing.T) {
+	for _, announced := range []bool{false, true} {
+		peer := newClaudeRelayPeer(t)
+		if announced {
+			peer.probe.autonomousTurn("owned")
+			peer.waitFor(isAirTaskChanged)
+		} else {
+			peer.relay.Write(func(r *DurableRelay) {
+				rtMust(r.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+			})
+		}
+		peer.relay.Write(func(r *DurableRelay) {
+			submitRelay(r, "lifecycle-stop", core.RelayCommandCancelTurn{})
+		})
+		claim := rtMust(claimPendingForDispatch(peer.relay, true, 1, nil))
+		rtEqual(t, len(claim.pending), 1)
+		stop, ok := claim.pending[0].command.(CommandRequestCancelUnpromptedTurn)
+		if !ok {
+			t.Fatal("lifecycle Stop did not retain its autonomous target")
+		}
+		peer.inFlight[stop.RequestID] = core.RelayCommandCancelTurn{}
+		peer.probe.command(stop)
+		if peer.probe.message()["method"] != "session/cancel" {
+			t.Fatal("expected a stop")
+		}
+		peer.waitFor(func(event core.RuntimeEvent) bool {
+			_, ok := event.(core.RuntimeEventCancelApplied)
+			return ok
+		})
+		ask := func(id string) {
+			request := guardianReservationRequest()
+			request.SessionID = claudeSession
+			peer.probe.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": request})
+		}
+		ask("late")
+		if reply := peer.probe.message(); jsonAt(reply, "result", "outcome", "outcome") != "cancelled" {
+			t.Fatalf("the stopped turn reopened a form: %v", reply)
+		}
+		// The reader sees the result before the coordinator records it.
+		// A raw result alone cannot settle an announced cycle.
+		peer.probe.sdkResult(claudeSuccess("task-notification"))
+		if announced {
+			ask("trailing")
+			peer.waitFor(isClaudeTurnResult)
+			if reply := peer.probe.message(); jsonAt(reply, "result", "outcome", "outcome") != "cancelled" {
+				t.Fatalf("trailing result released approvals: %v", reply)
+			}
+			peer.taskCompleted("owned")
+		}
+		ask("successor")
+		peer.probe.noMessage(30 * time.Millisecond)
+		if announced {
+			peer.waitFor(isAirTaskChanged)
+		} else {
+			peer.waitFor(isClaudeTurnResult)
+		}
+		form := peer.probe.elicitationRequested()
+		rtNoErr(peer.probe.resolve(form.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline}))
+		if reply := peer.probe.message(); reply["id"] != "successor" || jsonAt(reply, "result", "outcome", "optionId") != "reject" {
+			t.Fatalf("expected an answerable successor form, got %v", reply)
+		}
+	}
+}
+
 func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 	for _, when := range []string{"current", "already settled", "settled during reply", "current after reply"} {
 		peer := newClaudeRelayPeer(t)

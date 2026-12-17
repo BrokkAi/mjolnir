@@ -418,7 +418,7 @@ func permissionOutcomeDebug(response *schema.RequestPermissionResponse) string {
 }
 
 func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPermissionRequest) (any, error) {
-	turn := d.pending.approvals()
+	turn := d.pending.approvalAfterBoundary(d.bridgeCtx)
 	spec := d.spec
 	harness := spec.Harness
 	policy := spec.ExecutionPolicy
@@ -1192,7 +1192,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		return json.RawMessage(encoded), nil
 	}
 	if core.GrokHandlesExitPlanMode(spec.Harness, method) {
-		turn := d.pending.approvals()
+		turn := d.pending.approvalAfterBoundary(d.bridgeCtx)
 		id := core.GrokPlanReviewID(d.bridgeElicitationID, d.extReviewIDs.Add(1))
 		var value any = jsonvalue.Object{}
 		if parsed, err := jsonvalue.Parse(params); err == nil {
@@ -1293,7 +1293,11 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 					spawned.Replayed = !d.liveHistoryEnabled.Load()
 					change = spawned
 				}
-				return d.emit(core.RuntimeEventAirTaskChanged{SessionID: sessionID, Update: change})
+				event := core.RuntimeEventAirTaskChanged{SessionID: sessionID, Update: change}
+				if _, finished := change.(core.AirTaskUpdateFinished); finished && harness == core.HarnessKindClaude {
+					event.AfterApply = d.pending.claudeBoundary()
+				}
+				return d.emit(event)
 			}
 			return nil
 		}
@@ -1396,7 +1400,7 @@ func (d *bridgeDriver) claudeSdkMessage(notification ClaudeSdkMessageNotificatio
 			return err
 		}
 	}
-	return d.emit(core.RuntimeEventClaudeTurnResult{ClaudeTurnResult: *result})
+	return d.emit(core.RuntimeEventClaudeTurnResult{ClaudeTurnResult: *result, AfterApply: d.pending.claudeBoundary()})
 }
 
 // responseTap is the connection's transport with one ordered hook Rust's SDK
