@@ -4,7 +4,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -73,7 +72,7 @@ func commandBasename(name string) (string, bool) {
 	}
 	base := executableBasename(name)
 	// Bare names and POSIX paths carry no evidence of a Windows target.
-	if core.IsWindowsAbsolute(name) {
+	if windowsCommandPath(name) {
 		base = launcherName(strings.ToLower(base))
 	}
 	// OneLine collapses whitespace even inside quotes.

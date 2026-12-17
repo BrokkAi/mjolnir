@@ -351,6 +351,19 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 	}
 }
 
+func TestNetworkExecutablePreview(t *testing.T) {
+	var parser CommandParser
+	for _, path := range []string{`\\server\share\bin\GIT.EXE`, `//server/share/bin/GIT.EXE`, `\\server\it's shared\GIT.EXE`} {
+		call := &unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": []string{path, "status"}})}
+		preview := stringValue(ToolCommandPreview(call))
+		if got, ok := parser.CommandPatternKey(preview); !ok || got != "git" {
+			t.Errorf("literal %q saved as %q grouped as %q", path, preview, got)
+		}
+		checkCommandPreview(t, map[string]any{"cmd": []string{path, "--token", "dummy"}}, "git [redacted:credential]")
+	}
+	checkCommandPreview(t, map[string]any{"command": `"\\server\my share\git.exe" --token dummy`}, "git [redacted:credential]")
+}
+
 func TestLiteralCommandPositionSurvivesPreview(t *testing.T) {
 	var parser CommandParser
 	for _, name := range []string{"export", "let", "declare", "local", "readonly", "typeset", "nameref", "if", "time", "git"} {

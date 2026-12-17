@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user selected the shared Windows target rules for drive paths and network shares. Use `core.IsAbsoluteIncludingUNCForSSH` in the transcript path helper and `core.ProjectFileName` for Windows file names. Two leading slashes can identify a Windows share even on a Unix controller, so those paths get Windows case and launcher normalization. Single-slash Unix paths preserve their original spelling.
+
 - The user chose one rule for fresh and previously masked command previews. A literal `[redacted:…]` marker also shortens the preview. Keep normal masking for file and search targets. Separate field selection from decoding so the GitHub scanner can use the title for null or non-command metadata, while an explicit malformed argument array still suppresses title inference.
 
 - The user chose to separate command decoding from retention. Decode the complete invocation for GitHub tracking and credential detection. Only then select a shell script or omit separate DSH arguments for display. File and search targets keep ordinary redaction so the surrounding text survives. No additional arguments are stored.
@@ -73,7 +75,7 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 - The user selected complete first statements after the fifth executable review. Parse the saved preview once. If its first statement is incomplete, ambiguous or a definition, count the tool instead. A later clipped statement does not obscure an earlier complete call. Quote each argv entry at capture after redaction. Check shell patterns across the entire command word and never remove literal quotes from an already decoded executable.
 
-- The user chose shared shell and executable path rules after the third executable-grouping review. `shellExecutable` checks expansions with the pinned shell library before unescaping a literal name. `executableBasename` uses POSIX slash rules except for explicit Windows drive paths. Live summaries, history grouping, shell wrapper recognition and GitHub command scanning use the same helpers. This changes live summary rules and advances ToolSummaryVersion to 16. The normal cache reader recomputes stale summaries when source data is retained. Compacted rows keep their saved summary.
+- The user chose shared shell and executable path rules after the third executable-grouping review. `shellExecutable` checks expansions with the pinned shell library before unescaping a literal name. `executableBasename` uses POSIX slash rules except for Windows drive and network paths. Live summaries, history grouping, shell wrapper recognition and GitHub command scanning use the same helpers. This changes live summary rules and advances ToolSummaryVersion to 16. The normal cache reader recomputes stale summaries when source data is retained. Compacted rows keep their saved summary.
 
 - Public review confirmed that upgraded workers may receive an old read with an explicit `aggregate` boolean. Accept it through worker compatibility dispatch with the same value validation as other resumed calls. Keep HTTP strict and omit it from the advertised schema. Freeze unqualified archive memory names at the set the legacy writer could produce.
 
@@ -131,6 +133,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 
 ## Outcomes & Retrospective
+
+The command writer quotes bare argument-array executables when Bash would parse them as declarations or arithmetic clauses. Tests distinguish these from shell statements. A drive path and both network spellings of GIT.EXE now produce the same masked preview, `git [redacted:credential]`. The server and share never appear in these previews.
 
 An OpenCode SQLite fixture reproduced the extra arguments retained after import. The same call now yields `curl [redacted:credential]` whether it reaches the writer as a raw command or with an existing marker. Title fallback tests now detect the same GitHub review for absent, null, numeric and boolean metadata.
 

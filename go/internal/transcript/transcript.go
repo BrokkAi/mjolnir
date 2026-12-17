@@ -923,10 +923,14 @@ func stringValue(value *string) string {
 	return *value
 }
 
-// A drive path uses both Windows separators. Otherwise a literal backslash
-// is part of the executable name, regardless of the controller's OS.
+// Commands may come from a different OS. Only drive and network paths
+// identify Windows separators unambiguously enough for a saved preview.
+func windowsCommandPath(text string) bool {
+	return core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, text)
+}
+
 func executableBasename(executable string) string {
-	if core.IsWindowsAbsolute(executable) {
+	if windowsCommandPath(executable) {
 		name, _ := core.ProjectFileName(executable)
 		return name
 	}
@@ -1016,9 +1020,9 @@ func wrappedShellScript(command string) (string, bool) {
 // in a row, such as `"rg '"'^fn'"' src"`, so a word is the text of its pieces.
 // A double-quoted piece keeps its expansions as written.
 func shellLiteralText(word *syntax.Word, source string) (string, bool) {
-	// Decode quoted components even on drive paths, where unquoted
-	// backslashes separate directories instead of escaping characters.
-	drivePath := core.IsWindowsAbsolute(wordText(word, source))
+	// Decode quoted components even when unquoted backslashes separate
+	// directories instead of escaping characters.
+	windowsPath := windowsCommandPath(wordText(word, source))
 	var joined strings.Builder
 	for _, part := range word.Parts {
 		switch part := part.(type) {
@@ -1027,7 +1031,7 @@ func shellLiteralText(word *syntax.Word, source string) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			if !drivePath {
+			if !windowsPath {
 				raw = unescapeWord(raw)
 			}
 			joined.WriteString(raw)
@@ -1051,7 +1055,14 @@ func shellLiteralText(word *syntax.Word, source string) (string, bool) {
 			if !ok || len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 				return "", false
 			}
-			joined.WriteString(unescapeDoubleQuoted(raw[1 : len(raw)-1]))
+			// A native double-quoted UNC path starts with two backslashes.
+			// A shell-quoted argv entry doubles those again.
+			text := raw[1 : len(raw)-1]
+			decoded := unescapeDoubleQuoted(text)
+			if windowsCommandPath(text) && !windowsCommandPath(decoded) {
+				decoded = text
+			}
+			joined.WriteString(decoded)
 		default:
 			return "", false
 		}
