@@ -83,7 +83,7 @@ Un fallo es un objeto JSON con una frase en `error`:
 
 Algunos rechazos también llevan un `code` que indica el motivo, para que un
 cliente pueda agregar un consejo adaptado a su propia interfaz. La frase no
-nombra ninguna interfaz. Hoy el único código es `subagent_choice_unavailable`:
+nombra ninguna interfaz. Por ejemplo, `subagent_choice_unavailable` significa que
 una sesión nueva pidió un modelo o un esfuerzo de subagente global por tipo de
 tarea que no ofrece ningún perfil activado.
 
@@ -1699,6 +1699,7 @@ Todas las rutas siguientes son relativas a `/api/v1`. Estas rutas aceptan la aut
 | `GET /sessions/{id}/git-status` | Devuelve el estado de Git de la sesión. |
 | `DELETE /sessions/{id}/container-upgrade` | Cancela una actualización de contenedor en curso. |
 | `POST /checkpoints/purge-untracked` | El JSON selecciona exactamente uno de `session_id` o `all`; `dry_run` muestra una vista previa. Devuelve el informe de la purga. |
+| `POST /projects/create` | El JSON `{"repository":"owner/name","public":false}` crea un repositorio de GitHub (privado de forma predeterminada) con el inicio de sesión de `gh` del equipo del daemon y lo guarda como proyecto; un simple `name` usa la cuenta de ese inicio de sesión. Con `target_id` y `directory`, indicados juntos para un destino bare, el repositorio se clona en esa carpeta en su lugar. Devuelve `repository`, `project` y `directory`; el que no corresponda de los dos últimos es null. Un 409 con el código `github_repository_exists` significa que el repositorio ya está en GitHub; repite la solicitud con `use_existing` en `true` para continuar con él. Consulta [espacios de trabajo y bundles](/es/workspaces-bundles/). |
 | `PATCH /workspaces/{id}` | El JSON `{"name":"new name"}` renombra el espacio de trabajo; devuelve 204. |
 | `POST /workspaces/{id}/touch` | Marca el espacio de trabajo como usado recientemente; devuelve 204. |
 | `POST /workspaces/{id}/close` | Suspende las sesiones miembro y cierra el espacio de trabajo; devuelve 204 una vez terminado el cierre (o un error si falla la suspensión de los miembros). |

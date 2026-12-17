@@ -332,7 +332,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	peer := core.WorkerPeerInfo{
 		SessionID:    sessionID,
 		SubagentKind: launch.SubagentKind,
-		Orchestrator: launch.Orchestrator,
+		Orchestrator: relation != nil && relation.Orchestrator,
 		Oracle:       relation != nil && relation.Kind == core.SubagentKindOracle,
 	}
 	if relation != nil {
@@ -1127,7 +1127,9 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 		kind := subagent.Kind
 		launch.SubagentKind = &kind
 	}
-	launch.Orchestrator = subagent != nil && subagent.Orchestrator
+	// Relay 119 workers grant spawn_worker from this flag alone. Keep the
+	// child's identity on the peer record even when it cannot spawn.
+	launch.Orchestrator = subagent != nil && subagent.Orchestrator && launch.Subagents.WorkersEnabled()
 	launch.OrchestratorsEnabled = subagent == nil && launch.Subagents.OrchestratorsEnabled()
 	launch.Subagents = launch.Subagents.ForWorkerLaunch()
 

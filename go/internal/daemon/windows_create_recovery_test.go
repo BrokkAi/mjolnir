@@ -599,7 +599,7 @@ esac
 		}
 	})
 	go func() {
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false)
 		result <- createResult{registered, err}
 	}()
 	pollDaemonTest(t, daemonTestWait, "old host upload", func() bool { _, err := os.Stat(filepath.Join(root, "upload-old")); return err == nil })
@@ -896,7 +896,7 @@ esac
 			}
 			result := make(chan createResult, 1)
 			go func() {
-				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
+				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false)
 				result <- createResult{registered, err}
 			}()
 			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
@@ -1125,7 +1125,7 @@ func TestFreshWindowsCreateRejectsMalformedProjectBeforeHostContact(t *testing.T
 	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(path), ProjectDirectory: &path, TargetTemplateID: "winbox", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: "invalid"}
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
-	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, nil)
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("invalid project: %v", err)
 	}

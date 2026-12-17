@@ -435,12 +435,14 @@ func ViewerSnapshotFromConfigRecords(
 		project := state.ProjectIdentitySession(session)
 		source := project.ProjectSource(config)
 		var subagentParentID, subagentTaskName *string
-		subagentOrchestrator := false
+		subagentOrchestrator, borrowed := false, false
 		reviewerLaunch := false
 		if subagent := state.Subagents.GetShared(session.ID); subagent != nil {
 			parent, task := subagent.ParentSessionID, subagent.TaskName
 			subagentParentID, subagentTaskName = &parent, &task
 			subagentOrchestrator = subagent.Orchestrator
+			owns, _ := state.OwnsEnvironment(session.ID)
+			borrowed = !owns
 			reviewerLaunch = subagent.Kind == core.SubagentKindReviewer
 		}
 		var subagentSessionIDs, reviewerSessionIDs []string
@@ -540,6 +542,7 @@ func ViewerSnapshotFromConfigRecords(
 			SubagentParentID:          subagentParentID,
 			SubagentTaskName:          subagentTaskName,
 			SubagentOrchestrator:      subagentOrchestrator,
+			BorrowedWorkspace:         borrowed,
 			SubagentSessionIDs:        subagentSessionIDs,
 			ReviewerSessionIDs:        reviewerSessionIDs,
 			HarnessKind:               session.HarnessKind.ID(),
@@ -605,10 +608,11 @@ func ViewerSnapshotFromConfigRecords(
 			}
 		}
 		profiles = append(profiles, ViewerProfile{
-			ID:              id,
-			HarnessKind:     profile.Kind.ID(),
-			QuotaPools:      quotaPools,
-			CapabilitiesKey: profile.CapabilitiesKey(id),
+			ID:                    id,
+			HarnessKind:           profile.Kind.ID(),
+			DelegationUnavailable: !profile.Kind.SupportsDelegationTools(),
+			QuotaPools:            quotaPools,
+			CapabilitiesKey:       profile.CapabilitiesKey(id),
 		})
 	}
 	disabledProfileIDs := map[string]struct{}{}
@@ -777,12 +781,11 @@ type ViewerSession struct {
 	FormHolder            *string                     `json:"form_holder,omitempty" serde:"default"`
 	// NotificationsIgnored: the session raises no notifications; its
 	// attention still renders.
-	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
-	WorkCompleteIgnored  bool `json:"work_complete_ignored,omitempty" serde:"default"`
-	// Oracle defaults to true when absent (`oracle_default_enabled`).
-	OracleChoice  *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
-	ReviewTrigger core.ReviewTrigger   `json:"review_trigger" serde:"default"`
-	ReviewCount   int                  `json:"review_count" serde:"default"`
+	NotificationsIgnored bool                 `json:"notifications_ignored,omitempty" serde:"default"`
+	WorkCompleteIgnored  bool                 `json:"work_complete_ignored,omitempty" serde:"default"`
+	OracleChoice         *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
+	ReviewTrigger        core.ReviewTrigger   `json:"review_trigger" serde:"default"`
+	ReviewCount          int                  `json:"review_count" serde:"default"`
 	// ReviewUnavailable is why review cannot run for this session, when it
 	// cannot.
 	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
@@ -842,6 +845,7 @@ type ViewerSession struct {
 	// SubagentOrchestrator is whether this child is a depth-1 orchestrator
 	// that may delegate to its own workers.
 	SubagentOrchestrator bool `json:"subagent_orchestrator,omitempty" serde:"default"`
+	BorrowedWorkspace    bool `json:"borrowed_workspace,omitempty" serde:"default"`
 	// SubagentSessionIDs are the direct children of this parent, workers and
 	// reviewers alike. Children are deliberately never nested.
 	SubagentSessionIDs []string `json:"subagent_session_ids,omitempty" serde:"default"`
@@ -1175,10 +1179,11 @@ type ViewerUserShell struct {
 
 // ViewerProfile is one profile. Rust: deny_unknown_fields.
 type ViewerProfile struct {
-	ID              string                        `json:"id"`
-	Availability    wiretypes.AvailabilityVerdict `json:"availability" serde:"default"`
-	CapabilitiesKey string                        `json:"capabilities_key" serde:"default"`
-	HarnessKind     string                        `json:"harness_kind"`
+	ID                    string                        `json:"id"`
+	Availability          wiretypes.AvailabilityVerdict `json:"availability" serde:"default"`
+	CapabilitiesKey       string                        `json:"capabilities_key" serde:"default"`
+	HarnessKind           string                        `json:"harness_kind"`
+	DelegationUnavailable bool                          `json:"delegation_unavailable,omitempty" serde:"default"`
 	// QuotaPools: rows exist before the first reading and survive a failed
 	// quota probe.
 	QuotaPools []string     `json:"quota_pools,omitempty" serde:"default"`

@@ -1,5 +1,5 @@
 action: None
-action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: Some(Container { cpus: 4, memory_bytes: 8589934592 }), clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: Some(Container { cpus: 4, memory_bytes: 8589934592 }), clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
 === move_recovery_review_shows_checkpoint_time (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
 │ default                                  ≡ ││                                                                                            │
@@ -24,11 +24,11 @@ action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendCons
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │ Sub-agents Native ▾                                                              │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ─────────────────────────╮
-│                           │                                                                                  │                           │
+│                           │ Sub-agents                                                                       │                           │
+│                           │ ☐ Workers                                                                        │                           │
+│                           │ ☐ Orchestrators                                                                  │  ─────────────────────────╯
+│                           │ ☐ Oracle                                                                         │  ─────────────────────────╮
+│                           │ Set up workers in Settings → Sub-agents.                                         │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │   Cancel     Back     Add directory…     Retry                                   │  ────────────────── ▁   ▄ ╮
@@ -56,11 +56,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │ ☐ Create isolated checkout                                                       │                           │
 │                           │ Use the selected directory directly.                                             │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │ Sub-agents Native ▾                                                              │                           │
-│                           │ Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile                │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Sub-agents                                                                       │                           │
+│                           │ ☐ Workers                                                                        │                           │
+│                           │ ☐ Orchestrators                                                                  │                           │
+│                           │ ☐ Oracle                                                                         │                           │
+│                           │ This profile does not support Mjolnir delegation.                                │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
@@ -89,11 +89,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │ ☐ Create isolated checkout                                                       │                           │
 │                           │ Use the selected directory directly.                                             │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │ Sub-agents Native ▾                                                              │                           │
-│                           │ Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile                │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Sub-agents                                                                       │                           │
+│                           │ ☐ Workers                                                                        │                           │
+│                           │ ☐ Orchestrators                                                                  │                           │
+│                           │ ☐ Oracle                                                                         │                           │
+│                           │ This profile does not support Mjolnir delegation.                                │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
@@ -372,11 +372,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │ Sub-agents Native ▾                                                              │                           │
-│                           │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Sub-agents                                                                       │                           │
+│                           │ ☐ Workers                                                                        │                           │
+│                           │ ☐ Orchestrators                                                                  │                           │
+│                           │ ☐ Oracle                                                                         │                           │
+│                           │ Set up workers in Settings → Sub-agents.                                         │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -604,11 +604,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                      │
   │ Attached directories: 0                              │
   │                                                      │
-  │                                                      │
-  │ Sub-agents Native ▾                                  │
-  │ Set up Mjolnir sub-agents in Settings -> Sub-agents  │
-  │                                                      │
-  │                                                      │
+  │ Sub-agents                                           │
+  │ ☐ Workers                                            │
+  │ ☐ Orchestrators                                      │
+  │ ☐ Oracle                                             │
+  │ Set up workers in Settings → Sub-agents.             │
   │                                                      │
   │                                                      │
   │   Cancel     Back     Add directory…     Create      │
@@ -848,11 +848,11 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 │                           │ Code review is off for this session: its folder has no Git commits, and review   │                           │
 │                           │ finds changes through Git history.                                               │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │ Sub-agents Native ▾                                                              │                           │
-│                           │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │  ─────────────────────────╯
+│                           │ Sub-agents                                                                       │                           │
+│                           │ ☐ Workers                                                                        │                           │
+│                           │ ☐ Orchestrators                                                                  │                           │
+│                           │ ☐ Oracle                                                                         │                           │
+│                           │ Set up workers in Settings → Sub-agents.                                         │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1486,7 +1486,7 @@ action: None
 │                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
-action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "machine", additional_mounts: [], resource_allocation: None, clear_resource_allocation: true, preparation_request_id: Some(1), queue: Some(Discard) }
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "machine", additional_mounts: [], resource_allocation: None, clear_resource_allocation: true, preparation_request_id: Some(1), queue: Some(Discard) }
 === move_skips_the_target_step_when_only_one_target_suits_the_session (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
 │ default                                  ≡ ││                                                                                            │
@@ -1511,11 +1511,11 @@ action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendCons
 │                           │                                                                                  │                           │
 │                           │ Checking move destination…                                                       │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │ Sub-agents Native ▾                                                              │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ─────────────────────────╮
-│                           │                                                                                  │                           │
+│                           │ Sub-agents                                                                       │                           │
+│                           │ ☐ Workers                                                                        │                           │
+│                           │ ☐ Orchestrators                                                                  │  ─────────────────────────╯
+│                           │ ☐ Oracle                                                                         │  ─────────────────────────╮
+│                           │ Set up workers in Settings → Sub-agents.                                         │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │   Cancel     Back     Add machine…     Move                                      │  ────────────────── ▁   ▄ ╮

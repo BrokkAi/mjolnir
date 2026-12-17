@@ -69,9 +69,14 @@ func TestHarnessQualifiedPoliciesStayCompatibleWithRev119Workers(t *testing.T) {
 		Straightforward: &core.SubagentChoice{Harness: &claude, Model: "opus"},
 		Subtle:          &core.SubagentChoice{Harness: &antigravity, Model: "claude-opus-5-5"},
 		Orchestrators:   true,
+		NoOracle:        true,
 	}
 	launch := core.WorkerLaunchConfig{
 		SessionID:             "session",
+		ReviewTrigger:         core.ReviewTriggerOff,
+		ClaudePermissionMode:  core.ClaudePermissionModeAuto,
+		ExecutionPolicy:       core.ExecutionPolicyConfiguredApprovals,
+		HarnessRuntime:        core.HarnessRuntimePolicyManaged,
 		Subagents:             policy.ForLaunch(core.HarnessKindClaude, nil).ForWorkerLaunch(),
 		SubtleSubagents:       true,
 		AgentMailboxesEnabled: true,
@@ -108,4 +113,33 @@ func TestHarnessQualifiedPoliciesStayCompatibleWithRev119Workers(t *testing.T) {
 		t.Fatal(err)
 	}
 	decodeRev119WorkerLaunch(t, request.Params.LaunchConfig)
+
+	policy.NoWorkers, policy.NoOracle, policy.Orchestrators = true, false, false
+	launch.Subagents = policy.ForWorkerLaunch()
+	launch.Oracle = policy.OracleEnabled()
+	encoded, err = json.Marshal(launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeRev119WorkerLaunch(t, encoded)
+	var restored core.WorkerLaunchConfig
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	role, ok := restored.SubagentMCPRole()
+	if !ok || role != core.SubagentMcpRoleMessageOnly || !restored.Oracle || !restored.Subagents.SuppressesNative() {
+		t.Fatalf("oracle-only launch lost its grants: role %q, oracle %t, policy %+v", role, restored.Oracle, restored.Subagents)
+	}
+	restart.LaunchConfig = restored
+	if !core.RelayRequestSupportedAt(restart, 119) {
+		t.Fatal("top-level Oracle-only launches already work on rev-119")
+	}
+	// Earlier workers exclude ask_oracle from the child role even if
+	// the launch has Oracle enabled. They cannot honor both grants.
+	restart.LaunchConfig.Environment = map[string]string{core.SessionManagedSubagentEnv: "1"}
+	restart.LaunchConfig.HandbackTool = true
+	if core.RelayRequestSupportedAt(restart, 119) || core.RelayRequestSupportedAt(restart, core.RelayChildOracleProtocol-1) ||
+		!core.RelayRequestSupportedAt(restart, core.RelayChildOracleProtocol) {
+		t.Fatal("Oracle with handback needs a worker that supports both tools")
+	}
 }

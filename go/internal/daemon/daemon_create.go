@@ -57,7 +57,7 @@ type primarySelection struct {
 // without invoking catalog discovery. Inner creation still validates the
 // requested policy (including pinned overrides) and reports any downgrade.
 func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core.SubagentPolicy {
-	if requested != nil && requested.UsesMjolnir() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
+	if requested.WorkersEnabled() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
 		return &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	}
 	return requested
@@ -143,7 +143,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			if !config.Subagents.PrimaryConfigured() {
 				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
 			}
-			selected, err := server.ResolvePrimarySessionSelection(ctx, backend, nil, config.Subagents.PrimaryChoices())
+			selected, err := server.ResolvePrimarySessionSelection(ctx, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
 			if err != nil {
 				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
 			}
@@ -155,7 +155,8 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	if primary != nil {
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil, expectedHarness)
+	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -788,8 +789,8 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, false, expectedHarness)
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool) (client.RegisteredSession, *string, *string, error) {
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness)
 }
 
 // What the registration step read before the session exists: the

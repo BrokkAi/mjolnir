@@ -33,7 +33,6 @@ import {
   type SubagentChoice,
   type SubagentOptions,
   type SessionConfigChoice,
-  type SubagentPolicy,
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
@@ -42,6 +41,7 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { ProfilePicker, providerForProfile, useProfilePicker } from '../profile-picker/ProfilePicker';
+import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
 import { MountsEditor } from './MountsEditor';
 import { NewRepositoryForm, type FailedCreation } from './NewRepositoryForm';
 import { PathInput } from './PathInput';
@@ -54,7 +54,6 @@ const EMPTY_PROFILES: { id: string; harness: string }[] = [];
 const MIN_CPUS = 2;
 const MIN_MEMORY = 4 * GIB;
 
-type DelegationMode = 'default' | 'native' | 'mjolnir' | 'none';
 type ReviewMode = 'inherit' | 'push' | 'off';
 
 interface BundleChoice {
@@ -231,12 +230,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [noLaterHistory, setNoLaterHistory] = useState(false);
   const [title, setTitle] = useState('');
 
-  const [delegationMode, setDelegationMode] = useState<DelegationMode>('default');
-  const [straightforwardModel, setStraightforwardModel] = useState('');
-  const [straightforwardEffort, setStraightforwardEffort] = useState('');
-  const [subtleModel, setSubtleModel] = useState('');
-  const [subtleEffort, setSubtleEffort] = useState('');
-  const [orchestrators, setOrchestrators] = useState(false);
+  const [delegationEdit, setDelegationEdit] = useState<{ profileId: string; value: Delegation }>();
+  const [showModels, setShowModels] = useState(false);
   const [subagentOptions, setSubagentOptions] = useState<SubagentOptions | null>(null);
   const [subagentOptionsLoading, setSubagentOptionsLoading] = useState(false);
   const [subagentOptionsError, setSubagentOptionsError] = useState('');
@@ -606,11 +601,39 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   /* Delegation options                                                      */
   /* ---------------------------------------------------------------------- */
 
+  const provider = autoProvider ?? ownEntry(providers, profileId);
+  // The preference maps share a namespace with legacy profile IDs.
+  const providerKey = provider ? `provider:${JSON.stringify(provider)}` : '';
+  const rememberedDelegation =
+    (providerKey ? ownEntry(meta?.last_subagent_policies, providerKey) : undefined) ??
+    ownEntry(meta?.last_subagent_policies, profileId) ??
+    meta?.last_subagent_policies?.[''];
+
+  const canDelegate = !viewerProfile?.delegation_unavailable;
+  const workersConfigured = viewerTarget?.subagents_configured ?? meta?.subagents_configured ?? false;
+  const oracleConfigured = viewerTarget?.oracle_configured ?? meta?.oracle_configured ?? false;
+  const saved = rememberedDelegation ?? { mode: 'mjolnir' as const };
+  const initial = delegation(saved);
+  const edited = delegationEdit?.profileId === profileId ? delegationEdit.value : undefined;
+  const desired = edited ?? initial;
+  const workers = canDelegate && desired.workers && (!!edited || workersConfigured || !!desired.straightforward);
+  const draft = {
+    ...desired,
+    workers,
+    orchestrators: workers && desired.orchestrators && !!meta?.orchestrators_configured,
+    oracle: canDelegate && oracleConfigured && desired.oracle,
+  };
+  const needsModel = workers && !workersConfigured && !draft.straightforward;
+  const editDelegation = (value: Delegation) => setDelegationEdit({ profileId, value });
+  const loadModels = draft.workers && (showModels || needsModel);
+  const straightforwardModel = modelValue(draft.straightforward);
+  const subtleModel = modelValue(draft.subtle);
+
   useEffect(() => {
     setSubagentOptions(null);
     setSubagentOptionsError('');
     setSubagentOptionsLoading(false);
-    if (delegationMode !== 'mjolnir') return undefined;
+    if (!loadModels) return undefined;
     const controller = new AbortController();
     setSubagentOptionsLoading(true);
     getSubagentOptions(profileId, {}, controller.signal)
@@ -624,18 +647,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         if (!controller.signal.aborted) setSubagentOptionsLoading(false);
       });
     return () => controller.abort();
-  }, [delegationMode, profileId]);
+  }, [loadModels, profileId]);
 
-  const straightforwardEfforts = useSubagentEfforts(profileId, delegationMode, straightforwardModel);
-  const subtleEfforts = useSubagentEfforts(profileId, delegationMode, subtleModel);
+  const straightforwardEfforts = useSubagentEfforts(profileId, loadModels, straightforwardModel);
+  const subtleEfforts = useSubagentEfforts(profileId, loadModels, subtleModel);
 
-  const provider = autoProvider ?? ownEntry(providers, profileId);
-  // The preference maps share a namespace with legacy profile IDs.
-  const providerKey = provider ? `provider:${JSON.stringify(provider)}` : '';
-  const rememberedDelegation =
-    ownEntry(meta?.last_subagent_policies, providerKey) ??
-    ownEntry(meta?.last_subagent_policies, profileId) ??
-    meta?.last_subagent_policies?.[''];
   /* ---------------------------------------------------------------------- */
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
@@ -795,24 +811,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const worktreeAvailable = requiresProjectDirectory && preflight?.managed_worktree.available === true;
   const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
-  const subagentPolicy = useMemo<SubagentPolicy | null>(() => {
-    if (delegationMode === 'default') return null;
-    if (delegationMode === 'native') return { mode: 'native' };
-    if (delegationMode === 'none') return { mode: 'none' };
-    const straightforward: SubagentChoice | undefined = straightforwardModel
-      ? { ...JSON.parse(straightforwardModel), ...(straightforwardEffort ? { effort: straightforwardEffort } : {}) }
-      : undefined;
-    const subtle: SubagentChoice | undefined = subtleModel
-      ? { ...JSON.parse(subtleModel), ...(subtleEffort ? { effort: subtleEffort } : {}) }
-      : undefined;
-    return {
-      mode: 'mjolnir',
-      ...(straightforward ? { straightforward } : {}),
-      ...(subtle ? { subtle } : {}),
-      ...(orchestrators ? { orchestrators: true } : {}),
-    };
-  }, [delegationMode, straightforwardModel, straightforwardEffort, subtleModel, subtleEffort, orchestrators]);
-
   const canLaunch =
     !loading &&
     !launching &&
@@ -820,6 +818,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     preflightFresh &&
     !preflightError &&
     dirtyAcknowledged &&
+    !needsModel &&
     !mountsIncomplete &&
     !allocationError &&
     (preflight?.remote_repairs?.length ?? 0) === 0 &&
@@ -854,7 +853,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (branch.trim()) action.branch = branch.trim();
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
-    if (subagentPolicy) action.subagents = subagentPolicy;
+    action.subagents = delegationPolicy(draft);
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
     }
@@ -864,8 +863,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (notificationsIgnored) action.notifications_ignored = true;
     if (title.trim()) action.title = title.trim();
     try {
-      await dispatchAction(action);
-      pushToast('success', t('Session launch requested.'));
+      const { notice } = await dispatchAction(action);
+      const message = t('Session launch requested.');
+      if (notice) pushToast('info', `${message} ${notice}`);
+      else pushToast('success', message);
       navigate({ name: 'workspace', workspaceId });
     } catch (error) {
       setLaunchError(describe(error));
@@ -892,7 +893,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     branch,
     base,
     noLaterHistory,
-    subagentPolicy,
+    draft,
     reviewMode,
     noProjectMemory,
     noGithubEvents,
@@ -1384,29 +1385,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           </div>
 
           <div className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Delegation')}</h3>
-            <Field label={t('Sub-agent policy')}>
-              <select
-                value={delegationMode}
-                onChange={event => {
-                  setDelegationMode(event.target.value as DelegationMode);
-                  setStraightforwardModel(''); setStraightforwardEffort('');
-                  setSubtleModel(''); setSubtleEffort('');
-                }}
-                className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-              >
-                <option value="default">
-                  {rememberedDelegation
-                    ? tf('Use saved choice (%s)', rememberedDelegation.mode)
-                    : t('Use the launch default')}
-                </option>
-                <option value="native">{tc('sub-agent policy', 'Native')}</option>
-                <option value="mjolnir">Mjolnir</option> {/* l10n-ignore: the product name */}
-                <option value="none">{tc('sub-agent policy', 'None')}</option>
-              </select>
-            </Field>
-            {delegationMode === 'mjolnir' && (
-              <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
+            <DelegationCheckboxes
+              value={draft}
+              onChange={editDelegation}
+              workers={canDelegate}
+              orchestrators={canDelegate && !!meta?.orchestrators_configured}
+              oracle={canDelegate && oracleConfigured}
+            />
+            {draft.workers && (
+              <details className="rounded-lg border border-line bg-raised p-3" open={loadModels}
+                onToggle={event => setShowModels(event.currentTarget.open)}>
+                <summary className="cursor-pointer text-xs text-muted">{t('Worker models')}</summary>
                 {subagentOptionsLoading && (
                   <p className="text-xs text-muted" role="status">
                     {t('Loading delegation choices…')}
@@ -1423,42 +1412,29 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     value={straightforwardModel}
                     choices={subagentOptions?.models ?? []}
                     model
-                    onChange={value => { setStraightforwardModel(value); setStraightforwardEffort(''); }}
+                    onChange={value => editDelegation({ ...draft, straightforward: value ? JSON.parse(value) : undefined })}
                   />
                   <ChoiceSelect
                     label={t('Straightforward effort')}
-                    value={straightforwardEffort}
+                    value={draft.straightforward?.effort ?? ''}
                     choices={straightforwardEfforts.efforts}
-                    onChange={setStraightforwardEffort}
+                    onChange={effort => draft.straightforward && editDelegation({ ...draft, straightforward: { ...draft.straightforward, effort: effort || undefined } })}
                   />
                   <ChoiceSelect
                     label={t('Subtle model')}
                     value={subtleModel}
                     choices={subagentOptions?.models ?? []}
                     model
-                    onChange={value => { setSubtleModel(value); setSubtleEffort(''); }}
+                    onChange={value => editDelegation({ ...draft, subtle: value ? JSON.parse(value) : undefined })}
                   />
                   <ChoiceSelect
                     label={t('Subtle effort')}
-                    value={subtleEffort}
+                    value={draft.subtle?.effort ?? ''}
                     choices={subtleEfforts.efforts}
-                    onChange={setSubtleEffort}
+                    onChange={effort => draft.subtle && editDelegation({ ...draft, subtle: { ...draft.subtle, effort: effort || undefined } })}
                   />
                 </div>
-                <label className="flex items-center gap-2 text-sm text-fg">
-                  <input
-                    type="checkbox"
-                    checked={orchestrators}
-                    onChange={event => setOrchestrators(event.target.checked)}
-                  />
-                  {t('Orchestrators')}
-                </label>
-                {!meta?.orchestrators_configured && (
-                  <p className="text-xs text-muted">
-                    {t("Configure orchestrator models in mj's TUI Settings → Sub-agents.")}
-                  </p>
-                )}
-              </div>
+              </details>
             )}
           </div>
 
@@ -1681,11 +1657,16 @@ function ChoiceSelect({
 }
 
 
-function useSubagentEfforts(profileId: string, mode: DelegationMode, selection: string): { efforts: SessionConfigChoice[]; error: string } {
+function modelValue(choice?: SubagentChoice): string {
+  if (!choice) return '';
+  return JSON.stringify({ harness: choice.harness, model: choice.model });
+}
+
+function useSubagentEfforts(profileId: string, workers: boolean, selection: string): { efforts: SessionConfigChoice[]; error: string } {
   const [result, setResult] = useState<{ key: string; efforts: SessionConfigChoice[]; error: string }>({ key: '', efforts: [], error: '' });
-  const key = JSON.stringify([profileId, mode, selection]);
+  const key = JSON.stringify([profileId, workers, selection]);
   useEffect(() => {
-    if (mode !== 'mjolnir' || !selection) return undefined;
+    if (!workers || !selection) return undefined;
     const controller = new AbortController();
     const choice = JSON.parse(selection) as { harness?: string; model: string };
     getSubagentOptions(profileId, choice, controller.signal).then(options => {
@@ -1694,6 +1675,6 @@ function useSubagentEfforts(profileId: string, mode: DelegationMode, selection: 
       if (!controller.signal.aborted) setResult({ key, efforts: [], error: describe(error) });
     });
     return () => controller.abort();
-  }, [profileId, mode, selection, key]);
+  }, [profileId, workers, selection, key]);
   return result.key === key ? result : { efforts: [], error: '' };
 }

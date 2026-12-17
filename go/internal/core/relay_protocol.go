@@ -1277,6 +1277,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestReadCheckpointNativeUse:
 		return RelayNativeUseEvidenceProtocol
 	case RelayRequestRestartHarnessInPlace:
+		if role, _ := request.LaunchConfig.SubagentMCPRole(); role == SubagentMcpRoleChild && request.LaunchConfig.Oracle {
+			return RelayChildOracleProtocol
+		}
 		if request.IdleFor != "" {
 			return RelayIdleMoveProtocol
 		}

@@ -621,7 +621,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		if committed := lifecycleOwner.committed(); committed != nil {
 			if operation := committed.Moves.GetShared(sessionID); operation != nil &&
 				moveOperationID != nil && *moveOperationID == operation.OperationID &&
-				operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+				operation.QueueAdmissionIncomplete() {
 				phase = lifecyclePhaseMovingDestination{}
 			}
 		}

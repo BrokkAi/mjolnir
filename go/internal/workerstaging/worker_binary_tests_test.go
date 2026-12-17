@@ -193,7 +193,7 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 		t.Fatal("Kimi launched an oracle with a legacy Mjolnir policy")
 	}
 	session.HarnessKind = core.HarnessKindCodex
-	for _, policy := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, {Mode: core.SubagentPolicyNone}} {
+	for _, policy := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, {Mode: core.SubagentPolicyNone}, {Mode: core.SubagentPolicyMjolnir, NoOracle: true}} {
 		session.Subagents = policy
 		choices.Oracle = nil
 		session.OracleChoice = &choice

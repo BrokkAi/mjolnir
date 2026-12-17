@@ -189,7 +189,8 @@ describe('new session wizard', () => {
     await waitFor(() => expect(preflights).toContainEqual(expect.objectContaining({ profile_id: 'p2', target_id: 't2' })));
     fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
     expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('option', { name: 'Use saved choice (none)' })).toHaveProperty('selected', true);
+    expect(screen.getByLabelText('Workers')).not.toBeChecked();
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Expand OpenAI accounts' }));
     fireEvent.click(screen.getByRole('button', { name: 'p3 (codex)' }));
   });
@@ -365,7 +366,8 @@ describe('new session wizard', () => {
     });
     render(<NewSessionView workspaceId="w1" />);
     await waitFor(() => expect(launchButton()).toBeEnabled());
-    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'mjolnir' } });
+    fireEvent.click(screen.getByLabelText('Oracle'));
+    fireEvent.click(screen.getByText('Worker models'));
     const model = screen.getByLabelText('Straightforward model');
     await within(model).findByRole('option', { name: 'claude-opus-5-5 [Claude Code]' });
     expect(within(model).getByRole('option', { name: 'claude-opus-5-5 [Antigravity]' })).toBeInTheDocument();
@@ -385,10 +387,11 @@ describe('new session wizard', () => {
     fireEvent.change(effort, { target: { value: 'high' } });
     fireEvent.click(launchButton());
     await waitFor(() => expect(actions).toHaveLength(1));
-    expect(actions[0]).toMatchObject({ subagents: { mode: 'mjolnir', straightforward: { harness: 'dsh', model: 'deepseek-flash', effort: 'high' } } });
+    expect(actions[0]).toMatchObject({ subagents: { mode: 'mjolnir', no_oracle: true, straightforward: { harness: 'dsh', model: 'deepseek-flash', effort: 'high' } } });
   });
 
-  it('offers Auto (Primary) when primary models are configured and launches with an empty profile_id', async () => {
+  it('launches Auto (Primary) with an empty profile_id and shows the accepted launch notice', async () => {
+    const notice = 'This profile does not support Mjolnir delegation.';
     const preflightBodies: Record<string, unknown>[] = [];
     const actions: Record<string, unknown>[] = [];
     mockFetch({
@@ -402,7 +405,7 @@ describe('new session wizard', () => {
       },
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response('', { status: 202 });
+        return jsonResponse({ notice }, { status: 202 });
       },
     });
 
@@ -414,9 +417,10 @@ describe('new session wizard', () => {
     fireEvent.click(launchButton());
     await waitFor(() => expect(actions).toHaveLength(1));
     expect(actions[0]).toMatchObject({ action: 'new', profile_id: '', target_id: 't1' });
-    expect(screen.queryByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Oracle')).toBeChecked();
     expect(actions[0]).not.toHaveProperty('oracle');
     expect(actions[0]).not.toHaveProperty('oracle_choice');
+    await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toContain(notice));
   });
 
   it('lazy-loads launch options and projects only when the view mounts', async () => {
@@ -472,6 +476,27 @@ describe('new session wizard', () => {
       ['localhost', false],
       ['podman', false],
     ]);
+  });
+
+  it('submits remembered delegation grants and worker models without a checkbox edit', async () => {
+    const policy = { mode: 'mjolnir' as const, no_oracle: true, orchestrators: true, straightforward: { model: 'pinned' } };
+    useSessionStore.setState(state => ({
+      meta: state.meta && { ...state.meta, orchestrators_configured: true, last_subagent_policies: { 'provider:"Anthropic"': policy } },
+    }));
+    const actions: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+      '/api/v1/actions': (_url, init) => { actions.push(JSON.parse(String(init?.body))); return new Response('', { status: 202 }); },
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    await waitFor(() => expect(launchButton()).toBeEnabled());
+    expect(screen.getByLabelText('Orchestrators')).toBeChecked();
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
+    fireEvent.click(launchButton());
+    await waitFor(() => expect(actions[0]?.subagents).toEqual(policy));
   });
 
   it('submits the exact AdditionalMount wire payload on the new action', async () => {

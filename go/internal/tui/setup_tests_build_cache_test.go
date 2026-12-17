@@ -272,7 +272,7 @@ func TestMachinePageConfirmsMbxInstallShowsBusyAndRefreshesAfterSuccess(t *testi
 	if !ok {
 		t.Fatal("confirmation")
 	}
-	_, body := confirmationBody(confirm.confirmation, nil, 72)
+	_, body := dashboard.confirmationBody(confirm.confirmation, nil, 72)
 	rendered := make([]string, len(body))
 	for i, line := range body {
 		rendered[i] = line.String()

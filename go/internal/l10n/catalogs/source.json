@@ -968,14 +968,12 @@
     "sub-agent policy": {
       "Native": {
         "in": [
-          "internal/tui/palette.go",
-          "internal/tui/wizards_subagents.go"
+          "internal/tui/palette.go"
         ]
       },
       "None": {
         "in": [
-          "internal/tui/palette.go",
-          "internal/tui/wizards_subagents.go"
+          "internal/tui/palette.go"
         ]
       }
     },
@@ -1637,11 +1635,6 @@
     " Upgrade mbx? ": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    " Values ": {
-      "in": [
-        "internal/tui/wizards_render.go"
       ]
     },
     " [lower bound]": {
@@ -3414,8 +3407,7 @@
         "internal/setup/setup_startup.go",
         "internal/tui/palette.go",
         "internal/tui/render_quotas.go",
-        "internal/tui/wizards_render.go",
-        "internal/tui/wizards_subagents.go"
+        "internal/tui/wizards_render.go"
       ]
     },
     "%s: %s\n%s": {
@@ -3432,11 +3424,6 @@
       "in": [
         "internal/server/server_settings.go",
         "internal/tui/review_settings.go"
-      ]
-    },
-    "%s: %s, %s": {
-      "in": [
-        "internal/tui/wizards_subagents.go"
       ]
     },
     "%s: %v": {
@@ -10853,11 +10840,6 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": {
-      "in": [
-        "internal/tui/wizards_subagents.go"
-      ]
-    },
     "Mjolnir upgrade is waiting for ongoing work; existing sessions remain available.": {
       "in": [
         "internal/cli/daemon.go"
@@ -12330,7 +12312,8 @@
     "Oracle": {
       "in": [
         "internal/client/settings_schema.go",
-        "internal/core/profile_capabilities.go"
+        "internal/core/profile_capabilities.go",
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "Oracle effort; requires --subagent-oracle": {
@@ -12351,7 +12334,7 @@
     "Orchestrators": {
       "in": [
         "internal/core/usage_report.go",
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": {
@@ -15905,11 +15888,6 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
-    "Set up Mjolnir sub-agents in Settings -> Sub-agents": {
-      "in": [
-        "internal/tui/wizards_subagents.go"
-      ]
-    },
     "Set up a managed agent": {
       "in": [
         "internal/tui/setup_render.go",
@@ -15925,6 +15903,11 @@
       "in": [
         "internal/client/settings_view.go",
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Set up workers in Settings → Sub-agents.": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "Setting to change, such as `model` or `effort`. Omit it and --value to list the settings this session's agent offers, with their choices": {
@@ -18330,6 +18313,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "This profile does not support Mjolnir delegation.": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
+      ]
+    },
     "This profile needs no interactive sign-in.": {
       "in": [
         "internal/server/server_settings.go"
@@ -19421,6 +19409,11 @@
     "Worker binary for SSH target %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Workers": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "Working": {
@@ -25082,8 +25075,7 @@
     },
     "straightforward": {
       "in": [
-        "internal/tui/palette.go",
-        "internal/tui/wizards_subagents.go"
+        "internal/tui/palette.go"
       ]
     },
     "sub-agent %s is closing; its worker was not started": {
@@ -25148,8 +25140,7 @@
     },
     "subtle": {
       "in": [
-        "internal/tui/palette.go",
-        "internal/tui/wizards_subagents.go"
+        "internal/tui/palette.go"
       ]
     },
     "supply --owner or at least one --repo OWNER/NAME": {

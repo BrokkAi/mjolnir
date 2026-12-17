@@ -79,7 +79,7 @@ export interface SubagentChoice {
 /** Internally tagged on `mode`. */
 export type SubagentPolicy =
   | { mode: 'native' }
-  | { mode: 'mjolnir'; straightforward?: SubagentChoice; subtle?: SubagentChoice; orchestrators?: boolean }
+  | { mode: 'mjolnir'; straightforward?: SubagentChoice; subtle?: SubagentChoice; orchestrators?: boolean; no_workers?: boolean; no_oracle?: boolean }
   | { mode: 'none' };
 
 /** Viewer `review` field on `new`: `deserialize_session_review`. */
@@ -501,6 +501,9 @@ export interface NativeAgent {
 
 /** `go/internal/sessiontypes/viewer_move_recovery.go` `ViewerMoveRecovery`. */
 export interface ViewerMoveRecovery {
+  destination_locked?: boolean;
+  delegation_locked?: boolean;
+  selection: MoveSelection;
   failure_notice?: string;
   oracle_choice?: SubagentChoice;
   operation_id: string;
@@ -644,6 +647,7 @@ export interface ViewerSession {
   subagent_parent_id?: string;
   subagent_task_name?: string;
   subagent_orchestrator?: boolean;
+  borrowed_workspace?: boolean;
   subagent_session_ids?: string[];
   reviewer_session_ids?: string[];
   harness_kind: string;
@@ -825,6 +829,7 @@ export interface ViewerProfile {
   availability: AvailabilityVerdict;
   capabilities_key: string;
   harness_kind: string;
+  delegation_unavailable?: boolean;
   quota_pools?: string[];
   quota?: ViewerQuota;
 }
@@ -2163,8 +2168,12 @@ export type ControllerAction =
       response: ElicitationResponse;
     };
 
-/** Result of `POST /api/v1/actions`: empty 202, or a container preview. */
-export type ActionResult = { accepted: true; preview?: undefined } | { accepted: true; preview: ContainerUpgradePreview };
+/** Accepted actions can carry a launch notice or a container preview. */
+export interface ActionResult {
+  accepted: true;
+  notice?: string;
+  preview?: ContainerUpgradePreview;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Mount normalization                                                        */

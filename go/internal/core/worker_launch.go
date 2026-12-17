@@ -370,7 +370,7 @@ type WorkerLaunchConfig struct {
 	// SubagentKind is the explicit child identity; older launch files deliver
 	// handbacks unchecked.
 	SubagentKind *SubagentKind
-	// Orchestrator is whether this child is a depth-1 orchestrator. On the
+	// Orchestrator grants this child the worker-spawning role. On the
 	// wire "supervisor", written only when true.
 	Orchestrator bool
 	// OrchestratorsEnabled is whether this top-level session may spawn
@@ -1159,7 +1159,7 @@ func (c *WorkerLaunchConfig) SubagentMCPRole() (SubagentMcpRole, bool) {
 		c.Orchestrator,
 		c.HandbackTool,
 		c.AgentMailboxesEnabled,
-		messageGrant == "1" || c.ReviewGate(),
+		messageGrant == "1" || c.ReviewGate() || c.Oracle,
 	)
 }
 

@@ -85,8 +85,8 @@ Un échec est un objet JSON contenant une phrase `error` :
 
 Certains refus portent aussi un `code` qui nomme la raison, afin qu'un client
 puisse ajouter un conseil adapté à sa propre interface. La phrase ne nomme
-aucune interface. Aujourd'hui, le seul code est `subagent_choice_unavailable` :
-une nouvelle session a demandé un modèle ou un effort de sous-agent par type de
+aucune interface. Par exemple, `subagent_choice_unavailable` signifie qu'une
+nouvelle session a demandé un modèle ou un effort de sous-agent par type de
 tâche global qu'aucun profil activé ne propose.
 
 | Statut | Signification |
@@ -1748,6 +1748,7 @@ Tous les chemins ci-dessous sont relatifs à `/api/v1`. Ces routes acceptent l'a
 | `GET /sessions/{id}/git-status` | Renvoie l'état Git de la session. |
 | `DELETE /sessions/{id}/container-upgrade` | Annule une mise à niveau de conteneur en cours. |
 | `POST /checkpoints/purge-untracked` | Le JSON choisit exactement l'un de `session_id` ou `all` ; `dry_run` affiche un aperçu. Renvoie le rapport de purge. |
+| `POST /projects/create` | Le JSON `{"repository":"owner/name","public":false}` crée un dépôt GitHub (privé par défaut) avec la connexion `gh` de l'ordinateur du daemon et l'enregistre comme projet ; un simple `name` utilise le compte de cette connexion. Avec `target_id` et `directory`, fournis ensemble pour une cible bare, le dépôt est plutôt cloné dans ce dossier. Renvoie `repository`, `project` et `directory` ; celui des deux derniers qui ne s'applique pas est null. Une réponse 409 avec le code `github_repository_exists` signifie que le dépôt est déjà sur GitHub ; répétez la requête avec `use_existing` à `true` pour continuer avec lui. Consultez [espaces de travail et bundles](/fr/workspaces-bundles/). |
 | `PATCH /workspaces/{id}` | Le JSON `{"name":"new name"}` renomme l'espace de travail ; renvoie 204. |
 | `POST /workspaces/{id}/touch` | Marque l'espace de travail comme récemment utilisé ; renvoie 204. |
 | `POST /workspaces/{id}/close` | Suspend les sessions membres et ferme l'espace de travail, en renvoyant 204 une fois la fermeture terminée (ou une erreur si la suspension d'une session membre échoue). |

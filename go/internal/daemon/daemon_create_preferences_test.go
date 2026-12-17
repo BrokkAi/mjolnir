@@ -71,7 +71,7 @@ func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
 		request := client.CreateSessionRequest{RememberLaunchChoices: remember, CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "launch choices"}
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false)
 		if err != nil {
 			publisher.Drop()
 			t.Fatal(err)
@@ -236,7 +236,10 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		if explicitOracle {
 			launch.OracleChoice = &core.SubagentChoice{Model: "available-model"}
 		}
-		registered, _, notice, err := state.startCreateSessionInner(t.Context(), launch, control, publication, createDefaultsInteractive, c.profile == "kimi" && c.supplied != nil, nil)
+		// Auto (Primary) selected the only eligible harness. Its fallback
+		// must be announced and must not replace the requested preferences.
+		expected := config.Profiles[c.profile].Kind
+		registered, _, notice, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s %s: %v", c.profile, c.model, err)
@@ -570,7 +573,7 @@ func TestPrimaryCreateRejectsChangedHarness(t *testing.T) {
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
 	expected := core.HarnessKindClaude
-	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected)
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected, false)
 	if err == nil || !strings.Contains(err.Error(), "harness changed") {
 		t.Fatalf("expected harness mismatch, got %v", err)
 	}

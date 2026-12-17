@@ -3555,7 +3555,7 @@ func (r *SessionRecord) EffectiveOracle(subagents *SubagentConfig) []SubagentCho
 		return nil
 	}
 	policy := r.Subagents.ForLaunch(r.HarnessKind, nil)
-	if !policy.UsesMjolnir() {
+	if !policy.OracleEnabled() {
 		return nil
 	}
 	if choice := r.OracleChoice; choice != nil && strings.TrimSpace(choice.Model) != "" {

@@ -1084,7 +1084,7 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 			snapshot := *source
 			operation := c.lifecycleOperations[sessionID]
 			operation.moveSource = &snapshot
-			operation.moveChoice = &tui.ProfileChoice{ID: action.ProfileID, ExpectedProvider: action.ExpectedProvider, Invalid: true}
+			operation.moveChoice = &tui.ProfileChoice{ID: *action.ProfileID, ExpectedProvider: action.ExpectedProvider, Invalid: true}
 		}
 	}
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
@@ -1290,20 +1290,8 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 	}
 	requestID := *move.PreparationRequestID
 	updates := c.dashboardIoTx
-	profileID, targetTemplateID, additionalMounts := move.ProfileID, move.TargetTemplateID, move.AdditionalMounts
-	sessionID := move.SessionID
-	selection := core.MoveSelection{
-		OracleChoice:            move.OracleChoice,
-		Subagents:               move.Subagents,
-		Consent:                 move.Consent,
-		SkipKeepPaths:           move.SkipKeepPaths,
-		SessionID:               sessionID,
-		ProfileID:               &profileID,
-		TargetTemplateID:        &targetTemplateID,
-		AdditionalMounts:        &additionalMounts,
-		ResourceAllocation:      move.ResourceAllocation,
-		ClearResourceAllocation: move.ClearResourceAllocation,
-	}
+	selection := move.MoveSelection
+	sessionID := selection.SessionID
 	core.Spawn(func() struct{} {
 		ctx := context.Background()
 		preparation, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.MovePreparation, error) {

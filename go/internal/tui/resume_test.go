@@ -318,7 +318,10 @@ func resumeDialogFocus(t *testing.T, dashboard *DashboardState) ResumeFocus {
 func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		dashboard := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
-		dashboard.SetMoveOperations([]core.MoveOperation{resumeIncompleteMove()})
+		operation := resumeIncompleteMove()
+		operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+		operation.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
+		dashboard.SetMoveOperations([]core.MoveOperation{operation})
 		if live {
 			workspace := "searching-workspace"
 			dashboard.SetActiveWorkspace(&workspace)
@@ -353,6 +356,84 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 		if _, ok := mode.confirmation.(ConfirmationRecoverMove); !ok {
 			t.Fatalf("expected the move recovery, got %#v", mode.confirmation)
 		}
+		view := strings.Join(drawn(dashboard, 140, 40), "\n")
+		wzContains(t, view, chat.CheckboxMarker(false)+" Workers")
+		wzContains(t, view, chat.CheckboxMarker(false)+" Orchestrators")
+		wzContains(t, view, chat.CheckboxMarker(true)+" Oracle")
+		profiles := dashboard.config.Mut().Profiles
+		profile := profiles["codex-1"]
+		profile.Enabled = false
+		profiles["codex-1"] = profile
+		wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), chat.CheckboxMarker(false)+" Oracle")
+		delete(dashboard.config.Mut().Profiles, "codex-1")
+		wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), chat.CheckboxMarker(false)+" Oracle")
+		retry, ok := dashboard.HandleKey(key('r')).(DashboardActionRetryMove)
+		if !ok || !core.MoveSelectionEqual(&retry.Operation.Selection, &operation.Selection) {
+			t.Fatalf("expected the original Move request, got %+v", retry)
+		}
+	}
+}
+
+func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
+	session := runningSession()
+	session.Subagents = &core.SubagentPolicy{
+		Mode: core.SubagentPolicyMjolnir, Orchestrators: true,
+		Straightforward: &core.SubagentChoice{Model: "worker"},
+	}
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/src", Destination: "/dest", Access: core.MountAccessRo}}
+	state := resumeStateWith([]core.SessionRecord{session})
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	dashboard := resumeNewDashboard(config(), state)
+	operation := resumeIncompleteMove()
+	operation.InPlace = true
+	operation.RecoverySession = &session
+	operation.CaptureContainerSettings(&session)
+	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
+	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny
+	session.AdditionalMounts = nil
+	operation.QueueAdmissionStarted = false
+	operation.Selection.TargetTemplateID = wzPtr("podman")
+	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+	dashboard.BeginMoveRecovery(operation)
+	wizard := resumeWizard(dashboard)
+	if wizard.step != WizardStepReview || wizard.HasBack() || len(wizard.mounts.mounts) != 1 {
+		t.Fatalf("locked destination not displayed: %+v", wizard)
+	}
+	dashboard.takeSubagentDiscovery()
+	for _, box := range wizard.subagents.boxes() {
+		if box.enabled || box.checked || wizard.subagents.toggle(box.id) {
+			t.Fatalf("unconfigured Oracle should be unchecked and locked, got %+v", box)
+		}
+	}
+	dashboard.config.Mut().Subagents.Oracle = []core.SubagentChoice{{Model: "advisor"}}
+	dashboard.takeSubagentDiscovery()
+	if !wizard.subagents.oracleChecked() || wizard.subagents.toggle(WizardControlOracle) {
+		t.Fatal("a configured Oracle should be checked and locked")
+	}
+	wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), "Oracle")
+	move, ok := dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
+	if !ok || !core.MoveSelectionEqual(&move.MoveSelection, &operation.Selection) {
+		t.Fatalf("retry must inherit the saved destination, got %+v", move)
+	}
+
+	// An omitted policy inherits the original grants, even on a harness
+	// where none of them can take effect.
+	operation.Selection.Subagents = nil
+	dashboard.config.Mut().Subagents.Primary = []core.SubagentChoice{{Model: "primary"}}
+	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi} {
+		wzSetProfileKind(dashboard, "codex-1", kind)
+		dashboard.BeginMoveRecovery(operation)
+		dashboard.takeSubagentDiscovery()
+		wizard = resumeWizard(dashboard)
+		for _, box := range wizard.subagents.boxes() {
+			if box.enabled || box.checked != (kind == core.HarnessKindCodex) {
+				t.Fatalf("locked grants on %v: %+v", kind, box)
+			}
+		}
+		move, ok = dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
+		if !ok || !core.MoveSelectionEqual(&move.MoveSelection, &operation.Selection) {
+			t.Fatalf("retry changed the inherited selection on %v: %+v", kind, move)
+		}
 	}
 }
 
@@ -364,7 +445,9 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		Straightforward: &core.SubagentChoice{Model: "gpt-6-luna", Effort: &effort},
 		Subtle:          &core.SubagentChoice{Model: "gpt-6-sol"},
 	}
-	for _, retained := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}} {
+	oracleOnly := policy
+	oracleOnly.NoWorkers = true
+	for _, retained := range []*core.SubagentPolicy{nil, {Mode: core.SubagentPolicyNative}, &oracleOnly} {
 		session := runningSession()
 		recorded := policy
 		session.Subagents = &recorded
@@ -372,7 +455,10 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		state.EnvironmentOwners.Insert(session.ID, session.ID)
 		dashboard := resumeNewDashboard(config(), state)
 		operation := resumeIncompleteMove()
+		operation.QueueAdmissionStarted = false
+		operation.RecoverySession = &session
 		operation.Selection.Subagents = retained
+		operation.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 		target := "podman"
 		operation.Selection.TargetTemplateID = &target
 		dashboard.BeginMoveRecovery(operation)
@@ -385,23 +471,38 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		if retained != nil {
 			want = *retained
 		}
-		if !wizardSubagentPolicyEqual(wizard.subagents.policy, want) {
+		if !wizard.subagents.policy.Equal(want) {
 			t.Fatalf("policy = %#v, want %#v", wizard.subagents.policy, want)
 		}
-		if change := wizard.subagentChange(dashboard); !reflect.DeepEqual(change, retained) {
-			t.Fatalf("change = %#v, want %#v", change, retained)
+		dashboard.updateMoveChoices(wizard)
+		expectedChange := retained
+		if retained != nil && retained.IsNative() {
+			expectedChange = &wzPolicyNone
+		}
+		if change := wizard.subagentChange(dashboard); !reflect.DeepEqual(change, expectedChange) {
+			t.Fatalf("change = %#v, want %#v", change, expectedChange)
+		}
+		if retained == &oracleOnly {
+			if !wizard.subagents.toggle(WizardControlWorkers) {
+				t.Fatal("cannot restore the source session's worker grant")
+			}
+			if change := wizard.subagentChange(dashboard); change == nil || !change.Equal(policy) {
+				t.Fatalf("retry would restore the retained worker opt-out: %#v", change)
+			}
 		}
 		if retained == nil {
 			draft := *wizard.subagents
-			draft.selectPolicy(0)
-			if !draft.selectPolicy(1) {
+			draft.updateChoices("codex-1", dashboard.config.Get())
+			draft.oracleConfigured = true
+			draft.toggle(WizardControlWorkers)
+			if !draft.toggle(WizardControlWorkers) {
 				t.Fatal("the Mjolnir policy can be chosen again")
 			}
-			if !wizardSubagentPolicyEqual(draft.policy, policy) {
+			if !draft.policy.Equal(policy) {
 				t.Fatalf("policy = %#v, want %#v", draft.policy, policy)
 			}
 		}
-		if stored := dashboard.state.Get().Sessions.Index("session-1").Subagents; stored == nil || !wizardSubagentPolicyEqual(*stored, policy) {
+		if stored := dashboard.state.Get().Sessions.Index("session-1").Subagents; stored == nil || !stored.Equal(policy) {
 			t.Fatalf("the record's policy changed: %#v", stored)
 		}
 	}

@@ -89,7 +89,7 @@ func renderModal(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	case ModeConfirmImportBundle:
 		renderImportBundleConfirmation(frame, area, mode.ImportBundleConfirmation, &surfaces)
 	case ModeConfirm:
-		renderConfirmation(frame, area, mode.ConfirmDialog, &surfaces)
+		renderConfirmation(frame, area, dashboard, mode.ConfirmDialog, &surfaces)
 	case ModePalette:
 		renderPalette(frame, area, dashboard, mode.CommandPalette, &surfaces)
 	case ModeSetup:

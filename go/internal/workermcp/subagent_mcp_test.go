@@ -1006,7 +1006,7 @@ func TestOracleIsListedForEachPrimaryRoleOnlyWhenEnabled(t *testing.T) {
 			_, tools := subagentMCPExchange(t, func(reader io.Reader, writer io.Writer) error {
 				return runWithOptions(reader, writer, "unused.sock", nil, role, options)
 			})
-			if got, want := slices.Contains(subagentListedNames(tools), "ask_oracle"), oracle && role != core.SubagentMcpRoleChild; got != want {
+			if got, want := slices.Contains(subagentListedNames(tools), "ask_oracle"), oracle; got != want {
 				t.Fatalf("%s oracle=%v: listed %v", role, oracle, got)
 			}
 		}

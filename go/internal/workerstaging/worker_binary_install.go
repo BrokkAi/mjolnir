@@ -120,7 +120,7 @@ func AppendSessionStateInstructions(harness core.HarnessKind, destination string
 // AppendSubagentPolicy adds the Mjolnir delegation policy when the session
 // delegates through Mjolnir.
 func AppendSubagentPolicy(harness core.HarnessKind, destination string, policy *core.SubagentPolicy, limit int, offersSubtle bool) error {
-	if policy.Mode == core.SubagentPolicyMjolnir {
+	if policy.WorkersEnabled() {
 		return AppendStagedInstructions(harness, destination, core.DelegationPolicy(limit, offersSubtle))
 	}
 	return nil

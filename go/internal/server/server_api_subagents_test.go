@@ -1093,6 +1093,43 @@ func TestSonnetAliasBalancesScopedQuotaAndLaunchesEachHarnessValue(t *testing.T)
 	}
 }
 
+func TestPrimaryPrefersEligibleDelegationProfilesBeforeFallingBack(t *testing.T) {
+	unsupported := profileCandidate("kimi", percentLeft(100), "fixed")
+	unsupported.Harness = core.HarnessKindKimi
+	capable := profileCandidate("codex", percentLeft(40), "fixed")
+	oracle := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+	single := []core.SubagentChoice{{Model: "fixed", Effort: ptr("high")}}
+	for _, tc := range []struct {
+		name      string
+		choices   []core.SubagentChoice
+		candidate accounts.SubagentCandidate
+		policy    *core.SubagentPolicy
+		want      string
+		fallback  bool
+	}{
+		{"same model", single, capable, oracle, "codex", false},
+		{"separate models", []core.SubagentChoice{{Model: "fixed"}, {Model: "other"}}, profileCandidate("codex", percentLeft(40), "other"), mjolnirPolicy(), "codex", false},
+		{"wrong effort", single, profileCandidate("full-but-wrong-effort", percentLeft(80), "fixed"), oracle, "kimi", true},
+		{"out of quota", single, profileCandidate("codex", percentLeft(0), "fixed"), mjolnirPolicy(), "kimi", true},
+		{"pinned unsupported harness", []core.SubagentChoice{{Model: "fixed", Harness: &unsupported.Harness}}, capable, oracle, "kimi", true},
+		{"no grants", single, profileCandidate("codex", percentLeft(0), "fixed"), &core.SubagentPolicy{Mode: core.SubagentPolicyNone}, "kimi", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{
+				Offered: []accounts.SubagentCandidate{unsupported, tc.candidate},
+			}}
+			selected, err := ResolvePrimarySessionSelection(t.Context(), backend, nil, tc.choices, tc.policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer selected.Reservation.Release()
+			if selected.ProfileID != tc.want || selected.DelegationFallback != tc.fallback {
+				t.Fatalf("selected %s with fallback %t, want %s with fallback %t", selected.ProfileID, selected.DelegationFallback, tc.want, tc.fallback)
+			}
+		})
+	}
+}
+
 func TestMultiChoiceCategoryExpandsAcrossConfiguredPeers(t *testing.T) {
 	choice := func(model string) core.SubagentChoice { return core.SubagentChoice{Model: model} }
 	backend := &fakeSelectionBackend{

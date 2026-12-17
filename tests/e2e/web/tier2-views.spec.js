@@ -371,7 +371,7 @@ test('move prepares against a destination and confirms with the preparation', as
       profile_id: 'p1',
       target_template_id: 'pod',
     });
-    expect(prepare).not.toHaveProperty('subagents');
+    expect(prepare.subagents).toEqual({ mode: 'none' });
 
     const selectionChecks = server.requests('POST', '/api/v1/profiles/select').length;
     await page.getByRole('button', { name: 'Confirm move' }).click();

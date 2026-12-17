@@ -934,7 +934,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			if !subagents.PrimaryConfigured() {
 				return nil, apiErrorBadRequestf("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
 			}
-			selection, err := ResolvePrimarySessionSelection(ctx, backend, nil, subagents.PrimaryChoices())
+			selection, err := ResolvePrimarySessionSelection(ctx, backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
 				failure := ApiFailureFromError(ctx, err)
 				selectionFailure := newApiError(failure.Status, failure.Message)
@@ -943,6 +943,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			}
 			created.ProfileID = selection.ProfileID
 			created.ExpectedHarness = &selection.SelectedHarness
+			created.DelegationFallback = selection.DelegationFallback
 			autoPrimarySelection = &selection
 		}
 		decoded = created
@@ -1001,7 +1002,8 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if rejection := outcome.rejection(); rejection != nil {
 		return nil, rejection
 	}
-	if accepted, ok := outcome.(ActionOutcomeAccepted); ok && autoPrimarySelection != nil && accepted.ID != nil && state.subagent != nil {
+	accepted, ok := outcome.(ActionOutcomeAccepted)
+	if ok && autoPrimarySelection != nil && accepted.ID != nil && state.subagent != nil {
 		sessionID := *accepted.ID
 		committed = true
 		autoPrimarySelection.Reservation.CommitSession(&sessionID)
@@ -1014,6 +1016,9 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
+	}
+	if _, created := decoded.(ControllerActionNew); created && accepted.Notice != nil {
+		return JSONResponse(http.StatusAccepted, map[string]string{"notice": *accepted.Notice}), nil
 	}
 	return StatusResponse(http.StatusAccepted), nil
 }
