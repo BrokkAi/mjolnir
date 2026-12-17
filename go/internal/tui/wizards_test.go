@@ -6868,6 +6868,54 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 	}
 }
 
+// A standalone orchestrator owns its environment, so Move offers it the
+// target step and carries the chosen target, as for a top-level session.
+func TestStandaloneOrchestratorMoveChoosesItsTarget(t *testing.T) {
+	session := runningSession()
+	dashboard := dashboardWithSession(session)
+	configuration := standardLocalTargetsConfig()
+	configuration.Targets["builder"] = bareSshTarget()
+	dashboard.config.Set(configuration)
+	relation := wzWorkerRelation(&session, "parent")
+	relation.Orchestrator = true
+	state := *dashboard.state.Get()
+	state.Subagents.Insert(session.ID, relation)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	dashboard.SetState(state)
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{},
+		"profile selection advances to the move target")
+	wizard := resumeWizard(dashboard)
+	if wizard.step != WizardStepTarget || wizard.targetStepSkipped {
+		t.Fatalf("step %v, skipped %v", wizard.step, wizard.targetStepSkipped)
+	}
+	destination := "docker"
+	if session.TargetTemplateID == destination {
+		destination = "podman"
+	}
+	dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), destination))
+	move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	if !ok {
+		t.Fatalf("the target step prepares the Move; mode %T, notice %v", dashboard.mode, dashboard.notices)
+	}
+	if move.TargetTemplateID != destination {
+		t.Fatalf("target %q, want %q", move.TargetTemplateID, destination)
+	}
+
+	// A bare destination drops the container size, as a top-level Move does.
+	pressBack(t, dashboard)
+	wizard = resumeWizard(dashboard)
+	if wizard.step != WizardStepTarget {
+		t.Fatalf("step after back %v", wizard.step)
+	}
+	dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), "builder"))
+	move, ok = readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	if !ok || move.TargetTemplateID != "builder" || !move.ClearResourceAllocation {
+		t.Fatalf("bare destination: ok %v, target %q, clear %v", ok, move.TargetTemplateID, move.ClearResourceAllocation)
+	}
+}
+
 func TestNewSessionLikeIgnoresProviderDiscovery(t *testing.T) {
 	for _, state := range []string{"empty", "in flight", "stale", "failed", "disabled"} {
 		t.Run(state, func(t *testing.T) {

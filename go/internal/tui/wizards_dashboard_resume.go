@@ -166,7 +166,7 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	targetTemplateID := nthKey(targets, wizard.target)
 	mounts := slices.Clone(wizard.mounts.mounts)
 	clearResourceAllocation := false
-	if !d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
+	if !d.state.Get().MoveKeepsTarget(wizard.sessionID) {
 		switch targets[targetTemplateID].(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 			clearResourceAllocation = true

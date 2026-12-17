@@ -305,8 +305,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	standaloneOrchestrator := subagentRecord != nil && subagentRecord.Orchestrator && ownsEnvironmentKnown(&c.State, source.ID)
-	if isSubagent && !standaloneOrchestrator && !(inPlace && targetID == source.TargetTemplateID) {
+	if c.State.MoveKeepsTarget(source.ID) && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
 			detail = "target changed"
