@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -60,8 +61,13 @@ func (p *CommandParser) executable(source, masked string) (string, bool) {
 		return "", false
 	}
 	word := call.Args[0]
-	if !strings.HasPrefix(masked, source[:word.End().Offset()]) {
-		return "", false
+	if masked != source {
+		// Redacting a leading assignment can move the command word.
+		// Require the original word immediately after the masked prefix.
+		prefix := core.RedactHistorySecrets(source[:word.Pos().Offset()])
+		if !strings.HasPrefix(masked, prefix+wordText(word, source)) {
+			return "", false
+		}
 	}
 	return shellExecutable(word, source)
 }

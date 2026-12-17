@@ -193,6 +193,11 @@ func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
 		want    string
 	}{
 		{"AWS_SECRET_ACCESS_KEY=supersecret", marker},
+		{"AWS_SECRET_ACCESS_KEY=example curl https://example.com", "curl " + marker},
+		{`LANG=C AWS_SECRET_ACCESS_KEY="one two" '/my tools/curl' --token dummy`, "curl " + marker},
+		{"AWS_SECRET_ACCESS_KEY=example " + secret + " after", marker},
+		{"AWS_SECRET_ACCESS_KEY=example --token dummy", marker},
+		{`X="Authorization: Bearer dummy" curl https://example.com`, marker},
 		{"Authorization: Bearer opaque123456", marker},
 		{"Basic dXNlcjpwYXNz", marker},
 		{"https://user:pass@host/path", marker},
