@@ -802,23 +802,51 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
+	// The CPU is published by the actor's first sync, which starts the
+	// stand-in relay process and has it create its relay journal before it
+	// answers `status`. On a loaded runner that filesystem work alone took
+	// over ten seconds (the client allows it relayObservationTimeout), so
+	// the waits below follow the state itself, and only this guard turns a
+	// stuck actor into a failure. It is armed after the manager's cleanup,
+	// which reports its own failures, so it bounds this body alone.
+	smFailIfTheActorStalls(t, "the session's CPU was never published, the session never settled, or its CPU was never removed")
 	if err := manager.Targets.Send([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(root)}); err != nil {
 		t.Fatal(err)
 	}
-	smEventually(t, 5*time.Second, "the session's CPU was published", func() bool {
-		table := manager.SessionCPU.Borrow()
+	// Judge the table that satisfied the wait: by a later read, a failed
+	// sync could already have withdrawn the entry.
+	table, err := manager.SessionCPU.WaitFor(context.Background(), func(table SessionCpuTable) bool {
 		return table.ContainsKey(core.LeasedRelaySession)
 	})
-	table := manager.SessionCPU.Borrow()
+	if err != nil {
+		t.Fatalf("wait for the session's CPU: %v", err)
+	}
 	got, _ := table.Get(core.LeasedRelaySession)
 	if want := (wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: usage}); got != want {
 		t.Fatalf("cpu = %+v, want %+v", got, want)
 	}
+	// Retire a settled session. The sub-agent queue observer opens its own
+	// relay connection as the CPU is published, and retiring while that
+	// connection starts kills its stand-in proxy mid-start. On Windows the
+	// proxy is an MSYS sh pipeline, and an sh killed while it starts the
+	// pipeline can leave forked sh processes hung for good holding the
+	// proxy's stderr, so the manager's cleanup waits in vain for the proxy
+	// to end. The observer's first request after its hello, which reaches
+	// the stand-in only once the whole pipeline runs, is
+	// poll_subagent_queue.
+	for {
+		log, _ := os.ReadFile(filepath.Join(root, core.RelayRequestLog))
+		if strings.Contains(string(log), "poll_subagent_queue") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	manager.Targets.SendReplace(nil)
-	smEventually(t, 5*time.Second, "the session's CPU was removed", func() bool {
-		table := manager.SessionCPU.Borrow()
+	if _, err := manager.SessionCPU.WaitFor(context.Background(), func(table SessionCpuTable) bool {
 		return table.IsEmpty()
-	})
+	}); err != nil {
+		t.Fatalf("wait for the session's CPU to be removed: %v", err)
+	}
 	if err := manager.Shutdown.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
