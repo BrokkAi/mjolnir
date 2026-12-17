@@ -214,19 +214,42 @@ func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
 		{[]string{"Authorization: Bearer", "DUMMYVALUE"}, marker},
 		{[]string{"/my tools/git", "-C", "my repo", "status"}, "'/my tools/git' -C 'my repo' status"},
 	} {
-		raw := actionJSON(t, map[string]any{"cmd": tc.command})
-		call := unstable.ToolCall{ToolCallID: "shell", Title: "bash", Status: new(unstable.ToolCallStatusCompleted), Kind: new(unstable.ToolKindExecute), RawInput: raw}
-		if got := ToolCommandPreview(&call); got == nil || *got != tc.want {
-			t.Errorf("live %q: got %v, want %q", tc.command, stringValue(got), tc.want)
-		}
-		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
-		if !CompactToolCallForRetention(&body) {
-			t.Fatal("compaction changed nothing")
-		}
-		p := body.(core.TranscriptBodyTool).Presentation
-		if p == nil || p.CommandPreview == nil || *p.CommandPreview != tc.want {
-			t.Errorf("compacted %q: want %q, got %#v", tc.command, tc.want, p)
-		}
+		checkCommandPreview(t, map[string]any{"cmd": tc.command}, tc.want)
+	}
+}
+
+func TestCommandPreviewRetainsOnlyDisplayFields(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	for _, tc := range []struct {
+		input map[string]any
+		want  string
+	}{
+		{map[string]any{"command": []string{"bash", "-c", `deploy "$@"`, "--", "--token", "dummy"}}, "bash [redacted:credential]"},
+		{map[string]any{"command": []string{"bash", "-c", `deploy "$@"`, "--", "ordinary"}}, `deploy "$@"`},
+		{map[string]any{"command": "deploy", "args": []string{"--token", "dummy"}}, "deploy [redacted:credential]"},
+		{map[string]any{"command": "bash", "args": []string{"-c", "private script"}}, "bash"},
+		{map[string]any{"CommandLine": "deploy --token dummy extra"}, "deploy [redacted:credential]"},
+		{map[string]any{"path": "/project/" + secret + "/readme.md"}, "/project/[redacted:openai]/readme.md"},
+		{map[string]any{"pattern": "prefix " + secret + " suffix"}, "prefix [redacted:openai] suffix"},
+	} {
+		checkCommandPreview(t, tc.input, tc.want)
+	}
+}
+
+func checkCommandPreview(t *testing.T, input map[string]any, want string) {
+	t.Helper()
+	raw := actionJSON(t, input)
+	call := unstable.ToolCall{ToolCallID: "shell", Title: "bash", Status: new(unstable.ToolCallStatusCompleted), Kind: new(unstable.ToolKindExecute), RawInput: raw}
+	if got := ToolCommandPreview(&call); got == nil || *got != want {
+		t.Errorf("live %q: got %v, want %q", raw, stringValue(got), want)
+	}
+	body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+	if !CompactToolCallForRetention(&body) {
+		t.Fatal("compaction changed nothing")
+	}
+	p := body.(core.TranscriptBodyTool).Presentation
+	if p == nil || p.CommandPreview == nil || *p.CommandPreview != want {
+		t.Errorf("compacted %q: want %q, got %#v", raw, want, p)
 	}
 }
 
@@ -338,7 +361,7 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	}
 	full := ToolCallPresentation(call)
 	update := UpdateToolCallPresentation(nil, call.Title, call.Kind, call.RawInput, nil)
-	if full.Summary != "cargo" || update.Summary != full.Summary {
+	if full.Source.Text() != "/my tools/cargo" || !update.Source.Equal(full.Source) || full.Summary != "cargo" || update.Summary != full.Summary {
 		t.Fatalf("DSH summary %q, partial update %q", full.Summary, update.Summary)
 	}
 	if preview == nil || operator == nil {

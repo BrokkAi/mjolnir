@@ -456,8 +456,8 @@ func dropDiffBody(item *any) {
 	slog.Warn("could not rewrite a diff during retention", "error", err)
 }
 
-// toolSummarySource is where a tool summary is read from. Rust enum
-// ToolSummarySource { Shell(String), Argv { executable, arguments } }.
+// toolSummarySource holds the original invocation until a consumer selects
+// the parts it needs. Only displaySource may discard arguments.
 //
 //sumtype:decl
 type toolSummarySource interface {
@@ -469,8 +469,8 @@ type toolSummarySourceShell struct {
 }
 
 type toolSummarySourceArgv struct {
-	executable string
-	arguments  []string
+	words        []string // executable followed by literal arguments
+	separateArgs bool
 }
 
 func (toolSummarySourceShell) isToolSummarySource() {}
@@ -681,65 +681,80 @@ func UpdateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 	return presentationFromTitle(title, nextKind)
 }
 
-// commandValue distinguishes scripts from literal argv forms. DSH provides
-// a separate args array. Only its executable belongs to the retained command.
-func commandValue(object jsonvalue.Object) (any, bool) {
-	command, ok := object.Get("command")
-	if !ok {
-		command, ok = object.Get("cmd")
-	}
-	if executable, literal := command.(string); literal {
-		args, _ := object.Get("args")
-		if _, separate := args.([]any); separate {
-			return []any{executable}, true
-		}
-	}
-	return command, ok
-}
-
-// commandSource reads the command a raw input or output names. nil is none.
-func commandSource(raw json.RawMessage) toolSummarySource {
-	if raw == nil {
+func commandObject(raw json.RawMessage) jsonvalue.Object {
+	if len(raw) == 0 {
 		return nil
 	}
 	value, err := jsonvalue.Parse(raw)
 	if err != nil {
 		return nil
 	}
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	command, ok := commandValue(object)
-	if !ok {
-		return nil
-	}
-	switch command := command.(type) {
-	case string:
-		if strings.TrimSpace(command) == "" {
-			return nil
+	object, _ := value.(jsonvalue.Object)
+	return object
+}
+
+// The boolean distinguishes a missing field from an invalid invocation.
+func decodeCommand(object jsonvalue.Object, keys ...string) (toolSummarySource, bool) {
+	for _, key := range keys {
+		command, found := object.Get(key)
+		if !found {
+			continue
 		}
-		return toolSummarySourceShell{script: command}
-	case []any:
-		argv := make([]string, len(command))
-		for i, value := range command {
-			text, ok := value.(string)
+		var argv toolSummarySourceArgv
+		var args []any
+		switch value := command.(type) {
+		case string:
+			if strings.TrimSpace(value) == "" {
+				return nil, true
+			}
+			separate, _ := object.Get("args")
+			if words, ok := separate.([]any); ok && key != "CommandLine" {
+				argv.separateArgs = true
+				argv.words = append(argv.words, value)
+				args = words
+			} else {
+				return toolSummarySourceShell{script: value}, true
+			}
+		case []any:
+			args = value
+		default:
+			return nil, true
+		}
+		for _, arg := range args {
+			text, ok := arg.(string)
 			if !ok {
-				return nil
+				return nil, true
 			}
-			argv[i] = text
+			argv.words = append(argv.words, text)
 		}
-		if len(argv) == 0 || argv[0] == "" {
-			return nil
+		if len(argv.words) == 0 || argv.words[0] == "" {
+			return nil, true
 		}
-		if isShellInterpreter(argv[0]) {
-			if script, ok := shellScriptArgument(argv[1:]); ok {
-				return toolSummarySourceShell{script: script}
-			}
-		}
-		return toolSummarySourceArgv{executable: argv[0], arguments: argv[1:]}
+		return argv, true
 	}
-	return nil
+	return nil, false
+}
+
+func commandSource(raw json.RawMessage) toolSummarySource {
+	source, _ := decodeCommand(commandObject(raw), "command", "cmd")
+	return source
+}
+
+// DSH's separate arguments are never presentation data. Other argv calls
+// can expose a shell script. Preview redaction must run before this step.
+func displaySource(source toolSummarySource) toolSummarySource {
+	argv, ok := source.(toolSummarySourceArgv)
+	if !ok {
+		return source
+	}
+	if argv.separateArgs {
+		argv.words = argv.words[:1]
+	} else if isShellInterpreter(argv.words[0]) {
+		if script, ok := shellScriptArgument(argv.words[1:]); ok {
+			return toolSummarySourceShell{script: script}
+		}
+	}
+	return argv
 }
 
 const commandPreviewLimit = 256
@@ -767,30 +782,55 @@ func sensitiveCommandPreview(name string) string {
 
 // Check the original joined text before changing any argument. A header
 // and its value may be separate entries, and quoting can hide the match.
-func (source toolSummarySourceArgv) commandPreview() string {
-	argv := append([]string{source.executable}, source.arguments...)
+func (source toolSummarySourceArgv) sensitivePreview() string {
+	argv := source.words
 	flat := strings.Join(argv, " ")
 	if masked := core.RedactHistorySecrets(flat); masked != flat {
-		if !strings.HasPrefix(masked, source.executable+" ") {
+		if !strings.HasPrefix(masked, argv[0]+" ") {
 			return credentialMarker
 		}
-		return sensitiveCommandPreview(source.executable)
+		return sensitiveCommandPreview(argv[0])
 	}
 	// A structured flag also covers values beginning with whitespace.
 	for _, arg := range argv[:len(argv)-1] {
 		switch arg {
 		case "--password", "--api-key", "--token", "-u":
-			return sensitiveCommandPreview(source.executable)
+			return sensitiveCommandPreview(argv[0])
 		}
 	}
-	for i, arg := range argv {
-		quoted, err := syntax.Quote(arg, syntax.LangBash)
-		if err != nil {
-			return "" // NUL cannot occur in argv.
+	return ""
+}
+
+func commandPreview(source toolSummarySource) string {
+	if argv, ok := source.(toolSummarySourceArgv); ok {
+		if sensitive := argv.sensitivePreview(); sensitive != "" {
+			return sensitive
 		}
-		argv[i] = quoted
 	}
-	return strings.Join(argv, " ")
+	var preview string
+	switch display := displaySource(source).(type) {
+	case toolSummarySourceShell:
+		preview = display.script
+	case toolSummarySourceArgv:
+		words := make([]string, len(display.words))
+		for i, arg := range display.words {
+			quoted, err := syntax.Quote(arg, syntax.LangBash)
+			if err != nil {
+				return "" // NUL cannot occur in argv.
+			}
+			words[i] = quoted
+		}
+		preview = strings.Join(words, " ")
+	}
+	if masked := core.RedactHistorySecrets(preview); masked != preview {
+		var name string
+		if len(preview) <= toolSummarySourceBytes {
+			var parser CommandParser
+			name, _ = parser.executable(preview, masked)
+		}
+		return sensitiveCommandPreview(name)
+	}
+	return preview
 }
 
 // ToolCommandPreview keeps one redacted line of command or target
@@ -800,51 +840,35 @@ func ToolCommandPreview(call *acp.ToolCall) *string {
 }
 
 func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation) *string {
-	var rawInput any
-	if call.RawInput != nil {
-		rawInput, _ = jsonvalue.Parse(call.RawInput)
-	}
 	if _, protected := HistoryToolName(call); protected {
 		return nil
 	}
+	input := commandObject(call.RawInput)
+	source, _ := decodeCommand(input, "command", "cmd")
+	if source == nil {
+		source = commandSource(call.RawOutput)
+	}
+	if source == nil {
+		line, _ := decodeCommand(input, "CommandLine")
+		if script, ok := line.(toolSummarySourceShell); ok {
+			source = script
+		}
+	}
 	var preview string
-	var shell bool
-	for _, raw := range []json.RawMessage{call.RawInput, call.RawOutput} {
-		if source := commandSource(raw); source != nil {
-			switch source := source.(type) {
-			case toolSummarySourceShell:
-				preview, shell = source.script, true
-			case toolSummarySourceArgv:
-				preview = source.commandPreview()
-				if preview == "" {
-					return nil
-				}
-			}
-			break
-		}
-	}
-	if preview == "" {
-		if object, ok := rawInput.(jsonvalue.Object); ok {
-			for _, key := range []string{"CommandLine", "path", "file_path", "filePath", "filepath", "pattern", "Path", "TargetFile", "notebook_path", "target_path", "targetPath", "filename"} {
-				if value, found := object.Get(key); found {
-					if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
-						preview, shell = text, key == "CommandLine"
-						break
-					}
-				}
+	if source != nil {
+		preview = commandPreview(source)
+	} else {
+		for _, key := range []string{"path", "file_path", "filePath", "filepath", "pattern", "Path", "TargetFile", "notebook_path", "target_path", "targetPath", "filename"} {
+			value, _ := input.Get(key)
+			if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+				preview = text
+				break
 			}
 		}
-	}
-	if preview == "" && prior != nil && prior.CommandPreview != nil {
-		preview = *prior.CommandPreview
-	}
-	if masked := core.RedactHistorySecrets(preview); masked != preview {
-		var name string
-		if shell && len(preview) <= toolSummarySourceBytes {
-			var parser CommandParser
-			name, _ = parser.executable(preview, masked)
+		if preview == "" && prior != nil && prior.CommandPreview != nil {
+			preview = *prior.CommandPreview
 		}
-		preview = sensitiveCommandPreview(name)
+		preview = core.RedactHistorySecrets(preview)
 	}
 	preview = OneLine(core.SanitizeTerminalText(preview), commandPreviewLimit)
 	if preview == "" {
@@ -1033,7 +1057,7 @@ func unescapeDoubleQuoted(text string) string {
 
 func presentationFromSource(source toolSummarySource, sourceKind core.ToolSummarySourceKind, toolKind acp.ToolKind, title string) core.ToolCallPresentation {
 	var text, summary string
-	switch source := source.(type) {
+	switch source := displaySource(source).(type) {
 	case toolSummarySourceShell:
 		bounded := boundSummarySource(source.script)
 		script, wrapped := wrappedShellScript(bounded)
@@ -1053,10 +1077,10 @@ func presentationFromSource(source toolSummarySource, sourceKind core.ToolSummar
 			text = bounded
 		}
 	case toolSummarySourceArgv:
-		joined := strings.Join(append([]string{source.executable}, source.arguments...), " ")
+		joined := strings.Join(source.words, " ")
 		text = boundSummarySource(joined)
 		var ok bool
-		if summary, ok = summarizeInvocation(source.executable, source.arguments); !ok {
+		if summary, ok = summarizeInvocation(source.words[0], source.words[1:]); !ok {
 			if summary, ok = firstMeaningfulToken(title); !ok {
 				summary = "tool"
 			}

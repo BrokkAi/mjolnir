@@ -214,6 +214,16 @@ func TestProjectedEmptyOutputKeepsNumericCommentTargets(t *testing.T) {
 		githubAction(GithubActionKindComment, "acme", "backend", 77, nil))
 }
 
+func TestGithubActionUsesSeparateArguments(t *testing.T) {
+	call := githubActionsCall("test", "run_command", acp.ToolCallStatusCompleted,
+		map[string]any{"command": "gh", "args": []string{"pr", "comment", "12", "-R", "o/r"}}, map[string]any{"id": 99})
+	githubExpectActions(t, "separate args", ExtractGithubToolActions(call, nil, nil),
+		githubTypedAction("o", "r", 12, 99, core.GithubEventKindComment))
+	if preview := ToolCommandPreview(call); preview == nil || *preview != "gh" {
+		t.Fatalf("unexpected saved preview %q", stringValue(preview))
+	}
+}
+
 func TestArgvTerminalExitAndCompoundDeduplication(t *testing.T) {
 	call := githubActionsCall("test", "shell", acp.ToolCallStatusCompleted,
 		map[string]any{"command": []string{"bash", "-lc", "cd /tmp && GH_REPO=O/R gh pr review 8"}}, map[string]any{})

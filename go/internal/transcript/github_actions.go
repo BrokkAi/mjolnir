@@ -309,42 +309,19 @@ func githubJSONString(value any, ok bool) (string, bool) {
 }
 
 func githubInputCommands(call *acp.ToolCall) [][]string {
-	input, hasInput := githubJSONValue(call.RawInput)
-	var command any
-	found := false
-	if object, ok := input.(jsonvalue.Object); hasInput && ok {
-		command, found = commandValue(object)
-		if !found {
-			command, found = object.Get("CommandLine")
-		}
+	source, found := decodeCommand(commandObject(call.RawInput), "command", "cmd", "CommandLine")
+	if !found {
+		source, found = decodeCommand(commandObject(call.RawOutput), "command")
 	}
 	if !found {
-		if output, ok := githubJSONValue(call.RawOutput); ok {
-			command, found = githubJSONGet(output, "command")
-		}
+		source = toolSummarySourceShell{script: call.Title}
 	}
 	var commands [][]string
-	switch command := command.(type) {
-	case []any:
-		if !found {
-			break
-		}
-		words := make([]string, 0, len(command))
-		for _, word := range command {
-			text, ok := word.(string)
-			if !ok {
-				return commands
-			}
-			words = append(words, text)
-		}
-		commands = append(commands, words)
-	case string:
-		if !found {
-			break
-		}
-		githubShellCommands(command, &commands)
-	default:
-		githubShellCommands(call.Title, &commands)
+	switch source := source.(type) {
+	case toolSummarySourceArgv:
+		return [][]string{source.words}
+	case toolSummarySourceShell:
+		githubShellCommands(source.script, &commands)
 	}
 	return commands
 }
