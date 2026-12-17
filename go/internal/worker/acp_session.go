@@ -1296,12 +1296,13 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 					return false
 				}
 			}
-			var accepted bool
-			accepted, writing = s.tryBeginCancel(nil)
-			if accepted {
-				relay.acpStopID = request.RequestID
+			var refusal error
+			_, writing, refusal = s.tryBeginCancel(nil, "")
+			if refusal != nil || writing != nil {
+				return false
 			}
-			return accepted
+			relay.acpStopID = request.RequestID
+			return true
 		})
 		if err != nil || writing == nil {
 			return started
@@ -1408,7 +1409,8 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
-		if _, err := reportCancel(ctx, s.events, request.RequestID, s.cancelPromptTurn(nil)); err != nil {
+		_, outcome := s.cancelPromptTurn(nil, "")
+		if _, err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
 			return nil, true, err
 		}
 		// No prompt runs, so no turn stays withdrawn.
@@ -1721,9 +1723,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		stopTimer(&implementationDeadline)
 	}
 	cancelRunningPrompt := func(cancelID string, target ActivePrompt) error {
-		outcome := s.cancelPromptTurn(target)
-		if errors.Is(outcome, errPromptEnded) {
-			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, core.InterruptPromptTurnChanged)
+		started, outcome := s.cancelPromptTurn(target, "")
+		if !started {
+			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, outcome.Error())
 		}
 		clearImplementation()
 		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
@@ -2199,7 +2201,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestCancel:
 				if !promptRunning {
 					clearImplementation()
-					if _, err := reportCancel(ctx, s.events, command.RequestID, s.cancelPromptTurn(nil)); err != nil {
+					_, outcome := s.cancelPromptTurn(nil, "")
+					if _, err := reportCancel(ctx, s.events, command.RequestID, outcome); err != nil {
 						return nil, true, err
 					}
 					// No turn runs, so none stays withdrawn.
@@ -2268,19 +2271,12 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 			case CommandRequestResolveElicitation:
-				var permission *PendingElicitation
-				if promptRunning {
-					permission = s.pending.takeTurnCancel(command.ElicitationID, &command.Response)
-				}
-				if permission != nil {
-					// Cancel on a tool permission stops the turn, as an
-					// interrupt does. Cancelling it answers the request
-					// `cancelled`. With no turn running, the request alone is
-					// cancelled.
-					outcome := s.cancelPromptTurn(active)
-					if errors.Is(outcome, errPromptEnded) {
-						outcome = nil
-					} else {
+				var outcome error
+				if promptRunning && command.Response.Action == core.ElicitationResponseCancel &&
+					strings.HasPrefix(command.ElicitationID, core.ToolPermissionIDPrefix) {
+					var started bool
+					started, outcome = s.cancelPromptTurn(active, command.ElicitationID)
+					if started {
 						clearImplementation()
 						cancelSendOutcome = "ok"
 						if outcome != nil {
@@ -2290,16 +2286,12 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 							cancelDeadline = time.NewTimer(cancelAckTimeout)
 						}
 					}
-					permission.cancel()
-					if !sendResolution(command.Resolved, outcome) {
-						slog.Debug("elicitation resolution receiver was already closed", "session_id", string(s.sessionID),
-							"operation", "resolve_elicitation", "elicitation_id", command.ElicitationID)
+				} else {
+					var err error
+					outcome, err = s.resolveRunning(command)
+					if err != nil {
+						return nil, true, err
 					}
-					continue
-				}
-				outcome, err := s.resolveRunning(command)
-				if err != nil {
-					return nil, true, err
 				}
 				if !sendResolution(command.Resolved, outcome) {
 					slog.Debug("elicitation resolution receiver was already closed", "session_id", string(s.sessionID),

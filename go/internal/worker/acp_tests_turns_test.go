@@ -1025,6 +1025,30 @@ func TestCodexInterruptCannotAdoptASuccessorBeforePromptReply(t *testing.T) {
 		t.Fatalf("expected a visible refusal for the stale stop, got %+v", event)
 	}
 	probe.noMessage()
+
+	// Cancel on the successor's permission must leave it available to skip.
+	probe.send(map[string]any{
+		"jsonrpc": "2.0", "id": "next-tool", "method": "session/request_permission",
+		"params": map[string]any{
+			"sessionId": "plan-session",
+			"toolCall":  map[string]any{"toolCallId": "next-tool", "kind": "execute", "title": "run checks"},
+			"options": []any{
+				map[string]any{"optionId": "approved", "name": "Allow", "kind": "allow_once"},
+				map[string]any{"optionId": "decline", "name": "Skip", "kind": "reject_once"},
+			},
+		},
+	})
+	form := probe.elicitationRequested()
+	if err := probe.resolve(form.ID, core.ElicitationResponse{Action: core.ElicitationResponseCancel}); err == nil || err.Error() != core.InterruptPromptTurnChanged {
+		t.Fatalf("expected a handoff explanation on the open permission, got %v", err)
+	}
+	probe.noMessage()
+	if err := probe.resolve(form.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline}); err != nil {
+		t.Fatal(err)
+	}
+	if answer := probe.message(); answer["id"] != "next-tool" || jsonAt(answer, "result", "outcome", "optionId") != "decline" {
+		t.Fatalf("expected Skip on the same permission, got %v", answer)
+	}
 	probe.answered(prompt)
 	probe.finished()
 	announce("idle", "second")

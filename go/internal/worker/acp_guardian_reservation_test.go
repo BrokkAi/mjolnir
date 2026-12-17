@@ -152,7 +152,9 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		request := guardianWaitForRequest(t, endpoint)
 		// Marks the turn withdrawn without cancelling the review, as a cancel
 		// does before it tells the agent: only the settle sees it.
-		d.pending.beginWithdrawal(nil)
+		if _, writing, err := d.pending.beginWithdrawal(nil, ""); err != nil || writing != nil {
+			t.Fatalf("expected immediate withdrawal, got %v, %v", writing, err)
+		}
 		endpoint.Complete(core.GuardianReviewResult{
 			RequestID: request.RequestID,
 			Decision:  core.GuardianReviewOutcomeAllow{Stage: "utility_llm"},

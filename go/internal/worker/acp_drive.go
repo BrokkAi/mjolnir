@@ -1702,39 +1702,46 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // tryBeginCancel commits the stop only after earlier approved replies have
 // been written. Otherwise the caller must wait off the relay writer and
 // retry while it still owns the turn.
-func (s *servedSession) tryBeginCancel(active ActivePrompt) (bool, <-chan struct{}) {
-	started, writing := s.pending.beginWithdrawal(active)
-	if started {
+func (s *servedSession) tryBeginCancel(active ActivePrompt, permissionID string) (*PendingElicitation, <-chan struct{}, error) {
+	permission, writing, err := s.pending.beginWithdrawal(active, permissionID)
+	if err == nil && writing == nil {
 		s.terminals.KillLive()
 	}
-	return started, writing
+	return permission, writing, err
 }
 
-var errPromptEnded = errors.New(core.InterruptTurnChanged)
+var errPromptEnded = errors.New(core.InterruptPromptTurnChanged)
 
-func (s *servedSession) cancelPromptTurn(active ActivePrompt) error {
+// cancelPromptTurn reports whether the stop committed, separately from
+// errors sending the notification once it did.
+func (s *servedSession) cancelPromptTurn(active ActivePrompt, permissionID string) (bool, error) {
 	// A prompt reply can be queued while we wait. Codex may also announce
 	// a successor before the prompt RPC has delivered its answer.
-	attempt := func() (bool, <-chan struct{}) {
+	attempt := func() (*PendingElicitation, <-chan struct{}, error) {
 		if active != nil && s.spec.Harness == core.HarnessKindCodex {
 			live, unlock := s.spec.GoalRecovery.Lock()
 			defer unlock()
 			first := core.GoalState{Execution: live.PromptExecution}
 			if (first.Running() || live.State.Running()) && !sameRunningCodexTurn(&first, &live.State) {
-				return false, nil
+				return nil, nil, errPromptEnded
 			}
 		}
-		return s.tryBeginCancel(active)
+		return s.tryBeginCancel(active, permissionID)
 	}
 	for {
-		started, writing := attempt()
-		if started {
-			return finishPromptCancel(s.ctx, s.connection, s.sessionID, s.pending)
+		permission, writing, err := attempt()
+		if err != nil {
+			return false, err
 		}
-		if writing == nil {
-			return errPromptEnded
+		if writing != nil {
+			<-writing
+			continue
 		}
-		<-writing
+		err = finishPromptCancel(s.ctx, s.connection, s.sessionID, s.pending)
+		if permission != nil {
+			permission.cancel()
+		}
+		return true, err
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // A worker says an answered elicitation had ended in the error's detail, so
@@ -33,5 +34,17 @@ func TestAnEndedElicitationIsReadFromTheDetailAndFromAnOlderWorkersSentence(t *t
 	other := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, "relay session is quiescing", false, nil)
 	if elicitationHadEnded(&RelayRejected{Err: other}) {
 		t.Error("another invalid-state refusal is read as an ended elicitation")
+	}
+}
+
+func TestStalePermissionCancelKeepsTheFormAndExplainsTheHandoff(t *testing.T) {
+	rejection := &RelayRejected{Err: core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, core.InterruptPromptTurnChanged, false, nil)}
+	err := elicitationFailure(rejection)
+	if !IsFinalRejection(err) || elicitationHadEnded(err) {
+		t.Fatalf("expected a connected worker and a pending permission, got %v", err)
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Message() != core.InterruptPromptTurnChanged || refusal.MessageIn(l10n.For("fr")) == refusal.Message() {
+		t.Fatalf("expected a localized handoff explanation, got %v", err)
 	}
 }

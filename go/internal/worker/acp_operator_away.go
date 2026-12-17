@@ -594,6 +594,10 @@ func (p PendingElicitations) refineQuestion(ctx context.Context, id string) {
 func (p PendingElicitations) remove(id string) *PendingElicitation {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
+	return p.removeLocked(state, id)
+}
+
+func (p PendingElicitations) removeLocked(state *OperatorAwayState, id string) *PendingElicitation {
 	index := slices.IndexFunc(state.pending, func(entry *PendingElicitation) bool {
 		_, acp := entry.responder.acpIdentity()
 		return entry.bridge == p.bridge.id && entry.question.ID == id && acp
@@ -604,16 +608,6 @@ func (p PendingElicitations) remove(id string) *PendingElicitation {
 	entry := state.pending[index]
 	state.pending = slices.Delete(state.pending, index, index+1)
 	return entry
-}
-
-// takeTurnCancel claims Cancel before stopping the turn, so a resolved form
-// cannot stop it. The caller keeps the sender until after sending
-// session/cancel.
-func (p PendingElicitations) takeTurnCancel(id string, response *core.ElicitationResponse) *PendingElicitation {
-	if response.Action != core.ElicitationResponseCancel || !strings.HasPrefix(id, core.ToolPermissionIDPrefix) {
-		return nil
-	}
-	return p.remove(id)
 }
 
 // beginReview registers a Mjolnir guardian review of a tool permission
@@ -651,20 +645,29 @@ func (p PendingElicitations) beginReview() *PendingReviewTicket {
 // beginWithdrawal blocks new approvals unless an approved reply is still
 // being written. In that case leave the turn untouched and return a signal
 // to retry once the writes finish.
-func (p PendingElicitations) beginWithdrawal(active ActivePrompt) (bool, <-chan struct{}) {
+func (p PendingElicitations) beginWithdrawal(active ActivePrompt, permissionID string) (*PendingElicitation, <-chan struct{}, error) {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
 	// The prompt loop is the only receiver of this buffered, single-answer
 	// channel. Test it at the withdrawal decision and leave the answer for
 	// the loop to process normally.
 	if len(active) != 0 {
-		return false, nil
+		return nil, nil, errPromptEnded
 	}
 	if writing := state.settling[p.bridge.id]; writing != nil {
-		return false, writing.done
+		return nil, writing.done, nil
+	}
+	// A form's Cancel claims the sender only when the stop commits.
+	// If the operator went away or the harness withdrew it, stop nothing.
+	var permission *PendingElicitation
+	if permissionID != "" {
+		permission = p.removeLocked(state, permissionID)
+		if permission == nil {
+			return nil, nil, core.ElicitationNotPending{ElicitationID: permissionID}
+		}
 	}
 	state.withdrawnTurns[p.bridge.id] = struct{}{}
-	return true, nil
+	return permission, nil, nil
 }
 
 // withdrawToolPermissions withdraws the turn's tool permission requests in

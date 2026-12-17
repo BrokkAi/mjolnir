@@ -242,7 +242,9 @@ func TestAfkCannotAnswerAPermissionBetweenWithdrawalAndFormRemoval(t *testing.T)
 	id := toolPermissionIDPrefix + "1"
 	permission := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "permission"})
 
-	pending.beginWithdrawal(nil)
+	if _, writing, err := pending.beginWithdrawal(nil, ""); err != nil || writing != nil {
+		t.Fatalf("expected immediate withdrawal, got %v, %v", writing, err)
+	}
 	owner.set(core.OperatorPresence{Away: true, Revision: 1})
 	if state := acpTestsAnswerState(permission); state != "empty" {
 		t.Fatalf("the form remains for withdrawal to remove: %s", state)
@@ -356,16 +358,16 @@ func TestPermissionCancelAndAfkClaimThePendingEntryOnce(t *testing.T) {
 		pending := owner.pendingForBridge()
 		id := toolPermissionIDPrefix + "1"
 		received := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
-		cancel := core.ElicitationResponse{Action: core.ElicitationResponseCancel}
 		var cancelled *PendingElicitation
 		if cancelFirst {
-			cancelled = pending.takeTurnCancel(id, &cancel)
-			if cancelled == nil {
+			var err error
+			cancelled, _, err = pending.beginWithdrawal(nil, id)
+			if err != nil || cancelled == nil {
 				t.Fatal("the turn's cancel claims the form")
 			}
 		}
 		owner.set(core.OperatorPresence{Away: true, Revision: 1})
-		if pending.takeTurnCancel(id, &cancel) != nil {
+		if _, _, err := pending.beginWithdrawal(nil, id); err == nil {
 			t.Fatal("the form is claimed once")
 		}
 		if err := resolvePendingElicitation(&pending, id, core.ElicitationResponse{Action: core.ElicitationResponseDecline}); err == nil {

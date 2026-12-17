@@ -288,7 +288,9 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	}
 	operations := make(chan string, 3)
 	go func() {
-		d.pending.beginWithdrawal(nil)
+		if _, writing, err := d.pending.beginWithdrawal(nil, ""); err != nil || writing == nil {
+			t.Errorf("expected a pending write, got %v, %v", writing, err)
+		}
 		operations <- "beginWithdrawal"
 		d.pending.withdrawToolPermissions()
 		operations <- "withdrawToolPermissions"
@@ -341,8 +343,13 @@ func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
 				if withdrawn {
 					t.Fatal("the permission must be approved")
 				}
+				const id = toolPermissionIDPrefix + "delayed"
+				answer := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
 				done := make(chan error, 1)
-				go func() { done <- s.cancelPromptTurn(active) }()
+				go func() {
+					_, err := s.cancelPromptTurn(active, id)
+					done <- err
+				}()
 				synctest.Wait()
 				if change == "prompt answered" {
 					active <- asyncResult[promptAnswer]{}
@@ -356,6 +363,9 @@ func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
 				finish()
 				if err := <-done; !errors.Is(err, errPromptEnded) {
 					t.Fatalf("expected a stale stop, got %v", err)
+				}
+				if acpTestsAnswerState(answer) != "empty" || pending.remove(id) == nil {
+					t.Fatal("a stale Cancel claimed or answered the permission")
 				}
 				if change == "prompt answered" && len(active) != 1 {
 					t.Fatal("Stop consumed the prompt response")
@@ -404,7 +414,8 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	cancelled := make(chan error, 1)
 	go func() {
 		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
-		cancelled <- s.cancelPromptTurn(nil)
+		_, err := s.cancelPromptTurn(nil, "")
+		cancelled <- err
 	}()
 	select {
 	case err := <-cancelled:
@@ -466,7 +477,8 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 	cancelled := make(chan error, 1)
 	go func() {
 		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
-		cancelled <- s.cancelPromptTurn(nil)
+		_, err := s.cancelPromptTurn(nil, "")
+		cancelled <- err
 	}()
 	select {
 	case err := <-cancelled:
@@ -538,7 +550,8 @@ func TestAGuardianVerdictIsRecordedBeforeTheCancelReturnsAndSparesTheNextRequest
 	cancelled := make(chan error, 1)
 	go func() {
 		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
-		cancelled <- s.cancelPromptTurn(nil)
+		_, err := s.cancelPromptTurn(nil, "")
+		cancelled <- err
 	}()
 	select {
 	case err := <-cancelled:
