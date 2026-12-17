@@ -150,7 +150,7 @@ func notificationCardEqual(a, b *NotificationCard) bool {
 
 func notificationStackEntryEqual(a, b *core.NotificationStackEntry) bool {
 	return a.CompletedOrdinal == b.CompletedOrdinal && a.CompletedAtMs == b.CompletedAtMs &&
-		a.Kind == b.Kind && entryMessageEqual(a.Message, b.Message)
+		a.Kind == b.Kind && optionalEqual(a.Relevance, b.Relevance) && entryMessageEqual(a.Message, b.Message)
 }
 
 // entryMessageEqual compares messages as they serialize: by variant and text.
