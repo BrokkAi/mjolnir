@@ -463,14 +463,8 @@ func ownerScopedQuery(query string) (owner string, name *string, ok bool) {
 		return owner, nil, true
 	}
 	part := strings.TrimSuffix(rest, ".git")
-	if part == "" || len(part) > 100 || part == "." || part == ".." {
+	if !core.ValidGithubRepositoryName(part) {
 		return "", nil, false
-	}
-	for index := 0; index < len(part); index++ {
-		b := part[index]
-		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.') {
-			return "", nil, false
-		}
 	}
 	return owner, &part, true
 }

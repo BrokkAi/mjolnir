@@ -6087,7 +6087,96 @@ func TestGoldenProjectPicker(t *testing.T) {
 		{"project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions", projectPickerMouseMultipleToggleAndURLAddKeepInputAboveActions},
 		{"directory_completion_lists_every_candidate_and_selects_with_keys", directoryCompletionListsEveryCandidateAndSelectsWithKeys},
 		{"clicking_a_recent_project_fills_the_field_and_enter_validates_it", clickingARecentProjectFillsTheFieldAndEnterValidatesIt},
+		{"new_tab_creates_a_repository_or_takes_the_existing_one", newTabCreatesARepositoryOrTakesTheExistingOne},
+		{"directory_step_creates_a_repository_in_a_new_folder", directoryStepCreatesARepositoryInANewFolder},
 	})
+}
+
+func newTabCreatesARepositoryOrTakesTheExistingOne(t *testing.T) {
+	dashboard := dashboardAtProjectPicker(t)
+	activateProjectControl(dashboard, WizardControlProjectNew)
+	typeSource(dashboard, "acme/fresh")
+	focusProjectControl(dashboard, WizardControlNewRepositoryPublic)
+	readyKey(dashboard, key(tea.KeySpace))
+	capturedDrawn(dashboard, 80, 24)
+	create := core.CreateProjectRequest{Repository: "acme/fresh", Public: true}
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
+	dashboard.FailProjectCreation("acme/fresh already exists on GitHub.", true)
+	capturedDrawn(dashboard, 80, 24)
+	capturedDrawn(dashboard, 60, 20)
+	create.UseExisting = true
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create})
+	created := config()
+	dashboard.ApplyCreatedBundle(created, slices.Sorted(maps.Keys(created.Bundles))[0])
+	if step := projectWizard(dashboard).step; step != WizardStepReview {
+		t.Fatalf("step %v, want Review", step)
+	}
+}
+
+func directoryStepCreatesARepositoryInANewFolder(t *testing.T) {
+	dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	wizard := newWizard(dashboard)
+	if wizard.step != WizardStepProjectDirectory {
+		t.Fatalf("step %v, want ProjectDirectory", wizard.step)
+	}
+	capturedDrawn(dashboard, 80, 24)
+	typeSource(dashboard, "/work/fresh")
+	focusProjectControl(dashboard, WizardControlNewRepository)
+	readyKey(dashboard, key(tea.KeySpace))
+	capturedDrawn(dashboard, 80, 24)
+	target, directory := wizard.target, "/work/fresh"
+	create := core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory}
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create})
+	capturedDrawn(dashboard, 80, 24)
+	dashboard.FailProjectCreation("me/fresh is on GitHub, but it could not be cloned into /work/fresh: no route to host", true)
+	capturedDrawn(dashboard, 80, 24)
+	create.UseExisting = true
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create})
+	dashboard.FailProjectCreation("fresh already exists on GitHub.", true)
+	focusProjectControl(dashboard, WizardControlProjectDirectory)
+	typeSource(dashboard, "er")
+	if newWizard(dashboard).newRepository.exists {
+		t.Fatal("the offer to use fresh outlived its folder")
+	}
+	newWizard(dashboard).projectDirectory.SetValue(directory)
+	newWizard(dashboard).bundleCreationInFlight = true
+	dashboard.ApplyCreatedProjectDirectory(directory)
+	// The new folder goes through the same check as any other.
+	check, _ := dashboard.TakePrerequisiteCheck()
+	wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory})
+}
+
+// A folder check that answers while the repository is created is about the
+// folder as it was: it must neither move the draft on nor outlive the clone.
+func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
+	dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	target, directory := newWizard(dashboard).target, "/work/fresh"
+	typeSource(dashboard, directory)
+	check := DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory}
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
+	pending := dashboard.PathInputContext()
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	newWizard(dashboard).step = WizardStepProjectDirectory
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
+	pending = dashboard.PathInputContext()
+
+	newWizard(dashboard).newRepository.enabled = true
+	wzAction(t, dashboard.submitNewRepository(newWizard(dashboard), false), DashboardActionCreateProject{
+		Request: core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
+	})
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
+		t.Fatalf("the earlier check moved the draft to step %v", step)
+	}
+	dashboard.ApplyCreatedProjectDirectory(directory)
+	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewTurnsOff() {
+		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewTurnsOff())
+	}
+	again, _ := dashboard.TakePrerequisiteCheck()
+	wzAction(t, again, check)
 }
 
 func TestGoldenProfilePickerTable(t *testing.T) {

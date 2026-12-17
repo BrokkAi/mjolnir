@@ -283,7 +283,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                                                                                          │
 │hel ─────────────────────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                           │
 │› ■ ACP pretty name        │                                                                                  │                           │
-│  Stopped  podman  codex-  │   ●Recent     GitHub     URL or Path                                             │                           │
+│  Stopped  podman  codex-  │   ●Recent     GitHub     URL or Path     New                                     │                           │
 │  │ No messages yet        │                                                                                  │                           │
 │  │                        │ Pick up a recent project, or find another on GitHub or by URL or path.           │                           │
 │                           │                                                                                  │                           │
@@ -328,7 +328,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │ No messages yet        │                                                                                  │                           │
 │  │                        │                                                                                  │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ ☐ Create a new GitHub repository here                                            │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -551,7 +551,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   ●Recent     GitHub     URL or Path                 │
+  │   ●Recent     GitHub     URL or Path     New         │
   │                                                      │
   │ Pick up a recent project, or find another on GitHub  │
   │ or by URL or path.                                   │
@@ -578,7 +578,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                      │
   │                                                      │
   │                                                      │
-  │                                                      │
+  │ ☐ Create a new GitHub repository here                │
   │                                                      │
   │                                                      │
   │                                                      │
@@ -799,11 +799,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
+│                           │ ☐ Create a new GitHub repository here                                            │                           │
+│                           │                                                                                  │                           │
 │                           │ Runs on localhost, directly on this computer: no other runtime was found.        │                           │
 │                           │ Install Podman or Docker to run sessions in a container here, or choose Add      │                           │
 │                           │ machine… to run them on another computer.                                        │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │

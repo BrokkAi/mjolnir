@@ -1455,6 +1455,32 @@ func discoverProjects(ctx context.Context, state *serverState, r *http.Request) 
 	return JSONResponse(http.StatusOK, result.Value), nil
 }
 
+// createProject is `POST /api/v1/projects/create`. Extractors:
+// Json<CreateProjectRequest>.
+func createProject(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[core.CreateProjectRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	admission, err := mutationAdmission(state, "project creation")
+	if err != nil {
+		return nil, err
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		admission.Release()
+		return nil, err
+	}
+	result, err := backend.CreateProject(ctx, request, admission)
+	if err != nil {
+		return nil, err
+	}
+	if result.Failed {
+		return nil, apiErrorFromRefusal(http.StatusConflict, result.Err)
+	}
+	return JSONResponse(http.StatusOK, result.Value), nil
+}
+
 // preflightUntilShutdown runs a preflight, ending it when the daemon shuts
 // down. The operation runs on the handler's goroutine under a context the
 // shutdown cancels, and a shutdown that comes first wins, as the Rust

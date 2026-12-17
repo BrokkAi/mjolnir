@@ -531,6 +531,11 @@
       }
     },
     "project source": {
+      "New": {
+        "in": [
+          "internal/tui/wizards_projects.go"
+        ]
+      },
       "Recent": {
         "in": [
           "internal/tui/wizards_projects.go"
@@ -2567,6 +2572,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "%s already exists on GitHub. Use the existing repository, or choose another name.": {
+      "in": [
+        "internal/mjimport/project_create.go"
+      ]
+    },
+    "%s already has something in it. Choose a folder that does not exist yet, or use that one as it is without creating a repository.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
+      ]
+    },
     "%s and %s": {
       "in": [
         "internal/core/profile_capabilities.go",
@@ -2888,6 +2903,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
+      "in": [
+        "internal/core/project_picker.go"
+      ]
+    },
     "%s is not a folder": {
       "in": [
         "internal/cli/go.go"
@@ -2932,6 +2952,16 @@
     "%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s is on GitHub, but it could not be cloned into %s. Check the network connection and the free space there, then use the existing repository.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
+      ]
+    },
+    "%s is on GitHub, but it could not be saved as a project: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "%s is present and authentication is available": {
@@ -3834,6 +3864,11 @@
     "A plan-mode transition is still in progress": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "A project is already being created in %s. Wait for it to finish, then use that folder as it is.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
       ]
     },
     "A prompt can contain at most %d files": {
@@ -6292,6 +6327,7 @@
     },
     "Could not check %s: %s": {
       "in": [
+        "internal/controller/controller_create_project.go",
         "internal/tui/setup_machine_check.go"
       ]
     },
@@ -6389,6 +6425,11 @@
     "Could not continue container storage cleanup: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not create project: %s": {
+      "in": [
+        "internal/tui/wizards_new_repository.go"
       ]
     },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
@@ -6909,6 +6950,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Create a new GitHub repository here": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Create a separate session-owned clone on the selected or default branch.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -6960,6 +7006,12 @@
         "internal/cli/main.go"
       ]
     },
+    "Create project": {
+      "in": [
+        "internal/tui/wizards_projects.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Create session": {
       "in": [
         "internal/tui/actions.go"
@@ -6980,9 +7032,25 @@
         "internal/tui/setup_draft.go"
       ]
     },
+    "Created project in %s.": {
+      "in": [
+        "internal/tui/wizards_new_repository.go"
+      ]
+    },
+    "Creates a GitHub repository with a README and uses it. Write owner/name for an organization.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Creating %s. Recovery/cleanup: %s": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "Creating project…": {
+      "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Creating session": {
@@ -8160,6 +8228,11 @@
         "internal/core/config_secrets.go"
       ]
     },
+    "Enter a repository name of up to 100 letters, digits, dots, dashes and underscores, as name or owner/name.": {
+      "in": [
+        "internal/core/project_picker.go"
+      ]
+    },
     "Enter a whole GPU index from 0 to 2147483647.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8202,6 +8275,7 @@
     },
     "Enter an absolute path or a path starting with ~/.": {
       "in": [
+        "internal/controller/controller_create_project.go",
         "internal/core/path_input.go"
       ]
     },
@@ -8943,6 +9017,11 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "Git on the project machine could not sign in to GitHub for %s. Check that machine's network connection, and set up an SSH key or a credential helper for GitHub there, then retry.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
+      ]
+    },
     "Git on this host has no commit author, so sessions cannot commit. Mjolnir saves this to your global Git configuration.": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -8988,6 +9067,21 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "GitHub could not complete the request for %s. Check the network connection and the repository name, then retry.": {
+      "in": [
+        "internal/mjimport/project_create.go"
+      ]
+    },
+    "GitHub did not allow access to %s. Check the owner's name and that the gh login on the computer that runs Mjolnir may create repositories there.": {
+      "in": [
+        "internal/mjimport/project_create.go"
+      ]
+    },
+    "GitHub did not answer about %s in time, or the GitHub CLI (gh) could not run. Retry; a repository that was created is offered for use.": {
+      "in": [
+        "internal/mjimport/project_create.go"
+      ]
+    },
     "GitHub events": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9011,6 +9105,16 @@
     "GitHub owner login whose installation should receive a token": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "GitHub returned an unreadable answer about %s. Update the GitHub CLI (gh) and retry.": {
+      "in": [
+        "internal/mjimport/project_create.go"
+      ]
+    },
+    "GitHub's API rate limit was reached. Wait a few minutes and retry.": {
+      "in": [
+        "internal/mjimport/project_create.go"
       ]
     },
     "GitHub's host key is unknown or has changed (%s)": {
@@ -11102,6 +11206,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Name both the target and the project directory, or neither.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
+      ]
+    },
     "Name for the new entry": {
       "in": [
         "internal/client/settings_edit.go"
@@ -13051,7 +13160,8 @@
     },
     "Project directory cannot be empty.": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/tui/wizards_dashboard_new_session.go",
+        "internal/tui/wizards_new_repository.go"
       ]
     },
     "Project directory on the daemon host (defaults to the recorded directory)": {
@@ -13128,6 +13238,11 @@
     "Provisioning": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "Public (anyone can see it; otherwise private)": {
+      "in": [
+        "internal/tui/wizards_new_repository.go"
       ]
     },
     "Public DNS name": {
@@ -14029,6 +14144,11 @@
     "Repository in OWNER/NAME form. May be repeated to limit the token to several repositories from one installation": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Repository name or owner/name; empty uses the folder's name:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Repository source cannot be empty.": {
@@ -17044,9 +17164,19 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Target %s clones the repository itself and takes no project directory.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
+      ]
+    },
     "Target %s environment": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Target %s is no longer configured.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
       ]
     },
     "Target access settings changed before provisioning. Destroy the session and create it again.": {
@@ -17289,6 +17419,16 @@
         "internal/cli/main.go",
         "internal/core/state_session_move.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "The GitHub CLI (gh) is not installed on the computer that runs Mjolnir. Install it, run gh auth login, and retry.": {
+      "in": [
+        "internal/mjimport/project_create.go"
+      ]
+    },
+    "The GitHub login is missing or expired. Run gh auth login on the computer that runs Mjolnir, then retry.": {
+      "in": [
+        "internal/mjimport/project_create.go"
       ]
     },
     "The Jev endpoint cannot contain a user name or password. Use the API key instead.": {
@@ -17722,6 +17862,11 @@
     "The profile's current model %s is not in `models`. It stays offered so sessions never run a model their picker hides.": {
       "in": [
         "internal/setup/doctor_catalog.go"
+      ]
+    },
+    "The project could not be created: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "The prompt could not be steered and remains queued.": {
@@ -18809,6 +18954,11 @@
     "Use several repositories together": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Use the existing repository": {
+      "in": [
+        "internal/tui/wizards_new_repository.go"
       ]
     },
     "Use the harness command on PATH instead of the pinned ACP login": {

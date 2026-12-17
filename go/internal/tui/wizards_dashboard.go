@@ -377,6 +377,10 @@ func (d *DashboardState) activateNewBundleControl(wizard *NewWizard, id WizardCo
 		wizard.removeSelectedNewBundleRepository()
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
+	case WizardControlNewRepositoryUseExisting:
+		return d.submitNewRepository(wizard, true)
+	case WizardControlNewRepositoryName:
+		return d.submitNewRepository(wizard, false)
 	case WizardControlNext:
 		wizard.form.Focus(WizardControlNext)
 		return d.activateProjectControl(wizard, id)

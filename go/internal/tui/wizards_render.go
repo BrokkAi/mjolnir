@@ -578,8 +578,24 @@ func renderNewWizardProjectDirectory(
 	}
 	intro := chat.WrapLines([]chat.Line{chat.RawLine(introText)}, width)
 	fieldRow := len(intro) + 1
+	// The new-repository choice sits between the folder and what is said
+	// about it: a checkbox, and the repository's own rows while it is ticked.
+	ready := !wizard.bundleCreationInFlight
+	choiceRow := fieldRow + 2
+	nameRow := choiceRow + 3
+	existingRow := nameRow + newRepositoryRows + 1
+	detailsRow := choiceRow + 1
+	if wizard.newRepository.enabled {
+		detailsRow = nameRow + newRepositoryRows
+		if wizard.newRepository.exists {
+			detailsRow = existingRow + 1
+		}
+	}
 	details := []chat.Line{chat.RawLine("")}
 
+	if wizard.bundleCreationInFlight {
+		details = append(details, chat.StyledLine(l10n.T("Creating project…"), chat.Muted()), chat.RawLine(""))
+	}
 	if wizard.projectDirectoryError != nil {
 		details = append(details, chat.WrapLines([]chat.Line{chat.StyledLine(
 			l10n.F("Error: %s", *wizard.projectDirectoryError),
@@ -598,7 +614,7 @@ func renderNewWizardProjectDirectory(
 	if len(wizard.projectHistory) > 0 {
 		details = append(details, chat.StyledLine(l10n.T("Recent on this host:"), chat.Muted()), chat.RawLine(""))
 		for index, directory := range wizard.projectHistory[:min(len(wizard.projectHistory), 5)] {
-			start := fieldRow + 1 + len(details)
+			start := detailsRow + len(details)
 			marker := " "
 			if index == wizard.projectHistoryIndex {
 				marker = "›"
@@ -627,11 +643,23 @@ func renderNewWizardProjectDirectory(
 	for len(details) > 0 && details[len(details)-1].Width() == 0 {
 		details = details[:len(details)-1]
 	}
-	height := fieldRow + 1 + max(len(details), chat.PathFieldPopupRows(&wizard.projectDirectory))
+	height := max(detailsRow+len(details), fieldRow+1+chat.PathFieldPopupRows(&wizard.projectDirectory))
 	inner := chat.DialogShellPaddedInner(popup)
 	layout := chat.DialogShellLayout(inner, 1)
 	focusedRow := &chat.RowRange{Start: fieldRow, End: fieldRow + 1}
 	if hasFocusBeforeFrame {
+		focusRow := func(row int) { focusedRow = &chat.RowRange{Start: row, End: row + 1} }
+		switch focusedBeforeFrame {
+		case WizardControlNewRepository:
+			focusRow(choiceRow)
+		case WizardControlNewRepositoryName:
+			focusRow(nameRow)
+		case WizardControlNewRepositoryPublic:
+			focusRow(nameRow + newRepositoryRows - 1)
+		case WizardControlNewRepositoryUseExisting:
+			focusRow(existingRow)
+		default:
+		}
 		if index, recent := focusedBeforeFrame.RecentProjectIndex(); recent {
 			focusedRow = nil
 			for _, row := range recentRows {
@@ -659,10 +687,21 @@ func renderNewWizardProjectDirectory(
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(index, 1))
 	}
 	for index, line := range details {
-		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(fieldRow+1+index, 1))
+		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(detailsRow+index, 1))
 	}
 	for _, row := range recentRows {
 		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{}, viewport.Row(row.start, row.height), true)
+	}
+	row := func(start int) uv.Rectangle { return viewport.Row(start, 1) }
+	chat.CheckboxRender(frame, row(choiceRow), l10n.T("Create a new GitHub repository here"), wizard.newRepository.enabled, ready, &form.Form, WizardControlNewRepository)
+	if wizard.newRepository.enabled {
+		frame.RenderWidget(dialogsParagraph([]chat.Line{chat.StyledLine(
+			l10n.T("Repository name or owner/name; empty uses the folder's name:"), chat.Muted(),
+		)}), row(nameRow-1))
+		wizard.newRepository.render(frame, layout.Body, row, nameRow, form, ready)
+		if wizard.newRepository.exists {
+			form.RenderActions(frame, row(existingRow), useExistingRepositoryAction(ready))
+		}
 	}
 	chat.PathFieldRenderWithin(
 		frame,
@@ -683,6 +722,9 @@ func renderNewWizardProjectDirectory(
 	next := l10n.T("Next")
 	if wizard.SkipsReview() {
 		next = l10n.T("Create")
+	}
+	if wizard.newRepository.enabled {
+		next = l10n.T("Create project")
 	}
 	buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlNext, Label: next, Enabled: true})
 	form.RenderActions(frame, layout.Actions, buttons)

@@ -328,6 +328,9 @@ func (w *NewWizard) NoteDraftChange(dashboard *DashboardState, change DraftChang
 	if change == DraftChangeBundleSelected {
 		w.bundleRemovalOutcome = nil
 	}
+	if change == DraftChangeTargetSelected {
+		w.newRepositoryChanged()
+	}
 	switch change {
 	case DraftChangeBundleSelected, DraftChangeResourcesAdjusted, DraftChangeTargetSelected,
 		DraftChangeAttachmentOpened, DraftChangeReviewLeft:
@@ -362,14 +365,20 @@ func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (
 		return nil, false
 	}
 	if w.step == WizardStepProjectDirectory {
+		if id == WizardControlNewRepositoryUseExisting {
+			return dashboard.submitNewRepository(w, true), true
+		}
 		if index, ok := id.RecentProjectIndex(); ok {
 			if index < len(w.projectHistory) {
 				w.projectHistoryIndex = index
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[index])
-				w.projectDirectoryError = nil
+				w.newRepositoryChanged()
 				w.form.Focus(WizardControlProjectDirectory)
 			}
 			return dashboard.keep(w), true
+		}
+		if w.newRepository.enabled {
+			return dashboard.submitNewRepository(w, false), true
 		}
 		return dashboard.validateNewProject(w), true
 	}
@@ -399,12 +408,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 					w.projectHistoryIndex = (w.projectHistoryIndex + 1) % len(w.projectHistory)
 				}
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[w.projectHistoryIndex])
-				w.projectDirectoryError = nil
+				w.newRepositoryChanged()
 				return true
 			}
 		}
 		if chat.PathFieldApply(&w.projectDirectory, edit) == chat.EditOutcomeChanged {
-			w.projectDirectoryError = nil
+			w.newRepositoryChanged()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -412,6 +421,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 		if chat.PathFieldApply(&w.projectPicker.query, edit) == chat.EditOutcomeChanged {
 			w.projectPicker.githubQueryChanged()
 			w.projectPicker.focusResults = false
+			dashboard.recordEventHandled()
+		}
+		return true
+	case WizardControlNewRepositoryName:
+		if chat.PathFieldApply(&w.newRepository.name, edit) == chat.EditOutcomeChanged {
+			w.newRepositoryChanged()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -469,6 +484,13 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 				}
 				w.newBundleRepositories = nil
 			}
+			dashboard.recordEventHandled()
+		case WizardControlNewRepository:
+			w.newRepository.enabled = !w.newRepository.enabled
+			w.newRepositoryChanged()
+			dashboard.recordEventHandled()
+		case WizardControlNewRepositoryPublic:
+			w.newRepository.public = !w.newRepository.public
 			dashboard.recordEventHandled()
 		case WizardControlCreateManagedWorktree:
 			if options, ok := w.selectedWorktreeOptions(); ok && options.Available {
@@ -721,6 +743,10 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	case WizardStepProjectDirectory:
 		form.DeclareWithEnabled(WizardControlProjectDirectory, w.projectDirectory.ControlKind(), true)
 		form.SetFieldUsesVerticalKeys(WizardControlProjectDirectory, len(w.projectHistory) > 0)
+		form.DeclareWithEnabled(WizardControlNewRepository, chat.ControlKindCheckbox{}, !w.bundleCreationInFlight)
+		if w.newRepository.enabled {
+			w.newRepository.declare(form, !w.bundleCreationInFlight)
+		}
 		for index := range min(len(w.projectHistory), 5) {
 			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)
 		}

@@ -70,6 +70,13 @@ const (
 	WizardControlProjectRecent
 	WizardControlProjectGithub
 	WizardControlProjectUrl
+	WizardControlProjectNew
+	// WizardControlNewRepository is the directory step's choice to create the
+	// repository; the next three are the new repository's own controls.
+	WizardControlNewRepository
+	WizardControlNewRepositoryName
+	WizardControlNewRepositoryPublic
+	WizardControlNewRepositoryUseExisting
 	WizardControlProjectQuery
 	WizardControlProjectSearch
 	WizardControlProjectResults
@@ -177,6 +184,7 @@ type NewWizard struct {
 	newBundleSelected      int
 	newBundleRepositories  []string
 	newBundleSource        chat.PathInput
+	newRepository          newRepositoryDraft
 	bundleCreationInFlight bool
 	// bundleRemovalInFlight: removing a saved project rewrites the config,
 	// so the project list is frozen until the runtime feed shows it gone.
@@ -631,6 +639,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		w.newBundleSelected == other.newBundleSelected &&
 		slices.Equal(w.newBundleRepositories, other.newBundleRepositories) &&
 		w.newBundleSource.Equal(&other.newBundleSource) &&
+		w.newRepository.equal(&other.newRepository) &&
 		w.bundleCreationInFlight == other.bundleCreationInFlight &&
 		w.bundleRemovalInFlight == other.bundleRemovalInFlight &&
 		wizardOptionalStringsEqual(w.bundleRemovalOutcome, other.bundleRemovalOutcome) &&
@@ -833,13 +842,14 @@ func (w *NewWizard) prepareDialogState() {
 		})
 	}
 	if w.step == WizardStepProjectDirectory {
-		form.TrackDraftPart("project", []string{w.projectDirectory.String()})
+		form.TrackDraftPart("project", append([]string{w.projectDirectory.String()}, w.newRepository.draftValues()...))
 	}
 	if w.step == WizardStepNewBundle {
 		form.TrackDraftPart("repositories", []string{
 			w.newBundleSource.String(),
 			fmt.Sprintf("%q", w.newBundleRepositories),
 		})
+		form.TrackDraftPart("new repository", w.newRepository.draftValues())
 	}
 }
 

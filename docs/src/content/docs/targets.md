@@ -182,6 +182,10 @@ bundle. A local bare runtime accepts a plain folder; an SSH bare runtime
 requires a Git project. Bare runtimes do not accept supplemental directory
 attachments or container resource sizing.
 
+To start something new, enter a folder that does not exist yet and select
+**Create a new GitHub repository here**. See
+[Start a project from scratch](/workspaces-bundles/#start-a-project-from-scratch).
+
 On `local`, that directory need not be a Git checkout, Git need not be
 installed, and a new repository does not need its first commit. Such a folder
 is a project in its own right, identified by its path, and the whole session

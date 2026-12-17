@@ -7,6 +7,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // ProjectDiscoveryRequest is a sealed interface over
@@ -130,4 +131,49 @@ func (k *ProjectEntryKind) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("unknown variant `%s`, expected `repository` or `directory`", text)
+}
+
+// GithubRepositoryExistsCode is the code of a refusal to create a project
+// whose repository is already on GitHub: its name was taken, or a step after
+// its creation failed. Repeating the request with UseExisting goes on from
+// there.
+const GithubRepositoryExistsCode = "github_repository_exists"
+
+// CreateProjectRequest asks for a new GitHub repository and the project that
+// uses it. TargetID and Directory come together, for a target that runs in a
+// folder on a machine: the repository is then cloned into that folder there.
+// Without them the repository is saved as a project for isolated sessions.
+type CreateProjectRequest struct {
+	// Repository is `name`, or `owner/name` for an organization.
+	Repository string `json:"repository"`
+	Public     bool   `json:"public" serde:"default"`
+	// UseExisting takes a repository that is already on GitHub instead of
+	// creating it.
+	UseExisting bool   `json:"use_existing" serde:"default"`
+	TargetID    string `json:"target_id" serde:"default"`
+	Directory   string `json:"directory" serde:"default"`
+}
+
+// CreatedProject answers a CreateProjectRequest: the repository as
+// `owner/name`, with the saved project or the directory it was cloned into.
+type CreatedProject struct {
+	Repository string        `json:"repository"`
+	Project    *SavedProject `json:"project"`
+	Directory  *string       `json:"directory"`
+}
+
+// ValidateNewRepository refuses a repository name GitHub would not take.
+func ValidateNewRepository(repository string) error {
+	name := repository
+	if owner, rest, found := strings.Cut(repository, "/"); found {
+		if !ValidGithubOwnerLogin(owner) {
+			return RefusalPreconditionf("%s is not a GitHub account or organization name. Write the repository as name or owner/name.", RustDebugString(owner))
+		}
+		name = rest
+	}
+	// gh would read a leading dash as a flag.
+	if !ValidGithubRepositoryName(name) || strings.HasPrefix(repository, "-") {
+		return RefusalPreconditionf("Enter a repository name of up to 100 letters, digits, dots, dashes and underscores, as name or owner/name.")
+	}
+	return nil
 }

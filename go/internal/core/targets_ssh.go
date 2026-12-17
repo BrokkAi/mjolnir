@@ -774,6 +774,12 @@ func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandE
 	return ValidateBareProjectOutput(ssh, path, output)
 }
 
+// ProjectWithoutGitHeadError says that the host answered, and that the folder
+// exists there but has no committed Git HEAD.
+type ProjectWithoutGitHeadError struct{ message string }
+
+func (e ProjectWithoutGitHeadError) Error() string { return e.message }
+
 // ValidateBareProjectOutput interprets the host's project validation result.
 func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput) error {
 	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
@@ -785,9 +791,9 @@ func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput
 	if output.Status != 0 {
 		detail := strings.TrimSpace(sshLossy(output.Stderr))
 		if detail == "" {
-			return fmt.Errorf("remote project directory %s has no valid Git HEAD", path)
+			return ProjectWithoutGitHeadError{fmt.Sprintf("remote project directory %s has no valid Git HEAD", path)}
 		}
-		return fmt.Errorf("remote project directory %s has no valid Git HEAD: %s", path, detail)
+		return ProjectWithoutGitHeadError{fmt.Sprintf("remote project directory %s has no valid Git HEAD: %s", path, detail)}
 	}
 	return nil
 }

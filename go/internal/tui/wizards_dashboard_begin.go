@@ -183,6 +183,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 		projectPicker:    &picker,
 		newBundleSource:  chat.NewPathInput(),
 		projectDirectory: chat.NewPathInput(),
+		newRepository:    newRepositoryDraft{name: chat.NewPathInput()},
 		form:             chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
