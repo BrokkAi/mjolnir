@@ -363,8 +363,8 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	go func() {
 		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
 	}()
-	// The turn is withdrawn at once, without waiting for the verdict's write
-	// (beginPromptCancel runs on the relay writer).
+	// The prompt loop owns this turn until it finishes cancelling it.
+	// It can withdraw at once, before waiting for the verdict's write.
 	for deadline := time.Now().Add(10 * time.Second); !turnWithdrawn(d); {
 		if time.Now().After(deadline) {
 			t.Fatal("the withdrawal waits on the guardian's verdict")

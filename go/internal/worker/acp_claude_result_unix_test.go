@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -109,40 +110,77 @@ func (p *claudeRelayPeer) taskCompleted(taskID string) {
 	}})
 }
 
-func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
-	for _, settled := range []bool{false, true} {
-		peer := newClaudeRelayPeer(t)
-		var startOrdinal uint64
-		{
-			var err error
-			var claimed []core.ClaimedRelayCommand
-			peer.relay.Write(func(relay *DurableRelay) {
-				var ordinal uint64
-				ordinal, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
-				if err != nil {
-
-					t.Fatal(err)
-				}
-				startOrdinal = ordinal
-				submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
-					Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
-				})
-				claimed, err = relay.ClaimPendingCommands(true)
-				if err == nil && settled {
-					_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})
-					if err == nil {
-						_, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2})
-					}
-				}
-			})
-			if err != nil || len(claimed) != 1 {
-				t.Fatalf("claimed = %#v, err = %v", claimed, err)
-			}
+// Hold an approved reply on the probe's live bridge until the test releases it.
+func (p *claudeRelayPeer) holdGuardianReply(t *testing.T) (PendingElicitations, func()) {
+	t.Helper()
+	owner := p.probe.operatorAway
+	state := owner.lockState()
+	var pending PendingElicitations
+	if len(state.bridges) == 1 {
+		for id := range state.bridges {
+			pending.bridge = &PendingBridge{owner: owner, id: id}
 		}
-		peer.probe.command(CommandRequestCancelUnpromptedTurn{
-			RequestID: "exact-interrupt",
-			Target:    core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+	}
+	owner.mu.Unlock()
+	if pending.bridge == nil {
+		t.Fatal("expected one live bridge")
+	}
+	ticket := pending.beginReview()
+	if ticket == nil {
+		t.Fatal("the bridge refused a review before cancellation")
+	}
+	withdrawn, finish := ticket.settleAllow(t.Context())
+	t.Cleanup(finish)
+	if withdrawn {
+		t.Fatal("the reply should precede the interrupt")
+	}
+	return pending, finish
+}
+
+func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
+	for _, when := range []string{"current", "already settled", "settled during reply", "current after reply"} {
+		peer := newClaudeRelayPeer(t)
+		var target core.TurnInterruptTarget
+		claimed := RelayWriteValue(peer.relay, func(relay *DurableRelay) []core.ClaimedRelayCommand {
+			ordinal := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+			target = core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal}
+			submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{Target: target})
+			return rtMust(relay.ClaimPendingCommands(true))
 		})
+		rtEqual(t, len(claimed), 1)
+		advance := func() {
+			peer.relay.Write(func(relay *DurableRelay) {
+				rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{}))
+				rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2}))
+			})
+		}
+		if when == "already settled" {
+			advance()
+		}
+		var pending PendingElicitations
+		var finish func()
+		if when == "settled during reply" || when == "current after reply" {
+			pending, finish = peer.holdGuardianReply(t)
+		}
+		releases := peer.relay.Releases()
+		peer.probe.command(CommandRequestCancelUnpromptedTurn{RequestID: "exact-interrupt", Target: target})
+		if finish != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			err := releases.Changed(ctx)
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ticket := pending.beginReview(); ticket == nil {
+				t.Fatal("permissions withdrawn before the approved reply finished")
+			} else {
+				ticket.Close()
+			}
+			if when == "settled during reply" {
+				advance()
+			}
+			finish()
+		}
 		var event core.RuntimeEvent
 		for {
 			event = peer.probe.event()
@@ -153,7 +191,7 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 				break
 			}
 		}
-		if settled {
+		if when == "already settled" || when == "settled during reply" {
 			if _, ok := event.(core.RuntimeEventCommandRejected); !ok {
 				t.Fatalf("event = %#v", event)
 			}

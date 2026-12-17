@@ -831,7 +831,7 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	// hold the lock and stall every cancel and permission operation of the
 	// session. A verdict that won settlement stays registered until it is
 	// written and recorded, and the turn's `session/cancel` waits for that
-	// (finishPromptCancel): the cancel never overtakes the verdict on the
+	// before sending: the cancel never overtakes the verdict on the
 	// wire, and a cancel that has returned finds the verdict in the history.
 	// The review is recorded only if the write succeeded: a peer that never
 	// received the allow must not have it remembered. A failed write leaves
@@ -1704,30 +1704,16 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // `cancelled`. ACP requires that order of a client that cancels a turn, and
 // reserves `cancelled` for it.
 func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
-	beginPromptCancel(terminals, pending)
+	terminals.KillLive()
+	if writing := pending.beginWithdrawal(); writing != nil {
+		<-writing
+	}
 	return finishPromptCancel(ctx, connection, sessionID, pending)
 }
 
-// beginPromptCancel is the part of cancelPromptTurn that never waits, so it
-// may run on the relay writer: it stops the turn's terminals and marks the
-// turn withdrawn before the agent is told of the cancel.
-func beginPromptCancel(terminals *TerminalRegistry, pending *PendingElicitations) {
-	terminals.KillLive()
-	pending.beginWithdrawal()
-}
-
-// finishPromptCancel is the rest of cancelPromptTurn: it sends
-// `session/cancel` and then withdraws the tool permission requests. It first
-// waits for any approved guardian verdict that settled before the turn's
-// withdrawal to finish its write, so the agent sees that verdict before the
-// cancel (beginPromptCancel, which never waits, has already stopped new ones
-// from settling). Notify
-// returns once the frame is written to the harness's stdin, which does not
-// happen while the harness leaves a full pipe unread, so this must never run
-// on the relay writer. Rust's send_notification only queues the frame, which
-// is why its whole cancel can; acp-go has no public queue-only send.
+// The caller has withdrawn the turn and drained earlier approved replies.
+// Notify can block on the harness's stdin, so it runs off the relay writer.
 func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
-	pending.waitSettlingAnswers()
 	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
 	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
 	// left the form open on an idle session.

@@ -351,8 +351,7 @@ func (t *PendingReviewTicket) settle(answer func(withdrawn bool)) {
 // not, registers the verdict as being written until finishWrite runs. The
 // caller writes its answer after this returns, outside the lock, because
 // acp-go's Respond waits for the harness to read; a cancel that follows
-// waits in waitSettlingAnswers for finishWrite, so `session/cancel` never
-// overtakes a verdict that won settlement first. finishWrite is idempotent.
+// waits for finishWrite so the verdict arrives first. finishWrite is idempotent.
 // A withdrawn verdict is answered `cancelled` and needs no such ordering.
 func (t *PendingReviewTicket) settleAllow(ctx context.Context) (withdrawn bool, finishWrite func()) {
 	state := t.owner.lockState()
@@ -649,13 +648,25 @@ func (p PendingElicitations) beginReview() *PendingReviewTicket {
 	}
 }
 
-// beginWithdrawal marks the turn withdrawn before the agent is told of the
-// cancel, so a guardian review that settles in between answers `cancelled`,
-// and no request arriving later in the turn is reviewed or shown.
-func (p PendingElicitations) beginWithdrawal() {
+// beginWithdrawal blocks new approvals and returns any earlier writes the
+// prompt loop must wait for before sending its cancel.
+func (p PendingElicitations) beginWithdrawal() <-chan struct{} {
+	return p.withdrawAfterApprovals(false)
+}
+
+// With waitFirst set, a pending write leaves the bridge untouched. The
+// caller must retry with a fresh turn check when the channel closes.
+func (p PendingElicitations) withdrawAfterApprovals(waitFirst bool) <-chan struct{} {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	state.withdrawnTurns[p.bridge.id] = struct{}{}
+	writing := state.settling[p.bridge.id]
+	if writing == nil || !waitFirst {
+		state.withdrawnTurns[p.bridge.id] = struct{}{}
+	}
+	if writing != nil {
+		return writing.done
+	}
+	return nil
 }
 
 // withdrawToolPermissions withdraws the turn's tool permission requests in
@@ -677,25 +688,6 @@ func (p PendingElicitations) withdrawToolPermissions() {
 		return false
 	})
 	state.withdrawnTurns[p.bridge.id] = struct{}{}
-}
-
-// waitSettlingAnswers waits until every approved guardian verdict of this
-// bridge that settled before the turn's withdrawal has finished its write.
-// It never gives up on the caller's context: the cancel that waits here must
-// still follow those verdicts, and a write ends when it completes, fails or
-// the connection closes. It cannot wait forever on newer work: withdrawal
-// began before this runs (beginWithdrawal), so no verdict settles on the
-// bridge after it, and the count can only fall to zero.
-func (p PendingElicitations) waitSettlingAnswers() {
-	for {
-		state := p.bridge.owner.lockState()
-		entry := state.settling[p.bridge.id]
-		p.bridge.owner.mu.Unlock()
-		if entry == nil {
-			return
-		}
-		<-entry.done
-	}
 }
 
 // endWithdrawal: the withdrawn turn is over, its prompt answered, or a new

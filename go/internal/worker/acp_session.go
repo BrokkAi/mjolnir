@@ -1265,6 +1265,38 @@ func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 	return err == nil && retired
 }
 
+// A native turn can change while an approved permission reply is being
+// written. Wait off the relay writer, then retry the entire decision before
+// stopping terminals or withdrawing permissions.
+func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnpromptedTurn) bool {
+	if s.spec.TerminalOwner == nil {
+		return false
+	}
+	owner := s.spec.TerminalOwner.Value()
+	if owner == nil {
+		return false
+	}
+	for {
+		var writing <-chan struct{}
+		started, err := RelayTryWriteValue(owner, func(relay *DurableRelay) bool {
+			if !relay.OwnsUnpromptedInterrupt(request.Target) {
+				return false
+			}
+			writing = s.pending.withdrawAfterApprovals(true)
+			if writing != nil {
+				return false
+			}
+			relay.acpStopID = request.RequestID
+			s.terminals.KillLive()
+			return true
+		})
+		if err != nil || writing == nil {
+			return started
+		}
+		<-writing
+	}
+}
+
 // command handles one command while no prompt runs. done says the session
 // ends with restart.
 func (s *servedSession) command(request CommandRequest) (restart SessionRestart, done bool, err error) {
@@ -1351,24 +1383,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancelUnpromptedTurn:
-		owned := false
-		if s.spec.TerminalOwner != nil {
-			if owner := s.spec.TerminalOwner.Value(); owner != nil {
-				// Check the relay's turn identity and stop the turn's terminals
-				// in one writer op, so the turn cannot change between the two.
-				// The cancel notification is sent after the op: acp-go's Notify
-				// waits for the harness's stdin, and the writer must not.
-				target := request.Target
-				owner.Write(func(relay *DurableRelay) {
-					if relay.OwnsUnpromptedInterrupt(target) {
-						owned = true
-						relay.acpStopID = request.RequestID
-						beginPromptCancel(s.terminals, s.pending)
-					}
-				})
-			}
-		}
-		if !owned {
+		if !s.beginUnpromptedCancel(request) {
 			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 		}
 		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
