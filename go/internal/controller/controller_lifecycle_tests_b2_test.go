@@ -148,7 +148,7 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	executable, err := os.Executable()
 	requireNoError(t, err)
 	launcher := fmt.Sprintf(
-		"#!/bin/sh\nexport %s=%s\nexport %s=1\n%s -test.run %s -test.v | grep --line-buffered '^{'\n",
+		"#!/bin/sh\nexport %s=%s\nexport %s=1\n%s -test.run %s\n",
 		core.LatchRelayRoot, core.PosixQuote(filepath.Join(data, "relay")),
 		core.LatchCheckpointOnly,
 		core.PosixQuote(executable), core.PosixQuote("^"+LatchRelayChildTest+"$"),

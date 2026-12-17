@@ -443,7 +443,7 @@ proxy)
     unset %[3]s MJ_TEST_LATCH_RELAY_MAX_PROTOCOL
     %[4]s=%[1]s
     export %[4]s
-    %[5]s -test.run %[6]s -test.v | grep --line-buffered '^{'
+    %[5]s -test.run %[6]s
     ;;
 restore-checkpoint)
     cat >%[1]s/relay-seed.json <<'SEED'

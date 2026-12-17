@@ -809,7 +809,7 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	// the waits below follow the state itself, and only this guard turns a
 	// stuck actor into a failure. It is armed after the manager's cleanup,
 	// which reports its own failures, so it bounds this body alone.
-	smFailIfTheActorStalls(t, "the session's CPU was never published, the session never settled, or its CPU was never removed")
+	smFailIfTheActorStalls(t, "the session's CPU was never published or never removed")
 	if err := manager.Targets.Send([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(root)}); err != nil {
 		t.Fatal(err)
 	}
@@ -825,22 +825,10 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	if want := (wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: usage}); got != want {
 		t.Fatalf("cpu = %+v, want %+v", got, want)
 	}
-	// Retire a settled session. The sub-agent queue observer opens its own
-	// relay connection as the CPU is published, and retiring while that
-	// connection starts kills its stand-in proxy mid-start. On Windows the
-	// proxy is an MSYS sh pipeline, and an sh killed while it starts the
-	// pipeline can leave forked sh processes hung for good holding the
-	// proxy's stderr, so the manager's cleanup waits in vain for the proxy
-	// to end. The observer's first request after its hello, which reaches
-	// the stand-in only once the whole pipeline runs, is
-	// poll_subagent_queue.
-	for {
-		log, _ := os.ReadFile(filepath.Join(root, core.RelayRequestLog))
-		if strings.Contains(string(log), "poll_subagent_queue") {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// The sub-agent queue observer opens its own relay connection as the CPU
+	// is published, so retiring now can kill its proxy while it starts. The
+	// manager's cleanup then checks that the kill ended the whole proxy
+	// (#2175).
 	manager.Targets.SendReplace(nil)
 	if _, err := manager.SessionCPU.WaitFor(context.Background(), func(table SessionCpuTable) bool {
 		return table.IsEmpty()

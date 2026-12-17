@@ -4,7 +4,9 @@ package targets
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -63,5 +65,48 @@ func TestTheStartMarkerIsStrippedFromARelayStreamSplitAcrossWrites(t *testing.T)
 		if phase := gate.Phase(); phase != core.StartPhaseStarted {
 			t.Fatalf("phase = %v, want Started", phase)
 		}
+	}
+}
+
+// Hard-won: #1851: StartKill reported a just-reaped proxy as exited while
+// TryWait still said it was running, so the relay logged "could not stop
+// dropped relay proxy" for a proxy that was already gone.
+func TestAProxyThatStartKillReportsExitedIsExitedForTryWait(t *testing.T) {
+	// StartKill and TryWait are two readings of one fact. The window between
+	// them is the few instructions after the operating system reaps the child,
+	// so spin on a child that exits at once, many times. On Windows the first
+	// StartKill usually terminates the child, and the next ones meet a child
+	// that is terminating, which TerminateProcess refuses.
+	quick := &core.CommandSpec{Program: "true", Purpose: "test"}
+	if runtime.GOOS == "windows" {
+		quick = &core.CommandSpec{Program: "cmd.exe", Args: []string{"/d", "/c", "exit"}, Purpose: "test"}
+	}
+	for attempt := 0; attempt < 300; attempt++ {
+		spawned, err := SpawnProxy(quick)
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := spawned.Child
+		for {
+			err := child.StartKill()
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, errExitedProcess) {
+				t.Fatalf("attempt %d: StartKill: %v", attempt, err)
+			}
+			exit, waitErr := child.TryWait()
+			if waitErr != nil {
+				t.Fatal(waitErr)
+			}
+			if exit == nil {
+				t.Fatalf("attempt %d: StartKill reported the proxy exited but TryWait reported it running", attempt)
+			}
+			break
+		}
+		child.Close()
+		_ = spawned.Stdin.Close()
+		_ = spawned.Stdout.Close()
+		_ = spawned.Stderr.Close()
 	}
 }
