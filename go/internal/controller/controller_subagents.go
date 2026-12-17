@@ -496,21 +496,24 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	return relation, nil
 }
 
-// Count workers borrowing the owner's environment and each live
-// orchestrator owning a separate environment directly under that owner.
-// A parked worker holds no slot. Skip the child being restarted.
-func (c *Controller) EnsureSubagentSlotAvailable(parentSessionID string, starting *string) error {
-	return ensureSubagentSlotAvailable(&c.State, parentSessionID, starting, c.Config.Subagents.MaxConcurrent)
+// EnsureSubagentRestartSlot applies the same slot policy as registration,
+// excluding the child itself if it already holds a slot.
+func (c *Controller) EnsureSubagentRestartSlot(childID string) error {
+	relation, found := c.State.Subagents.Get(childID)
+	if !found {
+		return errors.New("child relationship no longer exists")
+	}
+	return c.ensureSubagentSlotAvailable(relation.ParentSessionID, relation.Kind, &childID)
 }
 
-func ensureSubagentSlotAvailable(state *core.StateState, parentSessionID string, starting *string, maximum int) error {
-	durable := core.WorkspaceDurableOf(state, parentSessionID, maximum, nil)
-	refusal := core.SlotAvailable(&durable, core.SubagentKindWorker, starting)
+func (c *Controller) ensureSubagentSlotAvailable(parentSessionID string, kind core.SubagentKind, starting *string) error {
+	durable := core.WorkspaceDurableOf(&c.State, parentSessionID, c.Config.Subagents.MaxConcurrent, nil)
+	refusal := core.SlotAvailable(&durable, kind, starting)
 	if refusal == nil {
 		return nil
 	}
 	if full, ok := refusal.(core.BorrowRefusalSlotsFull); ok {
-		return errors.New(slotRefusal(liveSubagents(state, full.Live), full.Maximum))
+		return errors.New(slotRefusal(liveSubagents(&c.State, full.Live), full.Maximum))
 	}
 	return refusal
 }

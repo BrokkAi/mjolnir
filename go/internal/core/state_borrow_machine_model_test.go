@@ -1079,7 +1079,7 @@ func (m *bmBorrow) Actions(s bmState) []bmAction {
 			if parked && b.wakes > 0 {
 				durable := m.durable(store)
 				starting := bmID(index)
-				if SlotAvailable(&durable, SubagentKindWorker, &starting) == nil {
+				if SlotAvailable(&durable, store.rec[index].rec.kind, &starting) == nil {
 					out = append(out, bmAction{kind: bmWakeCheck, i: index})
 				}
 			}
@@ -1498,7 +1498,7 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 		if !refused && m.wakeCapInCommit {
 			durable := m.durable(store)
 			starting := bmID(index)
-			refused = SlotAvailable(&durable, SubagentKindWorker, &starting) != nil
+			refused = SlotAvailable(&durable, store.rec[index].rec.kind, &starting) != nil
 		}
 		outcome := bmOutcomeDone
 		if refused {

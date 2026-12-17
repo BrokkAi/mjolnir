@@ -1234,8 +1234,7 @@ func TestAutoSuspendMailboxWakeDoesNotGateOnSiblingSlotCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := targetID
-	if slotErr := loaded.EnsureSubagentSlotAvailable(parentID, &target); slotErr == nil {
+	if slotErr := loaded.EnsureSubagentRestartSlot(targetID); slotErr == nil {
 		t.Fatal("expected sibling to fill the delegation slot cap")
 	}
 	state := testRuntimeStateLoadingTheStore(t)

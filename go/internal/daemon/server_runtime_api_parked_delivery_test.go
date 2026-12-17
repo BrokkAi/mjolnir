@@ -28,6 +28,31 @@ func parkedScriptedBackend(exports *parkingTestExports, id string) (*ApiBackend,
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
 	return &backend, script
 }
+
+// Hard-won: 70fc602025f: a full worker pool prevented parked oracles from answering follow-ups.
+func TestParkedOracleWakesAtWorkerLimit(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Subagents.MaxConcurrent = 1
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	storeParentAndChild(t, "running-worker")
+	exports := newParkingTestExports(core.SessionStateParked, nil, true)
+	child := exports.records["child-1"]
+	relation := runtimeTestSubagent(child.ID, "parent-1")
+	relation.Kind = core.SubagentKindOracle
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	backend, _ := parkedScriptedBackend(exports, child.ID)
+	if woke, err := backend.unparkChild(t.Context(), child.ID); err != nil || !woke {
+		t.Fatalf("wake parked oracle at worker limit: woke=%v, err=%v", woke, err)
+	}
+}
+
 func TestSendMessageToParkedChildUnparksOnceAndLegacyRequestUsesTheSameRoute(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return

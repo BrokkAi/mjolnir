@@ -759,10 +759,10 @@ func TestReviewerChildrenUseTheResolvedProfileWithoutDelegationPolicyOrCapacity(
 	}
 	controller.State.Sessions.GetMut(oracle.ChildSessionID).State = core.SessionStateRunning
 	controller.Config.Subagents.MaxConcurrent = 1
-	requireNoError(t, controller.EnsureSubagentSlotAvailable(parentID, nil))
+	requireNoError(t, controller.ensureSubagentSlotAvailable(parentID, core.SubagentKindWorker, nil))
 	// The reviewer holds processes but consumes no ordinary delegation slot.
 	controller.State.Sessions.GetMut(child.ChildSessionID).State = core.SessionStateRunning
-	requireNoError(t, controller.EnsureSubagentSlotAvailable(parentID, nil))
+	requireNoError(t, controller.ensureSubagentSlotAvailable(parentID, core.SubagentKindWorker, nil))
 	controller.State.Sessions.GetMut(parentID).Subagents = mjolnirPolicy()
 	workerRecord, err := controller.RegisterSubagent(workerRequest(parentID, "ordinary child", "same-request", "work"))
 	requireNoError(t, err)

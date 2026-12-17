@@ -1737,11 +1737,7 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 		if err != nil {
 			return struct{}{}, err
 		}
-		relation, found := loaded.State.Subagents.Get(childID)
-		if !found {
-			return struct{}{}, errors.New("child relationship no longer exists")
-		}
-		return struct{}{}, loaded.EnsureSubagentSlotAvailable(relation.ParentSessionID, &childID)
+		return struct{}{}, loaded.EnsureSubagentRestartSlot(childID)
 	}); err != nil {
 		return false, err
 	}

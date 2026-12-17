@@ -578,7 +578,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	if sessionruntime.SessionTargetIsPollable(child) {
 		t.Fatal("a child awaiting startup cleanup is pollable")
 	}
-	if err := recovered.EnsureSubagentSlotAvailable(provisionedSession, nil); err == nil {
+	if err := recovered.ensureSubagentSlotAvailable(provisionedSession, core.SubagentKindWorker, nil); err == nil {
 		t.Fatal("the failed child does not hold its slot")
 	}
 	cleanup := &durableStateAtCleanup{sessionID: childID}
@@ -599,7 +599,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	if !child.Archived {
 		t.Fatal("the child is not archived")
 	}
-	requireNoError(t, reloaded.EnsureSubagentSlotAvailable(provisionedSession, nil))
+	requireNoError(t, reloaded.ensureSubagentSlotAvailable(provisionedSession, core.SubagentKindWorker, nil))
 	usage, err := store.LoadUsageTree(provisionedSession)
 	requireNoError(t, err)
 	if usage == nil {
@@ -866,7 +866,7 @@ func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) 
 	if !strings.HasPrefix(*failed.LastError, "sub-agent startup failed: operation cancelled") {
 		t.Fatalf("%s", *failed.LastError)
 	}
-	requireNoError(t, reloaded.EnsureSubagentSlotAvailable(provisionedSession, nil))
+	requireNoError(t, reloaded.ensureSubagentSlotAvailable(provisionedSession, core.SubagentKindWorker, nil))
 }
 
 func TestFailedOwnedChildStartupRetiresItsEnvironmentAndKeepsTheRelation(t *testing.T) {

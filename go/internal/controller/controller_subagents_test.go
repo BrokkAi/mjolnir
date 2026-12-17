@@ -332,7 +332,7 @@ func TestTheCapCountsEveryChildHoldingProcessesAndNamesThem(t *testing.T) {
 	controller.Config.Subagents.MaxConcurrent = 2
 
 	// Two live children fill a cap of two, idle or not.
-	err = controller.EnsureSubagentSlotAvailable("parent-1", nil)
+	err = controller.ensureSubagentSlotAvailable("parent-1", core.SubagentKindWorker, nil)
 	if err == nil {
 		t.Fatal("the cap did not refuse")
 	}
@@ -350,19 +350,16 @@ func TestTheCapCountsEveryChildHoldingProcessesAndNamesThem(t *testing.T) {
 		t.Fatalf("the refusal says how a slot frees up: %s", refusal)
 	}
 	// Starting the parked child again is refused the same way.
-	starting := "cccccccc-park"
-	if controller.EnsureSubagentSlotAvailable("parent-1", &starting) == nil {
+	if controller.EnsureSubagentRestartSlot("cccccccc-park") == nil {
 		t.Fatal("restarting the parked child was not refused")
 	}
 	// Input to a live child starts nothing, so the cap never refuses it.
-	starting = "aaaaaaaa-idle"
-	requireNoError(t, controller.EnsureSubagentSlotAvailable("parent-1", &starting))
+	requireNoError(t, controller.EnsureSubagentRestartSlot("aaaaaaaa-idle"))
 
 	// Once one live child is parked, a spawn and a restart both fit.
 	controller.State.Sessions.GetMut("aaaaaaaa-idle").State = core.SessionStateParked
-	requireNoError(t, controller.EnsureSubagentSlotAvailable("parent-1", nil))
-	starting = "cccccccc-park"
-	requireNoError(t, controller.EnsureSubagentSlotAvailable("parent-1", &starting))
+	requireNoError(t, controller.ensureSubagentSlotAvailable("parent-1", core.SubagentKindWorker, nil))
+	requireNoError(t, controller.EnsureSubagentRestartSlot("cccccccc-park"))
 }
 
 func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T) {
@@ -395,8 +392,8 @@ func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T
 		t.Fatalf("owner = %q, %v", owner, ok)
 	}
 	controller.Config.Subagents.MaxConcurrent = 2
-	requireNoError(t, controller.EnsureSubagentSlotAvailable("root", nil))
-	err = controller.EnsureSubagentSlotAvailable("orchestrator", nil)
+	requireNoError(t, controller.ensureSubagentSlotAvailable("root", core.SubagentKindWorker, nil))
+	err = controller.ensureSubagentSlotAvailable("orchestrator", core.SubagentKindWorker, nil)
 	if err == nil {
 		t.Fatal("the orchestrator's own cap did not refuse")
 	}
@@ -412,7 +409,7 @@ func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T
 	state, err = store.LoadState()
 	requireNoError(t, err)
 	controller.State = state
-	if controller.EnsureSubagentSlotAvailable("root", nil) == nil {
+	if controller.ensureSubagentSlotAvailable("root", core.SubagentKindWorker, nil) == nil {
 		t.Fatal("the root's cap did not refuse")
 	}
 }
@@ -631,7 +628,7 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	staleController.Config.Subagents.MaxConcurrent = 2
 	owner, err := controller.registerSubagentInner(makeRequest("primary-enabled", "owning", core.SubagentKindWorker, true), &placement, nil)
 	requireNoError(t, err)
-	requireNoError(t, staleController.EnsureSubagentSlotAvailable("primary-enabled", nil))
+	requireNoError(t, staleController.ensureSubagentSlotAvailable("primary-enabled", core.SubagentKindWorker, nil))
 	_, err = staleController.registerSubagentInner(
 		makeRequest("primary-enabled", "over-cap", core.SubagentKindWorker, true),
 		&OrchestratorPlacement{
