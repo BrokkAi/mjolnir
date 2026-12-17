@@ -14615,11 +14615,6 @@
         "internal/server/server_settings.go"
       ]
     },
-    "Reviewer effort discovery failed: %s": {
-      "in": [
-        "internal/server/server_settings.go"
-      ]
-    },
     "Reviewer effort discovery failed: %s; using defaults.": {
       "in": [
         "internal/tui/review_settings.go"
@@ -16191,6 +16186,11 @@
         "internal/daemon/daemon_close.go"
       ]
     },
+    "Some models or efforts could not be loaded: %s": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16498,6 +16498,11 @@
     "Still checking the Git identity on this host…": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
+      ]
+    },
+    "Still loading models from: %s": {
+      "in": [
+        "internal/server/server_settings.go"
       ]
     },
     "Stop": {

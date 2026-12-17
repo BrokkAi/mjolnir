@@ -706,6 +706,22 @@ func FormatHarnessModelLabel(model string, harness *HarnessKind) string {
 	return fmt.Sprintf("%s [%s]", model, harness.DisplayName())
 }
 
+// FormatHarnessChoiceLabel is the label of one advertised model in a picker.
+// A harness may advertise its newest models under moving aliases: Claude Code
+// lists Fable 5.2 as `fable` and only older versions by a versioned id. So the
+// label leads with the advertised name and keeps the value, which is what
+// config.toml and the command line take, unless the name already says it.
+func FormatHarnessChoiceLabel(choice *SessionConfigChoice, harness *HarnessKind) string {
+	label := choice.Value
+	if name := strings.TrimSpace(choice.Name); name != "" && !strings.EqualFold(name, choice.Value) {
+		label = name
+		if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(choice.Value)) {
+			label = fmt.Sprintf("%s (%s)", name, choice.Value)
+		}
+	}
+	return FormatHarnessModelLabel(label, harness)
+}
+
 // SessionWikiConfig controls indexing every session into the user's
 // SessionWiki index.
 //
