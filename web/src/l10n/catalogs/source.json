@@ -2227,6 +2227,11 @@
         "desktop/src/app/newSession.ts"
       ]
     },
+    "Could not create project: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Could not dismiss the notification: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
@@ -2491,6 +2496,11 @@
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Created project %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Creates the repository with a README and clones it into the project directory.": {

@@ -2,6 +2,7 @@ package mjimport
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os/exec"
 	"strings"
@@ -46,6 +47,21 @@ func FindGithubRepository(repository string, executor core.CommandExecutor) (str
 	return name, nil
 }
 
+// GithubLogin returns the account this computer's GitHub CLI is signed in to,
+// which owns a repository named without an owner. repository is what a refusal
+// is about.
+func GithubLogin(repository string, executor core.CommandExecutor) (string, error) {
+	stdout, err := runGithubRepository([]string{"api", "user", "--jq", ".login"}, "find GitHub login", repository, executor)
+	if err != nil {
+		return "", err
+	}
+	login := strings.TrimSpace(stdout)
+	if !core.ValidGithubOwnerLogin(login) {
+		return "", core.RefusalPreconditionf("GitHub returned an unreadable answer about %s. Update the GitHub CLI (gh) and retry.", repository)
+	}
+	return login, nil
+}
+
 // CloneGithubRepository clones repository (`owner/name`) into directory on
 // this computer, with the GitHub CLI's own login and protocol choice.
 func CloneGithubRepository(repository, directory string, executor core.CommandExecutor) error {
@@ -55,7 +71,8 @@ func CloneGithubRepository(repository, directory string, executor core.CommandEx
 		return err
 	}
 	if output.Status != 0 {
-		return errors.New(strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		// gh can write account details to stderr, so only the status is kept.
+		return fmt.Errorf("gh repo clone exited with status %d", output.Status) //l10n:ignore for the log
 	}
 	return nil
 }

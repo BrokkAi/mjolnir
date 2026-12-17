@@ -565,6 +565,8 @@ describe('new session wizard', () => {
     }));
     const requests: Record<string, unknown>[] = [];
     let exists = false;
+    let answer = () => {};
+    const answered = new Promise<void>(resolve => { answer = resolve; });
     mockFetch({
       '/api/v1/options': () => jsonResponse({
         ...LAUNCH_OPTIONS,
@@ -577,21 +579,40 @@ describe('new session wizard', () => {
         ? jsonResponse(preflight({ project_directory: '/home/me/fresh' }))
         : jsonResponse({ error: 'no such folder' }, { status: 409 }),
       '/api/v1/projects/create': (_url, init) => {
-        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        exists = true;
-        return jsonResponse({ repository: 'me/fresh', project: null, directory: '/home/me/fresh' });
+        const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(request);
+        if (request.repository === 'taken') {
+          return jsonResponse({ error: 'taken already exists on GitHub.', code: 'github_repository_exists' }, { status: 409 });
+        }
+        return answered.then(() => {
+          exists = true;
+          return jsonResponse({ repository: 'me/fresh', project: null, directory: '/home/me/fresh' });
+        });
       },
     });
 
     render(<NewSessionView workspaceId="w1" />);
-    fireEvent.change(await screen.findByLabelText('Project directory'), { target: { value: '/home/me/fresh' } });
+    fireEvent.change(await screen.findByLabelText('Project directory'), { target: { value: '/home/me/taken' } });
     expect(await screen.findByText('no such folder', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(launchButton()).toBeDisabled();
     fireEvent.click(screen.getByLabelText('Create a new GitHub repository here'));
     fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    expect(await screen.findByRole('button', { name: 'Use the existing repository' })).toBeEnabled();
+
+    // An unnamed repository is called after its folder, so the offer to use
+    // `taken` does not outlive the folder it was about.
+    fireEvent.change(screen.getByLabelText('Project directory'), { target: { value: '/home/me/fresh' } });
+    expect(screen.queryByRole('button', { name: 'Use the existing repository' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    // Nothing that decides where the repository goes can change meanwhile.
+    expect(screen.getByLabelText('Project directory')).toBeDisabled();
+    expect(screen.getByLabelText('Target')).toBeDisabled();
+    expect(screen.getByLabelText('Create a new GitHub repository here')).toBeDisabled();
+    answer();
 
     await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
     expect(requests).toEqual([
+      { repository: 'taken', public: false, use_existing: false, target_id: 't1', directory: '/home/me/taken' },
       { repository: 'fresh', public: false, use_existing: false, target_id: 't1', directory: '/home/me/fresh' },
     ]);
   });

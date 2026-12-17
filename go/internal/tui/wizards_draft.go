@@ -331,6 +331,9 @@ func (w *NewWizard) NoteDraftChange(dashboard *DashboardState, change DraftChang
 	if change == DraftChangeBundleSelected {
 		w.bundleRemovalOutcome = nil
 	}
+	if change == DraftChangeTargetSelected {
+		w.newRepositoryChanged()
+	}
 	switch change {
 	case DraftChangeBundleSelected, DraftChangeResourcesAdjusted, DraftChangeTargetSelected,
 		DraftChangeAttachmentOpened, DraftChangeReviewLeft:
@@ -375,7 +378,7 @@ func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (
 			if index < len(w.projectHistory) {
 				w.projectHistoryIndex = index
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[index])
-				w.projectDirectoryError = nil
+				w.newRepositoryChanged()
 				w.form.Focus(WizardControlProjectDirectory)
 			}
 			return dashboard.keep(w), true
@@ -411,12 +414,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 					w.projectHistoryIndex = (w.projectHistoryIndex + 1) % len(w.projectHistory)
 				}
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[w.projectHistoryIndex])
-				w.projectDirectoryError = nil
+				w.newRepositoryChanged()
 				return true
 			}
 		}
 		if chat.PathFieldApply(&w.projectDirectory, edit) == chat.EditOutcomeChanged {
-			w.projectDirectoryError = nil
+			w.newRepositoryChanged()
 			dashboard.recordEventHandled()
 		}
 		return true

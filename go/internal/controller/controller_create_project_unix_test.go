@@ -33,16 +33,49 @@ case "$1 $2" in
 	echo "https://github.com/$name"
 	;;
 "repo view") [ -e "$repository" ] || exit 1; echo "$name" ;;
-"repo clone") exec git clone -q "$repository" "$4" ;;
+"repo clone")
+	mkdir "$4" && echo partial >"$4/partial" || exit 1
+	[ ! -e "$GITHUB_ROOT/offline" ] || exit 1
+	rm "$4/partial" && exec git clone -q "$repository" "$4" ;;
+"api user") echo me ;;
 *) exit 2 ;;
 esac
 `
 
-// standInSSH runs the remote command line on this computer, as sshd does.
+// standInSSH runs the remote command line on this computer, as sshd does,
+// with the host's own Git first on PATH.
 const standInSSH = `#!/bin/sh
 case " $* " in *' -O check '*|*' ControlMaster=yes '*) exit 0 ;; esac
 for line; do :; done
-exec sh -c "$line"
+PATH=$HOST_BIN:$PATH exec sh -c "$line"
+`
+
+// standInHostGit signs in to GitHub with the login that $GITHUB_ROOT/login
+// names, https or ssh, and answers as GitHub and Git do.
+const standInHostGit = `#!/bin/sh
+for url; do case $url in https://github.com/*|git@github.com:*) break ;; esac; done
+case $url in
+https://github.com/*) login=https name=${url#https://github.com/} ;;
+git@github.com:*) login=ssh name=${url#git@github.com:} ;;
+*) exec "$REAL_GIT" "$@" ;;
+esac
+if ! grep -q "$login" "$GITHUB_ROOT/login"; then
+	echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2
+	exit 128
+fi
+if [ ! -e "$GITHUB_ROOT/$name" ]; then
+	echo "remote: Repository not found." >&2
+	exit 128
+fi
+case $1 in
+ls-remote) exit 0 ;;
+clone)
+	for folder; do :; done
+	mkdir "$folder" && echo partial >"$folder/partial" || exit 1
+	[ ! -e "$GITHUB_ROOT/offline" ] || exit 1
+	rm "$folder/partial" && exec "$REAL_GIT" clone -q "$GITHUB_ROOT/$name" "$folder" ;;
+esac
+exit 2
 `
 
 // A created repository cannot be taken back, so whatever fails around its
@@ -50,18 +83,25 @@ exec sh -c "$line"
 func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	requireNoError(t, err)
-	programs, github, projects := filepath.Join(root, "bin"), filepath.Join(root, "github"), filepath.Join(root, "projects")
-	for _, directory := range []string{programs, github, projects} {
+	programs, hostPrograms := filepath.Join(root, "bin"), filepath.Join(root, "hostbin")
+	github, projects := filepath.Join(root, "github"), filepath.Join(root, "projects")
+	for _, directory := range []string{programs, hostPrograms, github, projects} {
 		requireNoError(t, os.Mkdir(directory, 0o755))
 	}
-	for name, script := range map[string]string{"gh": standInGh, "ssh": standInSSH} {
-		requireNoError(t, os.WriteFile(filepath.Join(programs, name), []byte(script), 0o755))
+	for path, script := range map[string]string{
+		filepath.Join(programs, "gh"): standInGh, filepath.Join(programs, "ssh"): standInSSH, filepath.Join(hostPrograms, "git"): standInHostGit,
+	} {
+		requireNoError(t, os.WriteFile(path, []byte(script), 0o755))
 	}
+	git, err := exec.LookPath("git")
+	requireNoError(t, err)
+	t.Setenv("REAL_GIT", git)
+	t.Setenv("HOST_BIN", hostPrograms)
+	offline, login := filepath.Join(github, "offline"), filepath.Join(github, "login")
+	requireNoError(t, os.WriteFile(login, []byte("ssh"), 0o644))
 	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GITHUB_ROOT", github)
-	gitConfig := filepath.Join(root, "gitconfig")
-	requireNoError(t, os.WriteFile(gitConfig, []byte("[url \"file://"+github+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o644))
-	t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("LC_ALL", "C")
 
 	controller := ConfigOnlyController(core.Config{Targets: map[string]core.TargetTemplate{
@@ -91,6 +131,15 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 			t.Fatalf("refusal %q (code %q), want %q (code %q)", refusal.Message(), got, words, code)
 		}
 	}
+	// refusedBefore is refused before anything is created on GitHub.
+	refusedBefore := func(request core.CreateProjectRequest, words string) {
+		t.Helper()
+		before := calls()
+		refused(request, "", words)
+		if asked := strings.TrimPrefix(calls(), before); strings.Contains(asked, "repo create") {
+			t.Fatalf("GitHub was asked: %s", asked)
+		}
+	}
 
 	for _, target := range []string{"here", "there"} {
 		folder := filepath.Join(projects, target, "it's new")
@@ -105,24 +154,26 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 			t.Fatalf("%s: log %q, %v", target, subject, err)
 		}
 
-		// A filled folder is refused before GitHub is asked for anything.
-		before := calls()
-		refused(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: folder}, "", "already has something in it")
-		if after := calls(); after != before {
-			t.Fatalf("%s: GitHub was asked: %s", target, strings.TrimPrefix(after, before))
+		// Nothing but the clone is left in the folder.
+		entries, err := os.ReadDir(folder)
+		requireNoError(t, err)
+		if len(entries) != 1 || entries[0].Name() != ".git" {
+			t.Fatalf("%s: folder holds %v", target, entries)
 		}
 
-		// A failed clone leaves a repository that the next request takes.
+		refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: folder}, "already has something in it")
+		refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: `C:\work\other`}, "Enter an absolute path")
 		blocked := filepath.Join(projects, target+"-file")
 		requireNoError(t, os.WriteFile(blocked, nil, 0o644))
-		request = core.CreateProjectRequest{Repository: "late-" + target, TargetID: target, Directory: filepath.Join(blocked, "new")}
-		if target == "here" {
-			refused(request, "", "Could not check")
-			request.Directory = filepath.Join(projects, "dangling")
-			requireNoError(t, os.Symlink(filepath.Join(root, "nowhere", "deep"), request.Directory))
-		}
+		refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: filepath.Join(blocked, "new")}, "Could not check")
+
+		// A clone that is cut off leaves a repository and a folder that the
+		// next request takes, also when the cleanup could not run.
+		request = core.CreateProjectRequest{Repository: "late-" + target, TargetID: target, Directory: filepath.Join(projects, target, "late")}
+		requireNoError(t, os.WriteFile(offline, nil, 0o644))
 		refused(request, core.GithubRepositoryExistsCode, "could not be cloned")
-		request.Directory = filepath.Join(projects, target, "late")
+		requireNoError(t, os.Remove(offline))
+		requireNoError(t, os.MkdirAll(filepath.Join(request.Directory, projectStagingPrefix+"cut", "project"), 0o755))
 		refused(request, core.GithubRepositoryExistsCode, "already exists on GitHub")
 		request.UseExisting = true
 		created, err = create(request)
@@ -130,7 +181,14 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 		if created.Repository != "me/late-"+target {
 			t.Fatalf("%s: took %+v", target, created)
 		}
+		if entries, err = os.ReadDir(request.Directory); err != nil || len(entries) != 1 {
+			t.Fatalf("%s: folder holds %v, %v", target, entries, err)
+		}
 	}
+
+	// A machine that cannot sign in to GitHub could never clone the result.
+	requireNoError(t, os.WriteFile(login, []byte("none"), 0o644))
+	refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: "there", Directory: filepath.Join(projects, "unreachable")}, "has no GitHub login")
 
 	// An isolated target needs only the repository.
 	created, err := create(core.CreateProjectRequest{Repository: "acme/tool", Public: true})

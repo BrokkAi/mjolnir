@@ -5025,7 +5025,9 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 		return created, err
 	}
 	project, err := func() (core.SavedProject, error) {
-		bundle, err := a.exports.CreateViewerBundle(ctx, "", &[]string{created.Repository}, false)
+		// As a URL, because a folder on this computer can have the same
+		// relative path as `owner/name`.
+		bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 		if err != nil {
 			return core.SavedProject{}, err
 		}

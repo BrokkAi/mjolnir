@@ -6103,10 +6103,49 @@ func directoryStepCreatesARepositoryInANewFolder(t *testing.T) {
 	capturedDrawn(dashboard, 80, 24)
 	create.UseExisting = true
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create})
+	dashboard.FailProjectCreation("fresh already exists on GitHub.", true)
+	focusProjectControl(dashboard, WizardControlProjectDirectory)
+	typeSource(dashboard, "er")
+	if newWizard(dashboard).newRepository.exists {
+		t.Fatal("the offer to use fresh outlived its folder")
+	}
+	newWizard(dashboard).projectDirectory.SetValue(directory)
+	newWizard(dashboard).bundleCreationInFlight = true
 	dashboard.ApplyCreatedProjectDirectory(directory)
 	// The new folder goes through the same check as any other.
 	check, _ := dashboard.TakePrerequisiteCheck()
 	wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory})
+}
+
+// A folder check that answers while the repository is created is about the
+// folder as it was: it must neither move the draft on nor outlive the clone.
+func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
+	dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	target, directory := newWizard(dashboard).target, "/work/fresh"
+	typeSource(dashboard, directory)
+	check := DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory}
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
+	pending := dashboard.PathInputContext()
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	newWizard(dashboard).step = WizardStepProjectDirectory
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
+	pending = dashboard.PathInputContext()
+
+	newWizard(dashboard).newRepository.enabled = true
+	wzAction(t, dashboard.submitNewRepository(newWizard(dashboard), false), DashboardActionCreateProject{
+		Request: core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
+	})
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
+		t.Fatalf("the earlier check moved the draft to step %v", step)
+	}
+	dashboard.ApplyCreatedProjectDirectory(directory)
+	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewTurnsOff() {
+		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewTurnsOff())
+	}
+	again, _ := dashboard.TakePrerequisiteCheck()
+	wzAction(t, again, check)
 }
 
 func TestGoldenProfilePickerTable(t *testing.T) {

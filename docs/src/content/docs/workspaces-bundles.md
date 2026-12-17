@@ -185,8 +185,9 @@ that it has a default branch.
 On a target that runs directly on a machine, enter the project directory and
 select **Create a new GitHub repository here**. Choose a folder that does not
 exist yet; Mjolnir clones the new repository into it. Leave the name empty to use
-the folder's name. Over SSH, the clone uses that machine's own Git and GitHub
-access.
+the folder's name. Over SSH, the clone uses that machine's own Git, which needs
+an SSH key or a credential helper for GitHub; Mjolnir checks this before it
+creates the repository.
 
 If the name is already taken, or the repository was created but a later step
 failed, choose **Use the existing repository** to continue with it. Mjolnir never

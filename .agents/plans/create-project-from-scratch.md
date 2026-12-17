@@ -22,6 +22,9 @@ To see it, open New session, pick a container target, and choose the `New` tab i
 - A daemon started for a client gets a fixed system `PATH` and not the client's environment, so a stand-in `gh` on the client's `PATH` is ignored and the real one runs. Start `mj --instance new-project-test daemon-run` directly, with the stand-in first on `PATH` and an empty `GH_CONFIG_DIR`, and read `/proc/<pid>/environ` before sending a request.
 - A repository name that starts with `-` would reach `gh` as a flag, so such names are refused.
 
+- The review of the first version found ways to lose the recovery path: a clone cut off by the deadline left a filled folder, an SSH machine without an HTTPS login could never clone, and an offer to use an existing repository survived a change of folder. The decisions below marked "after review" answer them.
+- A bare `owner/name` passed to project creation is first read as a path relative to the daemon's working directory, so the created repository is saved by its URL.
+
 ## Decision Log
 
 - Decision: Create the repository with the GitHub CLI (`gh`) login of the computer the daemon runs on, for every target. Rationale: the project picker already lists repositories with that login, a container has no login before it exists, and an SSH machine often has no `gh`. Date: 2026-12-17.
@@ -30,12 +33,15 @@ To see it, open New session, pick a container target, and choose the `New` tab i
 - Decision: Check everything about the folder and the machine before creating the repository, and never delete a repository. Rationale: creation cannot be rolled back safely. When a later step fails, or the name is taken, the refusal carries the code `github_repository_exists` and each surface offers "Use the existing repository", which repeats the request with `use_existing`. That one path covers a taken name, a failed clone and a lost reply. Date: 2026-12-17.
 - Decision: New repositories are private unless the person ticks "Public". Rationale: publishing is the choice that cannot be taken back. Date: 2026-12-17.
 - Decision: No `mj new` flag in this change. Rationale: the request is about the interactive flow; the HTTP route serves scripts. Date: 2026-12-17.
+- Decision (after review): Clone into a `.mj-new-project-*` folder inside the project folder, made before the repository is created, and move the result up. Rationale: it proves the folder can be written to before anything irreversible, and a clone that is cut off leaves nothing a later attempt would refuse. Date: 2026-12-17.
+- Decision (after review): Before creation, ask the SSH machine's own Git with `git ls-remote` whether it has a GitHub login, over HTTPS and then SSH, and clone with the URL that answered. GitHub says "Repository not found" to a login it knows and asks for one otherwise. Rationale: only that machine's Git knows its helpers, keys and URL rewrites, and the same call works through the Windows helper. Date: 2026-12-17.
+- Decision (after review): The choices that decide where the repository goes are locked while it is created, in both surfaces. Rationale: the answer then always fits the draft. Date: 2026-12-17.
 
 ## Outcomes & Retrospective
 
 Both New session screens can create a GitHub repository: as the saved project of a container session, or cloned into a folder on this computer or an SSH machine. In an isolated instance with the stand-in `gh`, the route created and saved a project, refused the taken name with the code, accepted it with `use_existing`, cloned into a new local folder, and refused a filled one.
 
-Not shown: a repository created on the real GitHub, and a Windows SSH host. On Windows any existing folder is refused, even an empty one, because the host helper does not tell the two apart.
+Not shown: a repository created on the real GitHub, and a Windows SSH host. On Windows any existing folder is refused, even an empty one, because the host helper does not tell the two apart, and Git clones straight into it, so a clone cut off there leaves a folder that the person has to remove or avoid.
 
 ## Context and Orientation
 
@@ -47,7 +53,7 @@ In the terminal, `go/internal/tui/wizards_projects.go` is the "Choose a project"
 
 ## Plan of Work
 
-Add `core.CreateProjectRequest` (`repository`, `public`, `use_existing`, and `target_id` with `directory` for a bare target) and `core.CreatedProject` (`repository` as `owner/name`, plus `project` or `directory`). In `mjimport/project_create.go` add the `gh` work: create the repository, or look up an existing one. In `controller/controller_create_project.go` add the operation that checks the folder, creates the repository and clones it. The daemon then saves the bundle when there is no directory. The route is `POST /api/v1/projects/create`; like bundle creation it finishes even if the caller disconnects and is refused while an upgrade waits. Errors are refusals worded in the caller's language; raw `gh` error output is never returned, because it can hold account details.
+Add `core.CreateProjectRequest` (`repository`, `public`, `use_existing`, and `target_id` with `directory` for a bare target) and `core.CreatedProject` (`repository` as `owner/name`, plus `project` or `directory`). In `mjimport/project_create.go` add the `gh` work: create the repository, or look up an existing one. In `controller/controller_create_project.go` add the operation that checks the folder, creates the repository and clones it. The daemon then saves the bundle when there is no directory. The route is `POST /api/v1/projects/create`; like bundle creation it finishes even if the caller disconnects and is refused while an upgrade waits. Errors are refusals worded in the caller's language; raw `gh` or Git clone output is never returned or logged, because it can hold account details.
 
 Then add the two terminal forms and the two web forms, each with a name, a "Public" checkbox and, after a refusal with the code above, the "Use the existing repository" action. On a bare target an empty name means the folder's own name. After success the terminal directory step runs its normal validation on the new folder.
 

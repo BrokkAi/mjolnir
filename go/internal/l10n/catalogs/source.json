@@ -2961,7 +2961,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "%s is on GitHub, but it could not be cloned into %s: %s": {
+    "%s is on GitHub, but it could not be cloned into %s. Check the network connection and the free space there, then use the existing repository.": {
       "in": [
         "internal/controller/controller_create_project.go"
       ]
@@ -8283,6 +8283,7 @@
     },
     "Enter an absolute path or a path starting with ~/.": {
       "in": [
+        "internal/controller/controller_create_project.go",
         "internal/core/path_input.go"
       ]
     },
@@ -9022,6 +9023,11 @@
     "Git on %s rewrites %s to HTTPS, but %s. Mjolnir's source fetch and publication checks there will fail for those GitHub remotes; agents' pushes in a session use the session's synced GitHub token instead.": {
       "in": [
         "internal/setup/doctor_github.go"
+      ]
+    },
+    "Git on the project machine has no GitHub login that can reach %s. Set up an SSH key or a credential helper for GitHub there, then retry.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
       ]
     },
     "Git on this host has no commit author, so sessions cannot commit. Mjolnir saves this to your global Git configuration.": {

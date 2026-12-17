@@ -56,7 +56,7 @@ func useExistingRepositoryAction(ready bool) []chat.ButtonSpec[WizardControl] {
 }
 
 // newRepositoryChanged drops what was said about the repository as it was
-// named before.
+// named before. An empty name means the folder's, so a changed folder counts.
 func (w *NewWizard) newRepositoryChanged() {
 	w.newRepository.exists = false
 	w.projectDirectoryError = nil
@@ -106,6 +106,10 @@ func (d *DashboardState) submitNewRepository(wizard *NewWizard, useExisting bool
 		wizard.form.Focus(WizardControlNewRepositoryName)
 		return DashboardActionNone{}
 	}
+	// A check of the folder as it was must not move the draft on while the
+	// repository is created.
+	d.invalidateNewRemotePreflight(wizard)
+	wizard.form.SetSubmissionPending(false)
 	wizard.bundleCreationInFlight = true
 	return DashboardActionCreateProject{Request: request}
 }
@@ -120,6 +124,8 @@ func (d *DashboardState) ApplyCreatedProjectDirectory(directory string) {
 		wizard.newRepository.enabled = false
 		wizard.projectDirectory.SetValue(directory)
 		d.invalidateNewRemotePreflight(wizard)
+		// What an earlier check said about the folder was said of an empty one.
+		wizard.worktreeOptions = nil
 		wizard.step = WizardStepReview
 		if wizard.SkipsReview() {
 			wizard.step = WizardStepLaunching
