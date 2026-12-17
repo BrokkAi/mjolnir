@@ -242,7 +242,7 @@ func TestAfkCannotAnswerAPermissionBetweenWithdrawalAndFormRemoval(t *testing.T)
 	id := toolPermissionIDPrefix + "1"
 	permission := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "permission"})
 
-	pending.beginWithdrawal()
+	pending.beginWithdrawal(nil)
 	owner.set(core.OperatorPresence{Away: true, Revision: 1})
 	if state := acpTestsAnswerState(permission); state != "empty" {
 		t.Fatalf("the form remains for withdrawal to remove: %s", state)

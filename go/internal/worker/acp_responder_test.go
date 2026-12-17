@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/BrokkAi/acp-go"
@@ -287,7 +288,7 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	}
 	operations := make(chan string, 3)
 	go func() {
-		d.pending.beginWithdrawal()
+		d.pending.beginWithdrawal(nil)
 		operations <- "beginWithdrawal"
 		d.pending.withdrawToolPermissions()
 		operations <- "withdrawToolPermissions"
@@ -328,6 +329,47 @@ func turnWithdrawn(d *bridgeDriver) bool {
 	return withdrawn
 }
 
+func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
+	for _, change := range []string{"prompt answered", "native successor"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pending := DefaultPendingElicitations()
+				spec := acpDriveSpec("codex", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
+				s := servedSession{spec: &spec, pending: &pending}
+				active := make(chan asyncResult[promptAnswer], 1)
+				withdrawn, finish := pending.beginReview().settleAllow(t.Context())
+				if withdrawn {
+					t.Fatal("the permission must be approved")
+				}
+				done := make(chan error, 1)
+				go func() { done <- s.cancelPromptTurn(active) }()
+				synctest.Wait()
+				if change == "prompt answered" {
+					active <- asyncResult[promptAnswer]{}
+				} else {
+					// The execution update can precede delivery of the prompt reply.
+					live, unlock := spec.GoalRecovery.Lock()
+					id := "next"
+					live.State.Execution = &core.GoalExecution{Version: 1, Status: "running", TurnID: &id}
+					unlock()
+				}
+				finish()
+				if err := <-done; !errors.Is(err, errPromptEnded) {
+					t.Fatalf("expected a stale stop, got %v", err)
+				}
+				if change == "prompt answered" && len(active) != 1 {
+					t.Fatal("Stop consumed the prompt response")
+				}
+				ticket := pending.beginReview()
+				if ticket == nil {
+					t.Fatal("Stop withdrew the successor's permissions")
+				}
+				ticket.Close()
+			})
+		})
+	}
+}
+
 // A turn's `session/cancel` follows a verdict that settled before the turn
 // was withdrawn: the verdict is stopped between its settlement and its write,
 // the cancel starts, and only once the verdict is written may the cancel be.
@@ -361,7 +403,8 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
+		cancelled <- s.cancelPromptTurn(nil)
 	}()
 	select {
 	case err := <-cancelled:
@@ -422,7 +465,8 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
+		cancelled <- s.cancelPromptTurn(nil)
 	}()
 	select {
 	case err := <-cancelled:
@@ -493,7 +537,8 @@ func TestAGuardianVerdictIsRecordedBeforeTheCancelReturnsAndSparesTheNextRequest
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
+		cancelled <- s.cancelPromptTurn(nil)
 	}()
 	select {
 	case err := <-cancelled:

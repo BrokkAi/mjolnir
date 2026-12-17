@@ -651,14 +651,20 @@ func (p PendingElicitations) beginReview() *PendingReviewTicket {
 // beginWithdrawal blocks new approvals unless an approved reply is still
 // being written. In that case leave the turn untouched and return a signal
 // to retry once the writes finish.
-func (p PendingElicitations) beginWithdrawal() <-chan struct{} {
+func (p PendingElicitations) beginWithdrawal(active ActivePrompt) (bool, <-chan struct{}) {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
+	// The prompt loop is the only receiver of this buffered, single-answer
+	// channel. Test it at the withdrawal decision and leave the answer for
+	// the loop to process normally.
+	if len(active) != 0 {
+		return false, nil
+	}
 	if writing := state.settling[p.bridge.id]; writing != nil {
-		return writing.done
+		return false, writing.done
 	}
 	state.withdrawnTurns[p.bridge.id] = struct{}{}
-	return nil
+	return true, nil
 }
 
 // withdrawToolPermissions withdraws the turn's tool permission requests in

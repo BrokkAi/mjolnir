@@ -1296,12 +1296,12 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 					return false
 				}
 			}
-			writing = tryBeginCancel(s.terminals, s.pending)
-			if writing != nil {
-				return false
+			var accepted bool
+			accepted, writing = s.tryBeginCancel(nil)
+			if accepted {
+				relay.acpStopID = request.RequestID
 			}
-			relay.acpStopID = request.RequestID
-			return true
+			return accepted
 		})
 		if err != nil || writing == nil {
 			return started
@@ -1408,7 +1408,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
-		if _, err := applyCancel(ctx, connection, s.sessionID, request.RequestID, s.events, s.terminals, s.pending); err != nil {
+		if _, err := reportCancel(ctx, s.events, request.RequestID, s.cancelPromptTurn(nil)); err != nil {
 			return nil, true, err
 		}
 		// No prompt runs, so no turn stays withdrawn.
@@ -1714,6 +1714,25 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		implementations.close()
 		approvedPlan = nil
 		stopTimer(&implementationDeadline)
+	}
+	cancelRunningPrompt := func(cancelID string, target ActivePrompt) error {
+		outcome := s.cancelPromptTurn(target)
+		if errors.Is(outcome, errPromptEnded) {
+			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, "The requested turn is no longer running")
+		}
+		clearImplementation()
+		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+			return err
+		}
+		sendErr, err := reportCancel(ctx, s.events, cancelID, outcome)
+		if err != nil {
+			return err
+		}
+		cancelSendOutcome = cancelSendOutcomeOf(sendErr)
+		if cancelDeadline == nil {
+			cancelDeadline = time.NewTimer(cancelAckTimeout)
+		}
+		return nil
 	}
 	for {
 		var goalEvents <-chan core.RuntimeEvent
@@ -2146,16 +2165,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
-				clearImplementation()
-				if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+				if err := cancelRunningPrompt(command.RequestID, active); err != nil {
 					return nil, true, err
 				}
-				sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
-				if err != nil {
-					return nil, true, err
-				}
-				cancelSendOutcome = cancelSendOutcomeOf(sendErr)
-				cancelDeadline = time.NewTimer(cancelAckTimeout)
 			case CommandRequestCancelUnpromptedTurn:
 				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
 					"The requested turn is no longer running"); err != nil {
@@ -2178,25 +2190,19 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				stopTimer(&steeringDeadline)
 				steeringDeadline = time.NewTimer(30 * time.Second)
 			case CommandRequestCancel:
-				clearImplementation()
 				if !promptRunning {
-					if _, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
+					clearImplementation()
+					if _, err := reportCancel(ctx, s.events, command.RequestID, s.cancelPromptTurn(nil)); err != nil {
 						return nil, true, err
 					}
 					// No turn runs, so none stays withdrawn.
 					s.pending.endWithdrawal()
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
-				if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+				// Untargeted CancelTurn also covers a held Claude turn
+				// that has already taken over from the prompt.
+				if err := cancelRunningPrompt(command.RequestID, nil); err != nil {
 					return nil, true, err
-				}
-				sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
-				if err != nil {
-					return nil, true, err
-				}
-				cancelSendOutcome = cancelSendOutcomeOf(sendErr)
-				if cancelDeadline == nil {
-					cancelDeadline = time.NewTimer(cancelAckTimeout)
 				}
 			case CommandRequestClose:
 				if err := connection.Notify(context.WithoutCancel(ctx), "session/cancel",
@@ -2264,19 +2270,20 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					// interrupt does. Cancelling it answers the request
 					// `cancelled`. With no turn running, the request alone is
 					// cancelled.
-					clearImplementation()
-					outcome := cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
-					if outcome != nil {
-						outcome = errors.New("cancel ACP prompt: " + acpErrorDisplay(outcome))
-					}
-					cancelSendOutcome = "ok"
-					if outcome != nil {
-						cancelSendOutcome = "err: " + outcome.Error()
+					outcome := s.cancelPromptTurn(active)
+					if errors.Is(outcome, errPromptEnded) {
+						outcome = nil
+					} else {
+						clearImplementation()
+						cancelSendOutcome = "ok"
+						if outcome != nil {
+							outcome = errors.New("cancel ACP prompt: " + acpErrorDisplay(outcome))
+							cancelSendOutcome = "err: " + outcome.Error()
+						} else if cancelDeadline == nil {
+							cancelDeadline = time.NewTimer(cancelAckTimeout)
+						}
 					}
 					permission.cancel()
-					if outcome == nil && cancelDeadline == nil {
-						cancelDeadline = time.NewTimer(cancelAckTimeout)
-					}
 					if !sendResolution(command.Resolved, outcome) {
 						slog.Debug("elicitation resolution receiver was already closed", "session_id", string(s.sessionID),
 							"operation", "resolve_elicitation", "elicitation_id", command.ElicitationID)

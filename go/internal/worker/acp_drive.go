@@ -1702,20 +1702,40 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // tryBeginCancel commits the stop only after earlier approved replies have
 // been written. Otherwise the caller must wait off the relay writer and
 // retry while it still owns the turn.
-func tryBeginCancel(terminals *TerminalRegistry, pending *PendingElicitations) <-chan struct{} {
-	if writing := pending.beginWithdrawal(); writing != nil {
-		return writing
+func (s *servedSession) tryBeginCancel(active ActivePrompt) (bool, <-chan struct{}) {
+	started, writing := s.pending.beginWithdrawal(active)
+	if started {
+		s.terminals.KillLive()
 	}
-	terminals.KillLive()
-	return nil
+	return started, writing
 }
 
-// The prompt loop owns the turn throughout this wait.
-func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
+var errPromptEnded = errors.New("the requested turn is no longer running")
+
+func (s *servedSession) cancelPromptTurn(active ActivePrompt) error {
+	// A prompt reply can be queued while we wait. Codex may also announce
+	// a successor before the prompt RPC has delivered its answer.
+	var before *core.GoalState
+	attempt := func() (bool, <-chan struct{}) {
+		if active != nil && s.spec.Harness == core.HarnessKindCodex {
+			live, unlock := s.spec.GoalRecovery.Lock()
+			defer unlock()
+			if before == nil {
+				state := live.State
+				before = &state
+			} else if (before.Running() || live.State.Running()) && !sameRunningCodexTurn(before, &live.State) {
+				return false, nil
+			}
+		}
+		return s.tryBeginCancel(active)
+	}
 	for {
-		writing := tryBeginCancel(terminals, pending)
+		started, writing := attempt()
+		if started {
+			return finishPromptCancel(s.ctx, s.connection, s.sessionID, s.pending)
+		}
 		if writing == nil {
-			return finishPromptCancel(ctx, connection, sessionID, pending)
+			return errPromptEnded
 		}
 		<-writing
 	}
@@ -2188,13 +2208,6 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 	pendingElicitations.close()
 	terminals.Shutdown(context.WithoutCancel(ctx))
 	return restart, err
-}
-
-// applyCancel cancels the turn and reports it. It returns the error the
-// cancel notification failed to send with, when it did.
-func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *RuntimeEventSender, terminals *TerminalRegistry, pending *PendingElicitations) (*string, error) {
-	outcome := cancelPromptTurn(ctx, connection, sessionID, terminals, pending)
-	return reportCancel(ctx, events, cancelID, outcome)
 }
 
 // reportCancel reports how sending a cancel notification went, and returns
