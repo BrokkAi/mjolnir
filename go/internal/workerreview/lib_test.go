@@ -4,11 +4,23 @@ package workerreview
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if pushTestTemplate.dir != "" {
+		if err := core.RetryWhileBusy(func() error { return os.RemoveAll(pushTestTemplate.dir) }); err != nil {
+			fmt.Fprintf(os.Stderr, "remove the push test template: %v\n", err)
+		}
+	}
+	os.Exit(code)
+}
 
 // testsGit is tests::git: run Git in the test repository and return its
 // trimmed standard output. It panics when Git cannot run or fails.
