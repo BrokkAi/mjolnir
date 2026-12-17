@@ -772,6 +772,24 @@ func displaySource(source toolSummarySource) toolSummarySource {
 const commandPreviewLimit = 256
 const credentialMarker = "[redacted:credential]"
 
+// Quote treats a word as an argument. In command position the same word
+// can introduce a declaration or arithmetic clause. Ask the Bash parser
+// which names need quotes instead of maintaining a second keyword list.
+func quotePreviewWord(word string, position int) (string, error) {
+	quoted, err := syntax.Quote(word, syntax.LangBash)
+	if err != nil || position != 0 || quoted != word {
+		return quoted, err
+	}
+	file, err := parseShell(word)
+	if err == nil && len(file.Stmts) == 1 {
+		if _, ok := file.Stmts[0].Cmd.(*syntax.CallExpr); ok {
+			return word, nil
+		}
+	}
+	// Quote already excluded embedded single quotes and nonprinting bytes.
+	return "'" + word + "'", nil
+}
+
 // sensitiveCommandPreview never retains arguments or a partial marker.
 func sensitiveCommandPreview(name string) string {
 	if name == "" || core.RedactHistorySecrets(name) != name || core.SanitizeTerminalText(name) != name {
@@ -781,7 +799,7 @@ func sensitiveCommandPreview(name string) string {
 	if !ok {
 		return credentialMarker
 	}
-	quoted, err := syntax.Quote(base, syntax.LangBash)
+	quoted, err := quotePreviewWord(base, 0)
 	if err != nil {
 		return credentialMarker
 	}
@@ -834,7 +852,7 @@ func commandPreview(source toolSummarySource) string {
 	case toolSummarySourceArgv:
 		words := make([]string, len(display.words))
 		for i, arg := range display.words {
-			quoted, err := syntax.Quote(arg, syntax.LangBash)
+			quoted, err := quotePreviewWord(arg, i)
 			if err != nil {
 				return "" // NUL cannot occur in argv.
 			}

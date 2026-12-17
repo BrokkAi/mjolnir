@@ -351,6 +351,24 @@ func TestAntigravityPreviewCapture(t *testing.T) {
 	}
 }
 
+func TestLiteralCommandPositionSurvivesPreview(t *testing.T) {
+	var parser CommandParser
+	for _, name := range []string{"export", "let", "declare", "local", "readonly", "typeset", "nameref", "if", "time", "git"} {
+		for _, argv := range [][]string{{name, "value"}, {name, "--token", "dummy"}} {
+			call := &unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": argv})}
+			preview := stringValue(ToolCommandPreview(call))
+			if got, ok := parser.CommandPatternKey(preview); !ok || got != name {
+				t.Errorf("literal %q saved as %q grouped as %q", name, preview, got)
+			}
+		}
+	}
+	for _, script := range []string{"export LANG=C", "let n=1"} {
+		if key, ok := parser.CommandPatternKey(script); ok {
+			t.Errorf("shell statement %q grouped as %q", script, key)
+		}
+	}
+}
+
 func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	var parser CommandParser
 	argv := ToolCommandPreview(&unstable.ToolCall{RawInput: json.RawMessage(`{"cmd":["git","log","--grep=don't"]}`)})
