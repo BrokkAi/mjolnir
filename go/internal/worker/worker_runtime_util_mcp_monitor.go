@@ -278,6 +278,14 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 							if ctx.Err() != nil {
 								return
 							}
+							s.monitorBeforeOutputMu.Lock()
+							gate := s.monitorBeforeOutput
+							s.monitorBeforeOutput = nil
+							s.monitorBeforeOutputMu.Unlock()
+							if gate != nil {
+								close(gate.reached)
+								<-gate.release
+							}
 							wakeKey := fmt.Sprintf("%s-%s", taskID, utilMCPID())
 							outcome, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (MonitorFinishOutcome, error) {
 								if ctx.Err() != nil {
@@ -388,6 +396,12 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		if !drained {
 			closeReads()
 			tail = nil
+			// The output task writes to the relay. Shutdown waits for this
+			// supervisor before the relay closes, so the task must end first;
+			// it stops at the cancellation it observes.
+			if output != nil {
+				<-output
+			}
 		}
 		if !stopped && ctx.Err() == nil {
 			var exitErr *exec.ExitError

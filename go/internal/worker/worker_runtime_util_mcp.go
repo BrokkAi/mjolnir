@@ -150,6 +150,10 @@ type utilMCPService struct {
 	monitorBeforeResolve   *utilMCPMonitorGate
 	monitorBeforeSpawnMu   sync.Mutex
 	monitorBeforeSpawn     *utilMCPMonitorGate
+	// monitorBeforeOutput holds the next output delivery after its
+	// cancellation check and before its relay write (test only).
+	monitorBeforeOutputMu sync.Mutex
+	monitorBeforeOutput   *utilMCPMonitorGate
 }
 
 // utilMCPMonitorGate is the test gate in front of a monitor's spawn: reached
