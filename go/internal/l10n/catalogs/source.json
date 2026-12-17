@@ -8986,6 +8986,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "GitHub Copilot subscription": {
+      "in": [
+        "internal/client/settings_profiles.go"
+      ]
+    },
     "GitHub accepted no SSH key (%s)": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -10732,6 +10737,11 @@
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Mjolnir pins the Copilot CLI version it runs": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>": {
@@ -15773,6 +15783,11 @@
     "Set or show whether the operator is away": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Set storeTokenPlaintext in %s, so Copilot CLI keeps this login in config.json, where Mjolnir sessions read it.": {
+      "in": [
+        "internal/accounts/harness_login.go"
       ]
     },
     "Set up Git identity": {

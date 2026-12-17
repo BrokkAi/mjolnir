@@ -218,6 +218,8 @@ func LocateNativeSession(
 	switch harness {
 	case core.HarnessKindMcode:
 		return LocatedNativeSession{}, errors.New("MiniMax Code native session import is unsupported")
+	case core.HarnessKindCopilot:
+		return LocatedNativeSession{}, errors.New("Copilot CLI native session import is unsupported")
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		root, err := checkpoint.MuseSessionsRoot(home)
 		if err != nil {
@@ -315,6 +317,8 @@ func ReadNativeTranscript(harness core.HarnessKind, sourcePath string) (ClaudeTr
 	switch harness {
 	case core.HarnessKindMcode:
 		return ClaudeTranscript{}, errors.New("MiniMax Code native session import is unsupported")
+	case core.HarnessKindCopilot:
+		return ClaudeTranscript{}, errors.New("Copilot CLI native session import is unsupported")
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return readMuseTranscript(sourcePath, sourcePath)
 	case core.HarnessKindCodex:
@@ -371,7 +375,7 @@ func NativeSourceImportIssue(harness core.HarnessKind, path string) *string {
 // SupportsNativeSessionImport reports whether the native importer can scan
 // this harness's sessions.
 func SupportsNativeSessionImport(harness core.HarnessKind) bool {
-	return harness != core.HarnessKindMcode
+	return harness != core.HarnessKindMcode && harness != core.HarnessKindCopilot
 }
 
 // ScanNativeSessions scans a harness home newest first, reporting after
@@ -401,7 +405,7 @@ func ScanNativeSessions(
 		}
 	}
 	switch harness {
-	case core.HarnessKindMcode:
+	case core.HarnessKindMcode, core.HarnessKindCopilot:
 		return nil
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		root, err := checkpoint.MuseSessionsRoot(home)

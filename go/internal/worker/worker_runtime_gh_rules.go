@@ -81,7 +81,8 @@ func configureNativeRules(root string, sessionID string, home string, harness co
 			return ghRulesConfigureCodex(home, approval.Value)
 		case core.HarnessKindKimi, core.HarnessKindGrok:
 			return configureTomlGhRules(home, harness)
-		case core.HarnessKindClaude, core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity, core.HarnessKindMcode:
+		case core.HarnessKindClaude, core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity, core.HarnessKindMcode,
+			core.HarnessKindCopilot:
 			return nil
 		}
 		return nil

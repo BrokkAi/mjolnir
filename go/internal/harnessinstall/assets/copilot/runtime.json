@@ -1,0 +1,10 @@
+{
+  "version": "1.0.128",
+  "platforms": {
+    "linux-x86_64": {"filename":"copilot-linux-x64.tar.gz","sha256":"9447e637f62009e9147de6708f147a90104d61bbc1fc8a1ace9de5bea32922db"},
+    "linux-aarch64": {"filename":"copilot-linux-arm64.tar.gz","sha256":"0577f2192cd971085c6dbedd503c8b31430168c939baaf55437489dcf3680789"},
+    "macos-x86_64": {"filename":"copilot-darwin-x64.tar.gz","sha256":"c22316ec422fb52788f48f85816225f265cde20cc89d8f6101cdc6855591d466"},
+    "macos-aarch64": {"filename":"copilot-darwin-arm64.tar.gz","sha256":"0f3b25a8bb122d748a3ed09338be6aac849530ab58484966e80c72e33c7504e6"},
+    "windows-x86_64": {"filename":"copilot-win32-x64.zip","sha256":"1ae82eb2df4861f198b94fab2c4293fff50ea54a2c212d11698019ce3b32c034"}
+  }
+}

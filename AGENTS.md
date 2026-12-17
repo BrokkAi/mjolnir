@@ -461,6 +461,13 @@ the corresponding managed-install assets, under
   `_meta.antigravity.eagerMcpServers`.
 - Muse: update `go/internal/harnessinstall/assets/muse/runtime.json`, which the
   managed installer uses to verify the native binary.
+- Copilot CLI: update `CopilotVersion` and
+  `go/internal/harnessinstall/assets/copilot/runtime.json` (digests from the
+  release's assets). Recheck `copilotCommandsUnderApprovals` in
+  `go/internal/core/acp_surface.go` against the new version's ACP
+  `available_commands_update` and `copilot help permissions`: no command that
+  can change approvals, directories, MCP servers, plugins or hooks may be on
+  it.
 - dsh-acp: update `DshACPVersion` and the `InstallID` of
   `Pin(HarnessKindDsh)` in `go/internal/core/harness_runtime.go`, then
   regenerate `go/internal/harnessinstall/assets/harnesses/dsh/{package.json,package-lock.json}`

@@ -10,6 +10,8 @@ package core
 
 import (
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/BrokkAi/acp-go/schema"
 )
@@ -225,7 +227,7 @@ func (s *AcpSessionSurface) BeginPlanModeChange(active bool) {
 	s.planModeChangePending = true
 	mode := s.executionModeID()
 	if active {
-		mode = "plan"
+		mode = s.planModeID()
 	}
 	s.currentMode = &mode
 }
@@ -234,7 +236,7 @@ func (s *AcpSessionSurface) FinishPlanModeChange(active bool) {
 	s.planModeChangePending = false
 	mode := s.executionModeID()
 	if active {
-		mode = "plan"
+		mode = s.planModeID()
 	}
 	s.currentMode = &mode
 	// Claude and Kimi carry their execution mode on the same selector as
@@ -256,10 +258,97 @@ func (s *AcpSessionSurface) executionModeID() string {
 			return "build"
 		case HarnessKindDsh:
 			return "agent"
+		case HarnessKindCopilot:
+			return CopilotAgentMode
 		default:
 		}
 	}
 	return "default"
+}
+
+// CopilotAgentMode and CopilotPlanMode are Copilot CLI's normal and Plan
+// modes. Copilot names its modes with the ACP documentation's URLs rather
+// than bare words, on both its `mode` config option and its session modes.
+const (
+	CopilotAgentMode = "https://agentclientprotocol.com/protocol/session-modes#agent"
+	CopilotPlanMode  = "https://agentclientprotocol.com/protocol/session-modes#plan"
+)
+
+// copilotCommandsUnderApprovals is the Copilot CLI 1.0.128 slash commands a
+// prompt may start with under configured approvals. None of them lets
+// Copilot act without asking, widens the directories it may reach, adds MCP
+// servers, plugins, skills or hooks, or shares the session. Re-check the
+// list when the pin changes.
+var copilotCommandsUnderApprovals = []string{
+	"blame", "compact", "context", "init", "list-dirs", "model", "plan", "rename",
+	"research", "reset-allowed-tools", "review", "rubber-duck", "security-review", "usage",
+}
+
+// PolicyRefusedCommand is the harness command a prompt starts with that the
+// session's execution policy does not let through, if any.
+//
+// Copilot CLI's `/allow-all`, `/yolo`, `/permissions` and `/autopilot` turn
+// on approval of every tool from inside a prompt, with no config change the
+// worker could refuse, and its `permissions.disableBypassPermissionsMode`
+// setting does not stop them. Copilot reads a command at the start of a
+// prompt's text, after leading white space and in any letter case, and
+// accepts commands it does not advertise (`/yolo`), so under configured
+// approvals only the commands in copilotCommandsUnderApprovals pass. Text
+// after the name other than white space (`/yolo/`, `/yolo.`) makes no
+// command, and a prompt starting with `!` asks for permission as a tool
+// call does (1.0.128).
+func PolicyRefusedCommand(harness HarnessKind, policy ExecutionPolicy, prompt []schema.ContentBlock) (string, bool) {
+	if harness != HarnessKindCopilot || policy != ExecutionPolicyConfiguredApprovals {
+		return "", false
+	}
+	// Copilot reads a byte order mark as white space, around the name as well
+	// as before it. This guard reads every invisible format character so,
+	// which can only refuse more.
+	blank := func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) }
+	for _, block := range prompt {
+		if block.Kind != schema.ContentBlockKindText || block.Text == nil {
+			continue
+		}
+		text := strings.TrimLeftFunc(block.Text.Text, blank)
+		if text == "" {
+			// Copilot does not join blocks into a command, but a blank one
+			// is skipped so that never decides it.
+			continue
+		}
+		// Copilot reads the command from the prompt's first text.
+		rest, ok := strings.CutPrefix(text, "/")
+		if !ok {
+			return "", false
+		}
+		end := strings.IndexFunc(rest, blank)
+		if end < 0 {
+			end = len(rest)
+		}
+		name := strings.ToLower(rest[:end])
+		// A path such as `/tmp/x` or a lone slash names no command.
+		if name == "" || strings.ContainsRune(name, '/') || slices.Contains(copilotCommandsUnderApprovals, name) {
+			return "", false
+		}
+		return name, true
+	}
+	return "", false
+}
+
+// planModeID is the mode id that is Plan for this session's harness.
+func (s *AcpSessionSurface) planModeID() string {
+	if s.harnessKind == nil {
+		return "plan"
+	}
+	return s.harnessKind.PlanModeID()
+}
+
+// PlanModeID is the mode id that is Plan for this harness: `plan` everywhere
+// but Copilot CLI, whose ids are URLs.
+func (k HarnessKind) PlanModeID() string {
+	if k == HarnessKindCopilot {
+		return CopilotPlanMode
+	}
+	return "plan"
 }
 
 func (s *AcpSessionSurface) SupportsPlanMode() bool {
@@ -269,7 +358,7 @@ func (s *AcpSessionSurface) SupportsPlanMode() bool {
 
 func (s *AcpSessionSurface) PlanModeActive() bool {
 	mode, ok := s.CurrentMode()
-	return s.SupportsPlanMode() && ok && mode == "plan"
+	return s.SupportsPlanMode() && ok && mode == s.planModeID()
 }
 
 // PlanControl returns the call that turns plan mode on or off, or a non-nil
@@ -309,14 +398,14 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 			return PlanControlSetConfig{Key: "mode", Value: value}, nil
 		}
 		return failure(PlanControlErrorIncompatible)
-	case HarnessKindOpenCode, HarnessKindDsh:
-		// OpenCode and dsh-acp advertise their modes as a `mode` select
-		// whose normal value is not `default`, so Hel's plan toggle maps
-		// onto that value instead.
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindCopilot:
+		// OpenCode, dsh-acp and Copilot CLI advertise their modes as a
+		// `mode` select whose normal value is not `default`, so Hel's plan
+		// toggle maps onto that value instead.
 		execution := s.executionModeID()
 		if s.exactConfigHasPair("mode", execution) {
 			if active {
-				return PlanControlSetConfig{Key: "mode", Value: "plan"}, nil
+				return PlanControlSetConfig{Key: "mode", Value: s.planModeID()}, nil
 			}
 			return PlanControlSetConfig{Key: "mode", Value: execution}, nil
 		}
@@ -405,9 +494,10 @@ func (s *AcpSessionSurface) exactConfigHasPlanPair(key string) bool {
 }
 
 func (s *AcpSessionSurface) exactConfigHasPair(key, other string) bool {
+	plan := s.planModeID()
 	return slices.ContainsFunc(s.configOptions, func(option schema.SessionConfigOption) bool {
 		return string(option.ID) == key &&
-			SelectContains(&option, "plan") &&
+			SelectContains(&option, plan) &&
 			SelectContains(&option, other)
 	})
 }

@@ -979,7 +979,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		}
 		// A saved mode counts only as evidence that Plan was on when policy
 		// owns it.
-		if mode == "plan" || !policyHasMode {
+		if mode == harness.PlanModeID() || !policyHasMode {
 			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, mode, &configOptions, modes); err != nil {
 				return nil, err
 			}
@@ -992,7 +992,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	// or restored context put Plan back above, through its saved mode or its
 	// saved selectors; a new session does not start in it.
 	sync := PolicySyncAlways
-	if current := currentSessionMode(configOptions, modes); (resumed || reset != nil) && current != nil && *current == "plan" {
+	if current := currentSessionMode(configOptions, modes); (resumed || reset != nil) && current != nil && *current == harness.PlanModeID() {
 		sync = PolicySyncIfDrifted
 	}
 	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, sync)
@@ -1476,7 +1476,7 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 	spec := s.spec
 	key, value := request.Key, request.Value
-	if !policyPermits(s.enforcement, s.configOptions, &key, value) {
+	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, &key, value) {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
 	}
 	previousModel, hadModel := sessionModel(s.configOptions)
@@ -1518,7 +1518,7 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 
 func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) error {
 	modeID := request.ModeID
-	if !policyPermits(s.enforcement, s.configOptions, nil, modeID) {
+	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, nil, modeID) {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
 	}
 	advertised := s.modes != nil && slices.ContainsFunc(s.modes.AvailableModes, func(mode schema.SessionMode) bool {
@@ -1592,6 +1592,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		}
 	}
 	prompt = promptForHarness(harness, prompt)
+	if command, refused := core.PolicyRefusedCommand(harness, spec.ExecutionPolicy, prompt); refused {
+		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, requestID, policyRefusedCommand(harness, command))
+	}
 	updatesBefore := s.agentOutputCount.get()
 	s.lastAgentMessage.clear()
 	// A prompt asking the harness to compact its context is answered by
@@ -2144,6 +2147,12 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
+				if name, refused := core.PolicyRefusedCommand(spec.Harness, spec.ExecutionPolicy, command.SteeringPrompt.Prompt); refused {
+					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, policyRefusedCommand(spec.Harness, name)); err != nil {
+						return nil, true, err
+					}
+					continue
+				}
 				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt, s.usePromptSteering)
 				pendingSteer = &steer
 				stopTimer(&steeringDeadline)
@@ -2165,6 +2174,12 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
 				if command.SteeringPrompt != nil {
+					if name, refused := core.PolicyRefusedCommand(spec.Harness, spec.ExecutionPolicy, command.SteeringPrompt.Prompt); refused {
+						if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, policyRefusedCommand(spec.Harness, name)); err != nil {
+							return nil, true, err
+						}
+						continue
+					}
 					if !s.steeringSupported || cancelDeadline != nil {
 						if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
 							"Steering is not available. The prompt remains queued; cancel the turn explicitly to apply it next."); err != nil {

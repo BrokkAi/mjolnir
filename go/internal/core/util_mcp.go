@@ -55,7 +55,7 @@ func UtilMcpCapabilitiesForLaunch(harness HarnessKind, githubSubscribe bool) Uti
 		capabilities = []UtilMcpCapability{UtilMcpCapabilityWebFetch, UtilMcpCapabilityMonitor, UtilMcpCapabilityCron, UtilMcpCapabilityScheduleWakeup}
 	case HarnessKindAntigravity:
 		capabilities = []UtilMcpCapability{UtilMcpCapabilityWebFetch, UtilMcpCapabilityMonitor}
-	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindGrok:
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindGrok, HarnessKindCopilot:
 		capabilities = []UtilMcpCapability{UtilMcpCapabilityMonitor, UtilMcpCapabilityCron, UtilMcpCapabilityScheduleWakeup}
 	case HarnessKindKimi:
 		capabilities = []UtilMcpCapability{UtilMcpCapabilityMonitor, UtilMcpCapabilityScheduleWakeup}

@@ -982,7 +982,8 @@ func profileUtilityFamily(profile *core.HarnessProfile) (utilityFamily, bool) {
 	// Claude exposes no direct inference client. OpenCode is a
 	// multi-provider aggregator with no inference client of its own, and
 	// neither it nor Antigravity serves Mjolnir's utility work.
-	case core.HarnessKindClaude, core.HarnessKindOpenCode, core.HarnessKindAntigravity, core.HarnessKindMcode:
+	case core.HarnessKindClaude, core.HarnessKindOpenCode, core.HarnessKindAntigravity, core.HarnessKindMcode,
+		core.HarnessKindCopilot:
 		return 0, false
 	}
 	panic(fmt.Sprintf("unclassified harness kind %v", profile.Kind))
@@ -1174,7 +1175,8 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 		return anvilclient.NewOpenAiClientWithDeepseekReasoningSupport(baseURL, key, http.Header{}), nil
 	// Claude exposes no direct utility inference client independent of its
 	// coding-agent session; OpenCode, Antigravity and mcode have none either.
-	case core.HarnessKindClaude, core.HarnessKindOpenCode, core.HarnessKindAntigravity, core.HarnessKindMcode:
+	case core.HarnessKindClaude, core.HarnessKindOpenCode, core.HarnessKindAntigravity, core.HarnessKindMcode,
+		core.HarnessKindCopilot:
 		return nil, nil
 	}
 	panic(fmt.Sprintf("unclassified harness kind %v", profile.Kind))

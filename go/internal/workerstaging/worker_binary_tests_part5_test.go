@@ -572,6 +572,21 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"sessions/dsh-0123.json", false},
 			{"sessions/.dsh-0123.4567.tmp", false},
 		}
+	case core.HarnessKindCopilot:
+		// Copilot keeps its sessions, logs, its session index and its
+		// downloaded plugins beside its configuration.
+		return []fixtureEntry{
+			{"config.json", true},
+			{"settings.json", true},
+			{"mcp-config.json", true},
+			{"copilot-instructions.md", true},
+			{"agents/reviewer.agent.md", true},
+			{"skills/review/SKILL.md", true},
+			{"session-state/0123/events.jsonl", false},
+			{"session-store.db", false},
+			{"logs/process-1.log", false},
+			{"installed-plugins/marketplace.json", false},
+		}
 	}
 	panic(fmt.Sprintf("no fixture home for %v", kind))
 }

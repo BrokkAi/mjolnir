@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -192,6 +193,15 @@ func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harne
 				map[string]any{"value": "deny", "name": "Deny sensitive tools"},
 			}})
 	}
+	// Copilot CLI carries its approval policy on `allow_all`.
+	if harness == core.HarnessKindCopilot {
+		options = append(options, map[string]any{"id": "allow_all", "name": "Allow all", "category": "permissions", "type": "select",
+			"currentValue": "off", "options": []any{
+				map[string]any{"value": "off", "name": "Off"},
+				map[string]any{"value": "auto", "name": "Auto"},
+				map[string]any{"value": "on", "name": "On"},
+			}})
+	}
 	opening := probe.message()
 	if opening["method"] != "session/new" {
 		t.Fatalf("open = %v", opening)
@@ -207,6 +217,9 @@ func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harne
 		}
 		if harness == core.HarnessKindAntigravity {
 			modes = append(modes, map[string]any{"id": "default", "name": "Default"})
+		}
+		if harness == core.HarnessKindCopilot {
+			modes = append(modes, map[string]any{"id": core.CopilotAgentMode, "name": "Agent"})
 		}
 		probe.result(opening, map[string]any{"sessionId": "plan-session", "configOptions": options, "modes": map[string]any{
 			"currentModeId": "plan", "availableModes": modes,
@@ -588,10 +601,10 @@ func TestAModeAliasIsCheckedAgainstTheSelectorItReaches(t *testing.T) {
 	}})
 	guardian := claudeEnforcement(core.ExecutionPolicyConfiguredApprovals)
 	for _, key := range []string{"mode", "interaction_mode"} {
-		if policyPermits(guardian, options, &key, "bypassPermissions") {
+		if policyPermits(core.HarnessKindClaude, guardian, options, &key, "bypassPermissions") {
 			t.Fatal(key)
 		}
-		if !policyPermits(guardian, options, &key, "plan") {
+		if !policyPermits(core.HarnessKindClaude, guardian, options, &key, "plan") {
 			t.Fatal(key)
 		}
 	}
@@ -622,10 +635,10 @@ func TestAGuardianModeSelectorStaysOwnedWithoutAutoOnOffer(t *testing.T) {
 		t.Fatalf("owned = %v", keys)
 	}
 	key := "mode"
-	if policyPermits(guardian, options, &key, "bypassPermissions") {
+	if policyPermits(core.HarnessKindClaude, guardian, options, &key, "bypassPermissions") {
 		t.Fatal("bypass must be refused")
 	}
-	if !policyPermits(guardian, options, &key, "plan") {
+	if !policyPermits(core.HarnessKindClaude, guardian, options, &key, "plan") {
 		t.Fatal("plan must be permitted")
 	}
 }
@@ -646,9 +659,106 @@ func TestAnUncategorizedModeSelectorIsPolicyOwned(t *testing.T) {
 		t.Fatalf("owned = %v", keys)
 	}
 	key := "mode"
-	if policyPermits(guardian, options, &key, "bypassPermissions") {
+	if policyPermits(core.HarnessKindClaude, guardian, options, &key, "bypassPermissions") {
 		t.Fatal("bypass must be refused")
 	}
+}
+
+// Copilot CLI's Autopilot mode turns allow-all on by itself, so under
+// configured approvals neither it nor any allow-all value but `off` may be
+// chosen from outside the worker. Options as Copilot CLI 1.0.128 sends them.
+func TestCopilotAutopilotAndAllowAllAreRefusedUnderConfiguredApprovals(t *testing.T) {
+	const modes = "https://agentclientprotocol.com/protocol/session-modes#"
+	options := decodeAs[[]schema.SessionConfigOption](t, []any{
+		map[string]any{"type": "select", "id": "mode", "name": "Mode", "category": "mode", "currentValue": modes + "agent",
+			"options": []any{
+				map[string]any{"value": modes + "agent", "name": "Agent"},
+				map[string]any{"value": modes + "plan", "name": "Plan"},
+				map[string]any{"value": modes + "autopilot", "name": "Autopilot"},
+			}},
+		map[string]any{"type": "select", "id": "allow_all", "name": "Permissions", "category": "permissions", "currentValue": "off",
+			"options": []any{
+				map[string]any{"value": "off", "name": "Manual"},
+				map[string]any{"value": "auto", "name": "Assisted"},
+				map[string]any{"value": "on", "name": "Allow All"},
+			}},
+	})
+	enforcement, ok := core.HarnessKindCopilot.ExecutionEnforcement(core.ExecutionPolicyConfiguredApprovals)
+	if !ok {
+		t.Fatal("configured approvals are not enforced")
+	}
+	for _, change := range []struct {
+		key     string
+		value   string
+		permits bool
+	}{
+		{"mode", modes + "autopilot", false},
+		{"mode", modes + "plan", true},
+		{"mode", modes + "agent", true},
+		{"allow_all", "on", false},
+		{"allow_all", "auto", false},
+		{"allow_all", "off", true},
+	} {
+		if got := policyPermits(core.HarnessKindCopilot, &enforcement, options, &change.key, change.value); got != change.permits {
+			t.Errorf("set_config_option %s=%s permitted = %v", change.key, change.value, got)
+		}
+	}
+	// The legacy session/set_mode path reaches the same selector.
+	if policyPermits(core.HarnessKindCopilot, &enforcement, options, nil, modes+"autopilot") {
+		t.Error("set_mode autopilot permitted")
+	}
+}
+
+// Copilot CLI 1.0.128 turns on approval of every tool for these prompts,
+// after leading white space and in any letter case, without a config change
+// the worker could refuse. Under configured approvals none may reach it;
+// its harmless commands and text that only starts with a path still do, and
+// an unconstrained session sends every prompt.
+func TestCopilotPermissionCommandsNeverReachItUnderConfiguredApprovals(t *testing.T) {
+	send := func(probe *planProbe, id, text string) {
+		probe.command(CommandRequestPrompt{RequestID: id, Prompt: textPrompt(text)})
+	}
+	sent := func(probe *planProbe, id, text string) {
+		t.Helper()
+		send(probe, id, text)
+		prompt := probe.message()
+		blocks, _ := jsonAt(prompt, "params", "prompt").([]any)
+		if prompt["method"] != "session/prompt" || len(blocks) != 1 || jsonAt(blocks[0], "text") != text {
+			t.Fatalf("%q: prompt = %v", text, prompt)
+		}
+		probe.answered(prompt)
+		for {
+			if finished, ok := probe.event().(core.RuntimeEventPromptFinished); ok && finished.RequestID == id {
+				break
+			}
+		}
+	}
+	guarded := planProbeWithHarness(t, core.ExecutionPolicyConfiguredApprovals, false, core.HarnessKindCopilot)
+	for i, text := range []string{" /YOLO", "\n/allow-all", "\ufeff/allow-all", "/allow-all\ufeff/", "/permissions allow-all", "/autopilot", "/add-dir /"} {
+		id := fmt.Sprintf("refused-%d", i)
+		send(guarded, id, text)
+		for refused := false; !refused; {
+			switch event := guarded.event().(type) {
+			case core.RuntimeEventCommandRejected:
+				if event.RequestID != id || !strings.Contains(event.Message, "permission policy") {
+					t.Fatalf("%q: rejected = %+v", text, event)
+				}
+				refused = true
+			case core.RuntimeEventPromptFinished:
+				t.Fatalf("%q reached Copilot", text)
+			default:
+			}
+		}
+		guarded.noMessage()
+	}
+	for i, text := range []string{"/compact", "/tmp/build.log shows the failure"} {
+		sent(guarded, fmt.Sprintf("sent-%d", i), text)
+	}
+	guarded.close()
+
+	unconstrained := planProbeWithHarness(t, core.ExecutionPolicyUnconstrained, false, core.HarnessKindCopilot)
+	sent(unconstrained, "unconstrained", "/allow-all")
+	unconstrained.close()
 }
 
 // A model whose catalogue omits Auto has refused it as plainly as an error

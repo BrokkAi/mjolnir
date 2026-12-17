@@ -11,7 +11,6 @@
 package accounts
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -132,7 +131,7 @@ func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecut
 	if !snapshot.Present {
 		return core.LoginStatusSignedIn{}
 	}
-	if !json.Valid(bytes) {
+	if !core.CredentialIsJSON(profile.Kind, bytes) {
 		return core.LoginStatusUnknown{Detail: "the credential file is not valid JSON"}
 	}
 	expiry, ok := core.CredentialExpiry(profile.Kind, bytes)

@@ -1,6 +1,6 @@
 ---
 title: Profiles and harnesses
-description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, and MiniMax Code accounts, credentials, skills, runtimes, and quota reporting.
+description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, and Copilot CLI accounts, credentials, skills, runtimes, and quota reporting.
 ---
 
 A profile connects Mjolnir to one installed coding-agent harness and one account.
@@ -170,6 +170,7 @@ the model mix and quota charging stay comparable.
 | DSH | `dsh` | `DSH_ACP_DATA_DIR` | `~/.dsh` | `DEEPSEEK_API_KEY` saved in DSH, or in the environment | yes (Mjolnir guardian) |
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
 | MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` in the profile environment | yes (Mjolnir guardian) |
+| Copilot CLI (experimental) | `copilot` | `COPILOT_HOME` | `~/.copilot` | a login under `authTokens` in `config.json`, or `COPILOT_GITHUB_TOKEN` | yes (Mjolnir guardian) |
 
 `muse` and `muse-native` both drive the same
 Muse Code installation, through the external `@brokkai/muse-acp` bridge and
@@ -231,6 +232,91 @@ Antigravity's Auto mode uses its own reviewer for commands leaving its terminal
 sandbox; unconstrained targets use its skip-permissions mode. See
 [Security boundaries](/security/). Antigravity offers Mjolnir delegation or
 None, not a Native sub-agent choice.
+
+## Copilot CLI
+
+**Experimental.** Copilot CLI support is new, and its ACP mode is still a
+public preview on GitHub's side. It has been exercised on Linux bare targets;
+containers, SSH hosts, macOS and Windows have not been tested yet. Please
+report what you find in
+[issue #1511](https://github.com/BrokkAi/mjolnir/issues/1511).
+
+Mjolnir runs Copilot CLI as `copilot --acp`. An ambient installation on PATH
+or at `~/.local/bin/copilot` on the target (where GitHub's install script puts
+it) is used as it is. Otherwise Mjolnir uses its managed runtime, pinned to
+GitHub Copilot CLI 1.0.128: the worker downloads the release archive for the
+target's platform from GitHub, checks it against the SHA-256 digest Mjolnir
+ships, and installs it in its own cache; it needs no Node.js. A managed launch
+sets `COPILOT_AUTO_UPDATE=false`, so Copilot does not replace it. Mjolnir was
+tested against 1.0.128; an older `copilot` may not start Mjolnir's MCP servers
+(1.0.105 refused them), and a newer one's new slash commands are refused under
+configured approvals until Mjolnir knows them.
+
+A profile needs a GitHub account with a Copilot subscription. It can sign in
+either way:
+
+- Copilot's own login. `mj login --profile <profile>` runs `copilot login`
+  against the profile home, with the same `copilot` a session would run
+  (`--cli` uses the one on PATH). Mjolnir copies `config.json` into each session's
+  home, so the login must be stored there in plain text rather than in an OS
+  credential store such as the macOS Keychain. Before running `copilot
+  login`, Mjolnir sets `"storeTokenPlaintext": true` in the profile's
+  `settings.json` and says so. A token in the environment does not stand in
+  for this login: `mj login` leaves `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and
+  `GITHUB_TOKEN` out of the command's environment.
+- A token in `COPILOT_GITHUB_TOKEN`: a GitHub CLI token (`gh auth token`), or
+  a fine-grained personal access token with the "Copilot Requests"
+  permission. Classic `ghp_` tokens do not work. Put it in `secrets.toml` and
+  add `COPILOT_GITHUB_TOKEN = { from_secret = "COPILOT_GITHUB_TOKEN" }` under
+  `[profiles.<profile>.environment]`. The profile's `environment` is the only
+  source: a token exported where the daemon or a target's login shell runs is
+  not used, so it cannot override a profile's own login.
+
+```toml
+[profiles.copilot]
+kind = "copilot"
+home = "~/.copilot"
+
+[profiles.copilot.environment]
+COPILOT_GITHUB_TOKEN = { from_secret = "COPILOT_GITHUB_TOKEN" }
+```
+
+A session keeps the login it started with: Copilot's `config.json` records no
+time Mjolnir could use to tell a newer login from an older one, so signing in
+again reaches new sessions only.
+
+Copilot also reads `GH_TOKEN` and `GITHUB_TOKEN`, but Mjolnir never passes
+those to a harness: inside a session they belong to the session's own GitHub
+access, which may be a token Copilot cannot use.
+
+On configured-approval targets Mjolnir sets Copilot's `allow_all` option to
+`off` and keeps the session in Copilot's Agent or Plan mode, so the tool, path
+and URL requests Copilot would otherwise approve itself ask through Mjolnir,
+where the [Mjolnir guardian](/security/#the-mjolnir-guardian) can review them. Copilot's
+Autopilot mode, which approves everything itself, is refused there, and
+`COPILOT_ALLOW_ALL` from a target's login shell never reaches Copilot. Copilot
+also changes these from inside a prompt that starts with one of its commands,
+such as `/allow-all`, `/yolo`, `/permissions` or `/autopilot`, so on these
+targets Mjolnir does not send a prompt that starts with a Copilot command
+other than `/blame`, `/compact`, `/context`, `/init`, `/list-dirs`, `/model`,
+`/plan`, `/rename`, `/research`, `/reset-allowed-tools`, `/review`,
+`/rubber-duck`, `/security-review` or `/usage`, and says why. Unconstrained
+targets set `allow_all` to `on` and send every prompt. Copilot's own `auto`
+approval setting, an LLM review that GitHub says is not a security boundary,
+is never used.
+
+Mjolnir's MCP servers (messaging, decisions and the utility tools) reach
+Copilot over ACP; the push review gate is not offered yet. Copilot reports no
+model choices over ACP, so it cannot serve as a sub-agent model, and sessions
+use Copilot's own sub-agents by default. Mjolnir delegation from a Copilot
+session to children on other profiles has not been tested. Copilot's ACP mode accepts no additional directories,
+so a session works in its working directory alone: Mjolnir's project memory
+and tool caches outside it are withheld, and the session says so when it
+starts. Token usage is recorded per turn. Copilot's premium
+request allowance is not read, so the profile shows quota as unavailable.
+Checkpoints carry the session's `session-state/<id>/` directory, without
+Copilot's lock files. Native import of Copilot sessions made outside Mjolnir
+is not supported yet.
 
 ## Codex on Amazon Bedrock
 
@@ -960,6 +1046,7 @@ that harness as an ACP agent. It reads the methods the bridge advertises:
 | OpenCode | Runs the pinned `opencode auth login --standalone` |
 | DSH | none; `mj login` refuses the profile, which authenticates with `DEEPSEEK_API_KEY` |
 | MiniMax Code | none; `mj login` refuses the profile, which authenticates with `MINIMAX_API_KEY` |
+| Copilot CLI | Runs `copilot login` against the profile home; see [Copilot CLI](#copilot-cli) for where the login must be stored |
 
 Use `--method <id>` when a bridge advertises several methods. Use `--cli` to
 skip ACP and run the harness command found on `PATH`, which is the behavior of
@@ -1039,6 +1126,7 @@ from the profile home:
 | Antigravity | `antigravity-cli/antigravity-oauth-token`, `AGENTS.md`, `skills/` |
 | DSH | `AGENTS.md`, `skills/` (staged, but DSH does not read skills) |
 | MiniMax Code | `AGENTS.md`, `skills/`, and a generated `config.yaml` that reads `MINIMAX_API_KEY` |
+| Copilot CLI | `config.json`, `settings.json`, `mcp-config.json`, `copilot-instructions.md`, `skills/`, `agents/` |
 
 Staging follows symbolic links: a linked file or directory is copied with the
 contents of its target, even when the target is outside the harness home. A link
@@ -1379,6 +1467,7 @@ while the pane has focus. **Refresh** runs the same refresh as
 | OpenCode | No published quota endpoint; the profile shows an unavailable reading. |
 | DSH | No quota endpoint; DeepSeek bills by usage, so the profile shows `API`. |
 | MiniMax Code | M Plan usage windows, read with the profile's `MINIMAX_API_KEY`. |
+| Copilot CLI | Not read yet; the profile shows an unavailable reading. |
 
 `mj quota` prints the same readings in the shell (`--refresh` probes again; `--json` for scripts). When a session stops because its profile ran out, Mjolnir works out the reset time and resumes the session then, unless Jev is off ([Sessions](/sessions/)). You can also move the session to another profile with quota left.
 
@@ -1460,9 +1549,10 @@ without them. Muse Spark can also supply utility inference for cross-harness
 handoffs; see
 [Durability and recovery](/durability/).
 
-- Kimi Code, OpenCode, and DSH have no guardian approval mode of their own;
-  on raw targets the [Mjolnir guardian](/security/#the-mjolnir-guardian)
-  reviews their tool requests. It is not a sandbox, so prefer an isolated
+- Kimi Code, OpenCode, DSH, and Copilot CLI have no guardian approval mode
+  of their own; on raw targets the
+  [Mjolnir guardian](/security/#the-mjolnir-guardian) reviews their tool
+  requests. It is not a sandbox, so prefer an isolated
   [container target](/containers/) or EC2 for untrusted work.
 - OpenCode talks to third-party providers through its own gateway, so it
   publishes no quota endpoint and its profile shows quota as unavailable. It

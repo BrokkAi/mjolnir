@@ -213,7 +213,7 @@ func TestDiscoversDefaultAndOverriddenHomesWithAuthenticationMarkers(t *testing.
 
 func TestAnInstalledHarnessIsOfferedBeforeItsFirstLogin(t *testing.T) {
 	directory := t.TempDir()
-	executor := newScriptedStatusExecutor([]int{1, 1, 1, 1, 1, 0, 1, 1, 1})
+	executor := newScriptedStatusExecutor([]int{1, 1, 1, 1, 1, 0, 1, 1, 1, 1})
 	homes := []DiscoveredHome{}
 
 	discoverInstalledHarnesses(&directory, map[core.HarnessKind]string{}, &homes, executor, func(string) bool { return false })
@@ -239,7 +239,7 @@ func TestAnInstalledHarnessIsOfferedBeforeItsFirstLogin(t *testing.T) {
 // DeepSeek installation.
 func TestAnInstalledDshIsOfferedBeforeItsFirstLogin(t *testing.T) {
 	directory := t.TempDir()
-	executor := newScriptedStatusExecutor([]int{1, 1, 1, 1, 1, 1, 0, 1, 1})
+	executor := newScriptedStatusExecutor([]int{1, 1, 1, 1, 1, 1, 0, 1, 1, 1})
 	homes := []DiscoveredHome{}
 
 	discoverInstalledHarnesses(&directory, map[core.HarnessKind]string{}, &homes, executor, func(string) bool { return false })

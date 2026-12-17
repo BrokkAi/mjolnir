@@ -953,6 +953,15 @@ func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) 
 		requireNoError(t, err)
 		sessionCopy, _, err := core.ReadCredentialFile(kind, endpoint)
 		requireNoError(t, err)
+		if kind == core.HarnessKindCopilot {
+			// Copilot's token carries no expiry or refresh to order two copies
+			// by, so neither overwrites the other: a running session keeps the
+			// login it started with, and a new login reaches new sessions only.
+			if action := core.Reconcile(&profileCopy, &sessionCopy); action != core.SyncActionNone {
+				t.Fatalf("%v: action = %v", kind, action)
+			}
+			continue
+		}
 		if action := core.Reconcile(&profileCopy, &sessionCopy); action != core.SyncActionPush {
 			t.Fatalf("%v: action = %v", kind, action)
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BurntSushi/toml"
+	"github.com/tailscale/hujson"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -150,6 +151,14 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 				}
 			}
 		}
+	case core.HarnessKindCopilot:
+		// The login is in config.json, copied above. settings.json can grant
+		// URLs without asking, run hooks, add plugin marketplaces and open
+		// other local sessions to this one.
+		if err := reviewerStageJSON(source, home, "settings.json",
+			"hooks", "allowedUrls", "extraKnownMarketplaces", "enabledPlugins", "sessionManagementTools"); err != nil {
+			return "", err
+		}
 	default:
 		panic("unreachable: OpenCode, DSH and MiniMax Code stage no reviewer home")
 	}
@@ -199,6 +208,12 @@ func reviewerStageJSON(source, home, file string, remove ...string) error {
 	data, ok, err := reviewerReadOptional(filepath.Join(source, file))
 	if err != nil || !ok {
 		return err
+	}
+	// Copilot CLI's settings.json may hold comments and trailing commas;
+	// standardizing leaves plain JSON as it is.
+	data, err = hujson.Standardize(data)
+	if err != nil {
+		return fmt.Errorf("parse staged reviewer %s: %w", file, err)
 	}
 	value, err := jsonvalue.Parse(data)
 	config, isObject := value.(jsonvalue.Object)
