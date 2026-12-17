@@ -4010,6 +4010,7 @@
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": "La configuración de conexión del destino cambió desde que se suspendió la sesión; restáurala para reanudarla o destruye la sesión",
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": "La política de permisos del destino fija este ajuste. Usa el modo plan para entrar en Plan o salir de él.",
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": "La política de permisos del destino fija este ajuste; usa /plan para cambiar al modo plan",
+    "The turn changed before it could be stopped. To stop the current turn, try again.": "El turno cambió antes de que se pudiera detener. Para detener el turno actual, vuelve a intentarlo.",
     "The unsent text is in the session composer; open the session to retry.": "El texto sin enviar está en el cuadro de redacción de la sesión; abre la sesión para reintentar.",
     "The worker is closing; the goal command was not sent": "El worker se está cerrando; el comando de objetivo no se envió",
     "The worker is closing; this attachment was not processed": "El worker se está cerrando; este archivo adjunto no se procesó",

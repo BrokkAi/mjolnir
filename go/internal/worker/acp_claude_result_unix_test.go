@@ -164,6 +164,15 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 			if message := peer.probe.message(); message["method"] != "session/cancel" {
 				t.Fatalf("message = %v", message)
 			}
+			// The result can reach the relay before CancelApplied does.
+			result := cycleResult(t, "task-notification")
+			rtNoErr(RelayWriteValue(peer.relay, func(relay *DurableRelay) error {
+				return relay.ClaudeTurnResult(&result)
+			}))
+			last := RelayReadValue(peer.relay, func(relay *DurableRelay) core.RelayObservation {
+				return rtLastObservation(t, relay)
+			})
+			rtEqual(t, last.(core.RelayObservationHarnessTurnSettled).Autonomous.StopReason, "cancelled")
 		}
 	}
 }

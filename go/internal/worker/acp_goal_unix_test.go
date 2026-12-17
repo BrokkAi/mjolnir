@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -791,6 +792,89 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 				}
 			}
 			goalAwaitStopped(t, requests, events, runtime)
+		}
+	}
+}
+
+// The bridge sees execution updates before the relay journals them. Hold
+// the relay on the first turn while a permission answer delays Stop.
+func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
+	for _, origin := range []string{"autonomous", "prompt", "resume"} {
+		transitions := []string{"same", "successor"}
+		if origin != "resume" {
+			transitions = append(transitions, "idle")
+		}
+		for _, next := range transitions {
+			t.Run(origin+"/"+next, func(t *testing.T) {
+				durable := rtMust(openRelay(t, t.TempDir(), session, "test"))
+				durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+				if origin == "prompt" {
+					submitRelay(durable, "goal-prompt", prompt("/goal finish"))
+					rtMust(durable.ClaimPendingCommands(true))
+				}
+				relay := newTestRelayCell(t, durable)
+				owner := weak.Make(relay)
+				spec := acpDriveSpec("codex", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, t.TempDir())
+				spec.TerminalOwner = &owner
+				queue := newRuntimeEventQueue(4)
+				events := RuntimeEventSenderFrom(queue)
+				pending := DefaultPendingElicitations()
+				s := servedSession{spec: &spec, pending: &pending, terminals: rtMust(NewTerminalRegistry(events))}
+				update := func(status, id string) {
+					rtNoErr(publish(t.Context(), &spec, events, map[string]any{
+						"execution": map[string]any{"version": 1, "status": status, "turnId": id},
+					}))
+				}
+				if origin == "resume" {
+					update("idle", "")
+				} else {
+					update("running", "first")
+				}
+				event, _ := goalNext(t, queue.rx, 5*time.Second)
+				goalRecord(t, relay, map[string]core.RelayCommand{}, event)
+				claimed := RelayWriteValue(relay, func(r *DurableRelay) []core.ClaimedRelayCommand {
+					if origin == "resume" {
+						submitRelay(r, "goal-resume-by-user", core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+						rtMust(r.ClaimPendingCommands(true))
+					}
+					if origin == "prompt" {
+						rtMust(r.RecordCommandCompleted("goal-prompt", rtPromptOutcome("end_turn")))
+					}
+					submitRelay(r, "interrupt", r.OperationalState().TurnControls.Interrupt)
+					return rtMust(r.ClaimPendingCommands(true))
+				})
+				rtEqual(t, len(claimed), 1)
+				request := acpCommand(&claimed[0]).(CommandRequestCancelUnpromptedTurn)
+				withdrawn, finish := pending.beginReview().settleAllow(t.Context())
+				t.Cleanup(finish)
+				rtEqual(t, withdrawn, false)
+				releases := relay.Releases()
+				started := make(chan bool, 1)
+				go func() { started <- s.beginUnpromptedCancel(request) }()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				rtNoErr(releases.Changed(ctx))
+				switch next {
+				case "idle":
+					update("idle", "first")
+				case "successor":
+					update("running", "second")
+				}
+				finish()
+				select {
+				case got := <-started:
+					rtEqual(t, got, next == "same")
+				case <-ctx.Done():
+					t.Fatal("stop did not resume after the permission write")
+				}
+				if next != "same" {
+					ticket := pending.beginReview()
+					if ticket == nil {
+						t.Fatal("a stale stop withdrew permissions")
+					}
+					ticket.Close()
+				}
+			})
 		}
 	}
 }

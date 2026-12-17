@@ -513,6 +513,9 @@ type DurableRelay struct {
 	// open a turn. The runtime sets this from the configured harness right
 	// after open.
 	harnessTurns HarnessTurnPolicy
+	// The last targeted stop that passed the ACP inbox's ownership check.
+	// Only relevant while that command is in flight on this worker.
+	acpStopID string
 	// backgroundWork is where commands the agent left running are read from.
 	backgroundWork BackgroundWorkPolicy
 	// foregroundTools are tool calls that still report pending or
@@ -548,7 +551,7 @@ type DurableRelay struct {
 	// task identity (airTaskKey).
 	airTasks map[string]*AirTaskEntry
 	// pendingSettleFacts are work facts the coordinator observed for the
-	// runtime event it is about to apply (see EventSettlesAutonomousTurn).
+	// runtime event it is about to apply (see needsAutonomousTurnCapture).
 	// Only a settlement of a turn the harness started on its own takes them;
 	// every event application replaces them, so a stale observation never
 	// reaches a later turn.
@@ -2517,7 +2520,6 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 		return r.snapshot.LatestOrdinal, nil
 	}
 	update = *held
-	nativeBefore := r.snapshot.Goal.Running()
 	nativeAfter := r.snapshot.Goal
 	if _, err := nativeAfter.Apply(&update); err != nil {
 		return 0, err
@@ -2544,7 +2546,17 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	}
 	resumedNative := resumeRunning && slices.ContainsFunc(r.pendingNativeResumes, resumesGoal)
 	codex := r.harnessTurns == HarnessTurnPolicyCodexAdapter
-	if (codex && !nativeBefore && nativeAfter.Running()) || (resumedNative && r.snapshot.HarnessTurn == nil) {
+	codexEnd := codex && r.snapshot.HarnessTurn != nil && r.snapshot.Goal.Running() &&
+		!sameRunningCodexTurn(&r.snapshot.Goal, &nativeAfter)
+	codexStart := codex && nativeAfter.Running() && (!r.snapshot.Goal.Running() || codexEnd)
+	// A successor can arrive before the old idle update. Close the old
+	// transcript and interrupt target before recording the new start.
+	if codexEnd && codexStart {
+		if err := r.settleCodexTurn(); err != nil {
+			return 0, err
+		}
+	}
+	if codexStart || (resumedNative && r.snapshot.HarnessTurn == nil) {
 		if _, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()}); err != nil {
 			return 0, err
 		}
@@ -2601,13 +2613,21 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	// A Claude turn settles on its SDK result instead, in ClaudeTurnResult:
 	// the adapter's origin marker is left out when a cycle produced no
 	// assistant usage.
-	if codex && nativeBefore && !nativeAfter.Running() && r.snapshot.HarnessTurn != nil {
-		origin := "codex"
-		if err := r.settleHarnessTurn(&origin, "end_turn"); err != nil {
+	if codexEnd && !codexStart {
+		if err := r.settleCodexTurn(); err != nil {
 			return 0, err
 		}
 	}
 	return ordinal, nil
+}
+
+func sameRunningCodexTurn(before, after *core.GoalState) bool {
+	return before.Running() && after.Running() && relayOptionalStringEqual(before.Execution.TurnID, after.Execution.TurnID)
+}
+
+func (r *DurableRelay) settleCodexTurn() error {
+	origin := "codex"
+	return r.settleHarnessTurn(&origin, "end_turn")
 }
 
 // claudeResultSettlesTurn is whether a Claude cycle result ends the open
@@ -2621,13 +2641,9 @@ func (r *DurableRelay) claudeResultSettlesTurn() bool {
 		!r.announcedHarnessTurn()
 }
 
-// EventSettlesAutonomousTurn is whether applying event would end a turn the
-// harness started on its own. The coordinator asks before it applies the
-// event, so it can observe the worker's processes first and hand the facts
-// over with OfferSettleFacts: the same observation, taken at the same point,
-// as for a prompt that is finishing. Each arm names the condition its
-// settling site tests.
-func (r *DurableRelay) EventSettlesAutonomousTurn(event core.RuntimeEvent) bool {
+// Capture work at the end of an autonomous turn. A successor that is
+// already running would contribute its own work to the observation.
+func (r *DurableRelay) needsAutonomousTurnCapture(event core.RuntimeEvent) bool {
 	if r.snapshot.ActivePrompt != nil || r.snapshot.AutonomousHarnessTurn() == nil {
 		return false
 	}
@@ -2748,6 +2764,31 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 	return false
 }
 
+// A result can beat CancelApplied. CancelTurn goes straight to the harness,
+// but a targeted stop can still be rejected in the ACP inbox after claim.
+func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
+	stop := r.snapshot.CancellingHarnessTurn
+	if stop == nil || stop.FirstOrdinal != ordinal {
+		return false
+	}
+	if stop.Applied {
+		return true
+	}
+	for id, dispatch := range r.snapshot.Dispatches {
+		if dispatch.State != core.RelayDispatchStateInFlight {
+			continue
+		}
+		switch command := dispatch.Command.(type) {
+		case core.RelayCommandCancelTurn:
+			return true
+		case core.RelayCommandCancelTurnTarget:
+			return id == r.acpStopID && command.Target == (core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal})
+		default:
+		}
+	}
+	return false
+}
+
 func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) error {
 	var settledOrdinal *uint64
 	if turn := r.snapshot.HarnessTurn; turn != nil {
@@ -2758,13 +2799,8 @@ func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) erro
 	r.pendingSettleFacts = nil
 	var autonomous *core.SettledHarnessTurn
 	if turn := r.snapshot.AutonomousHarnessTurn(); turn != nil && r.snapshot.ActivePrompt == nil {
-		// claude-agent-acp 0.99.0 / Claude Code 2.1.308 (2026-11-06) forwards
-		// SDK results, including error-shaped interrupted cycles. Its
-		// interrupt has no yield deadline: a result can arrive after
-		// stop_unanswered. The snapshot's recorded stop owns the cancellation
-		// reason.
 		reason := stopReason
-		if stop := r.snapshot.CancellingHarnessTurn; stop != nil && stop.FirstOrdinal == turn.FirstOrdinal {
+		if r.harnessStopStarted(turn.FirstOrdinal) {
 			reason = "cancelled"
 		}
 		autonomous = &core.SettledHarnessTurn{

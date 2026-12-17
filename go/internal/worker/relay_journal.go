@@ -745,12 +745,21 @@ func (r *DurableRelay) recoverNonterminalCommands() error {
 		}
 	}
 
-	inFlight := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
-		return dispatch.State == core.RelayDispatchStateInFlight
+	// Retired Cancel has no turn identity. Even a pending one from an old
+	// worker must never reach the next harness session.
+	interrupted := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
+		_, retired := dispatch.Command.(core.RelayCommandCancel)
+		return dispatch.State == core.RelayDispatchStateInFlight || (retired && !relayDispatchSettled(dispatch.State))
 	})
 	restoredClose := false
-	for _, commandID := range inFlight {
+	for _, commandID := range interrupted {
 		dispatch := r.snapshot.Dispatches[commandID]
+		if _, retired := dispatch.Command.(core.RelayCommandCancel); retired {
+			if _, err := r.RecordCommandInterrupted(commandID, core.OutcomeReasonWorkerRestarted, "worker restarted with a retired cancel command"); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, closing := dispatch.Command.(core.RelayCommandClose); closing {
 			// Closing an already-closed session is idempotent. Preserve the
 			// durable close intent across a relay process restart.

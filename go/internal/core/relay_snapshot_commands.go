@@ -163,11 +163,10 @@ func (s *RelaySnapshot) FinalizeSteeringAndCancelling() {
 			snapshot.CancellingPromptID = nil
 		}
 	}
-	// The stop belongs to the autonomous turn it named; once that turn is
-	// gone (settled, interrupted, or taken over by a prompt) nothing is left
-	// to stop.
+	// The stop follows the named turn until it ends or a prompt takes over.
+	// A native turn can outlive the prompt that started it.
 	if target := snapshot.CancellingHarnessTurn; target != nil {
-		if turn := snapshot.AutonomousHarnessTurn(); turn == nil || turn.FirstOrdinal != target.FirstOrdinal {
+		if turn := snapshot.HarnessTurn; snapshot.ActivePrompt != nil || turn == nil || turn.FirstOrdinal != target.FirstOrdinal {
 			snapshot.CancellingHarnessTurn = nil
 		}
 	}

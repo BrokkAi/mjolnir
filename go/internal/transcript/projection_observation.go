@@ -1089,6 +1089,8 @@ func projectCommandFailure(
 		pushSystemWithWords(mutation, event,
 			fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
 			words.English(), &words)
+	case command == core.RelayCommandKindCancelTurn && message == core.InterruptTurnChanged:
+		pushSystemMessage(mutation, event, l10n.Msg(core.InterruptTurnChanged))
 	case !controllerCoordination(command) || (failure.reason != nil && !failure.reason.ExpectedCancellation()):
 		// The command id is internal. The relay event keeps it for
 		// diagnosis, and the log line below ties it to the notice.

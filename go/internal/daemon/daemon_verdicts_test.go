@@ -537,7 +537,7 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	}
 }
 
-// Hard-won: f1947384e: single-session Interrupt offered an untargetable autonomous goal.
+// A running goal needs a worker target. An older worker may have none.
 func TestSingleInterruptExcludesUntargetableAutonomousGoal(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -698,6 +698,7 @@ func TestInterruptAllVisitsManagedChildUnderHeldMove(t *testing.T) {
 func TestNonpromptInterruptUsesTheCurrentWorkerOffer(t *testing.T) {
 	for _, target := range []core.TurnInterruptTarget{
 		core.TurnInterruptTargetQueuedRestart{CommandID: "auto-continue-restart-1-prompt-1"},
+		core.TurnInterruptTargetAutonomous{StartOrdinal: 42},
 		core.TurnInterruptTargetCapacityRetry{CommandID: "server-retry-12"},
 		core.TurnInterruptTargetQuotaRecovery{CompletedCommandID: "previous-prompt"},
 		core.TurnInterruptTargetGoalResume{CommandID: "resume-goal"},
@@ -712,6 +713,9 @@ func TestNonpromptInterruptUsesTheCurrentWorkerOffer(t *testing.T) {
 		})
 		editOperational(t, &capture, "child", func(live *core.RelayOperationalState) {
 			live.ActivePrompt = nil
+			if _, autonomous := target.(core.TurnInterruptTargetAutonomous); autonomous {
+				live.Goal.Execution = &core.GoalExecution{Version: 1, Status: "running"}
+			}
 			version := uint32(86)
 			live.RelayProtocolVersion = &version
 		})
@@ -733,6 +737,7 @@ func TestNonpromptInterruptUsesTheCurrentWorkerOffer(t *testing.T) {
 
 		before := capture
 		editOperational(t, &capture, "child", func(live *core.RelayOperationalState) {
+			live.Goal.Execution = nil
 			live.ActivePrompt = &core.ActiveRelayPrompt{CommandID: "next-prompt", CreatedAtMs: 1, StartedAtMs: 1}
 			live.TurnControls = nil
 		})
