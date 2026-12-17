@@ -137,6 +137,15 @@ jobs:
           go -C voice-worker vet ./...
           go -C voice-worker test -count=1 ./...
 
+      # The store's tests need a PostgreSQL server, which the runner image does
+      # not carry; scripts/with-test-postgres.sh starts one from these programs.
+      - name: install PostgreSQL
+        if: ${{ inputs.tests && !cancelled() }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install postgresql@18
+
       # Every package of the module, natively. A failing package does not stop
       # the others, and a failing step above does not stop this one, so one run
       # reports every failure. -timeout only makes a hung test print its stack
@@ -146,7 +155,7 @@ jobs:
         if: ${{ inputs.tests && !cancelled() && inputs.isolate == '' }}
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 -timeout 45m ./...
+        run: scripts/with-test-postgres.sh go test -count=1 -timeout 45m ./...
 
       # Manual dispatch only. A panic or a timeout ends a package's test process
       # and hides every test after it; this names every failing test of the
@@ -160,7 +169,7 @@ jobs:
         run: |
           status=0
           for package in $ISOLATE; do
-            scripts/test-isolated.sh "$package" || status=1
+            scripts/with-test-postgres.sh scripts/test-isolated.sh "$package" || status=1
           done
           exit "$status"
 
