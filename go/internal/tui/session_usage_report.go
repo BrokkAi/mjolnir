@@ -969,12 +969,13 @@ func roleUsageLines(roles []core.AgentUsageEstimate, table *sessionTable, push f
 
 // usageProvider is one provider row's accumulated usage.
 type usageProvider struct {
-	profiles    map[string]struct{}
-	quota       []core.ProfileQuotaUsage
-	cost        uint64
-	unknownCost bool
-	partial     bool
-	roles       map[core.UsageAgentRole]*usageRole
+	hasUsageBilling bool
+	profiles        map[string]struct{}
+	quota           []core.ProfileQuotaUsage
+	cost            uint64
+	unknownCost     bool
+	partial         bool
+	roles           map[core.UsageAgentRole]*usageRole
 }
 
 // usageRole is one role's usage on a provider.
@@ -1333,6 +1334,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	for _, q := range report.QuotaUsage {
 		provider := entry(label(q.Profile))
 		if q.NoAllowance {
+			provider.hasUsageBilling = true
 			continue
 		}
 		provider.profiles[q.Profile] = struct{}{}
@@ -1503,6 +1505,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		for _, entry := range weekly {
 			weight += entry.weight
 		}
+		billed := provider.hasUsageBilling && len(provider.quota) == 0
 		var tank string
 		switch {
 		case weight > 0.0:
@@ -1511,7 +1514,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 				left += float64(float64(entry.projection.RemainingPercent) * entry.weight)
 			}
 			tank = l10n.F("%.0f%% left", left/weight)
-		case len(provider.quota) == 0:
+		case billed:
 			tank = "∞"
 		default:
 			tank = "?"
@@ -1525,7 +1528,6 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			}
 			live = append(live, usageForecastAccount{left: float64(entry.projection.RemainingPercent), reset: reset, weight: entry.weight})
 		}
-		billed := len(provider.quota) == 0
 		note, urgency := "", paceUrgencyCalm
 		switch {
 		case forecastPct != nil:

@@ -2648,6 +2648,7 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	}
 	// Hard-won: review-group-3e97d4ef: usage-billed turns stole subscription pace.
 	mixed := timelineReportCopy(report)
+	mixed.QuotaUsage = append(mixed.QuotaUsage, core.ProfileQuotaUsage{Profile: "payg-codex", NoAllowance: true})
 	mixed.ProfileRoleUsage = nil
 	for _, entry := range []struct {
 		profile string
@@ -2674,7 +2675,7 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	}) {
 		t.Fatalf("no usage-billed reviewer row:\n%s", strings.Join(mixedScreen, "\n"))
 	}
-	mixed.QuotaUsage = nil
+	mixed.QuotaUsage[0] = core.ProfileQuotaUsage{Profile: "codex", NoAllowance: true}
 	mixed.QuotaProjections = nil
 	usage.ApplySessionUsageResult(first, timelineReportCopy(mixed), nil)
 	paygScreen := drawn(usage, 120, 36)
