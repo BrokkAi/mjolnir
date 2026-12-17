@@ -702,6 +702,10 @@ func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 	if !processExists(pid) {
 		t.Fatal("the daemon is not running")
 	}
+	started, known := client.ProcessStartTime(pid)
+	if !known {
+		t.Fatal("the daemon's start time is unknown")
+	}
 	identity, err := os.ReadFile(filepath.Join(data, "instance-identity"))
 	if err != nil {
 		t.Fatal(err)
@@ -717,7 +721,9 @@ func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 	if !strings.Contains(output, "Fenced the store") {
 		t.Fatal(output)
 	}
-	if processExists(pid) {
+	// The fence starts the database server, and Windows soon gives a number
+	// to another process.
+	if now, known := client.ProcessStartTime(pid); known && now == started && processExists(pid) {
 		t.Fatal("fence left the daemon running")
 	}
 

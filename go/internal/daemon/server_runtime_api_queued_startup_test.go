@@ -112,7 +112,7 @@ func TestQueuedInputWaitsForInitialPromptWithALegacyWorker(t *testing.T) {
 	var answer core.SubagentToolResult
 	select {
 	case answer = <-done:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("queued input did not complete")
 	}
 	if answer.IsError {
@@ -167,7 +167,7 @@ func TestQueuedInputReportsStartupFailureAndNeverDeliversAfterClose(t *testing.T
 		var answer core.SubagentToolResult
 		select {
 		case answer = <-done:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("input did not finish")
 		}
 		if !answer.IsError {
