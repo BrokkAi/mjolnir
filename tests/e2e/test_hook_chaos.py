@@ -10,7 +10,6 @@ import json
 import os
 import pathlib
 import signal
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -228,7 +227,7 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
     directory = lab.data / "session-mirrors" / session_id
 
     def current() -> tuple[int, str, str] | None:
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+        with lab.store() as db:
             return db.execute(
                 "SELECT generation, build_dir, manifest_json FROM session_mirrors WHERE session_id=?",
                 (session_id,),
@@ -383,7 +382,7 @@ def run_hook(lab: Lab, hook: str) -> None:
         # The session's startup can still be settling when it reads running.
         lab.suspend_when_quiet(session_id)
         wait_hook(lab, hook)
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+        with lab.store() as db:
             table = "session_mirror_seals" if hook == "live_suspend_seal_committed" else "session_suspend_generations"
             row = db.execute(f"SELECT m.generation, s.generation FROM session_mirrors m JOIN {table} s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
         if row is None or row[0] != row[1]:
@@ -398,7 +397,7 @@ def run_hook(lab: Lab, hook: str) -> None:
             (lab.hooks / f"{hook}.continue").write_text("release after cancel\n")
             deadline = time.monotonic() + TIMEOUT
             while time.monotonic() < deadline:
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                with lab.store() as db:
                     state = db.execute("SELECT state FROM sessions WHERE session_id=?", (session_id,)).fetchone()[0]
                 if state in {"running", "stopped"}:
                     break
@@ -424,7 +423,7 @@ def run_hook(lab: Lab, hook: str) -> None:
         wait_session(lab, title, {"suspended"})
         if raw.read_text() != "raw directory survives\n":
             raise ScenarioFailure("suspend changed the raw project")
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+        with lab.store() as db:
             seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
         if seal is None or seal[0] != seal[1]:
             raise ScenarioFailure(f"suspend recovered without a sealed generation: {seal!r}")
@@ -438,7 +437,7 @@ def run_hook(lab: Lab, hook: str) -> None:
         pid = wait_hook(lab, hook)
         raw = lab.project / "raw-sentinel"
         raw.write_text("raw directory survives\n")
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+        with lab.store() as db:
             if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
                 raise ScenarioFailure("worker staged first generation after publication")
         kill_hook_owner(lab, hook, pid)
@@ -457,7 +456,7 @@ def run_hook(lab: Lab, hook: str) -> None:
     if hook in {"live_sync_published_before_cleanup", "live_sync_build_before_publish"}:
         wait_hook(lab, hook)
         hooked = None
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+        with lab.store() as db:
             published = db.execute("SELECT session_id FROM session_mirrors").fetchone()
         if hook == "live_sync_build_before_publish":
             if published is not None:

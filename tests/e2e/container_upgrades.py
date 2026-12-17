@@ -22,6 +22,7 @@ import uuid
 
 from reliability_lab import Lab, ScenarioFailure
 from test_hook_chaos import wait_hook
+import store_db
 
 
 WAIT = 120
@@ -165,12 +166,15 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert status == 202, response
         self.record_action("upgrade-accepted", session=session, selection=selection)
 
+    def store(self):
+        return store_db.connect([str(self.hel), "--instance", self.instance], self.environment())
+
     def pending(self, session):
-        with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with self.store() as database:
             return database.execute("SELECT phase FROM session_restart_intents WHERE session_id=?", (session,)).fetchone()
 
     def container_from_database(self, session):
-        with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with self.store() as database:
             target, = database.execute("SELECT resource_id FROM session_targets WHERE session_id=?", (session,)).fetchone()
             return target
 
@@ -196,7 +200,7 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     def legacy_intent(self, session, *, removed=False):
         self.cli("daemon", "stop")
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             if removed:
                 checkpoint, = database.execute("SELECT sha256 FROM session_checkpoints WHERE session_id=?", (session,)).fetchone()
                 digest = checkpoint
@@ -205,7 +209,7 @@ with socket.socket(socket.AF_UNIX) as connection:
                 digest = None
             database.execute("""INSERT INTO session_restart_intents
                 (session_id,operation_id,phase,updated_at,checkpoint_sha256,checkpoint_started,container_recreation_acknowledged,automatic)
-                VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,1,1)""",
+                VALUES (?,?,?,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),?,?,1,1)""",
                 (session, "legacy-automatic-" + uuid.uuid4().hex,
                  "recreating_container" if removed else "stopping", digest, int(removed)))
 
@@ -332,7 +336,7 @@ def unused_timer_wait():
         memory, cpu = limits.splitlines()
         quota, period = map(int, cpu.split())
         assert int(memory) == 5 << 30 and quota * 2 == 5 * period, limits
-        with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with self.store() as database:
             assert not database.execute("SELECT 1 FROM session_moves WHERE session_id=?", (session,)).fetchone()
         self.record_action("container-settings-replacement-preserved-storage", session=session)
         self.trace["outcome"] = "passed"
@@ -440,16 +444,20 @@ def unused_timer_wait():
             self.cli("daemon", "stop", check=False)
         finally:
             # Only sessions created in this driver's isolated store may be removed.
-            database = self.data / "mj.sqlite3"
-            if database.exists():
-                with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                    owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")]
-                for session in owned:
-                    assert session.replace("-", "").isalnum()
-                    for kind in ["container", "volume"]:
-                        names = self.podman(kind, "ls", "--filter", f"label=dev.mj.session={session}", "--format", "{{.ID}}" if kind == "container" else "{{.Name}}", check=False).split()
-                        for name in names:
-                            self.podman(kind, "rm", "--force", name, check=False)
+            # A run that failed before the handoff has only the old release's.
+            owned = []
+            if self.has_store():
+                with self.store() as database:
+                    owned = [row[0] for row in database.execute("SELECT session_id FROM sessions")]
+            elif (self.data / "mj.sqlite3").stat().st_size:
+                with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                    owned = [row[0] for row in database.execute("SELECT session_id FROM sessions")]
+            for session in owned:
+                assert session.replace("-", "").isalnum()
+                for kind in ["container", "volume"]:
+                    names = self.podman(kind, "ls", "--filter", f"label=dev.mj.session={session}", "--format", "{{.ID}}" if kind == "container" else "{{.Name}}", check=False).split()
+                    for name in names:
+                        self.podman(kind, "rm", "--force", name, check=False)
             self.cleanup_owned()
 
 

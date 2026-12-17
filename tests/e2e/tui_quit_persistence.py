@@ -8,7 +8,6 @@ import json
 import os
 import pathlib
 import re
-import sqlite3
 import sys
 import time
 import urllib.error
@@ -44,8 +43,7 @@ class InstanceLab(Lab):
 
 
 def read_draft_rows(lab: Lab) -> list[dict[str, Any]]:
-    database = lab.data / "mj.sqlite3"
-    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    connection = lab.store()
     try:
         rows = connection.execute(
             "SELECT draft_id, session_id, source, owner_pid, text, recovered_at "
@@ -206,7 +204,7 @@ def session_title(lab: Lab, session_id: str) -> str:
 
 
 def session_workspace_id(lab: Lab, session_id: str) -> str:
-    connection = sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True)
+    connection = lab.store()
     try:
         row = connection.execute(
             "SELECT workspace_id FROM session_contexts WHERE session_id = ?",

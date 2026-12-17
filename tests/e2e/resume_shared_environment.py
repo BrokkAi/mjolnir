@@ -16,7 +16,6 @@ import os
 import shutil
 import signal
 from pathlib import Path
-import sqlite3
 import subprocess
 import urllib.request
 import zipfile
@@ -162,7 +161,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         def settled():
             if self.record(child)["state"] != "running":
                 return False
-            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with self.store() as database:
                 return database.execute("SELECT 1 FROM worker_restart_intents WHERE session_id=?", (child,)).fetchone() is None
         self.wait(settled, "child startup durably completed")
 
@@ -207,7 +206,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         child_root = Path(self.record(child)["target"]["worker_root"])
         child_pid = (child_root / "worker.pid").read_text()
         self.cli("daemon", "stop")
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("UPDATE sessions SET state='error',last_error='injected readiness timer failure after handoff' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
         self.authenticate()
@@ -225,7 +224,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         self.cli("daemon", "stop")
         assert not child_root.is_relative_to(root)
         self.lose_bare_parent_root(parent, root, child_pid)
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("UPDATE sessions SET state='error',last_error='injected parent runtime loss' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
         self.authenticate()
@@ -262,7 +261,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         self.cli("daemon", "stop")
         # Hard-won: 337bc5e: store-only recovery must pass real worker path validation.
         self.lose_bare_parent_root(parent, root, child_pid, preserve_home=native_home)
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("DELETE FROM session_checkpoints WHERE session_id=?", (parent,))
             database.execute("UPDATE sessions SET state='error',last_error='injected relay loss with retained native history' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
@@ -309,7 +308,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         child_pid = self.worker_python(child, pid_script)
         self.cli("daemon", "stop")
         self.podman("exec", container, "/usr/bin/python3", "-c", "import shutil,sys; [shutil.rmtree(sys.argv[1]+'/'+name) for name in ['fixture','second']]", root)
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
         self.authenticate()
@@ -358,7 +357,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         # Only the secondary checkout survives; its mount still owns current work.
         shutil.rmtree(checkout)
         shutil.rmtree(checkout.parent / "current")
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
         self.authenticate()
@@ -482,7 +481,7 @@ else:
             self.cli("daemon", "stop")
             if dead:
                 self.kill_parent_worker(parent)
-            with sqlite3.connect(self.data / "mj.sqlite3") as database:
+            with self.store() as database:
                 database.execute("UPDATE sessions SET state='error',last_error='injected harness preparation failure' WHERE session_id=?", (parent,))
                 if dead:
                     # The second repair must work without any recovery archive.
@@ -513,7 +512,7 @@ else:
         self.cli("daemon", "stop")
         self.kill_parent_worker(parent)
         self.parent_profile_fault(parent)
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
         self.authenticate()
@@ -541,7 +540,7 @@ else:
         container_name = self.container(parent)
         self.cli("daemon", "stop")
         self.podman("container", "rm", "--force", container_name)
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         config = self.config / "config.toml"
         good_config = config.read_text()
@@ -570,7 +569,7 @@ else:
         self.cli("daemon", "stop")
         self.podman("container", "rm", "--force", container_name)
         self.podman("volume", "rm", volume)
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             database.execute("DELETE FROM session_checkpoints WHERE session_id=?", (parent,))
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent, check=False)

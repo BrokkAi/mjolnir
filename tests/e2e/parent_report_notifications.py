@@ -7,10 +7,11 @@ import os
 from pathlib import Path
 import shutil
 import socket
-import sqlite3
 import subprocess
 import time
 import uuid
+
+import store_db
 
 
 def main():
@@ -97,6 +98,9 @@ effort = "medium"
     env["CODEX_HOME" if args.harness == "codex" else "CLAUDE_CONFIG_DIR"] = str(profile)
     mj = [str(args.mj.resolve()), "--instance", args.instance]
 
+    def store():
+        return store_db.connect(mj, env)
+
     def cli(*command, check=True):
         result = subprocess.run(mj + list(command), env=env, text=True, capture_output=True, timeout=120)
         with (root / "cli.jsonl").open("a") as log:
@@ -162,17 +166,17 @@ effort = "medium"
             and state.get("harness_turn") is None else None
 
     def relations(parent):
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             return [json.loads(row[0]) for row in database.execute(
                 "SELECT record_json FROM subagent_sessions WHERE parent_session_id=? ORDER BY child_session_id", (parent,))]
 
     def parent_commands():
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             return [row[0] for row in database.execute(
                 "SELECT command_id FROM session_turn_usage WHERE session_id=? ORDER BY completed_ordinal", (parent,))]
 
     def finished_events():
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             rows = database.execute(
                 "SELECT event_key, event_json, wake, accepted_at, accepted_command_id "
                 "FROM mailbox_outbox WHERE target_session_id=? AND event_key LIKE 'subagent-finished-%' "
@@ -329,7 +333,7 @@ to {project / 'report-b'}, and give your final answer.
                 cli("destroy", "--session", parent, check=False)
 
                 def sessions_destroyed():
-                    with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                    with store() as database:
                         owned = [parent, *child_ids]
                         placeholders = ",".join("?" for _ in owned)
                         remaining = database.execute(

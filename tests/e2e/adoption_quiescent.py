@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import sqlite3
 import subprocess
 import time
 import uuid
@@ -94,8 +93,7 @@ with socket.socket(socket.AF_UNIX) as peer:
             self.command("daemon", "stop")
         # Only this stopped private controller's record is lost. Cascades also
         # remove its projection; the worker and its native files are untouched.
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
-            database.execute("PRAGMA foreign_keys=ON")
+        with self.store() as database:
             database.execute("DELETE FROM sessions WHERE session_id=?", [session])
         self.command("sessions", "--json")
         self.authenticate()
@@ -257,7 +255,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         destroy = self.start_recovery("destroy", session, "destroy-after-write", "--confirm", session)
         self.wait(lambda: "client request" in json.dumps(self.daemon_request({"action":"upgrade_blockers"})), "destroy waiting for install ownership")
         assert destroy.poll() is None
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             assert database.execute("SELECT count(*) FROM sessions WHERE session_id=?", [session]).fetchone()[0] == 0
         (self.hooks / "adoption_install_write_accepted.continue").touch()
         assert destroy.wait(timeout=WAIT) != 0, (self.root / "destroy-after-write.stderr").read_text()
@@ -299,7 +297,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         self.command("recover", "destroy", "--session", session, "--target", "podman", "--confirm", session)
         (self.hooks / "adoption_cut_before_install.continue").touch()
         assert racing.wait(timeout=WAIT) != 0
-        with sqlite3.connect(self.data / "mj.sqlite3") as database:
+        with self.store() as database:
             assert database.execute("SELECT count(*) FROM sessions WHERE session_id=?", [session]).fetchone()[0] == 0
         self.record_action("destroy-won-before-genesis-install", session=session)
         self.command("daemon", "stop")

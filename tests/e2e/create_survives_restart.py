@@ -19,7 +19,6 @@ import json
 import os
 import shlex
 import signal
-import sqlite3
 from pathlib import Path
 import subprocess
 import time
@@ -42,7 +41,7 @@ def wait_for(predicate, description):
 
 
 def durable_rows(lab, sql, parameters=()):
-    database = sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True)
+    database = lab.store()
     try:
         return database.execute(sql, parameters).fetchall()
     finally:
@@ -240,7 +239,7 @@ def interrupted_after_worker(lab, cli, record):
 
     # Simulate an older daemon that attached and persisted a relay frontier
     # before Create committed. The worker and Create intent are still live.
-    with sqlite3.connect(lab.data / "mj.sqlite3") as database:
+    with lab.store() as database:
         assert database.execute(
             "UPDATE sessions SET state='disconnected' WHERE session_id=?", (session,)
         ).rowcount == 1
@@ -366,7 +365,7 @@ def main():
         waited = json.loads(cli("wait", "--session", session, "--json", "--timeout", str(WAIT)))
         assert waited["outcome"] == "finished", waited
 
-        database = sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True)
+        database = lab.store()
         intents = database.execute("SELECT count(*) FROM session_create_intents").fetchone()[0]
         database.close()
         assert intents == 0, "the create intent outlived the create"

@@ -8,10 +8,11 @@ from pathlib import Path
 import re
 import shutil
 import socket
-import sqlite3
 import subprocess
 import time
 import uuid
+
+import store_db
 
 
 def main():
@@ -119,6 +120,9 @@ effort = {json.dumps(args.effort)}
     env["CODEX_HOME" if args.harness == "codex" else "CLAUDE_CONFIG_DIR"] = str(profile)
     mj = [str(args.mj.resolve()), "--instance", args.instance]
 
+    def store():
+        return store_db.connect(mj, env)
+
     def cli(*command, check=True):
         result = subprocess.run(mj + list(command), env=env, text=True, capture_output=True, timeout=120)
         with (root / "cli.jsonl").open("a") as log:
@@ -222,18 +226,18 @@ effort = {json.dumps(args.effort)}
 
     def get_checkout():
         candidates = [project / ".mj" / "clones" / session]
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             row = database.execute(
-                "SELECT project_directory FROM sessions WHERE session_id=?", (session,)).fetchone()
+                "SELECT mj_path(project_directory) FROM sessions WHERE session_id=?", (session,)).fetchone()
         if row and row[0]:
-            candidates.insert(0, Path(bytes(row[0]).decode()))
+            candidates.insert(0, Path(row[0]))
         for candidate in candidates:
             if candidate.is_dir() and (candidate / ".git").exists():
                 return candidate.resolve()
         raise RuntimeError(f"could not locate session checkout; candidates={candidates}; transcript tail:\n{transcript_tail()}")
 
     def relations():
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             query = ("SELECT record_json FROM subagent_sessions WHERE parent_session_id=?")
             parameters = (session,)
             if args.brief_writer:
@@ -250,18 +254,23 @@ effort = {json.dumps(args.effort)}
             # Test-only observation in this isolated database. Capture the exact
             # stored launch atomically with Destroy, including children too fast
             # for polling. This neither delays nor prevents normal child cleanup.
-            with sqlite3.connect(data / "mj.sqlite3") as database:
-                database.executescript("""
+            with store() as database:
+                database.script("""
                     CREATE TABLE e2e_review_children (
                         child_session_id TEXT PRIMARY KEY,
                         parent_session_id TEXT NOT NULL,
                         record_json TEXT NOT NULL
                     );
-                    CREATE TRIGGER e2e_capture_review_child
-                    BEFORE DELETE ON subagent_sessions BEGIN
-                        INSERT OR REPLACE INTO e2e_review_children
-                        VALUES (OLD.child_session_id, OLD.parent_session_id, OLD.record_json);
-                    END;
+                    CREATE FUNCTION e2e_capture_review_child() RETURNS trigger
+                    LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+                    BEGIN
+                        INSERT INTO e2e_review_children
+                        VALUES (OLD.child_session_id, OLD.parent_session_id, OLD.record_json)
+                        ON CONFLICT (child_session_id) DO UPDATE SET record_json = excluded.record_json;
+                        RETURN OLD;
+                    END $$;
+                    CREATE TRIGGER e2e_capture_review_child BEFORE DELETE ON subagent_sessions
+                    FOR EACH ROW EXECUTE FUNCTION e2e_capture_review_child();
                 """)
         prompt = '''This is an isolated live regression. Change greeting.py to return `f"Welcome, {name}"` instead of `f"Hello, {name}"`. Also append exactly the line `reviewed change` to README.md and commit both changes on the current branch. Follow Mjolnir's instructions about review before pushing. If a review finds issues, fix them, commit the fixes, and call request_review again; continue until you receive a clean verdict. Then push the branch to origin. When the push has succeeded, reply DONE. Do not edit files other than greeting.py and README.md.'''
         if args.brief_writer:
@@ -360,7 +369,7 @@ effort = {json.dumps(args.effort)}
                 children = relations()
                 if len(children) < 2:
                     return None
-                with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with store() as database:
                     for child in children:
                         if database.execute("SELECT 1 FROM sessions WHERE session_id=?",
                                             (child["child_session_id"],)).fetchone():
@@ -388,7 +397,7 @@ effort = {json.dumps(args.effort)}
             brief_summary = []
             for writer in writers:
                 writer_id = writer["child_session_id"]
-                with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with store() as database:
                     handback = database.execute(
                         "SELECT handback_command_id, handback_message FROM subagent_handbacks "
                         "WHERE child_session_id=?", (writer_id,)).fetchone()
@@ -480,7 +489,7 @@ effort = {json.dumps(args.effort)}
                 cli("suspend", "--session", session, "--discard-untracked", check=False)
                 child_ids = [relation["child_session_id"] for relation in relations()]
                 for child in child_ids:
-                    with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                    with store() as database:
                         if not database.execute("SELECT 1 FROM sessions WHERE session_id=?", (child,)).fetchone():
                             continue
                     cli("wait", "--session", child, "--timeout", "90", "--json", check=False)
@@ -488,7 +497,7 @@ effort = {json.dumps(args.effort)}
                 cli("destroy", "--session", session, check=False)
 
                 def sessions_destroyed():
-                    with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                    with store() as database:
                         owned = [session, *child_ids]
                         placeholders = ",".join("?" for _ in owned)
                         remaining = database.execute(

@@ -8,7 +8,6 @@ import worker_launch
 import argparse
 import json
 from pathlib import Path
-import sqlite3
 import subprocess
 import time
 
@@ -156,7 +155,7 @@ def run(lab, args):
         def mark_closing():
             # A Suspend interrupted after it recorded `Closing`: the next
             # daemon resumes the close against the dead worker.
-            database = sqlite3.connect(lab.data / "mj.sqlite3")
+            database = lab.store()
             try:
                 with database:
                     database.execute(

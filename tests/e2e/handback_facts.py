@@ -9,9 +9,6 @@ message (the worker observes both when the turn ends and publishes them with
 the turn's outcome), and that the stored outcome carries the same facts. With `--kill-daemon-at-handback` the daemon is killed
 between the child's handback and its report, and the next daemon's report must
 still carry the real facts. It runs on whichever harness `--harness` names.
-
-The store is read through Node's `node:sqlite` (Node 22.5 or newer): the
-system SQLite behind some hosts' Python cannot open the daemon's strict tables.
 """
 
 import argparse
@@ -23,12 +20,7 @@ import socket
 import subprocess
 import time
 
-NODE_SQL = """
-import { DatabaseSync } from "node:sqlite";
-const [path, sql, params] = process.argv.slice(1);
-const db = new DatabaseSync(path, { readOnly: true });
-console.log(JSON.stringify(db.prepare(sql).all(...JSON.parse(params)).map(r => Object.values(r))));
-"""
+import store_db
 
 
 def main():
@@ -111,13 +103,7 @@ effort = "low"
         return result.stdout
 
     def query(sql, params=()):
-        result = subprocess.run(
-            ["node", "--no-warnings", "--input-type=module", "-e", NODE_SQL,
-             str(data / "mj.sqlite3"), sql, json.dumps(list(params))],
-            text=True, capture_output=True, timeout=60)
-        if result.returncode:
-            raise RuntimeError(result.stderr)
-        return json.loads(result.stdout)
+        return store_db.connect(mj, env).execute(sql, params).fetchall()
 
     def eventually(label, predicate, timeout=600):
         deadline = time.monotonic() + timeout

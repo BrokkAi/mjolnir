@@ -10,16 +10,18 @@ Inputs, all under DIR unless overridden:
   raw-relay-journals/<worker>/relay-export.json (inspector or live control export)
 """
 import argparse, collections, datetime, glob, gzip, hashlib, importlib.util, json, os, random, re
-import sqlite3, subprocess, sys
+import subprocess, sys
 
 UTC = datetime.timezone.utc
-STORE = os.path.expanduser("~/.local/share/mjolnir/mj.sqlite3")
 WORKERS = os.path.expanduser("~/.local/share/mjolnir/workers")
 CUTOFF_MS = int(datetime.datetime(2026, 11, 12, tzinfo=UTC).timestamp() * 1000)
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("relay_control", os.path.join(REPO, "scripts", "relay_control.py"))
 relay_control = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(relay_control)
+_spec = importlib.util.spec_from_file_location("store_db", os.path.join(REPO, "tests", "e2e", "store_db.py"))
+store_db = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(store_db)
 
 # ---- port of mj_core::activity::eot_glide::action and glide_attention -------
 # Rule versions (git): R0 2e95f7097 (required cut .80), R1 557b2e3b0 (.2203),
@@ -134,9 +136,7 @@ def table(rows, header):
 
 
 def connect():
-    c = sqlite3.connect(f"file:{STORE}?mode=ro", uri=True, timeout=30)
-    c.execute("PRAGMA query_only=1")
-    return c
+    return store_db.connect(["mj"], dict(os.environ))
 
 
 def body_text(body_json):
@@ -212,12 +212,11 @@ def store_sessions(db, ids):
     out = {}
     for row in db.execute(
         f"""SELECT s.session_id,s.title,s.harness_kind,s.last_profile,s.target_template_id,s.state,
-            s.mjolnir_subagents,s.no_mailbox,s.oracle_choice,s.review_json,s.project_directory,
+            s.mjolnir_subagents,s.no_mailbox,s.oracle_choice,s.review_json,mj_path(s.project_directory),
             c.created_at,c.workspace_id,
             (SELECT parent_session_id FROM subagent_sessions x WHERE x.child_session_id=s.session_id)
             FROM sessions s JOIN session_contexts c USING(session_id) WHERE s.session_id IN ({q})""", ids):
-        pd = row[10]
-        pd = pd.decode("utf-8", "replace") if isinstance(pd, bytes) else (pd or "")
+        pd = row[10] or ""
         out[row[0]] = dict(title=row[1], harness=row[2], profile=row[3], target=row[4], state=row[5],
                            mjolnir_subagents=row[6], no_mailbox=row[7], oracle=row[8],
                            review=row[9], project_dir=pd, created_at=row[11], workspace=row[12],
@@ -684,8 +683,8 @@ def write_coverage(out, db, turns, sess, workers, excluded, local_workers):
     for (s, o), t in turns.items():
         logged[(s, day(t["completed_at_ms"]))] += 1
     store = collections.Counter()
-    rows = db.execute("SELECT u.session_id, json_extract(u.body,'$.completed_at_ms') FROM session_turn_usage u "
-                      "WHERE json_extract(u.body,'$.completed_at_ms')>=?", (CUTOFF_MS,)).fetchall()
+    rows = db.execute("SELECT u.session_id, (mj_json(u.body) ->> 'completed_at_ms')::bigint FROM session_turn_usage u "
+                      "WHERE (mj_json(u.body) ->> 'completed_at_ms')::bigint>=?", (CUTOFF_MS,)).fetchall()
     ids = sorted({r[0] for r in rows})
     meta = {}
     for i in range(0, len(ids), 500):

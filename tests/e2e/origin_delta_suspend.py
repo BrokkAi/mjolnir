@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import sqlite3
 import subprocess
 import sys
 import time
@@ -131,7 +130,7 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
 
         def mirror():
             # The session's published mirror: (generation, manifest, sealed).
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            with lab.store() as db:
                 row = db.execute("""SELECT m.generation, m.manifest_json,
                     EXISTS(SELECT 1 FROM session_mirror_seals s
                         WHERE s.session_id=m.session_id AND s.generation=m.generation)

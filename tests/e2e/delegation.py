@@ -11,7 +11,6 @@ import mmap
 from pathlib import Path
 import re
 import socket
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -24,6 +23,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import relay_control
 import reliability_lab
+import store_db
 
 # Every polling wait below detects a hang, not a slow host. The test host's
 # shared ZFS pool can hold an ordinary write for several seconds while other
@@ -892,9 +892,7 @@ def main():
                     if turn:
                         command = turn["command_id"]
                 if command is not None:
-                    with sqlite3.connect(
-                        f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-                    ) as database:
+                    with lab.store() as database:
                         recorded = database.execute(
                             "SELECT 1 FROM session_turn_usage "
                             "WHERE session_id=? AND command_id=?", (parent, command),
@@ -994,7 +992,7 @@ def main():
             wait_prompt(session, text)
             deadline = time.monotonic() + WAIT_SECONDS
             while time.monotonic() < deadline:
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with lab.store() as database:
                     rows = database.execute(
                         "SELECT event_json FROM mailbox_outbox WHERE target_session_id=? AND event_key LIKE 'subagent-finished-%' AND accepted_at IS NOT NULL",
                         (session,),
@@ -1014,9 +1012,7 @@ def main():
             # kills the worker, so a shorter wait aborts a still-valid park.
             deadline = time.monotonic() + max(WAIT_SECONDS, 120)
             while time.monotonic() < deadline:
-                with sqlite3.connect(
-                    f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-                ) as database:
+                with lab.store() as database:
                     row = database.execute(
                         "SELECT state, last_error FROM sessions WHERE session_id = ?", (session,)
                     ).fetchone()
@@ -1028,7 +1024,7 @@ def main():
             raise RuntimeError(f"child completion did not park {session}: {row}")
 
         def mailbox_acceptance(session, text):
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 rows = database.execute(
                     "SELECT event_json, accepted_at FROM mailbox_outbox WHERE target_session_id=?",
                     (session,),
@@ -1079,7 +1075,7 @@ def main():
             release(child, prompt)
 
             def finish_reports():
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with lab.store() as database:
                     rows = database.execute(
                         "SELECT event_key,event_json FROM mailbox_outbox WHERE target_session_id=? AND event_key LIKE 'subagent-finished-%'",
                         (parent,),
@@ -1113,7 +1109,7 @@ def main():
             assert "reliability reply:" in report["output"], report
             entry = wait_unanswered(keys)
             assert entry["state"] == "completed", entry
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 claims = database.execute(
                     "SELECT event_key,carrier_command_id,delivery_path FROM mailbox_delivery_state WHERE session_id=? AND event_key IN (?,?)",
                     (child, *keys),
@@ -1124,9 +1120,9 @@ def main():
             entry = wait_unanswered(keys)
             assert entry["state"] == "completed", entry
             assert sum(key == report_key for key, _ in finish_reports()) == 1
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 delivered = database.execute(
-                    "SELECT json_extract(body_json,'$.event.key'),count(*) FROM materialized_transcript_items WHERE session_id=? AND item_kind='message' AND json_extract(body_json,'$.event.key') IN (?,?) GROUP BY 1",
+                    "SELECT mj_json(body_json) #>> '{event,key}',count(*) FROM materialized_transcript_items WHERE session_id=? AND item_kind='message' AND mj_json(body_json) #>> '{event,key}' IN (?,?) GROUP BY 1",
                     (child, *keys),
                 ).fetchall()
             assert dict(delivered) == {key: 1 for key in keys}, delivered
@@ -1331,7 +1327,7 @@ def main():
             assert restart.returncode == 0, (stdout, stderr)
             deadline = time.monotonic() + WAIT_SECONDS
             while True:
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with lab.store() as database:
                     row = database.execute(
                         "SELECT state, last_error FROM sessions WHERE session_id=?", (child,)
                     ).fetchone()
@@ -1377,7 +1373,7 @@ def main():
             wait_report(parent, child, "finished before the restart")
 
             def child_state():
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with lab.store() as database:
                     row = database.execute(
                         "SELECT state, last_error FROM sessions WHERE session_id=?", (child,)
                     ).fetchone()
@@ -1438,7 +1434,7 @@ def main():
             wait_worker_ready(child)
             status, view = api("GET", f"/sessions/{child}")
             assert status == 200 and not view.get("has_error"), (status, view)
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 items = database.execute(
                     "SELECT count(*) FROM materialized_transcript_items "
                     "WHERE session_id=? AND stable_id LIKE 'user:subagent-spawn-%-prompt'",
@@ -1464,7 +1460,7 @@ def main():
             raise RuntimeError(f"timed out waiting for {description}")
 
         def stored(session):
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            with lab.store() as db:
                 return db.execute(
                     "SELECT state, last_profile, native_session_id FROM sessions WHERE session_id=?",
                     (session,),
@@ -1573,9 +1569,7 @@ def main():
                 )
 
             def finish_reports(finished_child):
-                with sqlite3.connect(
-                    f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-                ) as database:
+                with lab.store() as database:
                     rows = database.execute(
                         "SELECT event_json, accepted_at FROM mailbox_outbox "
                         "WHERE target_session_id=? "
@@ -1601,15 +1595,13 @@ def main():
                 def watch():
                     while not stopped.is_set():
                         try:
-                            with sqlite3.connect(
-                                f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-                            ) as database:
+                            with lab.store() as database:
                                 row = database.execute(
                                     "SELECT state, last_error FROM sessions "
                                     "WHERE session_id=?",
                                     (session,),
                                 ).fetchone()
-                        except sqlite3.Error:
+                        except store_db.StoreError:
                             row = None
                         if row and str(row[0]).lower() in ("parked", "error", "lost"):
                             violations.append(
@@ -1751,9 +1743,7 @@ def main():
                 ), reports
                 assert all(not report.get("unanswered_event_keys") for report in reports), reports
                 assert finish_reports(child)[-1]["accepted_at"] is not None, reports
-                with sqlite3.connect(
-                    f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-                ) as database:
+                with lab.store() as database:
                     harness_rows = database.execute(
                         "SELECT count(*) FROM materialized_transcript_items "
                         "WHERE session_id=? "
@@ -1796,7 +1786,7 @@ def main():
                 )
 
             def completed_move():
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                with lab.store() as db:
                     row = db.execute(
                         "SELECT operation_json FROM session_moves WHERE session_id=?", (parent,)
                     ).fetchone()
@@ -1851,7 +1841,7 @@ def main():
 
         if args.child_quota_only:
             def assigned_turn(child):
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                with lab.store() as db:
                     row = db.execute(
                         "SELECT accepted_ordinal FROM startup_steps WHERE session_id=? "
                         "AND command_id LIKE 'subagent-spawn-%' AND accepted_ordinal IS NOT NULL",
@@ -1860,7 +1850,7 @@ def main():
                     return row[0] if row else None
 
             def reports(child):
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                with lab.store() as db:
                     rows = db.execute(
                         "SELECT event_json FROM mailbox_outbox WHERE target_session_id=? "
                         "AND event_key LIKE 'subagent-finished-%'",
@@ -1982,14 +1972,14 @@ def main():
         early_message = tool(parent, "send_message", {
             "child_session_id": child, "message": "Follow-up after the original brief.",
         })
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with lab.store() as database:
             key, payload = database.execute(
                 "SELECT event_key, event_json FROM mailbox_outbox WHERE target_session_id=?",
                 (child,),
             ).fetchone()
             initial_prompt_id = database.execute(
                 "SELECT command_id FROM startup_steps WHERE session_id=? "
-                "AND json_type(step_json, '$.ApiPrompt')='object' ORDER BY sequence LIMIT 1",
+                "AND jsonb_typeof(mj_json(step_json) -> 'ApiPrompt')='object' ORDER BY sequence LIMIT 1",
                 (child,),
             ).fetchone()[0]
         # Force a delivery attempt through the normal serialized actor instead
@@ -2016,7 +2006,7 @@ def main():
         assert worker_status(child)["config"]["effort"] == "high"
         deadline = time.monotonic() + WAIT_SECONDS
         while True:
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 accepted = database.execute(
                     "SELECT accepted_at FROM mailbox_outbox WHERE event_key=?", (key,),
                 ).fetchone()[0]
@@ -2312,9 +2302,9 @@ def main():
         # Both global task types are resolved into the frozen child selection.
         subtle = tool(parent, "spawn", {"task_name": "subtle-child", "instructions": "Return a judgment report.", "task_type": "subtle"})["child_session_id"]
         wait_prompt(subtle, "Return a judgment report.")
-        with sqlite3.connect(lab.data / "mj.sqlite3") as database:
+        with lab.store() as database:
             for session, model, effort in [(child, "tiny", "high"), (subtle, "subtle-fixture", "low")]:
-                row = database.execute("SELECT json_extract(record_json, '$.model'), json_extract(record_json, '$.effort') FROM subagent_sessions WHERE child_session_id=?", (session,)).fetchone()
+                row = database.execute("SELECT mj_json(record_json) ->> 'model' AS model, mj_json(record_json) ->> 'effort' AS effort FROM subagent_sessions WHERE child_session_id=?", (session,)).fetchone()
                 assert row == (model, effort), (session, row)
         tool(subtle, "handback", {"message": "subtle configured selection verified"})
         release(subtle, "Return a judgment report.")
@@ -2324,12 +2314,12 @@ def main():
         # Simulate a daemon exiting after it records failed startup but before
         # confirming teardown. Recovery must stop and settle it, not start it.
         cli("daemon", "stop")
-        with sqlite3.connect(lab.data / "mj.sqlite3") as database:
+        with lab.store() as database:
             database.execute("UPDATE sessions SET state='startup-cleanup', last_error='fixture startup failure' WHERE session_id=?", (child,))
         cli("daemon", "restart")
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 row = database.execute("SELECT state, archived FROM sessions WHERE session_id=?", (child,)).fetchone()
             if row == ("error", 1):
                 break
@@ -2361,7 +2351,7 @@ def main():
             cli("destroy", "--session", session)
             deadline = time.monotonic() + WAIT_SECONDS
             while time.monotonic() < deadline:
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                with lab.store() as database:
                     exists = database.execute("SELECT 1 FROM sessions WHERE session_id=?", (session,)).fetchone()
                 if not exists:
                     break
@@ -2387,8 +2377,8 @@ def main():
             override_child = tool(overridden, "spawn", {"task_name": f"override-{task_type}",
                 "instructions": "Report the session override.", "task_type": task_type})["child_session_id"]
             wait_prompt(override_child, "Report the session override.")
-            with sqlite3.connect(lab.data / "mj.sqlite3") as database:
-                row = database.execute("SELECT json_extract(record_json, '$.model'), json_extract(record_json, '$.effort') FROM subagent_sessions WHERE child_session_id=?", (override_child,)).fetchone()
+            with lab.store() as database:
+                row = database.execute("SELECT mj_json(record_json) ->> 'model' AS model, mj_json(record_json) ->> 'effort' AS effort FROM subagent_sessions WHERE child_session_id=?", (override_child,)).fetchone()
                 expected = ("tiny", "high") if task_type == "straightforward" else ("tiny", "low")
                 assert row == expected, (task_type, expected, row)
             tool(override_child, "handback", {"message": f"session override verified for {task_type}"})

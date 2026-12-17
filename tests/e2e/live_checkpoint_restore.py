@@ -15,7 +15,6 @@ import re
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -24,6 +23,8 @@ import urllib.request
 import urllib.error
 
 from mailbox_harnesses import Relay
+
+import store_db
 
 ROOT = Path(__file__).resolve().parents[2]
 MJ = ROOT / 'go/bin/mj'
@@ -72,8 +73,11 @@ class Test:
     def detail(self, sid):
         return json.loads(self.mj('sessions', '--session', sid, '--json').stdout)
 
+    def store(self):
+        return store_db.connect([MJ, '--instance', self.instance], ENV)
+
     def query(self, sql, sid):
-        with sqlite3.connect(f'file:{self.data / "mj.sqlite3"}?mode=ro', uri=True) as db:
+        with self.store() as db:
             return db.execute(sql, (sid,)).fetchone()
 
     def setup(self):
@@ -386,9 +390,9 @@ class Test:
         if clear:
             # Hard-won: #1767: context clear left the stored identity stale across worker replacement.
             api(f'/api/v1/sessions/{sid}/prompt', {'text': '/clear'})
-            target = self.query('SELECT kind, workspace FROM session_targets WHERE session_id=?', sid)
+            target = self.query('SELECT kind, mj_path(workspace) FROM session_targets WHERE session_id=?', sid)
             assert target and target[0] == 'local-bare', target
-            worker_root = Path(os.fsdecode(target[1]))
+            worker_root = Path(target[1])
             def cleared_native():
                 previous_directory = Path.cwd()
                 try:
@@ -441,10 +445,10 @@ class Test:
                 except ProcessLookupError:
                     return True
             self.wait(daemon_exited, 'daemon PID exit', 30)
-            with sqlite3.connect(self.data / 'mj.sqlite3') as db:
-                target = db.execute('SELECT kind, workspace FROM session_targets WHERE session_id=?', (sid,)).fetchone()
+            with self.store() as db:
+                target = db.execute('SELECT kind, mj_path(workspace) FROM session_targets WHERE session_id=?', (sid,)).fetchone()
                 assert target and target[0] == 'local-bare', target
-                worker_root = os.fsdecode(target[1])
+                worker_root = target[1]
                 db.execute('UPDATE sessions SET native_session_id=? WHERE session_id=?', (original_native, sid))
                 db.execute("INSERT INTO worker_restart_intents(session_id, operation_id, target_json, desired_build, phase) VALUES (?, ?, ?, '', 'awaiting_readiness')",
                            (sid, 'fixture-interrupted-restart', json.dumps({'kind': 'local-bare', 'worker_root': worker_root})))
@@ -507,24 +511,31 @@ class Test:
                 return False
             return self.run(['podman', 'exec', containers[0], 'pgrep', '-f', '[s]leep 600'], check=False).returncode == 0
         self.wait(child_sleeping, 'child running its long shell command', 180)
-        with sqlite3.connect(self.data / 'mj.sqlite3') as db:
+        with self.store() as db:
             bindings = db.execute('SELECT session_id, environment_id FROM environment_bindings '
                                   'WHERE session_id IN (?, ?)', (sid, child)).fetchall()
             assert len(bindings) == 2 and bindings[0][1] != bindings[1][1], bindings
-            # Transactional sequence numbers avoid timestamp-resolution races.
-            db.executescript('CREATE TABLE e2e_suspend_order (seq INTEGER PRIMARY KEY, event TEXT, generation INTEGER);'
-                             'CREATE TRIGGER e2e_generation AFTER UPDATE OF generation ON session_suspend_generations '
-                             f"WHEN NEW.session_id = '{sid}' AND NEW.generation > 0 BEGIN INSERT INTO e2e_suspend_order(event,generation) "
-                             "VALUES ('published', NEW.generation); END;"
-                             'CREATE TRIGGER e2e_child_state AFTER UPDATE OF state ON sessions '
-                             f"WHEN NEW.session_id = '{child}' AND NEW.state != OLD.state BEGIN "
-                             'INSERT INTO e2e_suspend_order(event) VALUES (NEW.state); END;'
-                             'CREATE TRIGGER e2e_child_delete BEFORE DELETE ON sessions '
-                             f"WHEN OLD.session_id = '{child}' BEGIN "
-                             "INSERT INTO e2e_suspend_order(event) VALUES ('deleted'); END;")
+            # Sequence numbers avoid timestamp-resolution races. The store's
+            # write lock puts its transactions in their order.
+            db.script(f'''
+                CREATE TABLE e2e_suspend_order (seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, event TEXT, generation BIGINT);
+                CREATE FUNCTION e2e_published() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+                BEGIN INSERT INTO e2e_suspend_order(event, generation) VALUES ('published', NEW.generation); RETURN NULL; END $$;
+                CREATE FUNCTION e2e_child_event() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+                BEGIN
+                    INSERT INTO e2e_suspend_order(event) VALUES (CASE TG_OP WHEN 'DELETE' THEN 'deleted' ELSE NEW.state END);
+                    RETURN NULL;
+                END $$;
+                CREATE TRIGGER e2e_generation AFTER UPDATE OF generation ON session_suspend_generations FOR EACH ROW
+                    WHEN (NEW.session_id = '{sid}' AND NEW.generation > 0) EXECUTE FUNCTION e2e_published();
+                CREATE TRIGGER e2e_child_state AFTER UPDATE OF state ON sessions FOR EACH ROW
+                    WHEN (NEW.session_id = '{child}' AND NEW.state != OLD.state) EXECUTE FUNCTION e2e_child_event();
+                CREATE TRIGGER e2e_child_delete AFTER DELETE ON sessions FOR EACH ROW
+                    WHEN (OLD.session_id = '{child}') EXECUTE FUNCTION e2e_child_event();
+            ''')
         try:
             manifest = self.sealed_suspend(sid)
-            with sqlite3.connect(self.data / 'mj.sqlite3') as db:
+            with self.store() as db:
                 events = db.execute('SELECT seq, event, generation FROM e2e_suspend_order ORDER BY seq').fetchall()
             (self.output / f'{sid}-subagent-order.json').write_text(json.dumps(
                 {'child': child, 'bindings': bindings, 'events': events, 'manifest': manifest}, indent=2))
@@ -534,9 +545,10 @@ class Test:
             self.resumed(sid, 'podman')
             self.recall(sid)
         finally:
-            with sqlite3.connect(self.data / 'mj.sqlite3') as db:
-                db.executescript('DROP TRIGGER IF EXISTS e2e_generation; DROP TRIGGER IF EXISTS e2e_child_state; '
-                                 'DROP TRIGGER IF EXISTS e2e_child_delete; DROP TABLE IF EXISTS e2e_suspend_order;')
+            with self.store() as db:
+                # The triggers go with their functions.
+                db.script('DROP FUNCTION IF EXISTS e2e_published() CASCADE; DROP FUNCTION IF EXISTS e2e_child_event() CASCADE; '
+                          'DROP TABLE IF EXISTS e2e_suspend_order;')
 
     def cleanup(self):
         errors = []

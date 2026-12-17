@@ -8,7 +8,6 @@ from pathlib import Path
 import socket
 import signal
 import select
-import sqlite3
 import subprocess
 import threading
 import time
@@ -355,13 +354,13 @@ def main():
                 os.kill(paused_pid, signal.SIGSTOP)
                 run("sessions", "--json")  # Start the daemon; the target cannot acknowledge catch-up.
                 def row_for(ident):
-                    with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    with lab.store() as db:
                         return db.execute("SELECT o.failure,a.uncertain_reason,o.accepted_ordinal FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?", ("subagent-message-" + ident,)).fetchone()
                 first = wait_for(lambda: row_for(request_id), "catch-up before suspend")
                 assert first == (None, None, None), first
                 run("suspend", "--session", child, "--without-checkpoint", "--yes", "--interrupt")
                 def state():
-                    with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    with lab.store() as db:
                         return db.execute("SELECT state,close_kind FROM sessions WHERE session_id=?", (child,)).fetchone()
                 wait_for(lambda: state() == ("closing", None), "suspend intent")
                 gates[before_close].set()
@@ -448,10 +447,10 @@ def main():
             paused_pid = int((root / "worker.pid").read_text())
             os.kill(paused_pid, signal.SIGSTOP)
             def parent_row(ident):
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                with lab.store() as db:
                     return db.execute("SELECT o.failure,a.uncertain_reason FROM mailbox_outbox o JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?", ("session-message-" + ident,)).fetchone()
             def parent_state():
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                with lab.store() as db:
                     return db.execute("SELECT state,close_kind FROM sessions WHERE session_id=?", (parent,)).fetchone()
             suspend_gates[p_before].set()
             wake_queue()

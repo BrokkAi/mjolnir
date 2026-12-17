@@ -25,7 +25,6 @@ import os
 import signal
 from pathlib import Path
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
@@ -394,9 +393,7 @@ def main():
             deadline = time.monotonic() + WAIT_SECONDS
             state = None
             while time.monotonic() < deadline:
-                with sqlite3.connect(
-                    f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-                ) as database:
+                with lab.store() as database:
                     row = database.execute(
                         "SELECT state FROM sessions WHERE session_id=?", (session,)
                     ).fetchone()
@@ -669,7 +666,7 @@ def main():
         # child's local finishes are recorded as accepted, and no second turns
         # or notifications appeared.
         def outbox_rows(session):
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            with lab.store() as database:
                 return database.execute(
                     "SELECT event_key, accepted_at, accepted_ordinal FROM mailbox_outbox"
                     " WHERE target_session_id=?",
@@ -686,9 +683,7 @@ def main():
         # finished turn to reconcile yet; the finish rows are checked after
         # Turn 3. Both earlier local finishes are already delivered to the
         # parent over the peer socket (the rows below prove it).
-        with sqlite3.connect(
-            f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-        ) as database:
+        with lab.store() as database:
             delivered_finishes = {
                 key
                 for (key,) in database.execute(
@@ -704,9 +699,7 @@ def main():
         # target delivered the exact event once (Layer-1 dedup, one Turn 2).
         message_keys = [key for key, _, _ in outbox_rows(child) if "subagent-message-" in key]
         assert message_keys, outbox_rows(child)
-        with sqlite3.connect(
-            f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
-        ) as database:
+        with lab.store() as database:
             delivered = database.execute(
                 "SELECT event_key, count(*) FROM mailbox_delivery_state"
                 " WHERE session_id=? AND event_key IN ({}) GROUP BY event_key".format(

@@ -16,13 +16,14 @@ from pathlib import Path
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import tempfile
 import time
 import tomllib
 
 from mise_project_tools import WORKER_QUERY
+
+import store_db
 
 
 CREDENTIALS = {
@@ -80,8 +81,11 @@ def main():
             time.sleep(0.2)
         raise RuntimeError("timed out: " + description)
 
+    def store():
+        return store_db.connect([args.mj.resolve(), "--instance", args.instance], env)
+
     def container(session):
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             row = database.execute("SELECT resource_id FROM session_targets WHERE session_id=?", (session,)).fetchone()
         return row[0] if row else None
 

@@ -35,7 +35,7 @@ def main() -> int:
     (lab.root / "leaks.txt").write_text(f"{leaks}\n" if leaks else "")
 
     failures: list[str] = []
-    if (lab.data / "mj.sqlite3").exists():
+    if lab.has_store():
         try:
             lab.integrity()
         except ScenarioFailure as error:

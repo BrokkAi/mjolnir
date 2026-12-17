@@ -5,7 +5,7 @@ Run with `python3 -I scripts/glide-afk-question-corpus.py <command> --out DIR`.
 Stdlib only. Everything written under --out is private (transcript text).
 
 Commands
-  extract   read the daemon store read-only (sqlite3 CLI, plain SELECT) and write
+  extract   read the daemon store read-only (mj database psql, plain SELECT) and write
             raw/events.tsv, forms.jsonl and real_pairs.jsonl
   build     read constructed/*.py sources, apply the production transforms,
             write cases.jsonl, labels/ and queues
@@ -16,7 +16,6 @@ Commands
 """
 import argparse, collections, copy, hashlib, json, os, re, subprocess, sys, time, urllib.request, urllib.error
 
-STORE = os.path.expanduser("~/.local/share/mjolnir/mj.sqlite3")
 SECRET_RUN_CHARS = 24
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AFK_QUESTION = os.path.join(REPO, "services/jev-proxy/src/afk_question.json")
@@ -157,10 +156,11 @@ def read_jsonl(path):
 
 def cmd_extract(out):
     os.makedirs(os.path.join(out, "raw"), exist_ok=True)
-    sql = ("select seq, session_id, recorded_at_ms, json_extract(body,'$.type'), body from api_events "
-           "where json_extract(body,'$.type') in ('input_required','input_resolved') order by seq;")
+    sql = ("select seq, session_id, recorded_at_ms, mj_json(body) ->> 'type', body from api_events "
+           "where mj_json(body) ->> 'type' in ('input_required','input_resolved') order by seq;")
     with open(os.path.join(out, "raw", "events.tsv"), "w") as f:
-        subprocess.run(["sqlite3", "-readonly", "-separator", "\t", STORE, sql], stdout=f, check=True)
+        subprocess.run(["mj", "database", "psql", "--no-psqlrc", "--no-align", "--tuples-only", "--set=FETCH_COUNT=1000",
+                        "--field-separator=\t", "--command=" + sql], stdout=f, check=True)
     rows = []
     for line in open(os.path.join(out, "raw", "events.tsv")):
         seq, sid, ts, typ, body = line.rstrip("\n").split("\t", 4)

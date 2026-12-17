@@ -14,7 +14,7 @@ Two sources, one fixture shape (see `.agents/plans/jev-quiet-and-scenario-suite.
                                 turns that predate Jev; runtime facts are assumed
                                 idle and the fixture says so
 
-Reads worker decision logs and the controller SQLite database read-only. Writes
+Reads worker decision logs and the daemon store read-only. Writes
 `tests/jev-scenarios/<id>-<slug>.json` with `expected` and `outcome`
 left null for the author to fill in. Refuses to write anything that looks like a
 credential. Standard library only.
@@ -22,17 +22,19 @@ credential. Standard library only.
 import argparse
 import fnmatch
 import json
+import os
 import re
-import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests/e2e"))
+import store_db  # noqa: E402
+
 FIXTURES = ROOT / "tests/jev-scenarios"
 WORKERS = Path.home() / ".local/share/mjolnir/workers"
-DATABASE = Path.home() / ".local/share/mjolnir/mj.sqlite3"
 LOCAL_TZ = ZoneInfo("America/Chicago")
 
 USER_BYTES = 32 * 1024
@@ -86,9 +88,7 @@ def tail(text, limit):
 
 
 def connect():
-    if not DATABASE.exists():
-        fail(f"controller database not found at {DATABASE}")
-    return sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)
+    return store_db.connect(["mj"], dict(os.environ))
 
 
 def resolve_session(connection, prefix):

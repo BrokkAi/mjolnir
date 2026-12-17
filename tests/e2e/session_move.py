@@ -7,7 +7,6 @@ import argparse
 import os
 import json
 import pathlib
-import sqlite3
 import sys
 import time
 import tomllib
@@ -145,8 +144,8 @@ def run(lab):
         })
         assert status == 201, (status, response)
         child = response["session"]["id"]
-        with sqlite3.connect(lab.data / "mj.sqlite3") as database:
-            selected = database.execute("SELECT json_extract(record_json, '$.model'), json_extract(record_json, '$.effort') FROM subagent_sessions WHERE child_session_id=?", (child,)).fetchone()
+        with lab.store() as database:
+            selected = database.execute("SELECT mj_json(record_json) ->> 'model' AS model, mj_json(record_json) ->> 'effort' AS effort FROM subagent_sessions WHERE child_session_id=?", (child,)).fetchone()
         assert selected == (model, effort), (task_type, selected)
         lab.command("destroy", "--session", child)
         lab.wait_snapshot(lambda _: lab.session_record(child) is None, "sub-agent destruction completes")

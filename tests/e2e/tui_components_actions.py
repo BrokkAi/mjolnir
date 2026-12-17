@@ -3,7 +3,6 @@ import json
 import re
 import time
 import tomllib
-import sqlite3
 
 from reliability_lab import TIMEOUT_SCALE, ScenarioFailure
 
@@ -255,7 +254,7 @@ def save_container_settings(lab, tmux, evidence):
     # Notices can be replaced by attach progress. Check the durable write
     # itself before reopening, rather than depending on a transient notice.
     def persisted():
-        with sqlite3.connect(f"{(lab.data / 'mj.sqlite3').as_uri()}?mode=ro", uri=True) as db:
+        with lab.store() as db:
             rows = db.execute("SELECT resource_allocation FROM sessions").fetchall()
         def allocation(value):
             if isinstance(value, dict):

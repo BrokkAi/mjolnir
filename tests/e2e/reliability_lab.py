@@ -18,7 +18,6 @@ import shutil
 import signal
 import socket
 import ssl
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -32,6 +31,7 @@ import urllib.parse
 import urllib.request
 
 from podman_cleanup import remove_isolated_podman_overlay
+import store_db
 
 
 # Waits are tuned for an idle host. On a loaded one a daemon or a session can
@@ -801,7 +801,8 @@ class Lab:
         if fake_acp_prompt_delay_ms is None:
             fake_acp_prompt_delay_ms = fake_acp_delay_ms
         # This fixture is a machine that has run a daemon, which is what keeps
-        # the first-launch placement question from waiting in the terminal.
+        # the first-launch placement question from waiting in the terminal. An
+        # earlier release's empty store says so before there is a new one.
         (self.data / "mj.sqlite3").touch()
         self.git_output(["init", "--initial-branch=main"], self.project)
         self.git_output(["config", "user.name", "Hel Reliability"], self.project)
@@ -1644,18 +1645,38 @@ pull_policy = "never"
             self.write_trace()
             raise
 
+    def store(self) -> store_db.Store:
+        return store_db.connect([str(self.hel)], self.environment())
+
+    def has_store(self) -> bool:
+        """Whether a daemon has made this lab's store."""
+        return (self.data / "store.json").exists()
+
     def integrity(self) -> None:
-        database = self.data / "mj.sqlite3"
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        """Read every value of the store, after the kills and crashes of a run.
+
+        PostgreSQL checks each page that it reads, and refuses a broken one.
+        """
         try:
-            result = connection.execute("PRAGMA integrity_check").fetchall()
-            foreign_keys = connection.execute("PRAGMA foreign_key_check").fetchall()
-        finally:
-            connection.close()
-        body = f"integrity_check={result!r}\nforeign_key_check={foreign_keys!r}\n"
-        (self.root / "integrity.txt").write_text(body)
-        if result != [("ok",)] or foreign_keys:
-            raise ScenarioFailure(f"SQLite integrity failed: {body}")
+            with self.store() as database:
+                tables = [name for name, in database.execute(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename")]
+                counts = database.execute(" UNION ALL ".join(
+                    f"SELECT '{name}' AS name, count(*) AS rows, sum(length(stored::text)) AS size FROM {name} AS stored"
+                    for name in tables)).fetchall()
+        except store_db.StoreError as error:
+            (self.root / "integrity.txt").write_text(f"{error}\n")
+            raise ScenarioFailure(f"store integrity failed: {error}") from error
+        (self.root / "integrity.txt").write_text("".join(f"{name}: {rows} rows\n" for name, rows, _ in counts))
+        # The last query started the server if no daemon runs, and left it
+        # stopping. It is not a leak.
+        if self.daemon_pid is not None and process_is_running(self.daemon_pid):
+            return
+        deadline = time.monotonic() + TIMEOUT
+        while list(self.data.glob("postgres/*/data/postmaster.pid")):
+            if time.monotonic() >= deadline:
+                raise ScenarioFailure("the store's server did not stop after its last use")
+            time.sleep(0.05)
 
     def stop_daemon(self) -> None:
         if self.daemon_pid is None:
@@ -1754,11 +1775,9 @@ pull_policy = "never"
                 time.sleep(0.1)
 
         def suspend_resume() -> None:
-            status, result = self.request("POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False})
-            if status != 202:
-                raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+            self.suspend_when_quiet(session_id)
             wait_session(self, title, {"suspended"})
-            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            with self.store() as db:
                 seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
             if not seal or seal[0] != seal[1]:
                 raise ScenarioFailure(f"suspended without matching seal: {seal!r}")

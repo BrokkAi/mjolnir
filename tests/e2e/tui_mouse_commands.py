@@ -15,7 +15,6 @@ import os
 import pathlib
 import shlex
 import shutil
-import sqlite3
 import sys
 import time
 
@@ -314,7 +313,7 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     # the preservation half of the contract is checked in the database.
     deadline = time.monotonic() + 15 * TIMEOUT_SCALE
     while True:
-        connection = sqlite3.connect(f"{(lab.data / 'mj.sqlite3').as_uri()}?mode=ro", uri=True)
+        connection = lab.store()
         try:
             context = connection.execute(
                 "SELECT workspace_id FROM session_contexts WHERE session_id = ?",

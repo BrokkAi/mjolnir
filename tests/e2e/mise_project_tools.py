@@ -17,7 +17,6 @@ from pathlib import Path
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -25,6 +24,8 @@ import time
 
 WORKER_QUERY = r'''
 import json, socket, sys
+
+import store_db
 root = "/var/lib/hel/workers/" + sys.argv[1]
 with socket.socket(socket.AF_UNIX) as connection:
     connection.connect(root + "/control.sock")
@@ -101,8 +102,11 @@ def main():
             time.sleep(0.2)
         raise RuntimeError("timed out: " + description)
 
+    def store():
+        return store_db.connect([args.mj.resolve(), "--instance", args.instance], env)
+
     def container(session):
-        with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+        with store() as database:
             row = database.execute("SELECT resource_id FROM session_targets WHERE session_id=?", (session,)).fetchone()
         return row[0] if row else None
 
