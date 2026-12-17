@@ -236,17 +236,14 @@ func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
 	return w.moving && !(isChild && !child.Orchestrator)
 }
 
-// subagentChange is the policy a Move request carries: nil keeps the
-// session's own, so an untouched choice changes nothing. A stored Native that
-// the destination shows as None is untouched, and keeps working there.
+// subagentChange omits the override only when the stored policy matches.
 func (w *ResumeWizard) subagentChange(dashboard *DashboardState) *core.SubagentPolicy {
 	var stored core.SubagentPolicy
 	if session := dashboard.SessionRecord(w.sessionID); session != nil && session.Subagents != nil {
 		stored = *session.Subagents
 	}
 	selected := w.subagents.selected()
-	shown := w.subagents.shown(&stored)
-	if !w.subagentChoiceApplies(dashboard) || selected.Equal(shown) {
+	if !w.subagentChoiceApplies(dashboard) || selected.Equal(stored) {
 		return nil
 	}
 	return &selected

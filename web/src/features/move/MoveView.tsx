@@ -168,8 +168,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const oracleConfigured = !detail?.borrowed_workspace && !!(detail?.oracle_choice || (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
   const saved = delegation(detail?.subagents ?? { mode: 'none' }, oracleConfigured);
   const draft = delegationEdit ?? saved;
-  const delegationChanged = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
-    draft.oracle !== saved.oracle || (delegationEdit !== undefined && detail?.subagents.mode === 'native');
+  const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
+  // A retry inherits the accepted selection unless the user edits it.
+  const clearNative = detail?.subagents.mode === 'native' && (!detail.move_recovery || !!delegationEdit);
+  const delegationChanged = showDelegation && (clearNative || draft.workers !== saved.workers ||
+    draft.orchestrators !== saved.orchestrators || draft.oracle !== saved.oracle);
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
 
   useEffect(() => {
@@ -612,7 +615,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               </div>
             </details>
 
-            {(!detail.subagent_parent_id || detail.subagent_orchestrator) && (
+            {showDelegation && (
               <div className="border-t border-line pt-3">
                 <DelegationCheckboxes
                   value={draft}

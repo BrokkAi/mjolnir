@@ -476,6 +476,27 @@ describe('new session wizard', () => {
     ]);
   });
 
+  it('submits remembered delegation grants and worker models without a checkbox edit', async () => {
+    const policy = { mode: 'mjolnir' as const, no_oracle: true, orchestrators: true, straightforward: { model: 'pinned' } };
+    useSessionStore.setState(state => ({
+      meta: state.meta && { ...state.meta, orchestrators_configured: true, last_subagent_policies: { 'provider:"Anthropic"': policy } },
+    }));
+    const actions: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+      '/api/v1/actions': (_url, init) => { actions.push(JSON.parse(String(init?.body))); return new Response('', { status: 202 }); },
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    await waitFor(() => expect(launchButton()).toBeEnabled());
+    expect(screen.getByLabelText('Orchestrators')).toBeChecked();
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
+    fireEvent.click(launchButton());
+    await waitFor(() => expect(actions[0]?.subagents).toEqual(policy));
+  });
+
   it('submits the exact AdditionalMount wire payload on the new action', async () => {
     const bodies: Record<string, unknown>[] = [];
     mockFetch({

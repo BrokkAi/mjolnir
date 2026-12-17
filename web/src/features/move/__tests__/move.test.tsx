@@ -824,7 +824,7 @@ describe('move session', () => {
     expect(prepareBodies).toHaveLength(1);
     expect(prepareBodies[0]).not.toHaveProperty('oracle');
     expect(prepareBodies[0]).not.toHaveProperty('oracle_choice');
-    expect(prepareBodies[0]).not.toHaveProperty('subagents');
+    expect(prepareBodies[0].subagents).toEqual({ mode: 'none' });
     expect(prepareBodies[0]).toMatchObject({
       session_id: 's1',
       profile_id: 'p1',

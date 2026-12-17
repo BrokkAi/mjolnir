@@ -370,7 +370,7 @@ type WorkerLaunchConfig struct {
 	// SubagentKind is the explicit child identity; older launch files deliver
 	// handbacks unchecked.
 	SubagentKind *SubagentKind
-	// Orchestrator is whether this child is a depth-1 orchestrator. On the
+	// Orchestrator grants this child the worker-spawning role. On the
 	// wire "supervisor", written only when true.
 	Orchestrator bool
 	// OrchestratorsEnabled is whether this top-level session may spawn
@@ -1093,7 +1093,7 @@ func ReviewMcpDeliveryForHarness(harness HarnessKind) ReviewMcpDelivery {
 // launch values that control whether its durable request queue exists in the
 // worker.
 func ResolveSubagentMCPRole(subagents *SubagentPolicy, managedSubagent, orchestrator, handbackTool, legacyAgentMailboxesEnabled, messageMCPGranted bool) (SubagentMcpRole, bool) {
-	if managedSubagent && orchestrator && subagents.WorkersEnabled() {
+	if managedSubagent && orchestrator {
 		return SubagentMcpRoleOrchestrator, true
 	}
 	if role, ok := subagents.ParentRole(); ok {

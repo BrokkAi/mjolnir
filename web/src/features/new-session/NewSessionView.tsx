@@ -761,9 +761,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const worktreeAvailable = requiresProjectDirectory && preflight?.managed_worktree.available === true;
   const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
-  const subagentPolicy = edited || !workers || initial.orchestrators !== draft.orchestrators
-    ? delegationPolicy(draft) : undefined;
-
   const canLaunch =
     !loading &&
     !launching &&
@@ -805,7 +802,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (branch.trim()) action.branch = branch.trim();
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
-    if (subagentPolicy) action.subagents = subagentPolicy;
+    action.subagents = delegationPolicy(draft);
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
     }
@@ -843,7 +840,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     branch,
     base,
     noLaterHistory,
-    subagentPolicy,
+    draft,
     reviewMode,
     noProjectMemory,
     noGithubEvents,

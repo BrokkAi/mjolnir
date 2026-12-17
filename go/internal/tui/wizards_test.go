@@ -2931,12 +2931,15 @@ func openMoveReview(t testing.TB, dashboard *DashboardState) uint64 {
 }
 
 func movePreparation() core.MovePreparation {
+	// The standard test session has a legacy Native policy. A fresh Move
+	// submits the three unchecked boxes as no delegation.
 	return core.MovePreparation{
 		SkipKeepSizes:     []core.SkipKeepSize{},
 		InPlace:           false,
 		StopsSubagents:    true,
 		SourceUnavailable: false,
 		Selection: core.MoveSelection{
+			Subagents:        wzPtr(wzPolicyNone),
 			SkipKeepPaths:    []string{},
 			SessionID:        "session-1",
 			ProfileID:        wzPtr("codex-1"),
@@ -5848,9 +5851,7 @@ func wzIsExecutingMove(action DashboardAction) bool {
 	return ok && move.PreparationRequestID == nil
 }
 
-func TestRawMoveKeepsReviewAndSessionPolicyWhenBothDestinationPickersAreSkipped(t *testing.T) {
-	// An untouched Move retains the stored policy for every destination,
-	// including one whose harness normalizes Native to another choice.
+func TestRawMoveSubmitsDisplayedPolicyWhenBothDestinationPickersAreSkipped(t *testing.T) {
 	for _, destination := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindDsh} {
 		for _, stored := range []core.SubagentPolicy{
 			{Mode: core.SubagentPolicyNative},
@@ -5864,24 +5865,31 @@ func TestRawMoveKeepsReviewAndSessionPolicyWhenBothDestinationPickersAreSkipped(
 			dashboard.config.Mut().Profiles["claude-1"] = profile
 			session := wzRawLocalSession(dashboard)
 			session.Subagents = wzPtr(stored)
+			want := stored
+			var change *core.SubagentPolicy
+			if stored.IsNative() {
+				want = wzPolicyNone
+				change = &want
+			}
 
 			move, ok := dashboard.beginMove().(DashboardActionMoveSession)
-			if !ok || move.PreparationRequestID == nil || move.Subagents != nil {
-				t.Fatal("prepare retains session policy")
+			if !ok || move.PreparationRequestID == nil || !wzEqual(move.Subagents, change) {
+				t.Fatal("prepare submits displayed policy")
 			}
 			request := *move.PreparationRequestID
 			if step := resumeWizard(dashboard).step; step != WizardStepReview {
 				t.Fatalf("step %v, want Review", step)
 			}
-			if policy := resumeWizard(dashboard).subagents.policy; !wzEqual(policy, stored) {
-				t.Fatalf("policy %s, want %s", wzDebugPolicy(policy), wzDebugPolicy(stored))
+			if policy := resumeWizard(dashboard).subagents.policy; !wzEqual(policy, want) {
+				t.Fatalf("policy %s, want %s", wzDebugPolicy(policy), wzDebugPolicy(want))
 			}
 			dashboard.takeSubagentDiscovery()
-			if selected, want := resumeWizard(dashboard).subagents.selected(), stored.AsChoiceFor(destination); !wzEqual(selected, want) {
+			if selected := resumeWizard(dashboard).subagents.selected(); !wzEqual(selected, want) {
 				t.Fatalf("selected %s, want %s", wzDebugPolicy(selected), wzDebugPolicy(want))
 			}
 			preparation := movePreparation()
 			preparation.Active = false
+			preparation.Selection.Subagents = move.Subagents
 			preparation.Selection.ProfileID = wzPtr("claude-1")
 			preparation.Selection.TargetTemplateID = wzPtr("local")
 			if !dashboard.ApplyMovePreparation(request, preparation) {
@@ -5891,8 +5899,8 @@ func TestRawMoveKeepsReviewAndSessionPolicyWhenBothDestinationPickersAreSkipped(
 				t.Fatal("the review must not execute by itself")
 			}
 			capturedDrawn(dashboard, 100, 30)
-			if executed, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession); !ok || executed.PreparationRequestID != nil || executed.Subagents != nil {
-				t.Fatal("Enter executes the move with the session's policy")
+			if executed, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession); !ok || executed.PreparationRequestID != nil || !wzEqual(executed.Subagents, change) {
+				t.Fatal("Enter executes the move with the displayed policy")
 			}
 			if check, _ := dashboard.TakePrerequisiteCheck(); wzIsExecutingMove(check) {
 				t.Fatal("the move executes once")
@@ -5953,6 +5961,7 @@ func TestMoveCheckboxMouseSelectionPreservesRecordAndReprepares(t *testing.T) {
 			t.Fatal("prepare")
 		}
 		preparation := movePreparation()
+		preparation.Selection.Subagents = move.Subagents
 		preparation.Selection.ProfileID = wzPtr("claude-1")
 		preparation.Selection.TargetTemplateID = wzPtr("local")
 		dashboard.ApplyMovePreparation(*move.PreparationRequestID, preparation)

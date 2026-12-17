@@ -386,8 +386,10 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 	} else {
 		target = d.offeredTargetIndexOrFirst(session.TargetTemplateID)
 	}
-	var policy core.SubagentPolicy
-	if session.Subagents != nil {
+	// A fresh Move with all boxes clear requests no delegation, including
+	// for legacy Native sessions. Recovery uses the accepted selection.
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	if session.Subagents.UsesMjolnir() {
 		policy = *session.Subagents
 	}
 	delegation := newSubagentDraft(policy)

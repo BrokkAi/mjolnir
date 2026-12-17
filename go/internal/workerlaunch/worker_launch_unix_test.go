@@ -650,7 +650,7 @@ func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testi
 	workerLaunchMust(t, err)
 	role, _ := oracleOnly.SubagentMCPRole()
 	tools := role.ToolNames(oracleOnly.Oracle, false)
-	if !slices.Contains(tools, "handback") || !slices.Contains(tools, "ask_oracle") || slices.Contains(tools, "spawn_worker") {
+	if oracleOnly.Orchestrator || !slices.Contains(tools, "handback") || !slices.Contains(tools, "ask_oracle") || slices.Contains(tools, "spawn_worker") {
 		t.Fatalf("owning child with only Oracle enabled got %v", tools)
 	}
 	state = workerLaunchValue[core.StateState](t)(store.LoadState())

@@ -11,6 +11,7 @@ The person creating or moving a session should be able to check Oracle alone and
 - [x] (2026-12-17 04:34Z) Traced dialog state, persisted preferences, admission and worker tool registration.
 - [x] (2026-12-17 04:50Z) Carry separate choices from the saved session through admission and tool listing.
 - [x] (2026-12-17 04:50Z) Replace dialog controls and check request bodies, keyboard input, translations and builds.
+- [x] (2026-12-17 04:58Z) Verify the grant sent to older workers and the choices submitted by unchanged forms.
 
 ## Surprises & Discoveries
 
@@ -21,9 +22,11 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 - 2026-12-17, User. Checking Orchestrators checks Workers. Clearing Workers clears Orchestrators. Oracle works independently. Remove Native from the dialogs.
 - 2026-12-17, Codex. Keep existing policy modes and encode exceptions to Mjolnir defaults as optional flags. Old sessions retain their behavior and model overrides survive a checkbox edit.
 
+- 2026-12-17, Codex. Clearing every box on a fresh Move must also disable a stored Native choice. Preserve accepted retry selections. Send the web form's full choice because web launches do not automatically inherit remembered preferences.
+
 ## Outcomes & Retrospective
 
-The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. Workers receive the existing relay fields, so the two new preferences require no worker wire change. The focused web tests (39), TUI suite, worker launch tests and policy checks passed.
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. Workers receive the existing relay fields, so the two new preferences require no worker wire change. The focused web tests (40), TUI suite, worker launch tests and policy checks passed.
 
 ## Context and Orientation
 
@@ -33,7 +36,7 @@ A policy is the choice saved on a session and remembered by provider. go/interna
 
 First, give core.SubagentPolicy shared equality and capability queries. Use them in go/internal/profilecatalog/profile_config.go for validation and in go/internal/controller/controller_subagents.go and go/internal/server/server_api_subagents.go for child registration and selection. Check the advertised tools and stored JSON with Go tests.
 
-Next, share the terminal checkbox definitions in go/internal/tui/wizards_subagents.go with go/internal/tui/wizards_render.go. Use one React component in web/src/features/new-session/NewSessionView.tsx and web/src/features/move/MoveView.tsx. Start with remembered choices for New and the session policy for Move. Omit unchanged overrides. Check the requests in the existing dialog tests.
+Next, share the terminal checkbox definitions in go/internal/tui/wizards_subagents.go with go/internal/tui/wizards_render.go. Use one React component in web/src/features/new-session/NewSessionView.tsx and web/src/features/move/MoveView.tsx. Start with remembered choices for New and the session policy for Move. Omit unchanged Move overrides. Check the requests in the existing dialog tests.
 
 ## Concrete Steps
 

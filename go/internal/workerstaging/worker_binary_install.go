@@ -147,7 +147,7 @@ func AppendComposedSessionInstructions(launch *core.WorkerLaunchConfig, destinat
 			return err
 		}
 	}
-	if launch.Orchestrator && launch.Subagents.WorkersEnabled() {
+	if launch.Orchestrator {
 		return AppendOrchestratorPolicy(launch.Harness, destination)
 	}
 	return nil
