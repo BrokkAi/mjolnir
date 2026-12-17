@@ -6,6 +6,9 @@ package transcript
 
 import (
 	"strings"
+	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/pattern"
@@ -53,6 +56,14 @@ func shellExecutable(word *syntax.Word, source string) (string, bool) {
 	name, ok := shellLiteralText(word, source)
 	if !ok || name == "" {
 		return "", false
+	}
+	// Literal escapes can reveal control bytes or a credential that was
+	// invisible in the preview. Only the basename becomes a display label.
+	if name != raw {
+		base := executableBasename(name)
+		if strings.ContainsFunc(base, unicode.IsControl) || core.RedactHistorySecrets(base) != base {
+			return "", false
+		}
 	}
 	// A home directory can change the parent, but not a literal basename.
 	// Never look up a target user on the machine reading the transcript.

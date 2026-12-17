@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -993,10 +994,17 @@ func shellLiteralText(word *syntax.Word, source string) (string, bool) {
 			}
 			joined.WriteString(raw)
 		case *syntax.SglQuoted:
+			// syntax.Quote uses ANSI-C quotes for nonprinting argv bytes.
+			// Decode only this literal part, never expand the surrounding word.
 			if part.Dollar {
-				return "", false
+				value, err := expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{part}})
+				if err != nil || !utf8.ValidString(value) {
+					return "", false
+				}
+				joined.WriteString(value)
+			} else {
+				joined.WriteString(part.Value)
 			}
-			joined.WriteString(part.Value)
 		case *syntax.DblQuoted:
 			if part.Dollar {
 				return "", false

@@ -124,6 +124,7 @@ func TestCreatesCommentsAndReviewsFromShellCommands(t *testing.T) {
 		`./tools/\[local\]/gh pr comment 12 -R o/r`,
 		`C:/tools\gh pr comment 12 -R o/r`,
 		`~/bin/gh pr comment 12 -R o/r`,
+		`$'/tmp/my\ttools/gh' pr comment 12 -R o/r`,
 		"gh issue comment 12 -R o/r",
 		"gh pr review 12 -R o/r",
 		"gh api -f body=hi repos/o/r/issues/12/comments",

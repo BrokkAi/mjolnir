@@ -367,6 +367,12 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 	if preview == nil || operator == nil {
 		t.Fatal("missing argv preview")
 	}
+	for _, path := range []string{"/tmp/my\ttools/git", "/tmp/my\ntools/git", "/tmp/it's\t[here]/git"} {
+		p := ToolCommandPreview(&unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": []string{path, "status"}})})
+		if got, ok := parser.CommandPatternKey(stringValue(p)); !ok || got != "git" {
+			t.Errorf("argv %q saved as %q grouped as %q", path, stringValue(p), got)
+		}
+	}
 	for _, path := range []string{"./git ", " git", "git  status"} {
 		p := ToolCommandPreview(&unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"cmd": []string{path, "status"}})})
 		if p == nil {
@@ -429,6 +435,8 @@ func TestCommandKeyAcrossPreviewBoundaries(t *testing.T) {
 		"git.exe status":                                             "git.exe",
 		"go.exe test":                                                "go.exe",
 		"git…":                                                       "",
+		`$'git\e[0m' status`:                                         "",
+		`$'sk\x2dabcdef012345678901234567890123' status`:             "",
 		"git status…":                                                "",
 	} {
 		if got, ok := parser.CommandPatternKey(source); ok != (want != "") || got != want {
