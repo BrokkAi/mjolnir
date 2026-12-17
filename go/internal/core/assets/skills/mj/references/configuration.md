@@ -438,7 +438,7 @@ enabled = false
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
 | `enabled` | boolean | no | `true` | `false` stops every Jev request, to whichever provider: turn classification and quota recovery. |
-| `provider` | string | no | `"hosted"` | Who answers the classifier's questions: `"hosted"` (the hosted proxy to Fastino's GLiDE), `"systemone"` (any server that speaks TypeSafe's System One format), or `"openai"` (OpenAI's Decisions API). See [Your own provider](#your-own-provider). |
+| `provider` | string | no | `"hosted"` | Who answers the classifier's questions: `"hosted"` (the hosted proxy to Fastino's GLiDE), `"systemone"` (any server that speaks TypeSafe's System One format), or `"openai"` (OpenAI's Decisions API). The last two are experimental; see [Your own provider](#your-own-provider). |
 | `fastino_key` | string or environment/secret reference | no | unset | Fastino key for the hosted proxy; accepts the same value forms as profile environment entries. Ignored with your own provider. |
 | `endpoint` | string | for `"systemone"` | `https://api.openai.com/v1/decisions` for `"openai"` | The full `http://` or `https://` URL requests are posted to. |
 | `model` | string | for `"systemone"` | `gpt-6-luna` for `"openai"` | The model each request names. |
@@ -465,6 +465,13 @@ is **Settings → Privacy → Jev classifier**, which also holds the
 provider settings.
 
 ### Your own provider
+
+**Experimental.** Your own provider is new and has not yet been tested
+against the live services. Requests and answers follow each provider's
+published format, and Mjolnir's tests use servers built from those formats.
+If something does not work, please
+[open an issue](https://github.com/BrokkAi/mjolnir/issues) with the worker log
+lines and the matching record from `jev-decisions/`.
 
 With `provider` set to `"systemone"` or `"openai"`, sessions send the same
 evidence to your provider instead of the hosted proxy, together with the
