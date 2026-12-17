@@ -457,7 +457,6 @@ export type RelayCommand =
   | { type: 'cancel_turn_target'; data: { target: TurnInterruptTarget } }
   | { type: 'apply_queued_for'; data: { active_prompt_id: string; queued_command_id: string } }
   | { type: 'resolve_steering'; data: { steering_id: string } }
-  | { type: 'cancel' }
   | { type: 'close'; data: { barrier_command_id: string; expected: RelayCursor } }
   | { type: 'begin_checkpoint'; data: { reason: string | null } }
   | { type: 'complete_checkpoint'; data: { barrier_command_id: string } }

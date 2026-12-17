@@ -2552,14 +2552,6 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events *async.MpscReceive
 			attachmentRoot := root
 			request.SteeringPrompt.AttachmentRoot = &attachmentRoot
 			command = request
-		case CommandRequestCancel:
-			if request.SteeringPrompt != nil {
-				steering := *request.SteeringPrompt
-				attachmentRoot := root
-				steering.AttachmentRoot = &attachmentRoot
-				request.SteeringPrompt = &steering
-			}
-			command = request
 		default:
 		}
 		if len(permits) == 0 {
@@ -2801,13 +2793,6 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
 	case core.RelayCommandCancelTurn:
 		return CommandRequestCancel{RequestID: requestID}
-	case core.RelayCommandCancel:
-		var steering *core.ClaimedSteeringPrompt
-		if claimed.SteeringPrompt != nil {
-			copied := *claimed.SteeringPrompt
-			steering = &copied
-		}
-		return CommandRequestCancel{RequestID: requestID, SteeringPrompt: steering}
 	case core.RelayCommandClose:
 		return CommandRequestClose{RequestID: requestID}
 	// BeginCheckpoint, the user shell commands, queue edits, checkpoint and
@@ -2816,6 +2801,7 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	// recovery, steering resolution and mailbox delivery stay in the relay.
 	case core.RelayCommandAdvanceRecoveryFloor,
 		core.RelayCommandBeginCheckpoint,
+		core.RelayCommandCancel,
 		core.RelayCommandCancelUserShell,
 		core.RelayCommandClearNotifications,
 		core.RelayCommandClearQueuedPrompts,

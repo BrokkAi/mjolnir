@@ -3055,9 +3055,7 @@ func (v RelayCommandSetSessionMode) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "set_session_mode", plain(v))
 }
 
-// Cancel the current turn without consuming a queued prompt. This is
-// separate from RelayCommandCancel, whose UI semantics may steer
-// the next queued prompt into the running turn.
+// Cancel the current turn without consuming a queued prompt.
 type RelayCommandCancelTurn struct{}
 
 func (RelayCommandCancelTurn) isRelayCommand() {}
@@ -3157,6 +3155,8 @@ func (v RelayCommandResolveSteering) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "resolve_steering", plain(v))
 }
 
+// RelayCommandCancel is retained for decoding old journals and matching retries.
+// Historical cancels could also steer a queued prompt.
 type RelayCommandCancel struct{}
 
 func (RelayCommandCancel) isRelayCommand() {}

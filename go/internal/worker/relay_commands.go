@@ -653,7 +653,7 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 			return nil
 		}
 		return errors.New(core.PublicRefusalTurnChanged)
-	case core.RelayCommandCancel, core.RelayCommandCancelTurn:
+	case core.RelayCommandCancelTurn:
 		if r.turnCancellationPending() {
 			return errors.New(core.PublicRefusalCancelPending)
 		}
@@ -1163,6 +1163,9 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 		return core.RelayResponsePayloadAccepted{CommandID: commandID, Ordinal: result.Ordinal}, nil, nil
 	case core.SubmitResultNew:
+		if _, retired := command.(core.RelayCommandCancel); retired {
+			return invalidRequest("cancel is retired. Use the worker's published turn controls")
+		}
 	}
 	if delivery, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
 		key := delivery.Event.Key
@@ -1338,28 +1341,6 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	}
 	if refusal != nil {
 		return invalidState(refusal.Error())
-	}
-	if _, cancel := command.(core.RelayCommandCancel); cancel {
-		recovery := r.snapshot.Continuation.QuotaRecovery
-		resumeInFlight := false
-		for _, dispatch := range r.snapshot.Dispatches {
-			if goalResumeInFlight(dispatch) {
-				resumeInFlight = true
-				break
-			}
-		}
-		retry := r.snapshot.CapacityRetry
-		if (recovery == nil || recovery.Submitted) &&
-			r.snapshot.ActivePrompt == nil &&
-			!resumeInFlight &&
-			r.cancellableHarnessTurn() == nil &&
-			(retry == nil || retry.Submitted) {
-			message := "there is no active prompt to cancel"
-			if r.snapshot.HarnessTurn != nil {
-				message = "the agent is working on its own after a background task; there is no prompt to cancel"
-			}
-			return invalidState(message)
-		}
 	}
 	if remove, ok := command.(core.RelayCommandRemoveQueuedPrompt); ok &&
 		!slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
@@ -1994,20 +1975,16 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 	for _, candidate := range claimable {
 		commandID, acceptedOrdinal := candidate.CommandID, candidate.Ordinal
 		var steeringPrompt *core.ClaimedSteeringPrompt
-		switch next.Dispatches[commandID].Command.(type) {
-		case core.RelayCommandCancel, core.RelayCommandSteer:
-			if r.steeringDeliveryMode.usesAcp() && len(next.QueuedPrompts) > 0 {
-				queued := next.QueuedPrompts[0]
-				if target, ok := next.Dispatches[queued.CommandID]; ok && r.mailboxCommandCanSteer(queued.CommandID, target.Command) {
-					if prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command); isPrompt {
-						steeringPrompt = &core.ClaimedSteeringPrompt{
-							QueuedCommandID: queued.CommandID,
-							Prompt:          slices.Clone(prompt),
-						}
+		if _, steer := next.Dispatches[commandID].Command.(core.RelayCommandSteer); steer && r.steeringDeliveryMode.usesAcp() && len(next.QueuedPrompts) > 0 {
+			queued := next.QueuedPrompts[0]
+			if target, ok := next.Dispatches[queued.CommandID]; ok && r.mailboxCommandCanSteer(queued.CommandID, target.Command) {
+				if prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command); isPrompt {
+					steeringPrompt = &core.ClaimedSteeringPrompt{
+						QueuedCommandID: queued.CommandID,
+						Prompt:          slices.Clone(prompt),
 					}
 				}
 			}
-		default:
 		}
 		dispatch, ok := next.Dispatches[commandID]
 		if !ok {
@@ -2376,12 +2353,10 @@ func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
 		accepted := handled.AcceptedOrdinal
 		// Preserve controls accepted before the active prompt (they must
 		// reach ACP first), but keep later controls queued until that prompt
-		// finishes. The legacy Cancel control deliberately bypasses a running
-		// prompt and may carry steering; CancelTurn bypasses a pending
-		// checkpoint as well, but never steers.
+		// finishes, apart from controls that operate on the running turn.
 		if activePromptOrdinal != nil && accepted > *activePromptOrdinal {
 			switch dispatch.Command.(type) {
-			case core.RelayCommandCancel, core.RelayCommandSteer, core.RelayCommandCancelTurnFor,
+			case core.RelayCommandSteer, core.RelayCommandCancelTurnFor,
 				core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurn,
 				core.RelayCommandGoalControl:
 			default:
@@ -2964,8 +2939,7 @@ func (r *DurableRelay) UndeliveredCancellationOrClosePending() bool {
 	return false
 }
 
-// isCancellationCommand is the set of commands Rust matches as Cancel,
-// CancelTurn, CancelTurnFor, CancelTurnTarget and ApplyQueuedFor.
+// Old journal entries still hold the queue until their recorded outcome.
 func isCancellationCommand(command core.RelayCommand) bool {
 	switch command.(type) {
 	case core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor,

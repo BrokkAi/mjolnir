@@ -3400,17 +3400,6 @@ func TestAClaudeHarnessTurnSettlesOnItsResultAndNotOnTheOriginMarker(t *testing.
 // Hard-won: 4c379acf: Stop was unavailable while Claude ran a cycle started by a completed background task.
 // Hard-won: #1530: an announced Claude turn whose task never ended ignored Stop and blocked the queue for hours.
 func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T) {
-	refused := func(relay *DurableRelay, commandID string) string {
-		response := relay.Handle(relayRequest("request-"+commandID, core.RelayRequestSubmit{
-			CommandID: commandID,
-			Command:   core.RelayCommandCancel{},
-		}))
-		failure, ok := response.Body.(core.RelayResponseBodyError)
-		if !ok {
-			t.Fatalf("Stop must be refused: %#v", response.Body)
-		}
-		return failure.Error.Message
-	}
 	unanswered := func(relay *DurableRelay) *uint64 {
 		if ordinal, ok := relay.UnansweredHarnessTurnStop(); ok {
 			return &ordinal
@@ -3419,14 +3408,16 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 	}
 	temp := t.TempDir()
 	relay := relayTestsClaudeRelay(t, temp)
-	rtEqual(t, refused(relay, "cancel-idle"), "there is no active prompt to cancel")
+	if relay.OperationalState().TurnControls.Interrupt != nil {
+		t.Fatal("an idle session offered an interrupt")
+	}
 
 	rtNoErr(relay.applyClaudeTaskFixture("silent-turn", true, true, false, false))
 	if relay.OperationalState().HarnessTurn == nil {
 		t.Fatal("the announced task opens a turn")
 	}
 	submitRelay(relay, "queued-prompt", prompt("next"))
-	submitRelay(relay, "cancel-harness-turn", core.RelayCommandCancel{})
+	submitRelay(relay, "cancel-harness-turn", relay.OperationalState().TurnControls.Interrupt)
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, "cancel-harness-turn")
@@ -3468,7 +3459,7 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 	}
 	rtNoErr(relay.applyClaudeTaskFixture("silent-turn", false, false, false, false))
 	rtEqual(t, relay.snapshot.HarnessTurn.FirstOrdinal, lateOrdinal)
-	submitRelay(relay, "stop-late-output", core.RelayCommandCancel{})
+	submitRelay(relay, "stop-late-output", relay.OperationalState().TurnControls.Interrupt)
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	rtMust(relay.RecordCommandCompleted("stop-late-output", core.RelayCommandOutcomeCancelled{}))
 	rtEqual(t, unanswered(relay), rtUint64(lateOrdinal))
@@ -3480,7 +3471,7 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 	replayTemp := t.TempDir()
 	replay := relayTestsClaudeRelay(t, replayTemp)
 	rtNoErr(replay.applyClaudeTaskFixture("lost-task", true, true, false, false))
-	submitRelay(replay, "stop-before-restart", core.RelayCommandCancel{})
+	submitRelay(replay, "stop-before-restart", replay.OperationalState().TurnControls.Interrupt)
 	rtMust(replay.ClaimPendingCommands(true))
 	rtMust(replay.RecordCommandCompleted("stop-before-restart", core.RelayCommandOutcomeCancelled{}))
 	stopped, ok := replay.UnansweredHarnessTurnStop()
@@ -3583,7 +3574,7 @@ func TestAStopTheHarnessNeverAnswersEndsTheSelfStartedTurn(t *testing.T) {
 		}
 		return settled
 	}
-	for _, command := range []core.RelayCommand{core.RelayCommandCancel{}, core.RelayCommandCancelTurn{}} {
+	for _, targeted := range []bool{true, false} {
 		temp := t.TempDir()
 		relay := relayTestsClaudeRelay(t, temp)
 		rtMust(relay.RecordSessionUpdate(agentTextChunk(claudeAutoModeFallbackText)))
@@ -3595,6 +3586,10 @@ func TestAStopTheHarnessNeverAnswersEndsTheSelfStartedTurn(t *testing.T) {
 			t.Fatal("no stop was sent")
 		}
 
+		var command core.RelayCommand = core.RelayCommandCancelTurn{}
+		if targeted {
+			command = relay.OperationalState().TurnControls.Interrupt
+		}
 		submitRelay(relay, "stop-phantom", command)
 		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 		rtMust(relay.RecordCommandCompleted("stop-phantom", core.RelayCommandOutcomeCancelled{}))
@@ -3683,7 +3678,7 @@ func TestAStopTheHarnessNeverAnswersEndsTheSelfStartedTurn(t *testing.T) {
 	submitRelay(relay, "stop-first", core.RelayCommandCancelTurn{})
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCommandCompleted("stop-first", core.RelayCommandOutcomeCancelled{}))
-	submitRelay(relay, "stop-second", core.RelayCommandCancel{})
+	submitRelay(relay, "stop-second", core.RelayCommandCancelTurn{})
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCommandRejected("stop-second", core.OutcomeReasonCommandFailed, "cancel ACP prompt: closed"))
 	firstOrdinal, ok = relay.UnansweredHarnessTurnStop()
@@ -4628,33 +4623,58 @@ func TestAnInFlightPromptBlocksCheckpointBarrierAdmission(t *testing.T) {
 	rtEqual(t, claimed[0].CommandID, "barrier-command")
 }
 
-func TestCancelDispatchesWhileThePromptItTargetsIsInFlight(t *testing.T) {
+func TestRetiredCancelRejectsNewRequestsAndKeepsOldReceipts(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	submitRelay(relay, "active-prompt", prompt("working"))
+	rtMust(relay.ClaimPendingCommands(true))
+	before := relay.LatestOrdinal()
+	rtRefused(t, relay, "new-cancel", core.RelayCommandCancel{})
+	rtEqual(t, relay.LatestOrdinal(), before)
+	rtNoClaims(t, relay)
+
+	// An older worker accepted this command but never sent it.
+	journalTestAppend(t, relay, "old-cancel", core.RelayObservationCommandQueued{
+		CommandID: "old-cancel", Command: core.RelayCommandCancel{}, CreatedAtMs: 1,
+	})
+	accepted := relay.LatestOrdinal()
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	receipt := relay.snapshot.HandledCommands["old-cancel"]
+	if receipt.TerminalOrdinal == nil || receipt.Failure == nil {
+		t.Fatalf("outstanding legacy cancel was not interrupted: %#v", receipt)
+	}
+	rtEqual(t, submitRelay(relay, "old-cancel", core.RelayCommandCancel{}), accepted)
+	rtNoClaims(t, relay)
+}
+
+func TestSteerDispatchesWhileThePromptItTargetsIsInFlight(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
-	submitRelay(relay, "cancelled-prompt", prompt("keep running"))
+	submitRelay(relay, "running-prompt", prompt("keep running"))
 	claimedPrompt := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimedPrompt), 1)
-	rtEqual(t, claimedPrompt[0].CommandID, "cancelled-prompt")
+	rtEqual(t, claimedPrompt[0].CommandID, "running-prompt")
 
 	submitRelay(relay, "queued-correction", prompt("change direction"))
-	submitRelay(relay, "cancel-command", core.RelayCommandCancel{})
-	cancel := rtMust(relay.ClaimPendingCommands(true))
-	rtEqual(t, len(cancel), 1)
-	rtEqual(t, cancel[0].CommandID, "cancel-command")
-	if _, ok := cancel[0].Command.(core.RelayCommandCancel); !ok {
-		t.Fatalf("%#v", cancel[0].Command)
+	submitRelay(relay, "steer-command", core.RelayCommandSteer{ActivePromptID: "running-prompt", QueuedPromptID: "queued-correction"})
+	steer := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(steer), 1)
+	rtEqual(t, steer[0].CommandID, "steer-command")
+	if _, ok := steer[0].Command.(core.RelayCommandSteer); !ok {
+		t.Fatalf("%#v", steer[0].Command)
 	}
-	steering := cancel[0].SteeringPrompt
+	steering := steer[0].SteeringPrompt
 	if steering == nil {
-		t.Fatal("cancel carries the queued prompt head")
+		t.Fatal("steer carries the queued prompt head")
 	}
 	rtEqual(t, steering.QueuedCommandID, "queued-correction")
 	rtEqual(t, steering.Prompt, []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "change direction"}}})
 
-	rtMust(relay.RecordCommandCompleted("cancel-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-correction"}))
+	rtMust(relay.RecordCommandCompleted("steer-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-correction"}))
 	state := relay.OperationalState()
 	rtEqual(t, state.Execution, core.RelayExecutionStateRunning)
-	rtEqual(t, state.ActivePrompt.CommandID, "cancelled-prompt")
+	rtEqual(t, state.ActivePrompt.CommandID, "running-prompt")
 	if len(state.QueuedPrompts) != 0 {
 		t.Fatalf("%#v", state.QueuedPrompts)
 	}
@@ -4788,12 +4808,12 @@ func TestConfigAcceptedDuringAPromptWaitsWhileCancelBypassesIt(t *testing.T) {
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "active-prompt")
 
 	submitRelay(relay, "config-after-prompt", setConfig("model", "later"))
-	submitRelay(relay, "cancel-after-config", core.RelayCommandCancel{})
+	submitRelay(relay, "cancel-after-config", core.RelayCommandCancelTurn{})
 
 	cancel := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(cancel), 1)
 	rtEqual(t, cancel[0].CommandID, "cancel-after-config")
-	if _, ok := cancel[0].Command.(core.RelayCommandCancel); !ok {
+	if _, ok := cancel[0].Command.(core.RelayCommandCancelTurn); !ok {
 		t.Fatalf("%#v", cancel[0].Command)
 	}
 	if cancel[0].SteeringPrompt != nil {
@@ -5474,10 +5494,10 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 	if strings.Contains(rtRunningEvidence(relay).TranscriptSummary, "DELIVERED CORRECTION") {
 		t.Fatal("an undelivered prompt is not evidence")
 	}
-	submitRelay(relay, "cancel-command", core.RelayCommandCancel{})
+	submitRelay(relay, "steer-command", core.RelayCommandSteer{ActivePromptID: "active-prompt", QueuedPromptID: "queued-prompt"})
 	rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "ORIGINAL REQUEST")
-	rtMust(relay.RecordCommandCompleted("cancel-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-prompt"}))
+	rtMust(relay.RecordCommandCompleted("steer-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-prompt"}))
 	before := rtRunningEvidence(relay)
 	rtEqual(t, before.UserPromptTail, "DELIVERED CORRECTION")
 	if !strings.Contains(before.TranscriptSummary, "DELIVERED CORRECTION") {
@@ -5621,10 +5641,10 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 	if strings.Contains(rtRunningEvidence(relay).TranscriptSummary, "DELIVERED CORRECTION") {
 		t.Fatal("a queued prompt is not evidence")
 	}
-	submitRelay(relay, "cancel-command", core.RelayCommandCancel{})
+	submitRelay(relay, "steer-command", core.RelayCommandSteer{ActivePromptID: "active-prompt", QueuedPromptID: "queued-prompt"})
 	rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "ORIGINAL REQUEST")
-	rtMust(relay.RecordCommandCompleted("cancel-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-prompt"}))
+	rtMust(relay.RecordCommandCompleted("steer-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-prompt"}))
 	if identity := relay.snapshot.HandledCommands["queued-prompt"].TerminalIdentity; identity == nil || !identity.Prompt {
 		t.Fatal("the delivered prompt is compacted")
 	}
@@ -7287,6 +7307,7 @@ func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) 
 			`{"execution":{"version":1,"status":%q,"turnId":%q}}`, status, id))))
 	}
 	update("running", "first")
+	rtRefused(t, relay, "raw-cancel", core.RelayCommandCancel{})
 	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
 	submitRelay(relay, "queued-prompt", prompt("run next"))
 	stop := relay.OperationalState().TurnControls.Interrupt
@@ -8454,7 +8475,7 @@ func TestReplayedDeliveryWithoutQueueEventResetsThePreviousReply(t *testing.T) {
 		acknowledgeRelay(relay, "collect-queue", through)
 		rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first answer"}}`)))
 		if replay.steered {
-			submitRelay(relay, "confirm-correction", core.RelayCommandCancel{})
+			submitRelay(relay, "confirm-correction", core.RelayCommandSteer{ActivePromptID: "first-prompt", QueuedPromptID: "second-prompt"})
 			rtMust(relay.ClaimPendingCommands(true))
 			rtMust(relay.RecordCommandCompleted("confirm-correction", core.RelayCommandOutcomeSteered{QueuedCommandID: "second-prompt"}))
 			if _, ok := relay.snapshot.Dispatches["second-prompt"]; ok {

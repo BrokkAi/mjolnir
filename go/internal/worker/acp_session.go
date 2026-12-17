@@ -2150,12 +2150,6 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				stopTimer(&steeringDeadline)
 				steeringDeadline = time.NewTimer(30 * time.Second)
 			case CommandRequestCancel:
-				if command.SteeringPrompt != nil && (pendingSteer != nil || completedSteerResponse != nil || unsettledPromotedSteer != nil) {
-					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, "Steering is already pending"); err != nil {
-						return nil, true, err
-					}
-					continue
-				}
 				clearImplementation()
 				if !promptRunning {
 					if _, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
@@ -2165,30 +2159,16 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					s.pending.endWithdrawal()
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
-				if command.SteeringPrompt != nil {
-					if !s.steeringSupported || cancelDeadline != nil {
-						if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-							"Steering is not available. The prompt remains queued; cancel the turn explicitly to apply it next."); err != nil {
-							return nil, true, err
-						}
-					} else {
-						steer := startSteer(ctx, connection, s.sessionID, command.RequestID, *command.SteeringPrompt, s.usePromptSteering)
-						pendingSteer = &steer
-						stopTimer(&steeringDeadline)
-						steeringDeadline = time.NewTimer(30 * time.Second)
-					}
-				} else {
-					if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
-						return nil, true, err
-					}
-					sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
-					if err != nil {
-						return nil, true, err
-					}
-					cancelSendOutcome = cancelSendOutcomeOf(sendErr)
-					if cancelDeadline == nil {
-						cancelDeadline = time.NewTimer(cancelAckTimeout)
-					}
+				if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+					return nil, true, err
+				}
+				sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
+				if err != nil {
+					return nil, true, err
+				}
+				cancelSendOutcome = cancelSendOutcomeOf(sendErr)
+				if cancelDeadline == nil {
+					cancelDeadline = time.NewTimer(cancelAckTimeout)
 				}
 			case CommandRequestClose:
 				if err := connection.Notify(context.WithoutCancel(ctx), "session/cancel",

@@ -577,7 +577,7 @@ func TestFullLeasedQueueRefusesExcessAndStillProcessesRelease(t *testing.T) {
 	actor, leaseID, connection := smLeaseALiveActor(t)
 	var pending []*async.OneshotReceiver[SubmitReply]
 	for range 33 {
-		pending = append(pending, smSubmit(t, actor.commands, core.RelayCommandCancel{}))
+		pending = append(pending, smSubmit(t, actor.commands, core.RelayCommandCancelTurn{}))
 	}
 	last := pending[len(pending)-1]
 	pending = pending[:len(pending)-1]

@@ -735,8 +735,7 @@ type CommandRequestSteer struct {
 }
 
 type CommandRequestCancel struct {
-	RequestID      string
-	SteeringPrompt *core.ClaimedSteeringPrompt
+	RequestID string
 }
 
 type CommandRequestClose struct {

@@ -2769,7 +2769,7 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 	return false
 }
 
-// A result can beat CancelApplied. Legacy stops go straight to the harness,
+// A result can beat CancelApplied. CancelTurn goes straight to the harness,
 // but a targeted stop can still be rejected in the ACP inbox after claim.
 func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
 	stop := r.snapshot.CancellingHarnessTurn
@@ -2784,7 +2784,7 @@ func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
 			continue
 		}
 		switch command := dispatch.Command.(type) {
-		case core.RelayCommandCancel, core.RelayCommandCancelTurn:
+		case core.RelayCommandCancelTurn:
 			return true
 		case core.RelayCommandCancelTurnTarget:
 			return id == r.acpStopID && command.Target == (core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal})
