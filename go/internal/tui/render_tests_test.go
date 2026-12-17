@@ -76,7 +76,6 @@ func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, ope
 		detail,
 		nil,
 		false,
-		false,
 		AttentionLevelIdle,
 		nil,
 		0,
@@ -1286,7 +1285,7 @@ func TestIdleParentShowsWorkingSubagentWithASpinnerAndNoIdleClock(t *testing.T) 
 	if !dashboard.AnimationChanged() {
 		t.Fatal("animation_changed")
 	}
-	if clock, ok := sessionDisplayClock(dashboard, &session, (*dashboard.sessionDetails.Get())[id], nil, false, nil, 60); ok {
+	if clock, ok := sessionDisplayClock(dashboard, &session, (*dashboard.sessionDetails.Get())[id], nil, nil, 60); ok {
 		t.Fatalf("display clock = %q", clock)
 	}
 }
@@ -1936,7 +1935,7 @@ func TestFeedInstalledConfigHidesMissingDefaultAndSwitchedOffDocker(t *testing.T
 func TestAnUnreachableSessionOnAFullDiskSaysDiskFull(t *testing.T) {
 	session := precisionSession()
 	dashboard := dashboardWithSession(session)
-	dashboard.SetSessionConnectivity(session.ID, false)
+	dashboard.SetSessionAttentionFor(session.ID, core.SessionAttentionUnreachable)
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{{
 		ID:        "ssh:precision-3260",
 		Host:      "precision-3260",
@@ -4497,7 +4496,7 @@ func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
 	v := d.verdict(session.ID)
 	v.OwnIdle, v.SubtreeIdle = true, true
 	d.setSessionVerdict(session.ID, v)
-	if clock, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); ok {
+	if clock, ok := sessionDisplayClock(d, &session, detail, nil, nil, 100); ok {
 		t.Fatalf("daemon idle showed clock %q", clock)
 	}
 	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionIdle {
@@ -4505,7 +4504,7 @@ func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
 	}
 	v.OwnIdle, v.SubtreeIdle = false, false
 	d.setSessionVerdict(session.ID, v)
-	if _, ok := sessionDisplayClock(d, &session, detail, nil, false, nil, 100); !ok {
+	if _, ok := sessionDisplayClock(d, &session, detail, nil, nil, 100); !ok {
 		t.Fatal("busy verdict suppressed the activity clock")
 	}
 	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionActivity {
@@ -4530,15 +4529,15 @@ func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
 	v.OwnIdle, v.SubtreeIdle, v.Working = false, false, true
 	d.setSessionVerdict(session.ID, v)
 
-	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
 	if strings.Contains(compact, "Idle") || !strings.Contains(compact, "1 task 10s") {
 		t.Fatalf("monitor compact status = %q, want background task clock", compact)
 	}
-	detailed := sessionActivityLine("  ", &session, monitorDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, true, v, true).String()
+	detailed := sessionActivityLine("  ", &session, monitorDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, true, v, true).String()
 	if strings.Contains(detailed, "Idle") || !strings.Contains(detailed, "BG 10s") {
 		t.Fatalf("monitor detailed status = %q, want BG clock", detailed)
 	}
-	if clock, ok := sessionDisplayClock(d, &session, monitorDetail, nil, false, nil, 100); !ok || clock != "1 task 10s" {
+	if clock, ok := sessionDisplayClock(d, &session, monitorDetail, nil, nil, 100); !ok || clock != "1 task 10s" {
 		t.Fatalf("monitor display clock = (%q, %v), want (1 task 10s, true)", clock, ok)
 	}
 
@@ -4549,28 +4548,28 @@ func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
 			ActiveAgentTerminals: []core.ActiveAgentTerminal{{TerminalID: "term-1", StartedAtMs: 80_000}},
 		},
 	}
-	termLine := sessionActivityLine("  ", &session, terminalDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	termLine := sessionActivityLine("  ", &session, terminalDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
 	if strings.Contains(termLine, "Idle") || !strings.Contains(termLine, "1 task 20s") {
 		t.Fatalf("agent terminal status = %q, want 1 task 20s", termLine)
 	}
 
 	// Non-idle working verdict without background commands falls back to Working, never Idle.
 	bareDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState}}
-	workingLine := sessionActivityLine("  ", &session, bareDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	workingLine := sessionActivityLine("  ", &session, bareDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
 	if strings.Contains(workingLine, "Idle") || !strings.Contains(workingLine, "Working") {
 		t.Fatalf("working fallback status = %q, want Working", workingLine)
 	}
 
 	// Non-idle non-working verdict with real reported idle falls back to Running, never Idle.
 	v.Working = false
-	runningLine := sessionActivityLine("  ", &session, bareDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	runningLine := sessionActivityLine("  ", &session, bareDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
 	if strings.Contains(runningLine, "Idle") || !strings.Contains(runningLine, "Running") {
 		t.Fatalf("non-idle non-working status = %q, want Running", runningLine)
 	}
 
 	// CheckingResponse preserves its specific label even when daemon Idle is false.
 	checkingDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState, CheckingResponse: true}}
-	checkingLine := sessionActivityLine("  ", &session, checkingDetail, nil, false, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	checkingLine := sessionActivityLine("  ", &session, checkingDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
 	if !strings.Contains(checkingLine, "Checking response") {
 		t.Fatalf("checking response status = %q, want Checking response", checkingLine)
 	}

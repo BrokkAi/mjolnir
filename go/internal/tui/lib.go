@@ -1439,10 +1439,6 @@ type DashboardState struct {
 	quotaRefreshing map[string]struct{}
 	QuotaPreferred  map[string]struct{}
 	sessionDetails  Tracked[map[string]*SessionDetail]
-	// unreachableSessions are sessions whose relay worker the controller
-	// currently cannot reach. Their summary band renders red so an
-	// unreachable target is obvious at a glance.
-	unreachableSessions Tracked[map[string]struct{}]
 	// sessionReviewsField is the controller's complete review projection,
 	// keyed by session. Review state is an overlay on the primary session
 	// lifecycle and is replaced as a whole whenever a runtime snapshot
@@ -1895,7 +1891,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		quotaRefreshing:            map[string]struct{}{},
 		QuotaPreferred:             map[string]struct{}{},
 		sessionDetails:             NewTracked(map[string]*SessionDetail{}),
-		unreachableSessions:        NewTracked(map[string]struct{}{}),
 		sessionReviewsField:        NewTracked(map[string][]wiretypes.RuntimeReviewView{}),
 		projectSources:             NewTracked(core.NewSnapshotMap[string, core.ProjectSourceIdentity]()),
 		checkpointArchiveSizes:     core.NewSharedSnapshot(map[string]*uint64{}),

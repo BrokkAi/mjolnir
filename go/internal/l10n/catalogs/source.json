@@ -6014,7 +6014,9 @@
     },
     "Connecting": {
       "in": [
-        "internal/tui/lib.go"
+        "internal/chat/chat_transcript_render.go",
+        "internal/tui/lib.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "Connecting to %s, starting its daemon if needed... (Ctrl-C to cancel)": {

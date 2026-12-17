@@ -924,7 +924,7 @@ type ChatState struct {
 	spinnerStyle              core.SpinnerStyle
 	turnStartedAtEpochSeconds *uint64
 	detailedActivityClocks    bool
-	activityReachable         bool
+	activityConnection        client.RelayConnectivity
 	// promptInFlight is whether a prompt of ours is in flight. phase also
 	// goes Running for a turn the harness started on its own, so cancellation
 	// and the composer's cancel hint key on this and on
@@ -1015,7 +1015,7 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 		pendingBackgroundStops:   map[string]struct{}{},
 		promptContentWidth:       1,
 		spinnerStyle:             core.DefaultSpinnerStyle(),
-		activityReachable:        true,
+		activityConnection:       client.RelayConnected,
 		promptInFlight:           promptInFlight,
 		sessionActivity:          client.SessionActivity{PromptInFlight: promptInFlight},
 		turnControlDialog:        turnControlDialog(),

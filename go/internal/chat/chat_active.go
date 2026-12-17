@@ -284,9 +284,7 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 	if err != nil {
 		// Keep the transcript readable rather than tearing the surface
 		// down around a stopped manager.
-		if state.activityReachable {
-			state.activityReachable = false
-		}
+		state.activityConnection = client.RelayUnreachable
 		slog.Warn("chat session view failed", "error", err.Error())
 		state.setConnectionNotice(l10n.F("connection lost: %v", err))
 		return false
@@ -294,11 +292,8 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 	// A transient connection error does not make an as-yet-unavailable
 	// transcript empty. The actor keeps retrying, so retain the loading row
 	// until a real projection arrives; the error still appears in the notice.
-	activityReachable := view.Connected && view.Snapshot != nil && view.Error == nil
-	if state.activityReachable != activityReachable {
-		state.activityReachable = activityReachable
-	}
-	if view.Connected && view.Error == nil {
+	state.activityConnection = view.Connectivity()
+	if state.activityConnection == client.RelayConnected {
 		state.connectionFeedback = nil
 	}
 	if view.Snapshot != nil {
@@ -330,9 +325,6 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 		state.setSessionActivity(client.SessionActivityOf(operational))
 	}
 	if view.Error != nil {
-		if state.activityReachable {
-			state.activityReachable = false
-		}
 		detail := view.Error.Detail()
 		switch view.Error.Kind {
 		case wiretypes.ViewErrorKindUnreachable:
@@ -567,6 +559,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		availableCommands = operational.AvailableCommands
 	}
 	state := ChatStateFromMaterializedTail(materialized, configOptions, availableCommands)
+	state.activityConnection = view.Connectivity()
 	state.clearContextSupported = operational != nil && operational.ClearContext
 	state.setPromptImagesSupported(operational != nil && operational.AcceptsPromptImages())
 	if operational != nil {

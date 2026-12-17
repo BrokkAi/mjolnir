@@ -29,6 +29,35 @@ type ManagedSessionView struct {
 	Error                *wiretypes.ViewError
 }
 
+// RelayConnectivity distinguishes a pending first report from a lost worker.
+type RelayConnectivity uint8
+
+const (
+	RelayConnecting RelayConnectivity = iota
+	RelayConnected
+	RelayUnreachable
+)
+
+// RelayConnectivityOf reads the same evidence in a managed view and the
+// runtime feed. Only a relay snapshot counts here. Stored activity can be
+// present before the daemon has tried to reach the worker.
+func RelayConnectivityOf(connected, hasSnapshot bool, failure *wiretypes.ViewError) RelayConnectivity {
+	switch {
+	case failure != nil:
+		return RelayUnreachable
+	case !hasSnapshot:
+		return RelayConnecting
+	case connected:
+		return RelayConnected
+	default:
+		return RelayUnreachable
+	}
+}
+
+func (v *ManagedSessionView) Connectivity() RelayConnectivity {
+	return RelayConnectivityOf(v.Connected, v.Snapshot != nil, v.Error)
+}
+
 type RelayAttachment struct {
 	State          core.SharedSnapshot[core.RelayOperationalState] `json:"state"`
 	Events         []core.RelayEvent                               `json:"events"`

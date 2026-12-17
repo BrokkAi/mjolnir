@@ -19,12 +19,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
-// applySessionActivity applies the bounded activity and connectivity facts
-// from one managed view.
-//
-// The relay snapshot contains all of the live facts needed by both surfaces:
-// the current step clock, operational activity, and whether the relay can be
-// reached. A missing snapshot deliberately clears activity to its default.
+// applySessionActivity applies the daemon's attention and the relay's
+// activity. A missing snapshot clears activity to its default.
 func applySessionActivity(dashboard *tui.DashboardState, sessionID string, view *client.ManagedSessionView) {
 	dashboard.SetSessionAttentionFor(sessionID, view.Attention)
 	var operational *core.RelayOperationalState
@@ -48,7 +44,6 @@ func applySessionActivity(dashboard *tui.DashboardState, sessionID string, view 
 		}
 	}
 	dashboard.SetQuestionMessage(sessionID, question, operational != nil && operational.SupportsOpenRequest())
-	dashboard.SetSessionConnectivity(sessionID, view.Connected)
 	// The session menu's top line reads the current model and effort.
 	var model, effort *string
 	if harness, ok := dashboard.SessionHarnessKind(sessionID); ok && operational != nil {

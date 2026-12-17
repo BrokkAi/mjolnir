@@ -134,7 +134,9 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 		}
 		var activity string
 		switch {
-		case !chat.activityReachable:
+		case chat.activityConnection == client.RelayConnecting:
+			activity = l10n.T("Connecting")
+		case chat.activityConnection == client.RelayUnreachable:
 			activity = l10n.T("Unreachable")
 		case chat.phase == core.WorkerPhaseClosed:
 			activity = l10n.T("Agent ended")

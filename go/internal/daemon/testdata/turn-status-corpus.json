@@ -2023,6 +2023,10 @@
         "id": "child-disconnected",
         "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2119,6 +2123,10 @@
         "id": "child-disconnected",
         "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2197,6 +2205,10 @@
         "id": "child-first",
         "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2204,6 +2216,10 @@
         "id": "child-second",
         "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       }
@@ -2678,6 +2694,10 @@
         "id": "parent",
         "state": "disconnected",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2868,6 +2888,10 @@
         "id": "parent",
         "state": "disconnected",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       }
@@ -2898,6 +2922,10 @@
         "id": "parent",
         "state": "disconnected",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null,
         "transcript": {

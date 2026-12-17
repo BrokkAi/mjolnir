@@ -1231,8 +1231,8 @@ func TestAttachingAndThenChangingOwnerStateYieldsAnIncrementalFrame(t *testing.T
 		if !replica.Projection.Records.ContainsKey("new") {
 			t.Fatal("the new record did not reach the replica")
 		}
-		if got := replica.Projection.Sessions.GetShared("new").Attention; got != core.SessionAttentionUnreachable {
-			t.Fatalf("attention = %q, want unreachable", got)
+		if got := replica.Projection.Sessions.GetShared("new").Attention; got != core.SessionAttentionUnknown {
+			t.Fatalf("attention before the first relay report = %q, want unknown", got)
 		}
 		streamed := core.MaterializedSessionEmpty("new")
 		streamed.AppliedEventOrdinal = 1

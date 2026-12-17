@@ -233,13 +233,11 @@ func (d *DashboardState) sessionClockSignature(now uint64) []DisplayedClock {
 		}
 		detail := (*d.sessionDetails.Get())[session.ID]
 		operation := d.sessionOperations.Get().GetShared(session.ID)
-		_, unreachable := (*d.unreachableSessions.Get())[session.ID]
 		if value, ok := sessionDisplayClock(
 			d,
 			session,
 			detail,
 			d.sessionReviews(session.ID),
-			unreachable,
 			operation,
 			now,
 		); ok {
