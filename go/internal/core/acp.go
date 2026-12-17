@@ -914,10 +914,8 @@ type RuntimeEventClaudeAsyncTaskControlChanged struct {
 }
 
 type RuntimeEventAirTaskChanged struct {
-	// Worker-local acknowledgement for permissions following a Claude task end.
-	AfterApply func()        `json:"-"`
-	SessionID  string        `json:"session_id"`
-	Update     AirTaskUpdate `json:"update"`
+	SessionID string        `json:"session_id"`
+	Update    AirTaskUpdate `json:"update"`
 }
 
 func (v *RuntimeEventAirTaskChanged) UnmarshalJSON(data []byte) error {
@@ -941,8 +939,6 @@ func (v *RuntimeEventAirTaskChanged) UnmarshalJSON(data []byte) error {
 // everything the adapter sent before the result is recorded before it. The
 // result's fields sit beside the tag.
 type RuntimeEventClaudeTurnResult struct {
-	// Worker-local acknowledgement for permissions following a Claude result.
-	AfterApply func() `json:"-"`
 	ClaudeTurnResult
 }
 
@@ -1213,7 +1209,7 @@ func (v RuntimeEventAirTaskChanged) MarshalJSON() ([]byte, error) {
 		SessionID string        `json:"session_id"`
 		Update    AirTaskUpdate `json:"update"`
 	}
-	return agentTaggedJSON("type", "air_task_changed", body{SessionID: v.SessionID, Update: v.Update})
+	return agentTaggedJSON("type", "air_task_changed", body(v))
 }
 
 func (v RuntimeEventClaudeTurnResult) MarshalJSON() ([]byte, error) {

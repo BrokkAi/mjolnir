@@ -3648,14 +3648,6 @@ func TestAStopTheHarnessNeverAnswersEndsTheSelfStartedTurn(t *testing.T) {
 	rtMust(relay.RecordSessionUpdate(agentTextChunk("Summarizing")))
 	submitRelay(relay, "stop-fast", core.RelayCommandCancelTurn{})
 	rtMust(relay.ClaimPendingCommands(true))
-	pending := DefaultPendingElicitations()
-	// ACP has committed the stop, but its acknowledgement is still queued.
-	withdrawal, waiting, err := pending.beginWithdrawal(nil, "", nil)
-	if err != nil || waiting != nil {
-		t.Fatalf("could not commit stop: %v, %v", waiting, err)
-	}
-	relay.acpStop = withdrawal
-	withdrawal.finish()
 	rtNoErr(relay.ClaudeTurnResult(&result))
 	if settled := lastSettled(relay); settled.Autonomous == nil || settled.Autonomous.StopReason != "cancelled" {
 		t.Fatalf("unexpected settlement %#v", settled)

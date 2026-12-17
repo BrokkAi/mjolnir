@@ -32,14 +32,14 @@ func TestRecoveryCutAsksResponderOwnerBeforeTerminalCloseReleasesIt(t *testing.T
 	abandoned := afkQuestion("abandoned", "Responder disappeared")
 	oldReusedQuestion := afkQuestion("reused", "Previous bridge's form")
 	currentReusedQuestion := afkQuestion("reused", "Replacement bridge's different form")
-	reusedAnswer := replacement.registerQuestion(currentReusedQuestion, "")
+	reusedAnswer := replacement.register(currentReusedQuestion, "", AwayRequestQuestion{})
 	defer reusedAnswer.Close()
 
-	oldAnswer := old.registerQuestion(oldQuestion, "")
+	oldAnswer := old.register(oldQuestion, "", AwayRequestQuestion{})
 	defer oldAnswer.Close()
-	liveAnswer := replacement.registerQuestion(liveQuestion, "")
+	liveAnswer := replacement.register(liveQuestion, "", AwayRequestQuestion{})
 	defer liveAnswer.Close()
-	replacement.registerQuestion(abandoned, "").Close()
+	replacement.register(abandoned, "", AwayRequestQuestion{}).Close()
 	{
 		relay.Write(func(state *DurableRelay) {
 			for _, request := range []core.ElicitationRequest{oldQuestion, liveQuestion, abandoned, oldReusedQuestion} {

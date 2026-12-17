@@ -2230,14 +2230,8 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 	case core.RuntimeEventClaudeBackgroundTasksChanged, core.RuntimeEventClaudeAsyncTaskControlChanged:
 		// Historical runtime payloads can still appear in old transcripts.
 	case core.RuntimeEventAirTaskChanged:
-		if event.AfterApply != nil {
-			defer event.AfterApply()
-		}
 		return relay.AirTaskChanged(event.SessionID, event.Update)
 	case core.RuntimeEventClaudeTurnResult:
-		if event.AfterApply != nil {
-			defer event.AfterApply()
-		}
 		return relay.ClaudeTurnResult(&event.ClaudeTurnResult)
 	case core.RuntimeEventElicitationRequested:
 		return observe(core.RelayObservationElicitationRequested{Request: event.Request})
@@ -2601,7 +2595,7 @@ func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum i
 				if _, err := guard.RecordCheckpointReady(item.CommandID); err != nil {
 					return dispatchClaim{}, err
 				}
-			} else if command := acpCommand(&item, guard.snapshot.CancellingHarnessTurn); command != nil {
+			} else if command := acpCommand(&item); command != nil {
 				pending = append(pending, claimedACPCommand{relayCommand: item, command: command})
 			} else if _, err := guard.RecordCommandRejected(item.CommandID, core.OutcomeReasonAdmissionRejected,
 				"relay-local command was unexpectedly claimed for ACP dispatch"); err != nil {
@@ -2738,7 +2732,7 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 
 // acpCommand is the ACP command a claimed relay command becomes; nil for a
 // relay-local command.
-func acpCommand(claimed *core.ClaimedRelayCommand, stopping *core.HarnessTurnCancel) CommandRequest {
+func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	requestID := claimed.CommandID
 	switch command := claimed.Command.(type) {
 	case core.RelayCommandClearContext:
@@ -2795,12 +2789,6 @@ func acpCommand(claimed *core.ClaimedRelayCommand, stopping *core.HarnessTurnCan
 	case core.RelayCommandApplyQueuedFor:
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
 	case core.RelayCommandCancelTurn:
-		// Lifecycle stops acquire the same native turn claim as an
-		// interactive Stop. Preserve the ordinal across ACP delivery.
-		if stopping != nil {
-			return CommandRequestCancelUnpromptedTurn{RequestID: requestID,
-				Target: core.TurnInterruptTargetAutonomous{StartOrdinal: stopping.FirstOrdinal}}
-		}
 		return CommandRequestCancel{RequestID: requestID}
 	case core.RelayCommandClose:
 		return CommandRequestClose{RequestID: requestID}

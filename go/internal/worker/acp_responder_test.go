@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	acp "github.com/BrokkAi/acp-go"
@@ -106,7 +105,7 @@ func guardianHandler(d *bridgeDriver, returned chan struct{}) acp.Handler {
 		if err := json.Unmarshal(params, &request); err != nil {
 			return nil, err
 		}
-		answer, _, _, _, err := d.guardianReview(ctx, d.pending.approvals(), &request, map[string]any{"command": "make deploy"})
+		answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
 		return answer, err
 	}
 }
@@ -152,7 +151,7 @@ func TestAGuardianAllowIsRecordedOnlyWhenItsAnswerIsWritten(t *testing.T) {
 				if err := json.Unmarshal(params, &request); err != nil {
 					return nil, err
 				}
-				answer, _, _, _, err := d.guardianReview(ctx, d.pending.approvals(), &request, map[string]any{"command": "make deploy"})
+				answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
 				return answer, err
 			}
 			serveRequest(t, handler, responderOutput{refuse: scenario.refuse}, "session/request_permission", guardianReservationRequest())
@@ -228,7 +227,7 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return d.planReview(ctx, d.pending.approvals(), &request, *plan, value)
+				return d.planReview(ctx, &request, *plan, value)
 			}
 			params := planPermission(t, "The approved plan", []string{"exit-plan-auto", "reject"})
 			serveRequest(t, handler, responderOutput{refuse: scenario.refuse}, "session/request_permission", params)
@@ -269,8 +268,8 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 }
 
 // A guardian answer waits for a harness that stopped reading, and while it
-// waits the withdrawal check and presence changes must remain responsive.
-// The write is never made under the lock that withdraws turns. When the
+// waits a cancel, a withdrawal and a presence change must still go through:
+// the write is never made under the lock that withdraws turns. When the
 // harness gives up, the review is not recorded and its slot goes back.
 func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testing.T) {
 	endpoint := &GuardianEndpoint{}
@@ -286,16 +285,16 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guardian's answer was never written")
 	}
-	operations := make(chan string, 2)
+	operations := make(chan string, 3)
 	go func() {
-		if _, writing, err := d.pending.beginWithdrawal(nil, "", nil); err != nil || writing == nil {
-			t.Errorf("expected a pending write, got %v, %v", writing, err)
-		}
+		d.pending.beginWithdrawal()
 		operations <- "beginWithdrawal"
+		d.pending.withdrawToolPermissions()
+		operations <- "withdrawToolPermissions"
 		spec.OperatorAway.set(core.OperatorPresence{Revision: 1})
 		operations <- "set"
 	}()
-	for range 2 {
+	for range 3 {
 		select {
 		case <-operations:
 		case <-time.After(10 * time.Second):
@@ -325,163 +324,8 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 func turnWithdrawn(d *bridgeDriver) bool {
 	state := d.pending.bridge.owner.lockState()
 	defer d.pending.bridge.owner.mu.Unlock()
-	return state.bridges[d.pending.bridge.id].stop != nil
-}
-
-func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
-	for _, change := range []string{"prompt answered", "native successor"} {
-		t.Run(change, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				pending := DefaultPendingElicitations()
-				spec := acpDriveSpec("codex", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
-				s := servedSession{spec: &spec, pending: &pending}
-				active := make(chan asyncResult[promptAnswer], 1)
-				withdrawn, finish := pending.approvals().beginReview().settleAllow(t.Context())
-				if withdrawn {
-					t.Fatal("the permission must be approved")
-				}
-				const id = toolPermissionIDPrefix + "delayed"
-				answer := pending.approvals().register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
-				plan := pending.approvals().register(pendingTestQuestion("plan-review-1"), "", AwayRequestPlan{})
-				done := make(chan error, 1)
-				go func() {
-					_, err := s.cancelPromptTurn(active, id)
-					done <- err
-				}()
-				synctest.Wait()
-				if change == "prompt answered" {
-					active <- asyncResult[promptAnswer]{}
-				} else {
-					// The execution update can precede delivery of the prompt reply.
-					live, unlock := spec.GoalRecovery.Lock()
-					id := "next"
-					live.State.Execution = &core.GoalExecution{Version: 1, Status: "running", TurnID: &id}
-					unlock()
-				}
-				finish()
-				if err := <-done; !errors.Is(err, errPromptEnded) {
-					t.Fatalf("expected a stale stop, got %v", err)
-				}
-				if acpTestsAnswerState(answer) != "empty" || pending.remove(id) == nil {
-					t.Fatal("a stale Cancel claimed or answered the permission")
-				}
-				if acpTestsAnswerState(plan) != "empty" || pending.remove("plan-review-1") == nil {
-					t.Fatal("a stale Cancel closed the plan review")
-				}
-				if change == "prompt answered" && len(active) != 1 {
-					t.Fatal("Stop consumed the prompt response")
-				}
-				ticket := pending.approvals().beginReview()
-				if ticket == nil {
-					t.Fatal("Stop withdrew the successor's permissions")
-				}
-				ticket.Close()
-			})
-		})
-	}
-}
-
-func TestPermissionCancelOrdersRepliesOnBothSidesOfStop(t *testing.T) {
-	codex, _, _ := bridgePlanRequest(t, core.HarnessKindCodex)
-	claude, _, _ := bridgePlanRequest(t, core.HarnessKindClaude)
-	allow := core.ElicitationResponse{Action: core.ElicitationResponseAccept,
-		Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("approve")}}
-	const permission = "session/request_permission"
-	for _, tc := range []struct {
-		name    string
-		harness core.HarnessKind
-		method  string
-		request any
-		answer  core.ElicitationResponse
-	}{
-		{"tool", core.HarnessKindKimi, permission, guardianReservationRequest(), allow},
-		{"Codex plan", core.HarnessKindCodex, permission, codex, planImplement()},
-		{"Claude plan", core.HarnessKindClaude, permission, claude, planImplement()},
-		{"Grok plan", core.HarnessKindGrok, "x.ai/exit_plan_mode", map[string]any{"plan_content": "Build"}, planImplement()},
-		{"automatic", core.HarnessKindCodex, permission, guardianReservationRequest(), core.ElicitationResponse{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				events := newRuntimeEventQueue(1)
-				d, spec := guardianReservationDriver(t, &GuardianEndpoint{}, events)
-				spec.Harness = tc.harness
-				automatic := tc.answer.Action == ""
-				if automatic {
-					spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
-				}
-				d.guardian = nil
-				d.agentOutputCount = &AgentOutputCount{}
-				d.toolContent = &ToolCallContentInput{}
-				d.planSlot = &PlanImplementationSlot{}
-				d.enforcement = sessionEnforcement(spec)
-				output := newStalledOutput()
-				serveRequest(t, d.handle, output, tc.method, tc.request)
-				var slot *RuntimeEventPermit
-				if automatic {
-					<-output.writing
-				} else {
-					<-events.rx.Ready()
-					event, _, _ := events.rx.TryRecv()
-					form := event.(core.RuntimeEventElicitationRequested).Request
-					// Hold the resolution in the worker until Stop has seen
-					// the queued approval, before the harness write starts.
-					var err error
-					slot, err = d.events.Reserve(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := d.pending.resolve(form.ID, tc.answer); err != nil {
-						slot.Release()
-						t.Fatal(err)
-					}
-				}
-				_, writing, err := d.pending.beginWithdrawal(nil, "", nil)
-				if slot != nil {
-					slot.Release()
-				}
-				if err != nil || writing == nil || turnWithdrawn(d) {
-					t.Fatalf("Stop overtook the approval: %v", err)
-				}
-				if !automatic {
-					<-output.writing
-				}
-				synctest.Wait()
-				select {
-				case <-writing:
-					t.Fatal("Stop overtook the stalled approval write")
-				default:
-				}
-				output.release()
-				<-writing
-				stop, waiting, err := d.pending.beginWithdrawal(nil, "", nil)
-				if err != nil || waiting != nil || !turnWithdrawn(d) {
-					t.Fatalf("failed write did not release Stop: %v", err)
-				}
-				if !automatic {
-					events.rx.TryRecv() // resolution of the first form
-				}
-
-				// The same request arriving after Stop must wait, even if
-				// the next turn begins before the interrupt is sent.
-				late := &recordingOutput{}
-				connection := serveRequest(t, d.handle, late, tc.method, tc.request)
-				synctest.Wait()
-				stop.end()
-				synctest.Wait()
-				if late.index(`"result"`) >= 0 || events.rx.Len() != 0 {
-					t.Error("late request published a form or answered before the interrupt")
-				}
-				session := servedSession{ctx: t.Context(), connection: connection, sessionID: "session"}
-				if err := session.finishCancel(stop); err != nil {
-					t.Fatal(err)
-				}
-				synctest.Wait()
-				if late.index("session/cancel") != 0 || late.index(`"cancelled"`) != 1 || events.rx.Len() != 0 {
-					t.Fatalf("want only Stop followed by cancellation, got %q and %d events", late.frames, events.rx.Len())
-				}
-			})
-		})
-	}
+	_, withdrawn := state.withdrawnTurns[d.pending.bridge.id]
+	return withdrawn
 }
 
 // A turn's `session/cancel` follows a verdict that settled before the turn
@@ -517,17 +361,20 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
-		_, err := s.cancelPromptTurn(nil, "")
-		cancelled <- err
+		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
 	}()
+	// The turn is withdrawn at once, without waiting for the verdict's write
+	// (beginPromptCancel runs on the relay writer).
+	for deadline := time.Now().Add(10 * time.Second); !turnWithdrawn(d); {
+		if time.Now().After(deadline) {
+			t.Fatal("the withdrawal waits on the guardian's verdict")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	select {
 	case err := <-cancelled:
 		t.Fatalf("the cancel finished before the settled verdict was written: %v", err)
 	case <-time.After(100 * time.Millisecond):
-	}
-	if turnWithdrawn(d) {
-		t.Fatal("the turn was withdrawn before the approved reply was written")
 	}
 	if at := output.index("session/cancel"); at >= 0 {
 		t.Fatalf("session/cancel was written before the verdict: frame %d", at)
@@ -545,9 +392,6 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	case <-returned:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the review did not end")
-	}
-	if !turnWithdrawn(d) {
-		t.Fatal("the cancel returned without withdrawing the turn")
 	}
 	verdict, cancel := output.index(`"result"`), output.index("session/cancel")
 	if verdict < 0 || cancel < 0 || verdict > cancel {
@@ -580,9 +424,7 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
-		_, err := s.cancelPromptTurn(nil, "")
-		cancelled <- err
+		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
 	}()
 	select {
 	case err := <-cancelled:
@@ -653,9 +495,7 @@ func TestAGuardianVerdictIsRecordedBeforeTheCancelReturnsAndSparesTheNextRequest
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		s := servedSession{ctx: t.Context(), spec: spec, connection: connection, sessionID: "session", terminals: terminals, pending: d.pending}
-		_, err := s.cancelPromptTurn(nil, "")
-		cancelled <- err
+		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
 	}()
 	select {
 	case err := <-cancelled:

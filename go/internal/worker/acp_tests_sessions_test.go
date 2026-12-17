@@ -215,24 +215,9 @@ func TestCancellingATurnWithdrawsItsPendingPermissionForms(t *testing.T) {
 	// form stayed open on an idle session.
 	pending := DefaultPendingElicitations()
 	permissionID := toolPermissionIDPrefix + "1"
-	permission := pending.approvals().register(pendingTestQuestion(permissionID), "", AwayRequestTool{Value: "permission"})
-	plan := pending.approvals().register(pendingTestQuestion("plan-review-1"), "", AwayRequestPlan{})
-	question := pending.registerQuestion(pendingTestQuestion("elicitation-1"), "")
-	withdrawal, writing, err := pending.beginWithdrawal(nil, "", nil)
-	if err != nil || writing != nil {
-		t.Fatalf("unanswered forms delayed Stop: %v, %v", writing, err)
-	}
-	if pending.resolve("plan-review-1", core.ElicitationResponse{Action: core.ElicitationResponseAccept}) == nil {
-		t.Fatal("a plan approval slipped through during Stop")
-	}
-	withdrawal.finish()
-	if pending.approvals().beginAutomaticApproval(t.Context()) != nil {
-		t.Fatal("an automatic approval slipped through during Stop")
-	}
-	late := pending.approvals().register(pendingTestQuestion("plan-review-2"), "", AwayRequestPlan{})
-	if acpTestsAnswerState(plan) != "closed" || late != nil {
-		t.Fatal("Stop left an unanswered plan review open")
-	}
+	permission := pending.register(pendingTestQuestion(permissionID), "", AwayRequestTool{Value: "permission"})
+	question := pending.register(pendingTestQuestion("elicitation-1"), "", AwayRequestQuestion{})
+	withdrawToolPermissions(&pending)
 	if state := acpTestsAnswerState(permission); state != "closed" {
 		t.Fatalf("the permission's task answers the agent with cancelled: %s", state)
 	}
@@ -255,18 +240,15 @@ func TestAfkCannotAnswerAPermissionBetweenWithdrawalAndFormRemoval(t *testing.T)
 	owner := &OperatorAway{}
 	pending := owner.pendingForBridge()
 	id := toolPermissionIDPrefix + "1"
-	permission := pending.approvals().register(pendingTestQuestion(id), "", AwayRequestTool{Value: "permission"})
+	permission := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "permission"})
 
-	withdrawal, writing, err := pending.beginWithdrawal(nil, "", nil)
-	if err != nil || writing != nil {
-		t.Fatalf("expected immediate withdrawal, got %v, %v", writing, err)
-	}
+	pending.beginWithdrawal()
 	owner.set(core.OperatorPresence{Away: true, Revision: 1})
 	if state := acpTestsAnswerState(permission); state != "empty" {
 		t.Fatalf("the form remains for withdrawal to remove: %s", state)
 	}
 
-	withdrawal.finish()
+	pending.withdrawToolPermissions()
 	if state := acpTestsAnswerState(permission); state != "closed" {
 		t.Fatalf("withdrawal drops the form's answer: %s", state)
 	}
@@ -275,7 +257,7 @@ func TestAfkCannotAnswerAPermissionBetweenWithdrawalAndFormRemoval(t *testing.T)
 func TestAcceptedElicitationRepliesSurviveConcurrentWithdrawal(t *testing.T) {
 	for _, accepted := range []bool{true, false} {
 		pending := DefaultPendingElicitations()
-		received := pending.registerQuestion(pendingTestQuestion("question-1"), "")
+		received := pending.register(pendingTestQuestion("question-1"), "", AwayRequestQuestion{})
 		if accepted {
 			if err := resolvePendingElicitation(&pending, "question-1", core.ElicitationResponse{
 				Action:  core.ElicitationResponseAccept,
@@ -302,9 +284,9 @@ func TestPendingAfkArbitrationPreservesRegistrationOrderAndBridgeScope(t *testin
 	old := owner.pendingForBridge()
 	current := owner.pendingForBridge()
 	// Lexical id order differs from the order in which the worker accepted them.
-	first := old.registerQuestion(pendingTestQuestion("question-2"), "")
-	repeated := current.registerQuestion(pendingTestQuestion("question-10"), "")
-	human := current.registerQuestion(pendingTestQuestion("human"), "native-child")
+	first := old.register(pendingTestQuestion("question-2"), "", AwayRequestQuestion{})
+	repeated := current.register(pendingTestQuestion("question-10"), "", AwayRequestQuestion{})
+	human := current.register(pendingTestQuestion("human"), "native-child", AwayRequestQuestion{})
 	if err := resolvePendingElicitation(&current, "human", core.ElicitationResponse{Action: core.ElicitationResponseDecline}); err != nil {
 		t.Fatal(err)
 	}
@@ -323,12 +305,12 @@ func TestPendingAfkArbitrationPreservesRegistrationOrderAndBridgeScope(t *testin
 		t.Fatalf("one away period answers one question: %s", state)
 	}
 	// Same ids in different bridges cannot make an old bridge withdraw new work.
-	reused := current.registerQuestion(pendingTestQuestion("question-2"), "")
+	reused := current.register(pendingTestQuestion("question-2"), "", AwayRequestQuestion{})
 	old.close()
 	if state := acpTestsAnswerState(reused); state != "empty" {
 		t.Fatalf("closing the old bridge withdrew the current one's form: %s", state)
 	}
-	late := old.registerQuestion(pendingTestQuestion("late"), "another-child")
+	late := old.register(pendingTestQuestion("late"), "another-child", AwayRequestQuestion{})
 	if state := acpTestsAnswerState(late); state != "closed" {
 		t.Fatalf("a closed bridge registers nothing: %s", state)
 	}
@@ -347,9 +329,24 @@ func TestPendingAfkArbitrationPreservesRegistrationOrderAndBridgeScope(t *testin
 		t.Fatalf("closing the bridge withdraws its form: %s", state)
 	}
 	next := owner.pendingForBridge()
-	restarted := next.registerQuestion(pendingTestQuestion("question-2"), "")
+	restarted := next.register(pendingTestQuestion("question-2"), "", AwayRequestQuestion{})
 	if state := acpTestsAnswerState(restarted); state != "empty" {
 		t.Fatalf("bridge cleanup retains the period's refusal memory: %s", state)
+	}
+}
+
+// acpTestsDropPending drops a pending entry the caller took, as Rust drops
+// the PendingElicitation: an ACP responder's answer sender goes with it.
+func acpTestsDropPending(entry *PendingElicitation) {
+	if entry == nil {
+		return
+	}
+	switch responder := entry.responder.(type) {
+	case PendingResponderAcp:
+		responder.answer.drop()
+	case *PendingResponderAcp:
+		responder.answer.drop()
+	default:
 	}
 }
 
@@ -358,26 +355,24 @@ func TestPermissionCancelAndAfkClaimThePendingEntryOnce(t *testing.T) {
 		owner := &OperatorAway{}
 		pending := owner.pendingForBridge()
 		id := toolPermissionIDPrefix + "1"
-		received := pending.approvals().register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
-		var cancelled *approvalWithdrawal
+		received := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
+		cancel := core.ElicitationResponse{Action: core.ElicitationResponseCancel}
+		var cancelled *PendingElicitation
 		if cancelFirst {
-			var err error
-			cancelled, _, err = pending.beginWithdrawal(nil, id, nil)
-			if err != nil || cancelled == nil {
+			cancelled = pending.takeTurnCancel(id, &cancel)
+			if cancelled == nil {
 				t.Fatal("the turn's cancel claims the form")
 			}
 		}
 		owner.set(core.OperatorPresence{Away: true, Revision: 1})
-		if _, _, err := pending.beginWithdrawal(nil, id, nil); err == nil {
+		if pending.takeTurnCancel(id, &cancel) != nil {
 			t.Fatal("the form is claimed once")
 		}
 		if err := resolvePendingElicitation(&pending, id, core.ElicitationResponse{Action: core.ElicitationResponseDecline}); err == nil {
 			t.Fatal("a claimed form cannot be answered")
 		}
 		// The cancellation owner retains the sender until session/cancel is sent.
-		if cancelled != nil {
-			cancelled.finish()
-		}
+		acpTestsDropPending(cancelled)
 		answer := awaitElicitationResponse(context.Background(), &pending, id, received, acpTestsReady())
 		_, away := answer.(PendingAnswerOperatorAway)
 		if away != !cancelFirst {

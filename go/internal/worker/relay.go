@@ -513,8 +513,9 @@ type DurableRelay struct {
 	// open a turn. The runtime sets this from the configured harness right
 	// after open.
 	harnessTurns HarnessTurnPolicy
-	// The stop admitted by ACP follows CancellingHarnessTurn.
-	acpStop *approvalWithdrawal
+	// The last targeted stop that passed the ACP inbox's ownership check.
+	// Only relevant while that command is in flight on this worker.
+	acpStopID string
 	// backgroundWork is where commands the agent left running are read from.
 	backgroundWork BackgroundWorkPolicy
 	// foregroundTools are tool calls that still report pending or
@@ -2763,11 +2764,29 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 	return false
 }
 
-// Both interactive and lifecycle stops can lose their turn after dispatch.
-// Admission on the ACP side can also precede the acknowledgement.
+// A result can beat CancelApplied. CancelTurn goes straight to the harness,
+// but a targeted stop can still be rejected in the ACP inbox after claim.
 func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
 	stop := r.snapshot.CancellingHarnessTurn
-	return stop != nil && stop.FirstOrdinal == ordinal && (stop.Applied || r.acpStop != nil)
+	if stop == nil || stop.FirstOrdinal != ordinal {
+		return false
+	}
+	if stop.Applied {
+		return true
+	}
+	for id, dispatch := range r.snapshot.Dispatches {
+		if dispatch.State != core.RelayDispatchStateInFlight {
+			continue
+		}
+		switch command := dispatch.Command.(type) {
+		case core.RelayCommandCancelTurn:
+			return true
+		case core.RelayCommandCancelTurnTarget:
+			return id == r.acpStopID && command.Target == (core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal})
+		default:
+		}
+	}
+	return false
 }
 
 func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) error {

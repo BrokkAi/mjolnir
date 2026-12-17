@@ -6,7 +6,6 @@
 package worker
 
 import (
-	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -110,141 +109,40 @@ func (p *claudeRelayPeer) taskCompleted(taskID string) {
 	}})
 }
 
-// Hold an approved reply on the probe's live bridge until the test releases it.
-func (p *claudeRelayPeer) holdGuardianReply(t *testing.T) (PendingElicitations, func()) {
-	t.Helper()
-	owner := p.probe.operatorAway
-	state := owner.lockState()
-	var pending PendingElicitations
-	if len(state.bridges) == 1 {
-		for id := range state.bridges {
-			pending.bridge = &PendingBridge{owner: owner, id: id}
-		}
-	}
-	owner.mu.Unlock()
-	if pending.bridge == nil {
-		t.Fatal("expected one live bridge")
-	}
-	ticket := pending.approvals().beginReview()
-	if ticket == nil {
-		t.Fatal("the bridge refused a review before cancellation")
-	}
-	withdrawn, finish := ticket.settleAllow(t.Context())
-	t.Cleanup(finish)
-	if withdrawn {
-		t.Fatal("the reply should precede the interrupt")
-	}
-	return pending, finish
-}
-
-func TestClaudeLifecycleStopOrdersApprovalsAcrossPendingResults(t *testing.T) {
-	for _, announced := range []bool{false, true} {
-		peer := newClaudeRelayPeer(t)
-		if announced {
-			peer.probe.autonomousTurn("owned")
-			peer.waitFor(isAirTaskChanged)
-		} else {
-			peer.relay.Write(func(r *DurableRelay) {
-				rtMust(r.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
-			})
-		}
-		peer.relay.Write(func(r *DurableRelay) {
-			submitRelay(r, "lifecycle-stop", core.RelayCommandCancelTurn{})
-		})
-		claim := rtMust(claimPendingForDispatch(peer.relay, true, 1, nil))
-		rtEqual(t, len(claim.pending), 1)
-		stop, ok := claim.pending[0].command.(CommandRequestCancelUnpromptedTurn)
-		if !ok {
-			t.Fatal("lifecycle Stop did not retain its autonomous target")
-		}
-		peer.inFlight[stop.RequestID] = core.RelayCommandCancelTurn{}
-		peer.probe.command(stop)
-		if peer.probe.message()["method"] != "session/cancel" {
-			t.Fatal("expected a stop")
-		}
-		peer.waitFor(func(event core.RuntimeEvent) bool {
-			_, ok := event.(core.RuntimeEventCancelApplied)
-			return ok
-		})
-		ask := func(id string) {
-			request := guardianReservationRequest()
-			request.SessionID = claudeSession
-			peer.probe.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": request})
-		}
-		ask("late")
-		if reply := peer.probe.message(); jsonAt(reply, "result", "outcome", "outcome") != "cancelled" {
-			t.Fatalf("the stopped turn reopened a form: %v", reply)
-		}
-		// The reader sees the result before the coordinator records it.
-		// A raw result alone cannot settle an announced cycle.
-		peer.probe.sdkResult(claudeSuccess("task-notification"))
-		if announced {
-			ask("trailing")
-			peer.waitFor(isClaudeTurnResult)
-			if reply := peer.probe.message(); jsonAt(reply, "result", "outcome", "outcome") != "cancelled" {
-				t.Fatalf("trailing result released approvals: %v", reply)
-			}
-			peer.taskCompleted("owned")
-		}
-		ask("successor")
-		peer.probe.noMessage(30 * time.Millisecond)
-		if announced {
-			peer.waitFor(isAirTaskChanged)
-		} else {
-			peer.waitFor(isClaudeTurnResult)
-		}
-		form := peer.probe.elicitationRequested()
-		rtNoErr(peer.probe.resolve(form.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline}))
-		if reply := peer.probe.message(); reply["id"] != "successor" || jsonAt(reply, "result", "outcome", "optionId") != "reject" {
-			t.Fatalf("expected an answerable successor form, got %v", reply)
-		}
-	}
-}
-
 func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
-	for _, when := range []string{"current", "already settled", "settled during reply", "current after reply"} {
+	for _, settled := range []bool{false, true} {
 		peer := newClaudeRelayPeer(t)
-		var target core.TurnInterruptTarget
-		claimed := RelayWriteValue(peer.relay, func(relay *DurableRelay) []core.ClaimedRelayCommand {
-			ordinal := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
-			target = core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal}
-			submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{Target: target})
-			return rtMust(relay.ClaimPendingCommands(true))
-		})
-		rtEqual(t, len(claimed), 1)
-		advance := func() {
+		var startOrdinal uint64
+		{
+			var err error
+			var claimed []core.ClaimedRelayCommand
 			peer.relay.Write(func(relay *DurableRelay) {
-				rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{}))
-				rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2}))
+				var ordinal uint64
+				ordinal, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+				if err != nil {
+
+					t.Fatal(err)
+				}
+				startOrdinal = ordinal
+				submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
+					Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+				})
+				claimed, err = relay.ClaimPendingCommands(true)
+				if err == nil && settled {
+					_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})
+					if err == nil {
+						_, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2})
+					}
+				}
 			})
-		}
-		if when == "already settled" {
-			advance()
-		}
-		var pending PendingElicitations
-		var finish func()
-		if when == "settled during reply" || when == "current after reply" {
-			pending, finish = peer.holdGuardianReply(t)
-		}
-		releases := peer.relay.Releases()
-		peer.probe.command(CommandRequestCancelUnpromptedTurn{RequestID: "exact-interrupt", Target: target})
-		if finish != nil {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			err := releases.Changed(ctx)
-			cancel()
-			if err != nil {
-				t.Fatal(err)
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claimed = %#v, err = %v", claimed, err)
 			}
-			if ticket := pending.approvals().beginReview(); ticket == nil {
-				t.Fatal("permissions withdrawn before the approved reply finished")
-			} else {
-				ticket.Close()
-			}
-			if when == "settled during reply" {
-				advance()
-			}
-			finish()
 		}
+		peer.probe.command(CommandRequestCancelUnpromptedTurn{
+			RequestID: "exact-interrupt",
+			Target:    core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+		})
 		var event core.RuntimeEvent
 		for {
 			event = peer.probe.event()
@@ -255,7 +153,7 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 				break
 			}
 		}
-		if when == "already settled" || when == "settled during reply" {
+		if settled {
 			if _, ok := event.(core.RuntimeEventCommandRejected); !ok {
 				t.Fatalf("event = %#v", event)
 			}
@@ -266,12 +164,6 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 			if message := peer.probe.message(); message["method"] != "session/cancel" {
 				t.Fatalf("message = %v", message)
 			}
-			if finish != nil {
-				late := pending.approvals().register(pendingTestQuestion("late"), "", AwayRequestPlan{})
-				if late != nil || pending.approvals().beginReview() != nil {
-					t.Fatal("approved requests reopened before the stopped Claude cycle ended")
-				}
-			}
 			// The result can reach the relay before CancelApplied does.
 			result := cycleResult(t, "task-notification")
 			rtNoErr(RelayWriteValue(peer.relay, func(relay *DurableRelay) error {
@@ -281,13 +173,6 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 				return rtLastObservation(t, relay)
 			})
 			rtEqual(t, last.(core.RelayObservationHarnessTurnSettled).Autonomous.StopReason, "cancelled")
-			if finish != nil {
-				ticket := pending.approvals().beginReview()
-				if ticket == nil {
-					t.Fatal("approval withdrawal outlived the stopped Claude cycle")
-				}
-				ticket.Close()
-			}
 		}
 	}
 }
@@ -315,9 +200,6 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claimed = %#v, err = %v", claimed, err)
 	}
-	pending, finish := peer.holdGuardianReply(t)
-	finish()
-	old := pending.approvals().register(pendingTestQuestion("old"), "", AwayRequestPlan{})
 	stdin := peer.probe.agentStream.in
 	stdin.hold(true)
 	t.Cleanup(func() { stdin.hold(false) })
@@ -341,14 +223,6 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay writer waits on the harness's stdin")
 	}
-	peer.relay.Write(func(relay *DurableRelay) {
-		rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{}))
-		rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2}))
-	})
-	if acpTestsAnswerState(old) != "empty" {
-		t.Fatal("old form was answered before the cancel write completed")
-	}
-	next := pending.approvals().register(pendingTestQuestion("next"), "", AwayRequestPlan{})
 	stdin.hold(false)
 	for {
 		event := peer.probe.event()
@@ -358,9 +232,6 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	}
 	if message := peer.probe.message(); message["method"] != "session/cancel" {
 		t.Fatalf("message = %v", message)
-	}
-	if acpTestsAnswerState(old) != "closed" || acpTestsAnswerState(next) != "empty" {
-		t.Fatal("cancel must close only the stopped turn's forms")
 	}
 }
 

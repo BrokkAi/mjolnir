@@ -3197,7 +3197,7 @@ func TestAClaimedPromptCarriesItsHiddenContextFirst(t *testing.T) {
 		}
 	}
 	promptOf := func(claimed core.ClaimedRelayCommand) []acpschema.ContentBlock {
-		command := acpCommand(&claimed, nil)
+		command := acpCommand(&claimed)
 		prompt, ok := command.(CommandRequestPrompt)
 		if !ok {
 			t.Fatalf("%#v", command)
@@ -4482,7 +4482,7 @@ func TestAModelChangeAnswerOpensNoTurnAndAnUnansweredStopEndsOne(t *testing.T) {
 		waitUntil(t, func() bool { return harnessTurnOpen(relay) }, "agent output at idle did not open a turn")
 		runtimeRelaySubmitLocked(t, relay, "interrupt-turn", core.RelayCommandCancelTurn{})
 		runtimeRelayMust(t, wakes.trySend())
-		cancel, ok := nextCommand(t, commands.rx).(CommandRequestCancelUnpromptedTurn)
+		cancel, ok := nextCommand(t, commands.rx).(CommandRequestCancel)
 		if !ok {
 			t.Fatal("the interrupt must reach the prompt loop as a cancel")
 		}
@@ -10280,7 +10280,7 @@ func runtimeRelayClaimOne(t *testing.T, relay *DurableRelay) core.ClaimedRelayCo
 // dispatches.
 func runtimeRelayDispatchedPrompt(t *testing.T, claimed core.ClaimedRelayCommand) []acpschema.ContentBlock {
 	t.Helper()
-	command, ok := acpCommand(&claimed, nil).(CommandRequestPrompt)
+	command, ok := acpCommand(&claimed).(CommandRequestPrompt)
 	if !ok {
 		t.Fatal("not a prompt")
 	}

@@ -170,7 +170,10 @@ func (c *RelayClient) reviewerRequest(role *string, request core.ReviewerRequest
 func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
 	payload, err := c.Call(ctx, core.RelayRequestRespondElicitation{ElicitationID: elicitationID, Response: response})
 	if err != nil {
-		return elicitationFailure(err)
+		if elicitationHadEnded(err) {
+			return client.ElicitationNotPending{Err: err}
+		}
+		return err
 	}
 	if resolved, ok := payload.(core.RelayResponsePayloadElicitationResolved); ok {
 		if resolved.ElicitationID == elicitationID {
@@ -179,20 +182,6 @@ func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID stri
 		return fmt.Errorf("relay resolved elicitation %s, expected %s", core.RustDebugString(resolved.ElicitationID), core.RustDebugString(elicitationID))
 	}
 	return errors.New("relay returned an unexpected elicitation response")
-}
-
-// A stale Stop leaves the form pending. Keep the rejection for the
-// connection owner and expose only the fixed handoff notice to the UI.
-func elicitationFailure(err error) error {
-	if elicitationHadEnded(err) {
-		return client.ElicitationNotPending{Err: err}
-	}
-	var rejected *RelayRejected
-	if errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidState &&
-		rejected.Err.Message == core.InterruptPromptTurnChanged {
-		return core.RefusalPreconditionf(core.InterruptPromptTurnChanged).Wrap(err)
-	}
-	return err
 }
 
 // elicitationHadEnded is whether the worker refused an answer because the

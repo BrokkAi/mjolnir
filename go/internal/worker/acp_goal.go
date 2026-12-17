@@ -296,7 +296,7 @@ func publish(ctx context.Context, spec *LaunchSpec, events *RuntimeEventSender, 
 		return err
 	}
 	recovery, unlock := spec.GoalRecovery.Lock()
-	err = recovery.Apply(&update)
+	_, err = recovery.State.Apply(&update)
 	unlock()
 	if err != nil {
 		return err
@@ -330,7 +330,8 @@ func decisionUpdate(ctx context.Context, spec *LaunchSpec, events *RuntimeEventS
 	}
 	recovery, unlock = spec.GoalRecovery.Lock()
 	defer unlock()
-	return recovery.Apply(&update)
+	_, err = recovery.State.Apply(&update)
+	return err
 }
 
 // goalRecoveryContext is a copy of the launch's goal recovery context (Rust

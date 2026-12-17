@@ -1980,9 +1980,7 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 	case !IsFinalRejection(err):
 		a.dropConnection()
 	}
-	if refusal, ok := core.RefusalOf(err); ok {
-		err = refusal
-	} else if err != nil {
+	if err != nil {
 		slog.Warn("relay operation failed", "detail", failed, "session_id", id, "operation", operation, "error", err)
 		err = errors.New(err.Error())
 	}

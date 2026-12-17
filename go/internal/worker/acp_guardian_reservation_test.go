@@ -65,7 +65,7 @@ func guardianReservationRequest() *schema.RequestPermissionRequest {
 func startGuardianReservationReview(d *bridgeDriver) <-chan guardianReservationOutcome {
 	done := make(chan guardianReservationOutcome, 1)
 	go func() {
-		answer, _, _, answered, err := d.guardianReview(context.Background(), d.pending.approvals(), guardianReservationRequest(),
+		answer, _, _, answered, err := d.guardianReview(context.Background(), guardianReservationRequest(),
 			map[string]any{"command": "make deploy"})
 		done <- guardianReservationOutcome{answer: answer, answered: answered, err: err}
 	}()
@@ -128,11 +128,7 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		done := startGuardianReservationReview(d)
 		allowGuardianReview(t, endpoint)
 		awaitReservationWait(t)
-		withdrawal, writing, err := d.pending.beginWithdrawal(nil, "", nil)
-		if err != nil || writing != nil {
-			t.Fatalf("expected immediate withdrawal, got %v, %v", writing, err)
-		}
-		withdrawal.finish()
+		d.pending.withdrawToolPermissions()
 		outcome := awaitGuardianReservationOutcome(t, done)
 		if outcome.err != nil || !outcome.answered || !reflect.DeepEqual(outcome.answer, cancelled) {
 			t.Fatalf("answer %#v, answered %t, error %v", outcome.answer, outcome.answered, outcome.err)
@@ -156,15 +152,11 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		request := guardianWaitForRequest(t, endpoint)
 		// Marks the turn withdrawn without cancelling the review, as a cancel
 		// does before it tells the agent: only the settle sees it.
-		withdrawal, writing, err := d.pending.beginWithdrawal(nil, "", nil)
-		if err != nil || writing != nil {
-			t.Fatalf("expected immediate withdrawal, got %v, %v", writing, err)
-		}
+		d.pending.beginWithdrawal()
 		endpoint.Complete(core.GuardianReviewResult{
 			RequestID: request.RequestID,
 			Decision:  core.GuardianReviewOutcomeAllow{Stage: "utility_llm"},
 		})
-		withdrawal.finish()
 		outcome := awaitGuardianReservationOutcome(t, done)
 		if outcome.err != nil || !outcome.answered || !reflect.DeepEqual(outcome.answer, cancelled) {
 			t.Fatalf("answer %#v, answered %t, error %v", outcome.answer, outcome.answered, outcome.err)

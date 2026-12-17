@@ -1089,8 +1089,6 @@ func projectCommandFailure(
 		pushSystemWithWords(mutation, event,
 			fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
 			words.English(), &words)
-	case command == core.RelayCommandKindCancelTurn && message == core.InterruptPromptTurnChanged:
-		pushSystemMessage(mutation, event, l10n.Msg(core.InterruptPromptTurnChanged))
 	case command == core.RelayCommandKindCancelTurn && message == core.InterruptTurnChanged:
 		pushSystemMessage(mutation, event, l10n.Msg(core.InterruptTurnChanged))
 	case !controllerCoordination(command) || (failure.reason != nil && !failure.reason.ExpectedCancellation()):
