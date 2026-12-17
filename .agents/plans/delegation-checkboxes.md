@@ -19,6 +19,8 @@ The person creating or moving a session should be able to check Oracle alone and
 
 - [x] (2026-12-17 05:44Z) Validate the displayed grants for unsupported Move destinations, including carried choices and removed Oracle models.
 
+- [x] (2026-12-17 15:15Z) Replay the accepted selection through Prepare Move, lock incomplete queue retries, and check worker configuration on Move.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
@@ -36,9 +38,11 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 
 - 2026-12-17, User. Show locked settings read-only. A retained Move reuses the saved destination. Grants remain editable while only the source exists. The daemon restores inherited settings from the accepted selection.
 
+- 2026-12-17, User. Clients resend the saved selection using the existing request. The TUI passes MoveSelection directly and the viewer includes it alongside the display summary. An incomplete destination queue fixes the entire selection.
+
 ## Outcomes & Retrospective
 
-The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (45), TUI suite, worker launch tests and policy checks passed.
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (47), TUI suite, worker launch tests and policy checks passed.
 
 ## Context and Orientation
 

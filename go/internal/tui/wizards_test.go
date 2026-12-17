@@ -304,12 +304,16 @@ func wzDebug(action DashboardAction) string {
 			action.Carried.NoGithubEvents, action.Carried.NoGithubCredentials,
 			wzDebugOption(action.Carried.Note, wzDebugString))
 	case DashboardActionMoveSession:
+		var mounts []core.AdditionalMount
+		if action.AdditionalMounts != nil {
+			mounts = *action.AdditionalMounts
+		}
 		return fmt.Sprintf("MoveSession { subagents: %s, oracle_choice: %s, consent: %s, skip_keep_paths: %s, session_id: %s, profile_id: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, clear_resource_allocation: %t, preparation_request_id: %s, queue: %s }",
 			wzDebugOption(action.Subagents, wzDebugPolicy),
 			wzDebugOption(action.OracleChoice, wzDebugChoice),
 			wzDebugConsent(action.Consent), wzDebugStrings(action.SkipKeepPaths),
-			wzDebugString(action.SessionID), wzDebugString(action.ProfileID),
-			wzDebugString(action.TargetTemplateID), wzDebugMounts(action.AdditionalMounts),
+			wzDebugString(action.SessionID), wzDebugString(*action.ProfileID),
+			wzDebugString(*action.TargetTemplateID), wzDebugMounts(mounts),
 			wzDebugAllocation(action.ResourceAllocation), action.ClearResourceAllocation,
 			wzDebugOption(action.PreparationRequestID, func(id uint64) string { return strconv.FormatUint(id, 10) }),
 			wzDebugOption(action.Queue, func(queue core.ResumeQueueDisposition) string { return wzDebugQueue(queue) }))
@@ -3673,8 +3677,8 @@ func TestMoveRepreparesAfterFeedDisablesSelectedProfile(t *testing.T) {
 		if !ok || move.PreparationRequestID == nil {
 			t.Fatal("the replacement destination must start a new preparation")
 		}
-		if move.ProfileID != replacement {
-			t.Fatalf("profile %q, want %q", move.ProfileID, replacement)
+		if *move.ProfileID != replacement {
+			t.Fatalf("profile %q, want %q", *move.ProfileID, replacement)
 		}
 		if *move.PreparationRequestID == requestID {
 			t.Fatal("the new preparation reused the stale request")
@@ -4948,7 +4952,7 @@ func moveSkipsTheTargetStepWhenOnlyOneTargetSuitsTheSession(t *testing.T) {
 
 	preparation := dashboard.HandleKey(key(tea.KeyEnter))
 	captureAction(preparation)
-	if move, ok := preparation.(DashboardActionMoveSession); !ok || move.TargetTemplateID != "machine" || move.PreparationRequestID == nil {
+	if move, ok := preparation.(DashboardActionMoveSession); !ok || *move.TargetTemplateID != "machine" || move.PreparationRequestID == nil {
 		t.Fatalf("preparation %s, want a prepared move to machine", wzDebug(preparation))
 	}
 	wizard := resumeWizard(dashboard)
@@ -6753,14 +6757,14 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		if !ok {
 			t.Fatal("subagent Move prepares directly from Profile")
 		}
-		if move.TargetTemplateID != "localhost" {
-			t.Fatalf("target %q", move.TargetTemplateID)
+		if *move.TargetTemplateID != "localhost" {
+			t.Fatalf("target %q", *move.TargetTemplateID)
 		}
 		if move.ExpectedProvider != nil {
 			t.Fatal("named accounts must not carry an automatic provider expectation")
 		}
-		if !wzEqual(move.AdditionalMounts, mounts) {
-			t.Fatalf("mounts %#v", move.AdditionalMounts)
+		if !wzEqual(*move.AdditionalMounts, mounts) {
+			t.Fatalf("mounts %#v", *move.AdditionalMounts)
 		}
 		if !wzEqual(move.ResourceAllocation, resources) {
 			t.Fatalf("allocation %s", wzDebugAllocation(move.ResourceAllocation))
@@ -6825,8 +6829,8 @@ func TestStandaloneOrchestratorMoveChoosesItsTarget(t *testing.T) {
 	if !ok {
 		t.Fatalf("the target step prepares the Move; mode %T, notice %v", dashboard.mode, dashboard.notices)
 	}
-	if move.TargetTemplateID != destination {
-		t.Fatalf("target %q, want %q", move.TargetTemplateID, destination)
+	if *move.TargetTemplateID != destination {
+		t.Fatalf("target %q, want %q", *move.TargetTemplateID, destination)
 	}
 
 	// A bare destination drops the container size, as a top-level Move does.
@@ -6837,8 +6841,8 @@ func TestStandaloneOrchestratorMoveChoosesItsTarget(t *testing.T) {
 	}
 	dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), "builder"))
 	move, ok = readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
-	if !ok || move.TargetTemplateID != "builder" || !move.ClearResourceAllocation {
-		t.Fatalf("bare destination: ok %v, target %q, clear %v", ok, move.TargetTemplateID, move.ClearResourceAllocation)
+	if !ok || *move.TargetTemplateID != "builder" || !move.ClearResourceAllocation {
+		t.Fatalf("bare destination: ok %v, target %q, clear %v", ok, *move.TargetTemplateID, move.ClearResourceAllocation)
 	}
 }
 
@@ -6914,7 +6918,7 @@ func TestMoveProviderSelectionStaysPinnedAndRejectsStaleReplies(t *testing.T) {
 	}
 	action := dashboard.advanceResumeWizard(wizard)
 	move, ok := action.(DashboardActionMoveSession)
-	if !ok || move.ProfileID != "codex-2" {
+	if !ok || *move.ProfileID != "codex-2" {
 		t.Fatalf("preparation must use resolved profile: %#v", action)
 	}
 }
@@ -7115,7 +7119,7 @@ func TestMoveKeepsAccountAcrossDirectConfigInsertion(t *testing.T) {
 			}
 			action := readyKey(d, key(tea.KeyEnter))
 			move, ok := action.(DashboardActionMoveSession)
-			if !ok || move.ProfileID != "codex-1" {
+			if !ok || *move.ProfileID != "codex-1" {
 				t.Fatalf("preparation %#v", action)
 			}
 		})
@@ -7340,7 +7344,7 @@ func TestMoveReviewShowsPreparedCrossHarnessWarningForAutoProvider(t *testing.T)
 				action = readyKey(d, key(tea.KeyEnter))
 			}
 			move, ok := action.(DashboardActionMoveSession)
-			if !ok || move.PreparationRequestID == nil || move.ProfileID != "claude-1" {
+			if !ok || move.PreparationRequestID == nil || *move.ProfileID != "claude-1" {
 				t.Fatalf("preparation request %#v", action)
 			}
 			preparation := movePreparation()
@@ -7435,7 +7439,7 @@ func TestMoveAutoAccountProviderChangeInvalidatesPreparedMove(t *testing.T) {
 	}
 	wzAction(t, d.advanceResumeWizard(w), DashboardActionNone{})
 	replacement := d.advanceResumeWizard(w)
-	if move, ok := replacement.(DashboardActionMoveSession); !ok || move.ProfileID != "codex-2" {
+	if move, ok := replacement.(DashboardActionMoveSession); !ok || *move.ProfileID != "codex-2" {
 		t.Fatalf("replacement preparation %#v", replacement)
 	}
 }
@@ -7615,7 +7619,7 @@ func TestReviewerMoveFiltersProvidersAccountsAndPrediction(t *testing.T) {
 	}
 	action := d.ApplyProviderProfileSelection(retry.Generation, "codex-2", nil)
 	move, ok := action.(DashboardActionMoveSession)
-	if !ok || move.ProfileID != "codex-2" || move.TargetTemplateID != session.TargetTemplateID {
+	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != session.TargetTemplateID {
 		t.Fatalf("eligible reviewer preparation %#v", action)
 	}
 }
@@ -8009,7 +8013,7 @@ func TestBorrowedMoveRefreshKeepsLockedTarget(t *testing.T) {
 			}
 			action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
 			move, ok := action.(DashboardActionMoveSession)
-			if !ok || move.PreparationRequestID == nil || move.TargetTemplateID != "localhost" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
+			if !ok || move.PreparationRequestID == nil || *move.TargetTemplateID != "localhost" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 				t.Fatalf("preparation %#v", action)
 			}
 			preparation := movePreparation()
@@ -8040,7 +8044,7 @@ func TestBorrowedMoveRefreshKeepsLockedTarget(t *testing.T) {
 			}
 			confirmed := d.preflightResumeSessionAction(w)
 			final, ok := confirmed.(DashboardActionMoveSession)
-			if !ok || final.TargetTemplateID != "localhost" || final.ExpectedProvider != (core.QuotaProviderOpenAI{}) || final.PreparedMove != w.preparation {
+			if !ok || *final.TargetTemplateID != "localhost" || final.ExpectedProvider != (core.QuotaProviderOpenAI{}) || final.PreparedMove != w.preparation {
 				t.Fatalf("confirmation %#v", confirmed)
 			}
 			if got := d.TakeMovePreparation(session.ID, final.PreparedMove); got == nil {
@@ -8095,7 +8099,7 @@ func TestBorrowedMoveRemovedTargetRefusesWithoutFallback(t *testing.T) {
 	d.SetConfig(config)
 	action = d.advanceResumeWizard(w)
 	retry, ok := action.(DashboardActionMoveSession)
-	if !ok || retry.TargetTemplateID != "localhost" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
+	if !ok || *retry.TargetTemplateID != "localhost" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
 		t.Fatalf("restored target retry %#v", action)
 	}
 }
@@ -8160,7 +8164,7 @@ func TestBorrowedMoveSourceTargetChangeInvalidatesPreparation(t *testing.T) {
 	}
 	action := d.advanceResumeWizard(w)
 	retry, ok := action.(DashboardActionMoveSession)
-	if !ok || retry.TargetTemplateID != "docker" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
+	if !ok || *retry.TargetTemplateID != "docker" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
 		t.Fatalf("preparation for changed source target %#v", action)
 	}
 	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
@@ -8197,7 +8201,7 @@ func TestMoveAutomaticReviewSubmitsSealedSelection(t *testing.T) {
 	d, w := openAutomaticMoveReview(t)
 	prepared := *w.preparation
 	move, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
-	if !ok || !wzEqual(*move.PreparedMove, prepared) || move.ProfileID != "codex-2" || move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) || move.Queue == nil || *move.Queue != core.ResumeQueueDispositionDiscard {
+	if !ok || !wzEqual(*move.PreparedMove, prepared) || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) || move.Queue == nil || *move.Queue != core.ResumeQueueDispositionDiscard {
 		t.Fatalf("sealed action %#v", move)
 	}
 	other := prepared

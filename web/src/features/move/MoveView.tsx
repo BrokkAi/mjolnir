@@ -188,22 +188,26 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     [meta, targetId],
   );
   const canDelegate = !eligibleProfiles.find(profile => profile.id === profileId)?.delegation_unavailable;
-  const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.oracle_choice || detail?.oracle_choice ||
+  const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.selection.oracle_choice || detail?.oracle_choice ||
     (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
-  const policy = retry?.subagents ?? detail?.subagents ?? { mode: 'none' as const };
+  const policy = retry?.selection.subagents ?? detail?.subagents ?? { mode: 'none' as const };
   const saved = delegation(policy);
   const desired = delegationEdit ?? saved;
   const draft = retry?.delegation_locked ? saved : { ...desired, oracle: desired.oracle && oracleConfigured };
   const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
   const editableDelegation = showDelegation && !retry?.delegation_locked;
-  const invalidDelegation = editableDelegation && !canDelegate && (draft.workers || draft.oracle);
+  const workersConfigured = !!(draft.straightforward || (destinationTarget?.subagents_configured ?? meta?.subagents_configured));
+  const delegationError = !editableDelegation ? ''
+    : !canDelegate && (draft.workers || draft.oracle) ? t('This profile does not support Mjolnir delegation.')
+    : draft.workers && !workersConfigured ? t('Set up workers in Settings → Sub-agents.')
+    : '';
   const changed = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
     draft.oracle !== saved.oracle || policy.mode === 'native';
-  const subagents = editableDelegation && (changed || (!retained && retry?.subagents))
+  const subagents = editableDelegation && (changed || (!retained && retry?.selection.subagents))
     ? delegationPolicy(draft) : undefined;
   // Metadata can change the displayed grants even without a user edit.
   const choiceKey = JSON.stringify([
-    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents, invalidDelegation,
+    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents, delegationError,
   ]);
   const currentChoice = useRef(choiceKey);
   currentChoice.current = choiceKey;
@@ -304,17 +308,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
-      // Displayed size and directories can be inherited. Let the daemon
-      // restore the original selection, including any omitted fields.
-      const destination = {
+      // The display summary includes inherited values. Replay the original
+      // request, changing only an editable delegation choice.
+      if (retained) return subagents ? { ...retained.selection, subagents } : retained.selection;
+      return {
         session_id: sessionId,
         profile_id: profileId || null,
         target_template_id: targetId || null,
         ...(subagents ? { subagents } : {}),
-      };
-      if (retained) return { ...destination, skip_keep_paths: retained.skip_keep_paths ?? [] };
-      return {
-        ...destination,
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
         additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
         resource_allocation: allocation,
@@ -336,7 +337,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const runPrepare = useCallback(
     async (skip: string[]) => {
-      if (!detail || submitting.current || invalidDelegation) return;
+      if (!detail || submitting.current || delegationError) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
@@ -374,7 +375,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileValid, invalidDelegation, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
+    [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
@@ -443,7 +444,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     profileValid &&
     !preparing &&
     !moving &&
-    !invalidDelegation &&
+    !delegationError &&
     !allocationError &&
     !mountsIncomplete;
   const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
@@ -519,7 +520,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 <p>{t('Profile')} · {profileId}</p>
                 <p>{t('Target')} · {targetId}</p>
                 <p>{allocationSummary(retained.destination_resource_allocation)}</p>
-                {retained.skip_keep_paths?.map(path => (
+                {retained.selection.skip_keep_paths?.map(path => (
                   <p key={path}>{t('Skip')} {path}</p>
                 ))}
                 {retained.destination_additional_mounts.map((mount, index) => (
@@ -663,12 +664,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     setDelegationEdit(next);
                     invalidate();
                   }}
-                  workers={canDelegate && !!(draft.straightforward || (destinationTarget?.subagents_configured ?? meta?.subagents_configured))}
+                  workers={canDelegate && workersConfigured}
                   orchestrators={!detail.subagent_parent_id && !!meta?.orchestrators_configured}
                   oracle={canDelegate && oracleConfigured}
                 />
-                {invalidDelegation && (
-                  <p role="alert" className="text-sm text-danger">{t('This profile does not support Mjolnir delegation.')}</p>
+                {delegationError && (
+                  <p role="alert" className="text-sm text-danger">{delegationError}</p>
                 )}
               </fieldset>
             )}

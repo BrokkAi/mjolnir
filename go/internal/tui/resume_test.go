@@ -356,7 +356,7 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 	}
 }
 
-func TestMoveRecoveryShowsLockedDestinationWithoutResubmittingSettings(t *testing.T) {
+func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	session := runningSession()
 	session.AdditionalMounts = []core.AdditionalMount{{Source: "/src", Destination: "/dest", Access: core.MountAccessRo}}
 	state := resumeStateWith([]core.SessionRecord{session})
@@ -366,6 +366,8 @@ func TestMoveRecoveryShowsLockedDestinationWithoutResubmittingSettings(t *testin
 	operation.InPlace = true
 	operation.RecoverySession = &session
 	operation.CaptureContainerSettings(&session)
+	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
+	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny
 	session.AdditionalMounts = nil
 	operation.QueueAdmissionStarted = false
 	operation.Selection.TargetTemplateID = wzPtr("podman")
@@ -383,7 +385,7 @@ func TestMoveRecoveryShowsLockedDestinationWithoutResubmittingSettings(t *testin
 	}
 	wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), "Oracle")
 	move, ok := dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
-	if !ok || move.Subagents != nil || move.AdditionalMounts != nil || move.ResourceAllocation != nil || move.ClearResourceAllocation {
+	if !ok || !core.MoveSelectionEqual(&move.MoveSelection, &operation.Selection) {
 		t.Fatalf("retry must inherit the saved destination, got %+v", move)
 	}
 }
@@ -406,6 +408,8 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		state.EnvironmentOwners.Insert(session.ID, session.ID)
 		dashboard := resumeNewDashboard(config(), state)
 		operation := resumeIncompleteMove()
+		operation.QueueAdmissionStarted = false
+		operation.RecoverySession = &session
 		operation.Selection.Subagents = retained
 		operation.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 		target := "podman"

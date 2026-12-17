@@ -5984,6 +5984,11 @@
         "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
+    "Set up workers in Settings → Sub-agents.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",

@@ -218,7 +218,7 @@ func MoveDestinationBeforeClose(session *core.SessionRecord) (core.MoveOperation
 func RestoreMoveQueueHold(operation *core.MoveOperation) {
 	sessionruntime.SetMoveQueueHold(
 		operation.Selection.SessionID,
-		operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished,
+		operation.QueueAdmissionIncomplete(),
 	)
 }
 

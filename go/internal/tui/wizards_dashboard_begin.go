@@ -489,7 +489,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	delegation := newSubagentDraft(policy)
 	delegation.locked = operation.MoveDelegationLocked()
 	step := WizardStepProfile
-	if operation.HoldsRetryState() {
+	if operation.MoveDestinationLocked() {
 		step = WizardStepReview
 	}
 	mounts := session.AdditionalMounts
@@ -500,7 +500,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	if !borrowed && operation.Selection.ResourceAllocation != nil {
 		allocation = operation.Selection.ResourceAllocation
 	}
-	if operation.HoldsRetryState() {
+	if operation.MoveDestinationLocked() {
 		settings := operation.DestinationContainerSettings()
 		mounts, allocation = settings.AdditionalMounts, settings.ResourceAllocation
 	}

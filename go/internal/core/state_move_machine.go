@@ -821,9 +821,14 @@ func MoveSelectionEqual(a, b *MoveSelection) bool {
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
+// MoveDestinationLocked reports whether the dialogs must resend the accepted selection.
+func (o *MoveOperation) MoveDestinationLocked() bool {
+	return o.HoldsRetryState() || o.QueueAdmissionIncomplete()
+}
+
 // MoveDelegationLocked reports when a retry must keep the accepted grants.
 func (o *MoveOperation) MoveDelegationLocked() bool {
-	return o.HoldsRetryState() && !FailedMoveHasOnlyItsSource(o)
+	return o.MoveDestinationLocked() && !FailedMoveHasOnlyItsSource(o)
 }
 
 func MatchesMoveRetrySelection(operation *MoveOperation, requested *MoveSelection) bool {
