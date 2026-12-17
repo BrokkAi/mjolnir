@@ -80,7 +80,7 @@ func newPushFixture(t *testing.T) *pushFixture {
 		}
 	}
 	lookup := core.NewCommandSpec("sh", []string{"-c", "command -v git"})
-	output, err := core.NewBoundedProcessExecutor(15 * time.Second).Execute(&lookup)
+	output, err := core.ProcessExecutor{}.Execute(&lookup)
 	if err != nil || output.Status != 0 {
 		t.Fatalf("find git: %v %v", err, output)
 	}
@@ -177,7 +177,7 @@ func (f *pushFixture) runGit(t *testing.T, cwd string, args ...string) []byte {
 		"GIT_CONFIG_GLOBAL":   "/dev/null",
 		"GIT_CONFIG_NOSYSTEM": "1",
 	}
-	output, err := core.NewBoundedProcessExecutor(15 * time.Second).Execute(&command)
+	output, err := core.ProcessExecutor{}.Execute(&command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func (f *pushFixture) push(t *testing.T, branch string) core.CommandOutput {
 		"GIT_CONFIG_KEY_0":   "credential.helper",
 		"GIT_CONFIG_VALUE_0": "invalid-launcher-helper",
 	}
-	output, err := core.NewBoundedProcessExecutor(15 * time.Second).Execute(&command)
+	output, err := core.ProcessExecutor{}.Execute(&command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,9 @@ func (f *pushFixture) push(t *testing.T, branch string) core.CommandOutput {
 }
 
 // gitConfigGet reads key through the generated global config with nothing
-// else configured.
+// else configured. Like the other local lookups here it has no deadline:
+// how long a busy machine takes to start git is not what these tests are
+// about, and the test binary's own timeout ends one that hangs.
 func gitConfigGet(t *testing.T, directory, globalConfig, key string) string {
 	t.Helper()
 	command := core.NewCommandSpec("git", []string{"config", "--get", key})
@@ -227,7 +229,7 @@ func gitConfigGet(t *testing.T, directory, globalConfig, key string) string {
 		"GIT_CONFIG_GLOBAL":   globalConfig,
 		"GIT_CONFIG_NOSYSTEM": "1",
 	}
-	output, err := core.NewBoundedProcessExecutor(15 * time.Second).Execute(&command)
+	output, err := core.ProcessExecutor{}.Execute(&command)
 	if err != nil {
 		t.Fatal(err)
 	}
