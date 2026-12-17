@@ -210,10 +210,18 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 	return nil
 }
 
+func (d *DashboardState) moveSession(id string, retry *core.MoveOperation) *core.SessionRecord {
+	session := d.SessionRecord(id)
+	if session == nil && retry != nil {
+		return retry.RecoverySession
+	}
+	return session
+}
+
 func (d *DashboardState) updateMoveChoices(mode *ResumeWizard) {
 	draft := mode.subagents
 	draft.updateChoices(mode.destinationProfile(), d.config.Get())
-	session := d.SessionRecord(mode.sessionID)
+	session := d.moveSession(mode.sessionID, mode.retry)
 	if (mode.retry != nil && mode.retry.Selection.OracleChoice != nil) || (session != nil && session.OracleChoice != nil) {
 		draft.oracleConfigured = true
 	}
@@ -263,7 +271,7 @@ func (w *ResumeWizard) subagentChange(dashboard *DashboardState) *core.SubagentP
 		return selected
 	}
 	var stored core.SubagentPolicy
-	if session := dashboard.SessionRecord(w.sessionID); session != nil && session.Subagents != nil {
+	if session := dashboard.moveSession(w.sessionID, w.retry); session != nil && session.Subagents != nil {
 		stored = *session.Subagents
 	}
 	if selected.Equal(stored) {

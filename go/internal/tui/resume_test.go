@@ -318,7 +318,10 @@ func resumeDialogFocus(t *testing.T, dashboard *DashboardState) ResumeFocus {
 func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		dashboard := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
-		dashboard.SetMoveOperations([]core.MoveOperation{resumeIncompleteMove()})
+		operation := resumeIncompleteMove()
+		operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+		operation.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
+		dashboard.SetMoveOperations([]core.MoveOperation{operation})
 		if live {
 			workspace := "searching-workspace"
 			dashboard.SetActiveWorkspace(&workspace)
@@ -352,6 +355,16 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 		}
 		if _, ok := mode.confirmation.(ConfirmationRecoverMove); !ok {
 			t.Fatalf("expected the move recovery, got %#v", mode.confirmation)
+		}
+		view := strings.Join(drawn(dashboard, 140, 40), "\n")
+		wzContains(t, view, chat.CheckboxMarker(false)+" Workers")
+		wzContains(t, view, chat.CheckboxMarker(false)+" Orchestrators")
+		wzContains(t, view, chat.CheckboxMarker(true)+" Oracle")
+		wzSetProfileKind(dashboard, "codex-1", core.HarnessKindKimi)
+		wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), chat.CheckboxMarker(false)+" Oracle")
+		retry, ok := dashboard.HandleKey(key('r')).(DashboardActionRetryMove)
+		if !ok || !core.MoveSelectionEqual(&retry.Operation.Selection, &operation.Selection) {
+			t.Fatalf("expected the original Move request, got %+v", retry)
 		}
 	}
 }
