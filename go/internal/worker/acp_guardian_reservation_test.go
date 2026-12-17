@@ -128,7 +128,11 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		done := startGuardianReservationReview(d)
 		allowGuardianReview(t, endpoint)
 		awaitReservationWait(t)
-		d.pending.withdrawApprovals()
+		withdrawal, writing, err := d.pending.beginWithdrawal(nil, "")
+		if err != nil || writing != nil {
+			t.Fatalf("expected immediate withdrawal, got %v, %v", writing, err)
+		}
+		withdrawal.finish()
 		outcome := awaitGuardianReservationOutcome(t, done)
 		if outcome.err != nil || !outcome.answered || !reflect.DeepEqual(outcome.answer, cancelled) {
 			t.Fatalf("answer %#v, answered %t, error %v", outcome.answer, outcome.answered, outcome.err)

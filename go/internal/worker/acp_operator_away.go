@@ -53,7 +53,7 @@ type OperatorAwayState struct {
 	// withdrawnTurns are the bridges whose current turn's approval
 	// requests were withdrawn. A request that arrives later in that turn is
 	// answered `cancelled` too, until the turn ends.
-	withdrawnTurns map[uint64]struct{}
+	withdrawnTurns map[uint64]*approvalWithdrawal
 	// Stop waits for manual and guardian permission replies already
 	// committed to the harness, including those queued for the responder.
 	settling           map[uint64]*settlingAnswers
@@ -81,7 +81,7 @@ func DefaultOperatorAwayState() OperatorAwayState {
 	return OperatorAwayState{
 		refused:        map[awayIdentity][]any{},
 		bridges:        map[uint64]struct{}{},
-		withdrawnTurns: map[uint64]struct{}{},
+		withdrawnTurns: map[uint64]*approvalWithdrawal{},
 		changed:        async.NewWatchCell(struct{}{}),
 	}
 }
@@ -97,13 +97,6 @@ func (o *OperatorAway) lockState() *OperatorAwayState {
 }
 
 func (s *OperatorAwayState) answerAway(entry *PendingElicitation) {
-	// A turn withdrawal marks the turn before sending session/cancel and
-	// removes its forms after. AFK must not slip an answer through that gap.
-	// Leave the form for the withdrawal to remove.
-	if _, withdrawn := s.withdrawnTurns[entry.bridge]; withdrawn && entry.isApprovalForm() {
-		s.pending = append(s.pending, entry)
-		return
-	}
 	responder, ok := entry.responder.(PendingResponderAcp)
 	if !ok {
 		// Command-loop recovery choices are never answered by AFK policy.
@@ -665,10 +658,19 @@ func (p PendingElicitations) beginReview() *PendingReviewTicket {
 	}
 }
 
+// A stop owns exactly the approvals it claimed. The next turn may open
+// new forms while the previous session/cancel is still being written.
+type approvalWithdrawal struct {
+	bridge    *PendingBridge
+	cancelled *PendingElicitation
+	forms     []*PendingElicitation
+	reviews   []context.CancelFunc
+}
+
 // beginWithdrawal blocks new approvals unless an approved reply is still
 // being written. In that case leave the turn untouched and return a signal
 // to retry once the writes finish.
-func (p PendingElicitations) beginWithdrawal(active ActivePrompt, permissionID string) (*PendingElicitation, <-chan struct{}, error) {
+func (p PendingElicitations) beginWithdrawal(active ActivePrompt, permissionID string) (*approvalWithdrawal, <-chan struct{}, error) {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
 	// The prompt loop is the only receiver of this buffered, single-answer
@@ -682,33 +684,52 @@ func (p PendingElicitations) beginWithdrawal(active ActivePrompt, permissionID s
 	}
 	// A form's Cancel claims the sender only when the stop commits.
 	// If the operator went away or the harness withdrew it, stop nothing.
-	var permission *PendingElicitation
+	w := &approvalWithdrawal{bridge: p.bridge}
 	if permissionID != "" {
-		permission = p.removeLocked(state, permissionID)
-		if permission == nil {
+		w.cancelled = p.removeLocked(state, permissionID)
+		if w.cancelled == nil {
 			return nil, nil, core.ElicitationNotPending{ElicitationID: permissionID}
 		}
 	}
-	state.withdrawnTurns[p.bridge.id] = struct{}{}
-	return permission, nil, nil
-}
-
-// withdrawApprovals closes unanswered tools and plans after session/cancel.
-// Ordinary questions stay open.
-func (p PendingElicitations) withdrawApprovals() {
-	state := p.bridge.owner.lockState()
-	defer p.bridge.owner.mu.Unlock()
-	state.dropPending(func(entry *PendingElicitation) bool {
-		return entry.bridge == p.bridge.id && entry.isApprovalForm()
+	state.withdrawnTurns[p.bridge.id] = w
+	state.pending = slices.DeleteFunc(state.pending, func(entry *PendingElicitation) bool {
+		if entry.bridge != p.bridge.id || !entry.isApprovalForm() {
+			return false
+		}
+		w.forms = append(w.forms, entry)
+		return true
 	})
 	state.reviews = slices.DeleteFunc(state.reviews, func(review PendingReview) bool {
-		if review.bridge == p.bridge.id {
-			review.withdraw()
-			return true
+		if review.bridge != p.bridge.id {
+			return false
 		}
-		return false
+		w.reviews = append(w.reviews, review.withdraw)
+		return true
 	})
-	state.withdrawnTurns[p.bridge.id] = struct{}{}
+	return w, nil, nil
+}
+
+// ACP requires session/cancel before answering the withdrawn requests.
+func (w *approvalWithdrawal) finish() {
+	for _, form := range w.forms {
+		form.Close()
+	}
+	for _, withdraw := range w.reviews {
+		withdraw()
+	}
+	if w.cancelled != nil {
+		w.cancelled.cancel()
+	}
+	w.forms, w.reviews, w.cancelled = nil, nil, nil
+}
+
+// A delayed relay boundary must not release a later stop on this bridge.
+func (w *approvalWithdrawal) end() {
+	state := w.bridge.owner.lockState()
+	defer w.bridge.owner.mu.Unlock()
+	if state.withdrawnTurns[w.bridge.id] == w {
+		delete(state.withdrawnTurns, w.bridge.id)
+	}
 }
 
 // endWithdrawal: the withdrawn turn is over, its prompt answered, or a new
@@ -748,8 +769,7 @@ func (p PendingElicitations) resolve(id string, response core.ElicitationRespons
 		_, acp := entry.responder.acpIdentity()
 		return entry.bridge == p.bridge.id && entry.question.ID == id && acp
 	})
-	_, withdrawn := state.withdrawnTurns[p.bridge.id]
-	if index < 0 || (withdrawn && state.pending[index].isApprovalForm()) {
+	if index < 0 {
 		return core.ElicitationNotPending{ElicitationID: id}
 	}
 	answer, err := state.pending[index].question.HarnessResponse(response)

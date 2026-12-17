@@ -1336,7 +1336,12 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	}
 	suppressCodexSandboxWarning(harness, spec.ExecutionPolicy, &update)
 	goal, unlockGoal := spec.GoalRecovery.Lock()
+	before := goal.State
 	err = goal.Apply(&update)
+	if harness == core.HarnessKindCodex && before.Running() && !sameRunningCodexTurn(&before, &goal.State) {
+		// The next request can arrive before the relay journals this boundary.
+		d.pending.endWithdrawal()
+	}
 	unlockGoal()
 	if err != nil {
 		return rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", err.Error())
@@ -1725,12 +1730,12 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // tryBeginCancel commits the stop only after earlier approved replies have
 // been written. Otherwise the caller must wait off the relay writer and
 // retry while it still owns the turn.
-func (s *servedSession) tryBeginCancel(active ActivePrompt, permissionID string) (*PendingElicitation, <-chan struct{}, error) {
-	permission, writing, err := s.pending.beginWithdrawal(active, permissionID)
+func (s *servedSession) tryBeginCancel(active ActivePrompt, permissionID string) (*approvalWithdrawal, <-chan struct{}, error) {
+	withdrawal, writing, err := s.pending.beginWithdrawal(active, permissionID)
 	if err == nil && writing == nil {
 		s.terminals.KillLive()
 	}
-	return permission, writing, err
+	return withdrawal, writing, err
 }
 
 var errPromptEnded = errors.New(core.InterruptPromptTurnChanged)
@@ -1740,7 +1745,7 @@ var errPromptEnded = errors.New(core.InterruptPromptTurnChanged)
 func (s *servedSession) cancelPromptTurn(active ActivePrompt, permissionID string) (bool, error) {
 	// A prompt reply can be queued while we wait. Codex may also announce
 	// a successor before the prompt RPC has delivered its answer.
-	attempt := func() (*PendingElicitation, <-chan struct{}, error) {
+	attempt := func() (*approvalWithdrawal, <-chan struct{}, error) {
 		if active != nil && s.spec.Harness == core.HarnessKindCodex {
 			live, unlock := s.spec.GoalRecovery.Lock()
 			defer unlock()
@@ -1752,7 +1757,7 @@ func (s *servedSession) cancelPromptTurn(active ActivePrompt, permissionID strin
 		return s.tryBeginCancel(active, permissionID)
 	}
 	for {
-		permission, writing, err := attempt()
+		withdrawal, writing, err := attempt()
 		if err != nil {
 			return false, err
 		}
@@ -1760,22 +1765,16 @@ func (s *servedSession) cancelPromptTurn(active ActivePrompt, permissionID strin
 			<-writing
 			continue
 		}
-		err = finishPromptCancel(s.ctx, s.connection, s.sessionID, s.pending)
-		if permission != nil {
-			permission.cancel()
-		}
-		return true, err
+		return true, s.finishCancel(withdrawal)
 	}
 }
 
 // The caller has withdrawn the turn and drained earlier approved replies.
 // ACP requires sending session/cancel before answering pending permissions as cancelled.
 // Notify can block on the harness's stdin, so it runs off the relay writer.
-func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
-	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
-	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
-	// left the form open on an idle session.
-	pending.withdrawApprovals()
+func (s *servedSession) finishCancel(withdrawal *approvalWithdrawal) error {
+	sent := s.connection.Notify(context.WithoutCancel(s.ctx), "session/cancel", schema.CancelNotification{SessionID: s.sessionID})
+	withdrawal.finish()
 	return sent
 }
 

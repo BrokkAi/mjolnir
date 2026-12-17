@@ -202,6 +202,12 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 			if message := peer.probe.message(); message["method"] != "session/cancel" {
 				t.Fatalf("message = %v", message)
 			}
+			if finish != nil {
+				late := pending.register(pendingTestQuestion("late"), "", AwayRequestPlan{})
+				if acpTestsAnswerState(late) != "closed" || pending.beginReview() != nil {
+					t.Fatal("approved requests reopened before the stopped Claude cycle ended")
+				}
+			}
 			// The result can reach the relay before CancelApplied does.
 			result := cycleResult(t, "task-notification")
 			rtNoErr(RelayWriteValue(peer.relay, func(relay *DurableRelay) error {
@@ -211,6 +217,13 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 				return rtLastObservation(t, relay)
 			})
 			rtEqual(t, last.(core.RelayObservationHarnessTurnSettled).Autonomous.StopReason, "cancelled")
+			if finish != nil {
+				ticket := pending.beginReview()
+				if ticket == nil {
+					t.Fatal("approval withdrawal outlived the stopped Claude cycle")
+				}
+				ticket.Close()
+			}
 		}
 	}
 }
@@ -238,6 +251,9 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claimed = %#v, err = %v", claimed, err)
 	}
+	pending, finish := peer.holdGuardianReply(t)
+	finish()
+	old := pending.register(pendingTestQuestion("old"), "", AwayRequestPlan{})
 	stdin := peer.probe.agentStream.in
 	stdin.hold(true)
 	t.Cleanup(func() { stdin.hold(false) })
@@ -261,6 +277,14 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay writer waits on the harness's stdin")
 	}
+	peer.relay.Write(func(relay *DurableRelay) {
+		rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{}))
+		rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2}))
+	})
+	if acpTestsAnswerState(old) != "empty" {
+		t.Fatal("old form was answered before the cancel write completed")
+	}
+	next := pending.register(pendingTestQuestion("next"), "", AwayRequestPlan{})
 	stdin.hold(false)
 	for {
 		event := peer.probe.event()
@@ -270,6 +294,9 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	}
 	if message := peer.probe.message(); message["method"] != "session/cancel" {
 		t.Fatalf("message = %v", message)
+	}
+	if acpTestsAnswerState(old) != "closed" || acpTestsAnswerState(next) != "empty" {
+		t.Fatal("cancel must close only the stopped turn's forms")
 	}
 }
 

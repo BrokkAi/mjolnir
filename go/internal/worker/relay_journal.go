@@ -268,6 +268,12 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 	previousNativeSessionID := r.snapshot.NativeSessionID
 	previousAssessment := r.snapshot.Assessment
 	if nextSnapshot != nil {
+		// CancellingHarnessTurn survives a successful write until the
+		// stopped turn ends. A failed command also releases its claim.
+		if r.acpStop != nil && nextSnapshot.CancellingHarnessTurn == nil {
+			r.acpStop.approvals.end()
+			r.acpStop = nil
+		}
 		r.retireToolsAtBoundary(nextSnapshot, event.Observation)
 		r.snapshot = *nextSnapshot
 	}

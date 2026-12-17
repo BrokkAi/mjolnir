@@ -849,7 +849,7 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 				t.Cleanup(finish)
 				rtEqual(t, withdrawn, false)
 				releases := relay.Releases()
-				started := make(chan bool, 1)
+				started := make(chan *approvalWithdrawal, 1)
 				go func() { started <- s.beginUnpromptedCancel(request) }()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
@@ -863,7 +863,21 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 				finish()
 				select {
 				case got := <-started:
-					rtEqual(t, got, next == "same")
+					rtEqual(t, got != nil, next == "same")
+					if got != nil && origin != "resume" {
+						got.finish()
+						if pending.beginAutomaticApproval(t.Context()) != nil {
+							t.Fatal("Codex accepted an approval before the stopped goal turn ended")
+						}
+						update("running", "second")
+						event, _ := goalNext(t, queue.rx, 5*time.Second)
+						goalRecord(t, relay, map[string]core.RelayCommand{}, event)
+						nextWrite := pending.beginAutomaticApproval(t.Context())
+						if nextWrite == nil {
+							t.Fatal("Codex rejected an approval for the next goal turn")
+						}
+						nextWrite()
+					}
 				case <-ctx.Done():
 					t.Fatal("stop did not resume after the permission write")
 				}

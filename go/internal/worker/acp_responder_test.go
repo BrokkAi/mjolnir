@@ -286,18 +286,16 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guardian's answer was never written")
 	}
-	operations := make(chan string, 3)
+	operations := make(chan string, 2)
 	go func() {
 		if _, writing, err := d.pending.beginWithdrawal(nil, ""); err != nil || writing == nil {
 			t.Errorf("expected a pending write, got %v, %v", writing, err)
 		}
 		operations <- "beginWithdrawal"
-		d.pending.withdrawApprovals()
-		operations <- "withdrawToolPermissions"
 		spec.OperatorAway.set(core.OperatorPresence{Revision: 1})
 		operations <- "set"
 	}()
-	for range 3 {
+	for range 2 {
 		select {
 		case <-operations:
 		case <-time.After(10 * time.Second):

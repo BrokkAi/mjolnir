@@ -1268,19 +1268,19 @@ func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 // A native turn can change while an approved permission reply is being
 // written. Wait off the relay writer, then retry the entire decision before
 // stopping terminals or withdrawing permissions.
-func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnpromptedTurn) bool {
+func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnpromptedTurn) *approvalWithdrawal {
 	if s.spec.TerminalOwner == nil {
-		return false
+		return nil
 	}
 	owner := s.spec.TerminalOwner.Value()
 	if owner == nil {
-		return false
+		return nil
 	}
 	for {
 		var writing <-chan struct{}
-		started, err := RelayTryWriteValue(owner, func(relay *DurableRelay) bool {
+		started, err := RelayTryWriteValue(owner, func(relay *DurableRelay) *approvalWithdrawal {
 			if !relay.OwnsUnpromptedInterrupt(request.Target) {
-				return false
+				return nil
 			}
 			if s.spec.Harness == core.HarnessKindCodex {
 				// The bridge applies execution updates before forwarding them
@@ -1290,19 +1290,21 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 				if _, resume := request.Target.(core.TurnInterruptTargetGoalResume); resume {
 					// Once a turn starts, only its own interrupt can stop it.
 					if live.State.Running() {
-						return false
+						return nil
 					}
 				} else if !sameRunningCodexTurn(&relay.snapshot.Goal, &live.State) {
-					return false
+					return nil
 				}
 			}
-			var refusal error
-			_, writing, refusal = s.tryBeginCancel(nil, "")
+			withdrawal, wait, refusal := s.tryBeginCancel(nil, "")
+			writing = wait
 			if refusal != nil || writing != nil {
-				return false
+				return nil
 			}
-			relay.acpStopID = request.RequestID
-			return true
+			if _, autonomous := request.Target.(core.TurnInterruptTargetAutonomous); autonomous {
+				relay.acpStop = &autonomousStop{requestID: request.RequestID, approvals: withdrawal}
+			}
+			return withdrawal
 		})
 		if err != nil || writing == nil {
 			return started
@@ -1397,11 +1399,14 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 	case CommandRequestCancelUnpromptedTurn:
-		if !s.beginUnpromptedCancel(request) {
+		withdrawal := s.beginUnpromptedCancel(request)
+		if withdrawal == nil {
 			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 		}
-		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
-		s.pending.endWithdrawal()
+		outcome := s.finishCancel(withdrawal)
+		if _, resume := request.Target.(core.TurnInterruptTargetGoalResume); resume {
+			withdrawal.end()
+		}
 		if _, err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
 			return nil, true, err
 		}
