@@ -534,7 +534,7 @@ func windowUsedPct(window *wiretypes.QuotaWindow) (float64, bool) {
 
 type samplePoint struct {
 	price    *uint32
-	identity string
+	identity quotaLogin
 	ts       int64
 	usedPct  float64
 	resetsAt *int64
@@ -757,12 +757,27 @@ func isCorruptedInterval(prevTs, curTs int64, prevUsed, curUsed float64, prevRes
 	return false
 }
 
+// A cache key identifies the configured source, which can be reused
+// after signing in to another account in the same directory.
+type quotaLogin struct {
+	source  string
+	account string
+}
+
+func loginForReading(source string, reading *wiretypes.ProfileQuota) quotaLogin {
+	login := quotaLogin{source: source}
+	if hash := QuotaAccountIdentity(nil, reading); hash != nil {
+		login.account = *hash
+	}
+	return login
+}
+
 // QuotaUsageProfile groups successive logins by recorded profile name.
-// CurrentIdentity is set only for a live subscription.
+// Current is set only for an enabled profile with a poller publication.
 type QuotaUsageProfile struct {
 	ProfileID       string
 	CacheIdentities []string
-	CurrentIdentity string
+	Current         *QuotaReportPublication
 	CurrentPrice    *uint32
 	KeepUnmeasured  bool
 }
@@ -802,7 +817,7 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 				if !ok {
 					continue
 				}
-				point.identity = identity
+				point.identity = loginForReading(identity, &history[i])
 				point.price = history[i].MonthlyPriceUsd
 				readings = append(readings, point)
 			}
@@ -835,8 +850,13 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 			return q
 		}
 		usage = append(usage, row(measured, price))
-		if profile.CurrentIdentity != "" {
-			current := slices.DeleteFunc(measured, func(m measuredInterval) bool { return m.identity != profile.CurrentIdentity })
+		if pub := profile.Current; pub != nil {
+			reading := pub.Report
+			if reading == nil {
+				reading = pub.LastGood
+			}
+			login := loginForReading(pub.CacheIdentity, reading)
+			current := slices.DeleteFunc(measured, func(m measuredInterval) bool { return m.identity != login })
 			live[profile.ProfileID] = row(current, profile.CurrentPrice)
 		}
 	}
@@ -996,7 +1016,7 @@ func weeklyConsumptionWithIntervals(history []wiretypes.ProfileQuota, scope *str
 // measuredInterval is one probe pair's measured interval, clipped to the
 // measured spans, and the share of that pair's use falling inside it.
 type measuredInterval struct {
-	identity string
+	identity quotaLogin
 	price    *uint32
 	start    int64
 	end      int64

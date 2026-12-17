@@ -4961,7 +4961,7 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id]}
 			latest := last[id]
 			if pub, ok := reports[id]; profile.Enabled && ok {
-				usage.CurrentIdentity = pub.CacheIdentity
+				usage.Current = &pub
 				latest = pub.LastGood
 				if latest == nil {
 					latest = pub.Report

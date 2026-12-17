@@ -20,9 +20,10 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 	request := accounts.QuotaRefreshRequestForProfile("work", &profile, currentDirectory())
 	now := core.EpochMillis() / 1000
 	reset, duration, price := now+86400, int64(604800), uint32(100)
+	currentHash := wiretypes.HashAccountIdentity(profile.Kind, "current")
 	for i, pct := range []uint8{90, 85} {
 		observation := wiretypes.ProfileQuota{
-			ProfileID: "work", Harness: profile.Kind, MonthlyPriceUsd: &price,
+			ProfileID: "work", Harness: profile.Kind, MonthlyPriceUsd: &price, AccountIdentityHash: &currentHash,
 			RefreshedAtEpochSeconds: uint64(now - 600 + int64(i)*300),
 			Windows:                 []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}},
 		}
@@ -113,10 +114,22 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 		t.Fatalf("want one unmeasured subscription and one $100 plan, got %+v", report.QuotaUsage)
 	}
 
-	// Reconfiguring the profile must not change the historical total.
-	// Only the current login's five percent informs a live forecast.
+	// A different account signs in without moving the profile home.
+	// Its first reading jumps from 85% to 50% remaining. Only the next
+	// two percentage points are consumption by this account.
+	newHash := wiretypes.HashAccountIdentity(profile.Kind, "replacement")
+	observation.ProfileID = id
+	observation.MonthlyPriceUsd = &price
+	observation.AccountIdentityHash = &newHash
+	for i, left := range []uint8{50, 48} {
+		observation.Windows[0].RemainingPercent = &left
+		observation.RefreshedAtEpochSeconds = uint64(now - 240 + int64(i)*180)
+		if err := store.SaveQuotaReport(request.CacheIdentity(), &observation); err != nil {
+			t.Fatal(err)
+		}
+	}
 	reports := backend.quotaReports.Lock()
-	(*reports)[id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), LastGood: &wiretypes.ProfileQuota{ProfileID: id, MonthlyPriceUsd: &price}}
+	(*reports)[id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), Report: &observation, LastGood: &observation}
 	backend.quotaReports.Unlock()
 	for _, enabled := range []bool{false, true} {
 		profile.Enabled = enabled
@@ -126,11 +139,11 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 1500 {
-			t.Fatalf("enabled=%t: want both logins, got %+v", enabled, report.QuotaUsage)
+		if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 1700 {
+			t.Fatalf("enabled=%t: want all three logins, got %+v", enabled, report.QuotaUsage)
 		}
 		current, ok := report.LiveQuotaUsage[id]
-		if ok != enabled || ok && (current.ConsumedBasisPoints == nil || *current.ConsumedBasisPoints != 500) {
+		if ok != enabled || ok && (current.ConsumedBasisPoints == nil || *current.ConsumedBasisPoints != 200 || current.CoveredSeconds == nil || *current.CoveredSeconds != 180) {
 			t.Fatalf("enabled=%t: live usage %+v", enabled, report.LiveQuotaUsage)
 		}
 	}
