@@ -260,13 +260,15 @@ jobs:
         if [ "$LEG" = rest ]; then
           PACKAGES="$(go list ./... | grep -v -E '/(cmd|scripts)(/|$)|/internal/(worker|store|tui|sessionruntime|controller|daemon)$')"
         fi
+        # with-test-postgres.sh starts a throwaway PostgreSQL server for the
+        # store's tests from the programs the runner image carries.
         # Disabling modernc SQLite checkptr cut the two slow store tests from
         # 85.9s to 42.5s under -race (50% of their test runtime).
         if [ "$SHARDS" -gt 1 ]; then
-          "$RUNNER_TEMP/gotestsum/gotestsum" --format pkgname-and-test-fails --jsonfile "$RUNNER_TEMP/test-events.json" --raw-command -- scripts/test-shard.sh "$SHARD" "$SHARDS" "$PACKAGES" -json -race -gcflags='modernc.org/...=-d=checkptr=0' -count=1 -timeout 60m
+          scripts/with-test-postgres.sh "$RUNNER_TEMP/gotestsum/gotestsum" --format pkgname-and-test-fails --jsonfile "$RUNNER_TEMP/test-events.json" --raw-command -- scripts/test-shard.sh "$SHARD" "$SHARDS" "$PACKAGES" -json -race -gcflags='modernc.org/...=-d=checkptr=0' -count=1 -timeout 60m
         else
           # shellcheck disable=SC2086 # PACKAGES is a list of package paths
-          "$RUNNER_TEMP/gotestsum/gotestsum" --format pkgname-and-test-fails --jsonfile "$RUNNER_TEMP/test-events.json" --raw-command -- go test -json -race -gcflags='modernc.org/...=-d=checkptr=0' -count=1 -timeout 60m $PACKAGES
+          scripts/with-test-postgres.sh "$RUNNER_TEMP/gotestsum/gotestsum" --format pkgname-and-test-fails --jsonfile "$RUNNER_TEMP/test-events.json" --raw-command -- go test -json -race -gcflags='modernc.org/...=-d=checkptr=0' -count=1 -timeout 60m $PACKAGES
         fi
     - name: Slowest tests
       if: always()

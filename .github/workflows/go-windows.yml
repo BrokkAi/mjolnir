@@ -177,6 +177,15 @@ jobs:
         cache-dependency-path: |
           go/go.sum
           go/voice-worker/go.sum
+    # The store's tests need a PostgreSQL server. The runner image carries one
+    # as a stopped service, with this documented account.
+    - name: start PostgreSQL
+      run: |
+        $service = Get-Service 'postgresql-x64-*' | Select-Object -Last 1
+        if (-not $service) { throw 'the runner image has no PostgreSQL service' }
+        Set-Service $service.Name -StartupType Manual
+        Start-Service $service.Name
+        'MJ_TEST_DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/postgres?sslmode=disable' >> $env:GITHUB_ENV
     - name: go test
       run: |
         if ($env:LEG -eq 'rest') {

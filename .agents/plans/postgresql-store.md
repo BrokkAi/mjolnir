@@ -17,7 +17,8 @@ Scope boundaries:
 ## Progress
 
 - [x] (2026-12-17) Add the PostgreSQL test harness: `go/internal/store/storetest` gives each test its own schema, and `go/scripts/with-test-postgres.sh COMMAND` runs a command against a throwaway server.
-- [ ] (planned) Give the Linux, Windows and macOS CI lanes a PostgreSQL server (they can run the same script). Until then the new tests fail in CI, by design, because `MJ_TEST_DATABASE_URL` is unset.
+- [x] (2026-12-17) Give the Linux and Windows CI lanes a PostgreSQL server.
+- [ ] (planned) Give the macOS lane (`go-macos.yml`, nightly and release only) one too, before this lands on master.
 - [x] (2026-12-17) Add the `pgx` dependency, `store.PostgresConfig`, `store.OpenDatabase` and `store.PostgresSchemaFor` (`go/internal/store/postgres.go`).
 - [ ] (planned) Add the configuration plumbing (`[database]`, `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE`).
 - [x] (2026-12-17) Implement PostgreSQL schema v1 (`go/internal/store/data/postgres/0001_schema.sql`), the migration runner under an advisory lock, compatibility metadata, and the store identity in `mj_metadata` (`go/internal/store/postgres_migrate.go`).
@@ -61,9 +62,9 @@ Scope boundaries:
 
 ## Decision Log
 
-- Decision: Nothing of this plan goes to master until the cutover is whole, that is, until Milestones 3 to 6 work and an upgraded installation converts by itself. Merge upstream into the work often.
-  Rationale: A nightly release of a partial port would leave users with a daemon that has no store. Pushing only the unused foundation would already oblige every contributor to write each schema change twice and every CI lane to run PostgreSQL. Whether to use a shared branch meanwhile is the owner's choice.
-  Date/Author: 2026-12-17, implementation session.
+- Decision: The work lives on the remote branch `ci/postgresql-store` and lands on master once, when the cutover is whole: Milestones 3 to 6 work and an upgraded installation converts by itself. Merge master into it often. CI runs on every push to `ci/*` branches. Push with `git push origin HEAD:ci/postgresql-store`, never to master.
+  Rationale: A nightly release of a partial port would leave users with a daemon that has no store. Pushing only the unused foundation would already oblige every contributor to write each schema change twice and every CI lane to run PostgreSQL. The owner chose the branch.
+  Date/Author: 2026-12-17, owner.
 
 - Decision: Cursors that readers resume from (`api_events`, `alert_events`, `project_discovery_changes`, `activity_native_arrivals`, `mj_change_outbox`) default to `mj_next_sequence(name)`, which increments a row of `mj_sequences`. Other numbered tables use identity columns.
   Rationale: The row lock makes numbers visible in commit order and returns a rolled-back number, and the default keeps the rule in the schema instead of at each insert. The cost, one writer per cursor at a time, is what the SQLite store had.
@@ -295,7 +296,7 @@ Work from the repository root. Do not touch unrelated working-tree changes (ther
 
    Also run the repository-prescribed e2e/golden tests for changed CLI/setup/TUI/web surfaces using isolated instances. If a full race run is required by the final workflow, follow repository instructions rather than running the whole module under `-race` locally unnecessarily.
 
-8. Keep this plan's `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` current at every stopping point, commit each coherent validated milestone, and push the final commits on the current branch per repository git rules (merge upstream if push is rejected; do not rebase or branch).
+8. Until the cutover, push only to `ci/postgresql-store` (see the Decision Log). Keep this plan's `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` current at every stopping point, commit each coherent validated milestone, and push the final commits to master per repository git rules (merge upstream if push is rejected; do not rebase or branch).
 
 ## Validation and Acceptance
 
