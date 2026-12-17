@@ -442,23 +442,23 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			}
 			return nil, rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", message)
 		}
-		slog.Debug("automatically approved tool permission in YOLO mode", "harness", harness.DisplayName(),
+		slog.Debug("selected automatic tool approval in YOLO mode", "harness", harness.DisplayName(),
 			"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-		return *response, nil
+		return d.automaticApproval(ctx, *response)
 	}
 	if planPermission == nil {
 		if response := d.ownedMcp.response(&request); response != nil {
-			slog.Debug("automatically approved a Mjolnir-owned MCP tool", "harness", harness.DisplayName(),
+			slog.Debug("selected automatic approval for a Mjolnir-owned MCP tool", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-			return *response, nil
+			return d.automaticApproval(ctx, *response)
 		}
 	}
 	input, _ := permissionToolInput(&request.ToolCall, d.toolContent)
 	if planPermission == nil {
 		if response := ghPermissionResponse(&request, input); response != nil {
-			slog.Debug("automatically approved a gh invocation", "harness", harness.DisplayName(),
+			slog.Debug("selected automatic approval for a gh invocation", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-			return *response, nil
+			return d.automaticApproval(ctx, *response)
 		}
 	}
 	// Review permissions that reached ACP after the existing native and
@@ -664,6 +664,18 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		slog.Debug("permission response was not delivered", "id", id, "error", err)
 	}
 	return harnessAnswer, nil
+}
+
+func (d *bridgeDriver) automaticApproval(ctx context.Context, answer schema.RequestPermissionResponse) (any, error) {
+	finish := d.pending.beginAutomaticApproval(ctx)
+	if finish == nil {
+		return cancelledPermissionResponse(), nil
+	}
+	defer finish()
+	if err := respondToRequest(ctx, answer); err != nil {
+		slog.Debug("automatic permission response was not delivered", "error", err)
+	}
+	return answer, nil
 }
 
 // guardianEscalation is a request the guardian flagged and handed to the
@@ -887,6 +899,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 	implementation := *slot
 	unlock()
 	answerRx := d.pending.register(review, "", AwayRequestPlan{})
+	defer d.pending.finishPermissionWrite(answerRx)
 	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: review}) != nil {
 		d.pending.remove(id)
 		answerRx.Close()
@@ -1175,6 +1188,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		}
 		review := core.NormalizedPlanReview(id, value)
 		answerRx := d.pending.register(review, child, AwayRequestPlan{})
+		defer d.pending.finishPermissionWrite(answerRx)
 		if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: review}) != nil {
 			d.pending.remove(id)
 			answerRx.Close()
@@ -1194,7 +1208,11 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		if response == nil {
 			return jsonvalue.Object{{Key: "outcome", Value: "cancelled"}}, nil
 		}
-		return core.GrokPlanResponse(response.harnessResponse()), nil
+		answer := core.GrokPlanResponse(response.harnessResponse())
+		if err := respondToRequest(ctx, answer); err != nil {
+			slog.Debug("plan permission response was not delivered", "id", id, "error", err)
+		}
+		return answer, nil
 	}
 	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventWarning{Message: unsupportedClientRequestReport(method)}) != nil {
 		return nil, relayEventChannelError()
@@ -1757,16 +1775,8 @@ func finishPromptCancel(ctx context.Context, connection *acp.Connection, session
 	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
 	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
 	// left the form open on an idle session.
-	withdrawToolPermissions(pending)
+	pending.withdrawApprovals()
 	return sent
-}
-
-// withdrawToolPermissions withdraws the turn's tool permission requests:
-// every open form and every Mjolnir guardian review in flight is answered
-// `cancelled`, and so is one that arrives later in the same turn (see
-// PendingElicitations.withdrawToolPermissions).
-func withdrawToolPermissions(pending *PendingElicitations) {
-	pending.withdrawToolPermissions()
 }
 
 // toolPermissionIDPrefix is the id prefix of a permission request shown as a

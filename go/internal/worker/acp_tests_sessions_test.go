@@ -216,8 +216,22 @@ func TestCancellingATurnWithdrawsItsPendingPermissionForms(t *testing.T) {
 	pending := DefaultPendingElicitations()
 	permissionID := toolPermissionIDPrefix + "1"
 	permission := pending.register(pendingTestQuestion(permissionID), "", AwayRequestTool{Value: "permission"})
+	plan := pending.register(pendingTestQuestion("plan-review-1"), "", AwayRequestPlan{})
 	question := pending.register(pendingTestQuestion("elicitation-1"), "", AwayRequestQuestion{})
-	withdrawToolPermissions(&pending)
+	if _, writing, err := pending.beginWithdrawal(nil, ""); err != nil || writing != nil {
+		t.Fatalf("unanswered forms delayed Stop: %v, %v", writing, err)
+	}
+	if pending.resolve("plan-review-1", core.ElicitationResponse{Action: core.ElicitationResponseAccept}) == nil {
+		t.Fatal("a plan approval slipped through during Stop")
+	}
+	if pending.beginAutomaticApproval(t.Context()) != nil {
+		t.Fatal("an automatic approval slipped through during Stop")
+	}
+	late := pending.register(pendingTestQuestion("plan-review-2"), "", AwayRequestPlan{})
+	pending.withdrawApprovals()
+	if acpTestsAnswerState(plan) != "closed" || acpTestsAnswerState(late) != "closed" {
+		t.Fatal("Stop left an unanswered plan review open")
+	}
 	if state := acpTestsAnswerState(permission); state != "closed" {
 		t.Fatalf("the permission's task answers the agent with cancelled: %s", state)
 	}
@@ -250,7 +264,7 @@ func TestAfkCannotAnswerAPermissionBetweenWithdrawalAndFormRemoval(t *testing.T)
 		t.Fatalf("the form remains for withdrawal to remove: %s", state)
 	}
 
-	pending.withdrawToolPermissions()
+	pending.withdrawApprovals()
 	if state := acpTestsAnswerState(permission); state != "closed" {
 		t.Fatalf("withdrawal drops the form's answer: %s", state)
 	}

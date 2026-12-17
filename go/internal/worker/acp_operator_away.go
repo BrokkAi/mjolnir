@@ -1,8 +1,7 @@
 // Port of mj-worker/src/acp/operator_away.rs.
 
 // Operator availability: questions the operator-away policy answers, the
-// refusals it remembers, and the tool permission requests a turn withdrawal
-// reaches.
+// refusals it remembers, and the approvals withdrawn when a turn stops.
 
 package worker
 
@@ -12,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -52,7 +50,7 @@ type OperatorAwayState struct {
 	// same lock decides what is outstanding and withdraws both at once.
 	reviews    []PendingReview
 	nextReview uint64
-	// withdrawnTurns are the bridges whose current turn's tool permission
+	// withdrawnTurns are the bridges whose current turn's approval
 	// requests were withdrawn. A request that arrives later in that turn is
 	// answered `cancelled` too, until the turn ends.
 	withdrawnTurns map[uint64]struct{}
@@ -102,7 +100,7 @@ func (s *OperatorAwayState) answerAway(entry *PendingElicitation) {
 	// A turn withdrawal marks the turn before sending session/cancel and
 	// removes its forms after. AFK must not slip an answer through that gap.
 	// Leave the form for the withdrawal to remove.
-	if _, withdrawn := s.withdrawnTurns[entry.bridge]; withdrawn && strings.HasPrefix(entry.question.ID, core.ToolPermissionIDPrefix) {
+	if _, withdrawn := s.withdrawnTurns[entry.bridge]; withdrawn && entry.isApprovalForm() {
 		s.pending = append(s.pending, entry)
 		return
 	}
@@ -172,7 +170,7 @@ func questionEvidence(question *core.ElicitationRequest) any {
 //
 //sumtype:decl
 type AwayRequest interface {
-	isAwayRequest()
+	isTurnApproval() bool
 }
 
 type AwayRequestQuestion struct{}
@@ -181,9 +179,9 @@ type AwayRequestPlan struct{}
 
 type AwayRequestTool struct{ Value string }
 
-func (AwayRequestQuestion) isAwayRequest() {}
-func (AwayRequestPlan) isAwayRequest()     {}
-func (AwayRequestTool) isAwayRequest()     {}
+func (AwayRequestQuestion) isTurnApproval() bool { return false }
+func (AwayRequestPlan) isTurnApproval() bool     { return true }
+func (AwayRequestTool) isTurnApproval() bool     { return true }
 
 // restartAfterPrompt marks the prompt after which the ACP session must be
 // reopened.
@@ -361,11 +359,32 @@ func (t *PendingReviewTicket) settleAllow(ctx context.Context) (withdrawn bool, 
 	if withdrawn {
 		return true, func() {}
 	}
-	state.beginWrite(t.bridge)
-	return false, sync.OnceFunc(func() {
-		state := t.owner.lockState()
-		defer t.owner.mu.Unlock()
-		state.finishWrite(t.bridge)
+	return false, t.owner.beginWriteLocked(t.bridge)
+}
+
+func (s *OperatorAwayState) acceptsApprovals(bridge uint64) bool {
+	_, live := s.bridges[bridge]
+	_, withdrawn := s.withdrawnTurns[bridge]
+	return live && !withdrawn
+}
+
+// Automatic grants have no form or review ticket, but still have to win
+// against withdrawal before the responder can write an approval.
+func (p PendingElicitations) beginAutomaticApproval(ctx context.Context) func() {
+	state := p.bridge.owner.lockState()
+	defer p.bridge.owner.mu.Unlock()
+	if !state.acceptsApprovals(p.bridge.id) || ctx.Err() != nil {
+		return nil
+	}
+	return p.bridge.owner.beginWriteLocked(p.bridge.id)
+}
+
+func (o *OperatorAway) beginWriteLocked(bridge uint64) func() {
+	o.state.beginWrite(bridge)
+	return sync.OnceFunc(func() {
+		state := o.lockState()
+		defer o.mu.Unlock()
+		state.finishWrite(bridge)
 	})
 }
 
@@ -442,7 +461,7 @@ func (p PendingElicitations) register(question core.ElicitationRequest, agent st
 	defer p.bridge.owner.mu.Unlock()
 	_, live := state.bridges[p.bridge.id]
 	_, withdrawn := state.withdrawnTurns[p.bridge.id]
-	if !live || (withdrawn && strings.HasPrefix(question.ID, core.ToolPermissionIDPrefix)) {
+	if !live || (withdrawn && request.isTurnApproval()) {
 		// Dropping the answer channel answers the request `cancelled`.
 		answer.drop()
 		return received
@@ -623,9 +642,7 @@ func (p PendingElicitations) removeLocked(state *OperatorAwayState, id string) *
 func (p PendingElicitations) beginReview() *PendingReviewTicket {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	_, live := state.bridges[p.bridge.id]
-	_, withdrawn := state.withdrawnTurns[p.bridge.id]
-	if !live || withdrawn {
+	if !state.acceptsApprovals(p.bridge.id) {
 		return nil
 	}
 	id := state.nextReview
@@ -676,16 +693,13 @@ func (p PendingElicitations) beginWithdrawal(active ActivePrompt, permissionID s
 	return permission, nil, nil
 }
 
-// withdrawToolPermissions withdraws the turn's tool permission requests in
-// one decision: drop the answer channel of every open form (its task answers
-// the agent `cancelled` and closes the form), cancel every guardian review
-// in flight, and answer any that arrives later in this turn `cancelled`.
-func (p PendingElicitations) withdrawToolPermissions() {
+// withdrawApprovals closes unanswered tools and plans after session/cancel.
+// Ordinary questions stay open.
+func (p PendingElicitations) withdrawApprovals() {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
 	state.dropPending(func(entry *PendingElicitation) bool {
-		_, acp := entry.responder.acpIdentity()
-		return entry.bridge == p.bridge.id && acp && strings.HasPrefix(entry.question.ID, core.ToolPermissionIDPrefix)
+		return entry.bridge == p.bridge.id && entry.isApprovalForm()
 	})
 	state.reviews = slices.DeleteFunc(state.reviews, func(review PendingReview) bool {
 		if review.bridge == p.bridge.id {
@@ -735,8 +749,7 @@ func (p PendingElicitations) resolve(id string, response core.ElicitationRespons
 		return entry.bridge == p.bridge.id && entry.question.ID == id && acp
 	})
 	_, withdrawn := state.withdrawnTurns[p.bridge.id]
-	permission := strings.HasPrefix(id, core.ToolPermissionIDPrefix)
-	if index < 0 || (withdrawn && permission) {
+	if index < 0 || (withdrawn && state.pending[index].isApprovalForm()) {
 		return core.ElicitationNotPending{ElicitationID: id}
 	}
 	answer, err := state.pending[index].question.HarnessResponse(response)
@@ -750,7 +763,7 @@ func (p PendingElicitations) resolve(id string, response core.ElicitationRespons
 		if !responder.answer.send(PendingAnswerHuman{Value: answer}) {
 			return fmt.Errorf("elicitation %s was cancelled before it was answered", sessionConfigDebugString(id))
 		}
-		if permission && answer.Action == core.ElicitationResponseAccept {
+		if responder.identity.request.isTurnApproval() && answer.Action == core.ElicitationResponseAccept {
 			state.beginWrite(p.bridge.id)
 			responder.answer.writing = true
 		}
@@ -773,6 +786,11 @@ type PendingElicitation struct {
 	bridge    uint64
 	question  core.ElicitationRequest
 	responder PendingResponder
+}
+
+func (e *PendingElicitation) isApprovalForm() bool {
+	identity, ok := e.responder.acpIdentity()
+	return ok && identity.request.isTurnApproval()
 }
 
 // PendingResponder is who answers a pending form.
