@@ -194,7 +194,21 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 	if !slices.Equal(report.Profiles, []string{"never-polled", "single", "work"}) {
 		t.Fatalf("filtered picker = %v", report.Profiles)
 	}
-	for _, selected := range []string{"never-polled", "stale", "single"} {
+	api := wiretypes.APILabel
+	if err := store.SaveQuotaReport("former-api", &wiretypes.ProfileQuota{
+		ProfileID: "former-api", Harness: profile.Kind, RefreshedAtEpochSeconds: uint64(now - 60), Extra: &api,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id = "former-api"
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(report.Profiles, id) || len(report.QuotaUsage) != 1 || !report.QuotaUsage[0].NoAllowance {
+		t.Fatalf("missing API profile in %v or %+v", report.Profiles, report.QuotaUsage)
+	}
+	for _, selected := range []string{"never-polled", "stale", "single", "former-api"} {
 		report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &selected, HourStartMs: &hour})
 		if err != nil {
 			t.Fatal(err)

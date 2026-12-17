@@ -36,6 +36,11 @@ describe('simulated unused quota', () => {
 });
 function report(): SessionUsageReport { return { since_ms: 0, until_ms: 3600000, hours: [], profiles: ['a','b'], profile_providers: {a:'OpenAI', b:'OpenAI'}, sessions: [], cost_usd_ticks: {Ok:0}, quota_usage: [ {profile:'a', consumed_basis_points: 100, covered_seconds: 6048, partial:false, monthly_price_usd:100}, {profile:'b', consumed_basis_points:200, covered_seconds:6048, partial:false, monthly_price_usd:300} ] }; }
 describe('provider pace', () => {
+  it('shows a removed API profile without counting a subscription', () => {
+    const r = report();
+    r.quota_usage = [{ profile: 'former', no_allowance: true, consumed_basis_points: null, partial: false, monthly_price_usd: null }];
+    expect(providerRows(r, 3600)).toMatchObject([{ name: 'Unknown', accountCount: 0, hasQuota: false }]);
+  });
   it('weights covered rates by plan price and marks partial coverage', () => { const row = providerRows(report(), 7200)[0]; expect(row.pace).toBe(175); expect(row.partial).toBe(true); });
   it('keeps historical pace but forecasts only against matching weekly balances', () => { const r = report(); r.quota_projections = [{profile_id:'a', window_label:'5h', is_short_window:true, remaining_percent:0, resets_at_epoch_seconds:1, observed_pct_per_hour:null,sustainable_pct_per_hour:null,pace_ratio:null,projected_exhaustion_epoch_seconds:null}, {profile_id:'a',window_label:'Weekly',remaining_percent:100,resets_at_epoch_seconds:3600,observed_pct_per_hour:null,sustainable_pct_per_hour:null,pace_ratio:null,projected_exhaustion_epoch_seconds:null}]; const row = providerRows(r, 6048, 0)[0]; expect(row.tank).toBe(100); expect(row.pace).toBe(175); expect(row.forecast).toBe('slack · ~99% unused'); });
   it('allocates rounded role pace and shares and displays external usage', () => { const r = report(); expect(providerRows(r, 6048)[0].roles[0].name).toBe('External / untracked'); r.profile_role_usage = ['primary','oracle','reviewer'].map(role => ({profile:'a', role, cost_usd_ticks:{Ok:1}, models:[{model:role, cost_usd_ticks:{Ok:1}, totals:{}}]})); const row = providerRows(r, 6048)[0]; expect(row.roles.reduce((n,x) => n+(x.pace ?? 0),0)).toBe(row.pace); expect(row.roles.reduce((n,x) => n+x.share,0)).toBe(100); });

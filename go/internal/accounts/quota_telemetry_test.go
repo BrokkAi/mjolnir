@@ -2104,7 +2104,7 @@ func TestWeeklyUsageLaterAPILoginDoesNotRewriteEarlierGap(t *testing.T) {
 		t.Fatalf("want unmeasured plan change, got %+v", rows)
 	}
 	rows, _ = weeklyQuotaUsageWithLoader(profiles, [][2]int64{{3000000, 3200000}}, load)
-	if len(rows) != 0 {
+	if len(rows) != 1 || !rows[0].NoAllowance {
 		t.Fatalf("API billed period has a weekly allowance: %+v", rows)
 	}
 }

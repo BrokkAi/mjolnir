@@ -1332,6 +1332,9 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	}
 	for _, q := range report.QuotaUsage {
 		provider := entry(label(q.Profile))
+		if q.NoAllowance {
+			continue
+		}
 		provider.profiles[q.Profile] = struct{}{}
 		provider.quota = append(provider.quota, q)
 	}

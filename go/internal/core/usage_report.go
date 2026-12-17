@@ -498,6 +498,9 @@ func (e *ProfileUsageEstimate) UnmarshalJSON(data []byte) error {
 // quota.
 type ProfileQuotaUsage struct {
 	Profile string `json:"profile"`
+	// NoAllowance distinguishes a recorded API or unsupported quota
+	// response from a subscription whose consumption is unknown.
+	NoAllowance bool `json:"no_allowance,omitempty" serde:"default"`
 	// ConsumedBasisPoints: 10,000 is all of one weekly allowance. An
 	// estimate from the probes the history holds. Nil when no part of the
 	// span could be measured.

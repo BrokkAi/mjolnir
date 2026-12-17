@@ -854,16 +854,25 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 					break
 				}
 				latest = point
-				if point.ts >= span[0] && !point.noAllowance {
-					observed, price = true, point.price
+				if point.ts >= span[0] {
+					observed = true
+					if !point.noAllowance {
+						noAllowance, price = false, point.price
+					}
 				}
 			}
 			if latest == nil || !latest.noAllowance {
 				noAllowance = false
 			}
 		}
-		if len(measured) == 0 && !observed && (!profile.KeepUnmeasured || noAllowance) {
-			continue
+		if len(measured) == 0 {
+			if !observed && !profile.KeepUnmeasured {
+				continue
+			}
+			if noAllowance {
+				usage = append(usage, core.ProfileQuotaUsage{Profile: profile.ProfileID, NoAllowance: true})
+				continue
+			}
 		}
 		row := func(samples []measuredInterval, price *uint32) core.ProfileQuotaUsage {
 			q := core.ProfileQuotaUsage{Profile: profile.ProfileID, MonthlyPriceUsd: price}

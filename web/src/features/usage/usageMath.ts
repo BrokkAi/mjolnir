@@ -90,7 +90,7 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
   }
   return [...groups].map(([key, members]) => {
     const name = key || t('Unknown');
-    const usage = (report.quota_usage ?? []).filter(q => members.includes(q.profile));
+    const usage = (report.quota_usage ?? []).filter(q => !q.no_allowance && members.includes(q.profile));
     const projections = (report.quota_projections ?? []).filter(p => members.includes(p.profile_id)
       && (p.is_weekly_window !== undefined ? p.is_weekly_window : !p.is_short_window && /^(week|weekly|7d)(\s|$)/i.test(p.window_label)));
     const weekly = members.flatMap(id => {
