@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 )
 
-// Questions is the frozen GLiDE turn question set.
+// Questions is the shared GLiDE turn question set.
 //
 //go:embed data/activity/eot_glide_questions.json
 var Questions string
@@ -131,4 +131,27 @@ func BackgroundNeeded(answers any, hasBackground bool) *bool {
 		return verdict(false)
 	}
 	return nil
+}
+
+// Relevance returns nil for a proxy that predates the two presentation
+// questions. Its legacy attention rule still applies to those turns.
+func (p *Probabilities) Relevance() *TurnRelevance {
+	if p.Answer == nil || p.Importance == nil {
+		return nil
+	}
+	v := p.Importance.Probabilities
+	// Use the highest level with at least 40% probability of reaching
+	// it. On the turn-relevance development set this recovered three
+	// more substantial results than the mode with no extra false alerts.
+	result := &TurnRelevance{Answer: p.Answer.Probabilities.Yes >= 0.5}
+	scores := [...]float64{v.Zero, v.One, v.Two, v.Three, v.Four, v.Five}
+	var cumulative float64
+	for i := len(scores) - 1; i > 0; i-- {
+		cumulative += scores[i]
+		if cumulative >= 0.4 {
+			result.Importance = i
+			break
+		}
+	}
+	return result
 }

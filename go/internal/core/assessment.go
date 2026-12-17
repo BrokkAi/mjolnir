@@ -345,6 +345,7 @@ type OpenRequest struct {
 }
 
 type TurnAssessment struct {
+	Relevance        *TurnRelevance       `json:"relevance,omitempty"`
 	Attention        *AssessmentAttention `json:"attention,omitempty"`
 	TurnID           string               `json:"turn_id"`
 	CompletedOrdinal uint64               `json:"completed_ordinal"`
@@ -390,6 +391,7 @@ func (a *TurnAssessment) ClassifyAgain(revision uint64) {
 	a.Verdict = nil
 	a.Glide = nil
 	a.Attention = nil
+	a.Relevance = nil
 	a.Action = nil
 	a.QuestionMessage = nil
 }

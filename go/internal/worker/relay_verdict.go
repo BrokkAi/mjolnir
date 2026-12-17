@@ -154,15 +154,18 @@ func assessmentActionReason(action core.AssessmentAction) string {
 	panic(fmt.Sprintf("unclassified assessment action %q", action))
 }
 
-// glideAttention marks a non-question turn important when GLiDE's attention
-// axis says so. Only applyGlideAssessment uses it.
-func glideAttention(glide *core.Probabilities, action core.AssessmentAction) *core.AssessmentAttention {
-	if action != core.AssessmentActionAwaitInput && glide != nil && glide.Attention != nil &&
-		glide.Attention.Probabilities.Important >= core.ImportantAttention {
-		important := core.AssessmentAttentionImportant
-		return &important
+// A requested answer belongs in Activity even below the normal threshold.
+// Older proxies only supply the attention question.
+func glideAttention(glide *core.Probabilities, relevance *core.TurnRelevance, action core.AssessmentAction) *core.AssessmentAttention {
+	publish := action != core.AssessmentActionAwaitInput && glide.Attention != nil && glide.Attention.Probabilities.Important >= core.ImportantAttention
+	if relevance != nil {
+		publish = relevance.Answer || relevance.Importance >= 3
 	}
-	return nil
+	if !publish {
+		return nil
+	}
+	important := core.AssessmentAttentionImportant
+	return &important
 }
 
 func (r *DurableRelay) recordMcodeStaleTurn(commandID string) {
@@ -522,10 +525,13 @@ func (r *DurableRelay) finishQuestionLocator(completedOrdinal uint64, questionMe
 		func(entry core.NotificationStackEntry, target uint64) int {
 			return cmp.Compare(entry.CompletedOrdinal, target)
 		})
-	if !found {
-		return false, nil
-	}
-	if _, locating := entries[index].Message.(core.EntryMessageLocating); !locating {
+	// Graded updates use the final reply in Activity. The open request
+	// still needs its own locator even when there is no feed item.
+	if found && entries[index].Kind == core.NotificationKindNeedsInput {
+		if _, locating := entries[index].Message.(core.EntryMessageLocating); !locating {
+			return false, nil
+		}
+	} else if open := r.snapshot.OpenRequest(); open == nil || open.Question.CompletedOrdinal != completedOrdinal {
 		return false, nil
 	}
 	if _, err := r.RecordObservation(core.RelayObservationQuestionLocatorFinished{
@@ -606,7 +612,8 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	}
 	a.Verdict = nil
 	a.Glide = &glide
-	a.Attention = glideAttention(a.Glide, action)
+	a.Relevance = glide.Relevance()
+	a.Attention = glideAttention(a.Glide, a.Relevance, action)
 	a.Action = &action
 	a.Status = core.StatusAssessed
 	a.RetryAtMs = nil

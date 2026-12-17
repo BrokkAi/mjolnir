@@ -1,0 +1,60 @@
+# Score turn importance and surface answers in Decisions
+
+This living ExecPlan follows `.agents/PLANS.md`.
+
+## Purpose / Big Picture
+
+A person watching many sessions should see important new results in Activity and find answers to their own questions in both Activity and Decisions. A reply may also ask something back. Store a score from 0 through 5 for future filtering. There is no slider in this change.
+
+## Progress
+
+- [x] (2026-12-17) Trace the completed-turn assessment, notification stack and Activity feed. Split 278 real examples by session and obtain blind Sol 6.2 labels.
+- [x] (2026-12-17) Compare the original rule and new judgments on development sessions with autoresearch, then evaluate the selected policy on untouched sessions.
+- [x] (2026-12-17) Persist the independent judgments and carry them into Activity. Verify provider compatibility, replay and control actions.
+- [ ] Show the same answer in both clients' Decisions lists and verify its lifetime and text.
+
+## Surprises & Discoveries
+
+The old attention question conflates advice and importance, excluding mixed answers. The worker's inferred input requests also enter the feed as important updates. A logged automatic follow-up can have many assistant messages after a stale user question. The message to classify is the final one.
+
+## Decision Log
+
+Keep the control questions and their thresholds intact. Add optional distributions to the same request for compatibility with older hosted services. Keep the result of the first classification on a background-only refresh. Treat 3 (substantial result) as the initial Activity threshold, with answers independently qualifying. Score 0 for no news, 1 for routine progress, 2 for interim findings, 4 for major changes or blockers and 5 for urgent danger.
+
+## Context and Orientation
+
+The worker sends redacted evidence in `go/internal/worker/acp_verdict_client_glide_turn.go`. Both `services/jev-proxy/src/index.ts` and the direct providers consume `go/internal/core/data/activity/eot_glide_questions.json`. The worker journals a TurnAssessment for a completed turn. `go/internal/core/relay_snapshot_assessment.go` turns it into a stack entry with a stable reply identifier. The daemon retains those entries in `go/internal/daemon/daemon_activity_feed.go` under the session and completion ordinal. The terminal and browser each have separate lists for Decisions and Activity.
+
+## Plan of Work
+
+First measure answer F1 (harmonic mean of precision and recall), absolute score error and feed relevance. Use dev sessions only to select changes. Second, extend the shared questions, validation and worker projection. Replay must preserve prior decisions and allow missing new answers. Third, reuse the existing retained entry and lazy text lookup in both lists. Keep explicit forms, decision cards and work completion separate.
+
+## Concrete Steps
+
+From the repository root run `go/scripts/go-dev test ./internal/core ./internal/worker ./internal/daemon ./internal/tui`, then `npm --prefix services/jev-proxy test` and `npm --prefix web test` with the appropriate run filter. Run lint from go and run the proxy check and dry run before publication.
+
+## Validation and Acceptance
+
+Verify an answer below the threshold in both lists, a high-scoring independent update only in Activity, and an ordinary progress report in neither list. Confirm an answer can coexist with an input request and still selects the answer text. Replay old distributions and malformed responses. Measure original and chosen policies on identical held-out examples.
+
+## Idempotence and Recovery
+
+Use optional JSON fields. Replaying the same ordinal must never create another update. Use an isolated test instance for any executable test. Research uses read-only Mjolnir data and caches measurements under the private session keep directory. No real text belongs in Git.
+
+## Artifacts and Notes
+
+Only top-level mjolnir and bifrost-dev sessions qualify. Combine logged GLiDE states with reconstructed exchanges from Mjolnir transcript rows, filtered for generated prompts and redacted. Each session occurs on one side of the split. The 177 development and 101 test cases deliberately include requested information and automatic follow-ups, so rates describe this challenge set.
+
+## Interfaces and Dependencies
+
+Use GLiDE choice distributions for answer and importance. Expose the selected values alongside the completion message on the existing wire record. A missing classification is distinct from a measured zero.
+
+## Outcomes & Retrospective
+
+The selection objective assigned 40 points to answer F1, 25 to importance at 3, 20 to combined feed F1 and 15 to one minus mean absolute error divided by five. Each percentage point of answer or feed false positives above 3% cost one point. Use only the new relevance signals to decide on updates. The old inferred request rule let repeated pending decisions through even after a turn scored low. Explicit requests have their own publications.
+
+Autoresearch on development cases measured combined F1 of 0.670 on master, 0.800 with two simple questions, 0.901 after removing the separate inferred-input trigger, 0.888 after adding detailed novelty guidance, 0.902 with explicit old-versus-fresh answer wording, and 0.908 after using cumulative probability 0.40 instead of the most likely individual score. The last two retained the novelty guidance. Use 0.50 for the binary answer. Neither the evidence nor the worker control policy changed.
+
+On 101 held-out turns from 52 other sessions, Activity went from 43 true alerts, 13 false, 22 missed to 58 true, 2 false, 7 missed (F1 0.711 to 0.928). Answers had 34 hits, 1 false, 7 missed, F1 0.895. Importance at 3 had 42 hits, 6 false, 12 missed, F1 0.824. Mean absolute score error was 0.376. The two feed errors among 36 negative turns exceed the 3% target. The sample has no level 5 labels. It cannot establish production rates. On the 54 logged cases alone feed F1 rose from 0.679 to 0.870. The other cases used reconstructed conversation windows and empty runtime observations. Rerunning GLiDE also changed five held-out control outcomes near thresholds, none involving retries or quota. Frozen control-policy tests pass on identical probabilities.
+
+Use the private study directory for the prompts, per-case probabilities, labels and benchmark. Run python3 bench.py dev fresh 0.5 0.4 with MJ_KEEP_DIR set to that directory to rescore the chosen cut. The bundled questions are the exact selected wording. Worker journal tests cover mixed, silent and ordinary outcomes. Proxy tests, type checking and dry run passed.

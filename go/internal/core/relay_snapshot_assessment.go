@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -66,17 +67,11 @@ func clearNotifications(snapshot *RelaySnapshot, ordinal uint64) {
 	}
 }
 
-func recordNotification(snapshot *RelaySnapshot, completedOrdinal uint64, completedAtMs int64, kind NotificationKind, message EntryMessage, ordinal uint64) {
-	entry := NotificationStackEntry{
-		CompletedAtMs:    completedAtMs,
-		CompletedOrdinal: completedOrdinal,
-		Kind:             kind,
-		Message:          message,
-	}
-	index, found := notificationIndex(snapshot.NotificationStack.Entries, completedOrdinal)
+func recordNotification(snapshot *RelaySnapshot, entry NotificationStackEntry, ordinal uint64) {
+	index, found := notificationIndex(snapshot.NotificationStack.Entries, entry.CompletedOrdinal)
 	if found {
 		current := snapshot.NotificationStack.Entries[index]
-		if current == entry || (current.Kind == kind && entry.Message == EntryMessage(EntryMessageLocating{})) {
+		if reflect.DeepEqual(current, entry) || (current.Kind == entry.Kind && entry.Message == EntryMessage(EntryMessageLocating{})) {
 			return
 		}
 	}
@@ -97,16 +92,17 @@ func settleQuestionTarget(snapshot *RelaySnapshot, completedOrdinal uint64, targ
 		return
 	}
 	index, found := notificationIndex(snapshot.NotificationStack.Entries, completedOrdinal)
-	if found {
+	if found && snapshot.NotificationStack.Entries[index].Kind == NotificationKindNeedsInput {
 		entry := snapshot.NotificationStack.Entries[index]
-		if entry.Kind != NotificationKindNeedsInput || entry.Message != EntryMessage(EntryMessageLocating{}) {
+		if entry.Message != EntryMessage(EntryMessageLocating{}) {
 			return
 		}
 		var message EntryMessage = EntryMessageNone{}
 		if target != nil {
 			message = EntryMessageFound{Value: *target}
 		}
-		recordNotification(snapshot, completedOrdinal, entry.CompletedAtMs, NotificationKindNeedsInput, message, ordinal)
+		entry.Message = message
+		recordNotification(snapshot, entry, ordinal)
 	}
 	if snapshot.Request != nil && snapshot.Request.Question.CompletedOrdinal == completedOrdinal {
 		request := *snapshot.Request
@@ -275,35 +271,41 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 		snapshot.CapacityRetry = nil
 	}
 	if assessment.CompletedOrdinal > snapshot.PersonInputThrough {
+		completed := assessment.CompletedOrdinal
 		question := assessment.InferredQuestion()
-		if !snapshot.ManagedSubagent && question != nil {
-			completed := question.CompletedOrdinal
+		waiting := !snapshot.ManagedSubagent && question != nil
+		if waiting {
 			if open := snapshot.OpenRequest(); open == nil || open.Question.CompletedOrdinal < completed {
-				message := cloneStringPtr(assessment.QuestionMessage)
+				message := assessment.QuestionMessage
 				if message == nil {
-					message = cloneStringPtr(snapshot.CompletedReplyMessage)
+					message = snapshot.CompletedReplyMessage
 				}
-				snapshot.Request = &OpenRequest{Question: *question, QuestionMessage: message}
+				snapshot.Request = &OpenRequest{Question: *question, QuestionMessage: cloneStringPtr(message)}
 			}
-			var message EntryMessage = EntryMessageLocating{}
+		} else if request := snapshot.Request; request != nil &&
+			request.Question.CompletedOrdinal == completed && request.Question.TurnID == assessment.TurnID {
+			snapshot.Request = nil
+		}
+
+		// Scored replies have one feed item, independent of the control action.
+		// The locator may point to an older question, never the answer's text.
+		entry := NotificationStackEntry{CompletedOrdinal: completed, CompletedAtMs: completedAtMs, Relevance: assessment.Relevance}
+		switch {
+		case waiting && assessment.Relevance == nil:
+			entry.Kind, entry.Message = NotificationKindNeedsInput, EntryMessageLocating{}
 			if assessment.QuestionMessage != nil {
-				message = EntryMessageFound{Value: *assessment.QuestionMessage}
+				entry.Message = EntryMessageFound{Value: *assessment.QuestionMessage}
 			}
-			recordNotification(snapshot, completed, completedAtMs, NotificationKindNeedsInput, message, ordinal)
-		} else {
-			completed := assessment.CompletedOrdinal
-			if request := snapshot.Request; request != nil &&
-				request.Question.CompletedOrdinal == completed && request.Question.TurnID == assessment.TurnID {
-				snapshot.Request = nil
+			recordNotification(snapshot, entry, ordinal)
+		case assessment.Current() && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant &&
+			completed > snapshot.NotificationsReadThrough:
+			entry.Kind, entry.Message = NotificationKindImportant, EntryMessageNone{}
+			if snapshot.CompletedReplyMessage != nil {
+				entry.Message = EntryMessageFound{Value: *snapshot.CompletedReplyMessage}
 			}
-			if assessment.Current() && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant &&
-				completed > snapshot.NotificationsReadThrough {
-				var message EntryMessage = EntryMessageNone{}
-				if snapshot.CompletedReplyMessage != nil {
-					message = EntryMessageFound{Value: *snapshot.CompletedReplyMessage}
-				}
-				recordNotification(snapshot, completed, completedAtMs, NotificationKindImportant, message, ordinal)
-			} else if index, found := notificationIndex(snapshot.NotificationStack.Entries, completed); found {
+			recordNotification(snapshot, entry, ordinal)
+		default:
+			if index, found := notificationIndex(snapshot.NotificationStack.Entries, completed); found {
 				snapshot.NotificationStack.Entries = slices.Delete(slices.Clone(snapshot.NotificationStack.Entries), index, index+1)
 				snapshot.NotificationStack.Revision = ordinal
 			}
@@ -529,7 +531,7 @@ func (s *RelaySnapshot) applyPromptCompletionAssessment(commandID, stopReason st
 		if snapshot.CompletedReplyMessage != nil {
 			message = EntryMessageFound{Value: *snapshot.CompletedReplyMessage}
 		}
-		recordNotification(snapshot, ordinal, recordedAtMs, NotificationKindNeedsInput, message, ordinal)
+		recordNotification(snapshot, NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: recordedAtMs, Kind: NotificationKindNeedsInput, Message: message}, ordinal)
 	}
 	snapshot.Assessment = &assessment
 	if !snapshot.Goal.Running() {

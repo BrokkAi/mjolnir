@@ -25,8 +25,14 @@ const (
 	SessionAttentionUnknown     SessionAttention = "unknown"
 )
 
-// AssessmentAttention is a semantic assessment result independent of
-// continuation scheduling. Today's classifier leaves this unset.
+// TurnRelevance rates a completed reply independently of the worker's
+// control action. Missing on turns classified before graded importance.
+type TurnRelevance struct {
+	Answer     bool `json:"answer"`
+	Importance int  `json:"importance"`
+}
+
+// AssessmentAttention is the worker's decision to publish an update.
 type AssessmentAttention string
 
 const AssessmentAttentionImportant AssessmentAttention = "important"
@@ -41,6 +47,7 @@ const (
 )
 
 type NotificationStackEntry struct {
+	Relevance        *TurnRelevance   `json:"relevance,omitempty"`
 	CompletedOrdinal uint64           `json:"completed_ordinal"`
 	CompletedAtMs    int64            `json:"completed_at_ms"`
 	Kind             NotificationKind `json:"kind"`

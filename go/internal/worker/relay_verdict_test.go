@@ -1910,3 +1910,67 @@ func TestMcodeStaleTurnRetryRequiresCurrentTypedEvidenceAndNoQuestion(t *testing
 		}
 	}
 }
+
+// The worker keeps the control request and the scored reply independently.
+// A late locator can change which question opens, never which answer is read.
+func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		action          string
+		answer, publish bool
+		scores          core.ImportanceScores
+		want            int
+	}{
+		{"answer with question", "await_input", true, true, core.ImportanceScores{Zero: 1}, 0},
+		{"routine with inferred question", "await_input", false, false, core.ImportanceScores{One: 1}, 1},
+		{"important delivery", "finished", false, true, core.ImportanceScores{Five: 1}, 5},
+		{"ordinary update", "finished", false, false, core.ImportanceScores{Two: 1}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			relay := settledClaudeRelay(t, dir)
+			relay.setAcpReady(true)
+			journalTestSessionConfigured(t, relay)
+			submitRelay(relay, "first-turn", prompt("What changed?"))
+			journalTestClaim(t, relay)
+			settledReplyWithID(t, relay, settledID("question"), "Do you want more detail?")
+			settledReplyWithID(t, relay, settledID("final"), "The queue is empty.")
+			finishPrompt(relay, "first-turn")
+			verdictPrepare(t, relay)
+			glide := glideAnswer(tc.action, nil)
+			answers := core.AnswerScores{No: 1}
+			if tc.answer {
+				answers = core.AnswerScores{Yes: 1}
+			}
+			glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: answers}
+			glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: tc.scores}
+			verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+			if tc.action == "await_input" {
+				if ok, err := relay.finishQuestionLocator(relay.snapshot.Assessment.CompletedOrdinal, settledID("agent:question")); !ok || err != nil {
+					t.Fatalf("locator = %v, %v", ok, err)
+				}
+			}
+			relay.Shutdown()
+			relay = settledReopen(t, dir)
+			defer relay.Shutdown()
+			a := relay.snapshot.Assessment
+			want := core.TurnRelevance{Answer: tc.answer, Importance: tc.want}
+			if a.Relevance == nil || *a.Relevance != want || a.Action == nil || string(*a.Action) != tc.action {
+				t.Fatalf("replayed assessment = %+v", a)
+			}
+			if tc.action == "await_input" {
+				if open := relay.snapshot.OpenRequest(); open == nil || open.QuestionMessage == nil || *open.QuestionMessage != "agent:question" {
+					t.Fatalf("request = %+v", open)
+				}
+			}
+			entries := relay.snapshot.NotificationStack.Entries
+			if !tc.publish {
+				if len(entries) != 0 {
+					t.Fatalf("unexpected update: %+v", entries)
+				}
+			} else if len(entries) != 1 || entries[0].Relevance == nil || *entries[0].Relevance != want || entries[0].Message != (core.EntryMessageFound{Value: "agent:final"}) {
+				t.Fatalf("feed entries = %+v", entries)
+			}
+		})
+	}
+}

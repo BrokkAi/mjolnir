@@ -17,13 +17,29 @@ type Distribution[T any] struct {
 }
 
 type Probabilities struct {
-	Attention      *Distribution[Attention]     `json:"attention,omitempty"`
-	Input          Distribution[Input]          `json:"input"`
-	Failure        Distribution[Failure]        `json:"failure"`
-	Work           Distribution[Work]           `json:"work"`
-	Background     Distribution[Background]     `json:"background"`
-	TurnState      Distribution[TurnState]      `json:"turn_state"`
-	PermissionVeto Distribution[PermissionVeto] `json:"permission_veto"`
+	Answer         *Distribution[AnswerScores]     `json:"answer,omitempty"`
+	Importance     *Distribution[ImportanceScores] `json:"importance,omitempty"`
+	Attention      *Distribution[Attention]        `json:"attention,omitempty"`
+	Input          Distribution[Input]             `json:"input"`
+	Failure        Distribution[Failure]           `json:"failure"`
+	Work           Distribution[Work]              `json:"work"`
+	Background     Distribution[Background]        `json:"background"`
+	TurnState      Distribution[TurnState]         `json:"turn_state"`
+	PermissionVeto Distribution[PermissionVeto]    `json:"permission_veto"`
+}
+
+type AnswerScores struct {
+	Yes float64 `json:"yes"`
+	No  float64 `json:"no"`
+}
+
+type ImportanceScores struct {
+	Zero  float64 `json:"zero"`
+	One   float64 `json:"one"`
+	Two   float64 `json:"two"`
+	Three float64 `json:"three"`
+	Four  float64 `json:"four"`
+	Five  float64 `json:"five"`
 }
 
 type Input struct {
@@ -121,7 +137,7 @@ func (v *Attention) UnmarshalJSON(data []byte) error {
 // omits its answer. That question then has no effect, instead of every
 // verdict failing. An answer that is present must still be complete and
 // valid.
-var optionalAxes = []string{"attention"}
+var optionalAxes = []string{"attention", "answer", "importance"}
 
 // ProbabilitiesParse validates a GLiDE response's answers against the
 // bundled questions and decodes them.
@@ -176,6 +192,9 @@ func ProbabilitiesParse(response any) (Probabilities, error) {
 	var probabilities Probabilities
 	if err := json.Unmarshal(data, &probabilities); err != nil {
 		return Probabilities{}, err
+	}
+	if (probabilities.Answer == nil) != (probabilities.Importance == nil) {
+		return Probabilities{}, errors.New("incomplete GLiDE relevance judgment")
 	}
 	return probabilities, nil
 }

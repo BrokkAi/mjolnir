@@ -92,3 +92,29 @@ func TestGlideDistributionsValidateRealProviderVectorsAndRejectPartialScores(t *
 		}
 	}
 }
+
+func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
+	sample := testSamples().([]any)[0]
+	answer := glideTurnEdit(sample, func(o *jsonvalue.Object) {
+		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.9}, {Key: "no", Value: 0.1}}}})
+	}, "answers")
+	if _, err := core.ProbabilitiesParse(answer); err == nil {
+		t.Fatal("accepted an incomplete relevance judgment")
+	}
+	both := glideTurnEdit(answer, func(o *jsonvalue.Object) {
+		o.Set("importance", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{
+			{Key: "zero", Value: 0.0}, {Key: "one", Value: 0.1}, {Key: "two", Value: 0.49}, {Key: "three", Value: 0.24}, {Key: "four", Value: 0.12}, {Key: "five", Value: 0.05},
+		}}})
+	}, "answers")
+	scores, err := core.ProbabilitiesParse(both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scores.Relevance(); got == nil || !got.Answer || got.Importance != 3 {
+		t.Fatalf("relevance = %+v", got)
+	}
+	partial := glideTurnEdit(both, func(o *jsonvalue.Object) { o.SwapDelete("zero") }, "answers", "importance", "probabilities")
+	if _, err := core.ProbabilitiesParse(partial); err == nil {
+		t.Fatal("accepted importance scores missing zero")
+	}
+}
