@@ -648,24 +648,16 @@ func (p PendingElicitations) beginReview() *PendingReviewTicket {
 	}
 }
 
-// beginWithdrawal blocks new approvals and returns any earlier writes the
-// prompt loop must wait for before sending its cancel.
+// beginWithdrawal blocks new approvals unless an approved reply is still
+// being written. In that case leave the turn untouched and return a signal
+// to retry once the writes finish.
 func (p PendingElicitations) beginWithdrawal() <-chan struct{} {
-	return p.withdrawAfterApprovals(false)
-}
-
-// With waitFirst set, a pending write leaves the bridge untouched. The
-// caller must retry with a fresh turn check when the channel closes.
-func (p PendingElicitations) withdrawAfterApprovals(waitFirst bool) <-chan struct{} {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	writing := state.settling[p.bridge.id]
-	if writing == nil || !waitFirst {
-		state.withdrawnTurns[p.bridge.id] = struct{}{}
-	}
-	if writing != nil {
+	if writing := state.settling[p.bridge.id]; writing != nil {
 		return writing.done
 	}
+	state.withdrawnTurns[p.bridge.id] = struct{}{}
 	return nil
 }
 

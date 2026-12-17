@@ -268,8 +268,8 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 }
 
 // A guardian answer waits for a harness that stopped reading, and while it
-// waits a cancel, a withdrawal and a presence change must still go through:
-// the write is never made under the lock that withdraws turns. When the
+// waits the withdrawal check and presence changes must remain responsive.
+// The write is never made under the lock that withdraws turns. When the
 // harness gives up, the review is not recorded and its slot goes back.
 func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testing.T) {
 	endpoint := &GuardianEndpoint{}
@@ -363,18 +363,13 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	go func() {
 		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
 	}()
-	// The prompt loop owns this turn until it finishes cancelling it.
-	// It can withdraw at once, before waiting for the verdict's write.
-	for deadline := time.Now().Add(10 * time.Second); !turnWithdrawn(d); {
-		if time.Now().After(deadline) {
-			t.Fatal("the withdrawal waits on the guardian's verdict")
-		}
-		time.Sleep(time.Millisecond)
-	}
 	select {
 	case err := <-cancelled:
 		t.Fatalf("the cancel finished before the settled verdict was written: %v", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+	if turnWithdrawn(d) {
+		t.Fatal("the turn was withdrawn before the approved reply was written")
 	}
 	if at := output.index("session/cancel"); at >= 0 {
 		t.Fatalf("session/cancel was written before the verdict: frame %d", at)
@@ -392,6 +387,9 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	case <-returned:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the review did not end")
+	}
+	if !turnWithdrawn(d) {
+		t.Fatal("the cancel returned without withdrawing the turn")
 	}
 	verdict, cancel := output.index(`"result"`), output.index("session/cancel")
 	if verdict < 0 || cancel < 0 || verdict > cancel {

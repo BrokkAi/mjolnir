@@ -1699,19 +1699,30 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 	return title
 }
 
-// cancelPromptTurn cancels the session's prompt turn: stops its terminals,
-// sends `session/cancel`, then answers every pending tool permission request
-// `cancelled`. ACP requires that order of a client that cancels a turn, and
-// reserves `cancelled` for it.
-func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
-	terminals.KillLive()
+// tryBeginCancel commits the stop only after earlier approved replies have
+// been written. Otherwise the caller must wait off the relay writer and
+// retry while it still owns the turn.
+func tryBeginCancel(terminals *TerminalRegistry, pending *PendingElicitations) <-chan struct{} {
 	if writing := pending.beginWithdrawal(); writing != nil {
+		return writing
+	}
+	terminals.KillLive()
+	return nil
+}
+
+// The prompt loop owns the turn throughout this wait.
+func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
+	for {
+		writing := tryBeginCancel(terminals, pending)
+		if writing == nil {
+			return finishPromptCancel(ctx, connection, sessionID, pending)
+		}
 		<-writing
 	}
-	return finishPromptCancel(ctx, connection, sessionID, pending)
 }
 
 // The caller has withdrawn the turn and drained earlier approved replies.
+// ACP requires sending session/cancel before answering pending permissions as cancelled.
 // Notify can block on the harness's stdin, so it runs off the relay writer.
 func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
 	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})

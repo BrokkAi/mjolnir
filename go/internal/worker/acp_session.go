@@ -1296,12 +1296,11 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 					return false
 				}
 			}
-			writing = s.pending.withdrawAfterApprovals(true)
+			writing = tryBeginCancel(s.terminals, s.pending)
 			if writing != nil {
 				return false
 			}
 			relay.acpStopID = request.RequestID
-			s.terminals.KillLive()
 			return true
 		})
 		if err != nil || writing == nil {
