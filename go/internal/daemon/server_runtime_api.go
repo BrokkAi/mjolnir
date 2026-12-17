@@ -4933,31 +4933,30 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 				last[id] = snapshot
 			}
 		}
-		active := map[string]bool{}
+		// The picker and the quota calculation share one profile list.
+		// Configured or active profiles can lack a saved quota observation.
+		required := map[string]bool{}
+		for id := range config.Profiles {
+			required[id] = true
+		}
 		for _, turn := range report.ProfileUsage {
 			if turn.Profile != nil {
-				active[*turn.Profile] = true
+				required[*turn.Profile] = true
 			}
 		}
 		for _, call := range report.InternalUsage {
-			active[call.Profile] = true
+			required[call.Profile] = true
 		}
-		for id := range histories {
-			report.Profiles = append(report.Profiles, id)
-		}
+		report.Profiles = slices.AppendSeq(report.Profiles, maps.Keys(required))
+		report.Profiles = slices.AppendSeq(report.Profiles, maps.Keys(histories))
 		slices.Sort(report.Profiles)
 		report.Profiles = slices.Compact(report.Profiles)
-		for id := range config.Profiles {
-			if _, found := histories[id]; !found {
-				histories[id] = nil
-			}
-		}
 		var profiles []accounts.QuotaUsageProfile
-		for _, id := range slices.Sorted(maps.Keys(histories)) {
+		for _, id := range report.Profiles {
 			if !includesProfile(id) {
 				continue
 			}
-			profile, configured := config.Profiles[id]
+			profile := config.Profiles[id]
 			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id]}
 			latest := last[id]
 			if pub, ok := reports[id]; profile.Enabled && ok {
@@ -4972,7 +4971,7 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 			}
 			// A retained turn or configured subscription can have no usable
 			// reading yet. An unrelated old cache entry alone cannot add a row.
-			usage.KeepUnmeasured = (configured || active[id]) && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
+			usage.KeepUnmeasured = required[id] && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
 			profiles = append(profiles, usage)
 		}
 		report.QuotaUsage, report.LiveQuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs), report.Hours)

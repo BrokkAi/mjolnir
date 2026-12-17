@@ -172,4 +172,21 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 	if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints != nil || report.LiveQuotaUsage[id].ConsumedBasisPoints != nil {
 		t.Fatalf("expected unmeasured hour across login switch, got %+v", report.QuotaUsage)
 	}
+
+	// A removed profile may have made calls before the first quota poll.
+	id = "never-polled"
+	if _, err := store.RecordInternalInferenceUsage(&core.InternalInferenceUsage{
+		CreatedAtMs: now * 1000, Purpose: core.InternalUseGuardian, ProfileID: id,
+		Model: "muse-ember-1.1", InputTokens: 100, OutputTokens: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.InternalUsage) != 1 || len(report.QuotaUsage) != 1 || report.QuotaUsage[0].Profile != id ||
+		report.QuotaUsage[0].ConsumedBasisPoints != nil || report.ProfileProviders[id] != "" {
+		t.Fatalf("want an unmeasured removed profile, got %+v", report.QuotaUsage)
+	}
 }

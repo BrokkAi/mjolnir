@@ -2057,17 +2057,20 @@ func TestWeeklyUsageExcludesUnidentifiedIntervalsAndPlanJumps(t *testing.T) {
 
 func TestWeeklyUsageRequiresContinuousAllowance(t *testing.T) {
 	// A's $200 plan, a login switch with no weekly reading, A's return,
-	// then A's new $20 plan. Only the first and last pairs are measurable.
+	// then a reset and A's new $20 plan between the same two probes.
+	// Only the first and last pairs are measurable.
 	a, b := schedulerText("a"), schedulerText("b")
 	var history []wiretypes.ProfileQuota
 	for i, left := range []uint8{95, 90, 0, 80, 70, 68} {
 		q := telemetrySampleReport("p", uint64(1000+i*300), nil, &telemetryRemaining{remaining: left})
 		q.AccountIdentityHash = a
+		q.Windows[0].ResetsAtEpochSeconds = schedulerI64(2050)
 		if i == 2 {
 			q.AccountIdentityHash = b
 			q.Windows = nil
 		}
 		if i >= 4 {
+			q.Windows[0].ResetsAtEpochSeconds = schedulerI64(2050 + 604800)
 			q.MonthlyPriceUsd = schedulerU32(20)
 		}
 		history = append(history, q)

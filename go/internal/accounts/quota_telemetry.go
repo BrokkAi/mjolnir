@@ -1096,7 +1096,8 @@ func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measur
 	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
-		if cur.missingWeekly || prev.missingWeekly {
+		// A reset tells us when the window changed, not when a plan changed.
+		if cur.missingWeekly || prev.missingWeekly || !sameQuotaPlan(prev.price, cur.price) {
 			continue
 		}
 		if cur.identity != prev.identity || (cur.identity.account == "" && identified[cur.identity.source]) {
@@ -1118,10 +1119,6 @@ func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measur
 				continue
 			}
 			from, used = old, cur.usedPct
-		case !sameQuotaPlan(prev.price, cur.price):
-			// A new allowance changes the percentage even without usage.
-			// Only the independent reset above supplies a known baseline.
-			continue
 		case cur.usedPct < prev.usedPct:
 			continue
 		default:
