@@ -17,9 +17,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// fixedMoveTargetID names a sub-agent's source target, which Move cannot edit.
+// fixedMoveTargetID names the source target of a sub-agent that moves with
+// another session's environment, which Move cannot edit. A standalone
+// orchestrator chooses its destination like any other session.
 func (d *DashboardState) fixedMoveTargetID(sessionID string) (string, bool) {
-	if !d.state.Get().Subagents.ContainsKey(sessionID) {
+	if !d.state.Get().MoveKeepsTarget(sessionID) {
 		return "", false
 	}
 	if session := d.SessionRecord(sessionID); session != nil {
@@ -70,11 +72,11 @@ type wizardReturn struct {
 // session runs, and how to get somewhere else to run it. The target step is
 // the only place a wizard lists runtimes, so skipping it would otherwise
 // hide that there can be others. False when the step was shown, or was
-// skipped because the choice is fixed: a sub-agent moves on its parent's
-// target.
+// skipped because the choice is fixed: a sub-agent that borrows its parent's
+// environment moves on its parent's target.
 func (d *DashboardState) loneRuntimeNote(wizard WizardDraft) (string, bool) {
 	back := wizard.Return(d)
-	if !wizard.TargetStepSkipped() || (back.moving && d.state.Get().Subagents.ContainsKey(back.sessionID)) {
+	if !wizard.TargetStepSkipped() || (back.moving && d.state.Get().MoveKeepsTarget(back.sessionID)) {
 		return "", false
 	}
 	targetID := wizard.TargetID(d)

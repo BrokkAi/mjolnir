@@ -356,11 +356,11 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 
 func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice) DashboardAction {
 	d.wantAvailabilityCheck()
-	lockedID, isSubagent := d.fixedMoveTargetID(session.ID)
+	lockedID, locked := d.fixedMoveTargetID(session.ID)
 	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), lockedID)
 	compatible := d.moveProfiles(session.ID)
 	noTarget := len(d.offeredTargetIndices()) == 0
-	if isSubagent {
+	if locked {
 		noTarget = lockedTarget < 0
 	}
 	if (len(compatible) == 0 && retained == nil) || noTarget {
@@ -381,7 +381,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 	picker := profilePicker{moveSessionID: session.ID, profile: choice}
 	picker.observeMoveAccount(d)
 	var target int
-	if isSubagent {
+	if locked {
 		target = lockedTarget
 	} else {
 		target = d.offeredTargetIndexOrFirst(session.TargetTemplateID)
@@ -476,7 +476,9 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		d.SetFailureNotice(l10n.F("Move target %s is no longer configured.", targetID))
 		return
 	}
-	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
+	// A sub-agent that moves with its parent's environment keeps its own
+	// mounts and size; a standalone orchestrator takes the Move's.
+	borrowed := d.state.Get().MoveKeepsTarget(session.ID)
 	var policy core.SubagentPolicy
 	switch {
 	case operation.Selection.Subagents != nil:
@@ -491,11 +493,11 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		step = WizardStepReview
 	}
 	mounts := session.AdditionalMounts
-	if !isSubagent && operation.Selection.AdditionalMounts != nil {
+	if !borrowed && operation.Selection.AdditionalMounts != nil {
 		mounts = *operation.Selection.AdditionalMounts
 	}
 	allocation := session.ResourceAllocation
-	if !isSubagent && operation.Selection.ResourceAllocation != nil {
+	if !borrowed && operation.Selection.ResourceAllocation != nil {
 		allocation = operation.Selection.ResourceAllocation
 	}
 	if operation.HoldsRetryState() {

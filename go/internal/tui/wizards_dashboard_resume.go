@@ -178,7 +178,7 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	// An empty list clears mounts. Nil inherits the sealed retry destination.
 	mounts := append([]core.AdditionalMount{}, wizard.mounts.mounts...)
 	clearResourceAllocation := false
-	if !d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
+	if !d.state.Get().MoveKeepsTarget(wizard.sessionID) {
 		switch targets[targetTemplateID].(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 			clearResourceAllocation = true
