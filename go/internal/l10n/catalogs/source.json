@@ -9691,6 +9691,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Install this release instead of the latest. An mj that is already that release or a later one is left as it is": {
+      "in": [
+        "internal/cli/update_command.go"
+      ]
+    },
     "Install your public key on the host with `ssh-copy-id %s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"

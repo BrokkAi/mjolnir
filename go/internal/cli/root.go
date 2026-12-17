@@ -56,7 +56,7 @@ type commandSimple struct{ args simpleArgs }
 type commandApp struct{ args appArgs }
 
 // commandUpdate is `mj update`: install the latest release of this
-// install's channel without asking.
+// install's channel, or a named one, without asking.
 type commandUpdate struct{ args updateArgs }
 
 // commandWorkspaces is `mj workspaces`.

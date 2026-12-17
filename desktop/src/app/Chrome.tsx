@@ -118,7 +118,7 @@ function UpdateButton() {
     <button
       type="button"
       onClick={() => bridge?.restartToUpdate()}
-      title={tf('Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.', update.version)}
+      title={tf('Version %s of this app is downloaded. Restarting installs it, reopens the app, and updates Mjolnir on this computer to the same version. Your sessions keep running.', update.version)}
       className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent px-2 text-[12px] font-medium text-accent hover:bg-raised"
     >
       <Download size={13} aria-hidden /> {t('Restart to update')}

@@ -2256,6 +2256,7 @@
     "Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.": "Installez ou mettez à niveau Git %s ou plus récent sur %s, vérifiez que c'est le `git` trouvé dans le PATH, puis relancez `mj doctor`.",
     "Install the latest Mjolnir release without asking, the way this mj was installed": "Installer la dernière version de Mjolnir sans poser de question, de la façon dont ce mj a été installé",
     "Install the official signed package: %s": "Installez le paquet signé officiel : %s",
+    "Install this release instead of the latest. An mj that is already that release or a later one is left as it is": "Installer cette version au lieu de la dernière. Un mj qui est déjà à cette version ou à une version ultérieure est laissé tel quel",
     "Install your public key on the host with `ssh-copy-id %s`.": "Installez votre clé publique sur l'hôte avec `ssh-copy-id %s`.",
     "Install your public key on the host with `ssh-copy-id -i %s.pub %s`.": "Installez votre clé publique sur l'hôte avec `ssh-copy-id -i %s.pub %s`.",
     "Installed and opened Mjolnir Desktop (%s).": "Mjolnir Desktop installé et ouvert (%s).",
