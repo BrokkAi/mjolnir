@@ -1,7 +1,7 @@
 ---
 title: Espaces de travail et bundles
 description: Organiser les sessions Mjolnir, composer des projets multidépôts, utiliser des dépôts distants Git en réseau et comprendre la mémoire persistante des projets.
-sourceHash: "38d025d57f40"
+sourceHash: "efa0f473d8cd"
 ---
 
 Les espaces de travail et les bundles répondent à des problèmes différents :
@@ -175,6 +175,29 @@ Vous n'avez pas besoin de créer ni de nommer un bundle au préalable. Le sélec
   dépôt Git sans saisir son chemin. Ces dossiers appartiennent aussi à l'ordinateur
   qui exécute Mjolnir. Dans le terminal, saisissez le chemin dans **URL ou chemin** ; les
   noms de dossiers sont complétés au fil de la saisie.
+- **Nouveau** (terminal) ou **Créer un nouveau dépôt GitHub** (navigateur) : créez un
+  dépôt qui n'existe pas encore et commencez à y travailler.
+
+### Démarrer un projet de zéro
+
+Saisissez un nom pour le dépôt, ou `owner/name` pour le créer dans une
+organisation. Mjolnir le crée avec la connexion GitHub CLI de l'ordinateur qui
+exécute Mjolnir ; cette connexion doit donc être autorisée à y créer des dépôts. Le
+dépôt est privé, sauf si vous sélectionnez **Public**, et commence avec un README afin
+d'avoir une branche par défaut.
+
+Sur une cible qui s'exécute directement sur une machine, saisissez le répertoire du projet et
+sélectionnez **Créer un nouveau dépôt GitHub ici**. Choisissez un dossier qui n'existe
+pas encore ; Mjolnir y clone le nouveau dépôt. Laissez le nom vide pour utiliser
+celui du dossier. Via SSH, le clonage utilise le Git de cette machine, qui a besoin
+d'une clé SSH ou d'un assistant d'identification pour GitHub ; Mjolnir le vérifie avant de
+créer le dépôt.
+
+Si le nom est déjà pris, ou si le dépôt a été créé mais qu'une étape suivante
+a échoué, choisissez **Utiliser le dépôt existant** pour continuer avec lui. Mjolnir ne
+supprime jamais un dépôt.
+
+### Choisir un projet existant
 
 Choisissez un dépôt pour passer directement au récapitulatif de la session. Mjolnir l'enregistre
 pour la prochaine fois. Dans le terminal, **Utiliser plusieurs dépôts ensemble** vous permet de
