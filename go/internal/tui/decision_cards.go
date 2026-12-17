@@ -948,7 +948,7 @@ func (c *streamContext) decisionStatusText(card *core.DecisionCard, active bool)
 		if !navigation {
 			return l10n.F("Option %d chosen · Tab to actions · Alt+%d clears", index+1, index+1), chat.Muted()
 		}
-		return l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
+		return l10n.F("Option %d chosen · Enter edit reply · Alt+%d clears", index+1, index+1), chat.Muted()
 	}
 	// The keys act on the active card, so only it advertises them.
 	if !active {
@@ -1078,17 +1078,17 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		return DashboardActionNone{}
 	}
 
-	// Only typing can start an edit from navigation. Readline shortcuts
-	// must never change a saved draft before the editor has focus.
+	// Typing starts an edit from navigation. Readline shortcuts must
+	// never change a saved draft before the editor has focus.
 	editable := !d.decisionBlocked(card)
 	if editable && pressed.modifiers&^tea.ModShift == 0 && unicode.IsPrint(pressed.code) {
 		d.focus = FocusDecisionReply
 	}
-	// The pane owns scrolling and submission in both focus modes.
-	// Cursor keys belong to the editor even while delivery locks it.
+	// The pane owns scrolling. Cursor keys belong to the editor even
+	// while delivery locks it.
 	scroll := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown ||
 		pressed.code == tea.KeyPgUp || pressed.code == tea.KeyPgDown
-	if d.focus == FocusDecisionReply && !scroll && pressed.code != tea.KeyEnter {
+	if d.focus == FocusDecisionReply && !scroll {
 		if editable {
 			reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
 			if action := d.editQuickReply(reply, key); action != nil {
@@ -1129,11 +1129,6 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 		}
 		if card.Suspended {
 			return d.BeginResumeFor(card.SessionID)
-		}
-		// Card navigation confirms just the option. The explicit Confirm
-		// button always includes the visible note, by mouse or keyboard.
-		if option, _, chosen := d.selectedDecisionOption(card); chosen {
-			return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, "")
 		}
 		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: decisionControlReply})
 	default:

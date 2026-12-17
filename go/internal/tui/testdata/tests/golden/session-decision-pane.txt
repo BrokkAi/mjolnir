@@ -62,7 +62,7 @@ Tab pane · Ctrl-V paste · Enter send · Ctrl-R history · Shift-Enter newline 
 │                                      ││ Context                                                                      │
 │                                      ││ ▾ ?1 What does Redis cost per month?                                         │
 │                                      ││ ▾ ?2 Can we roll back?                                                       ▐
-│                                      ││ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                   │
+│                                      ││ Option 2 chosen · Enter edit reply · Alt+2 clears                            │
 │                                      ││ Quick reply: unsent inbox draft                                              │
 │                                      ││  Ask   Steer   Confirm option 2   Dismiss                                    │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -141,7 +141,7 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 │  │                                   ││ Context                                                                      │
 │                                      ││ ▴ ?1 What does Redis cost per month?                                         ▐
 │                                      ││     About $180 for the smallest HA pair.                                     │
-│                                      ││ Option 1 chosen — Enter or Confirm sends it; Alt+1 clears.                   │
+│                                      ││ Option 1 chosen · Enter edit reply · Alt+1 clears                            │
 │                                      ││ Quick reply:                                                                 │
 │                                      ││  Ask   Steer   Confirm option 1   Dismiss                                    │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯

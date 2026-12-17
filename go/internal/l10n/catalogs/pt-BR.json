@@ -2728,6 +2728,7 @@
     "Operation: %s": "Operação: %s",
     "Operator away: off": "Operador ausente: desligado",
     "Operator away: on": "Operador ausente: ligado",
+    "Option %d chosen · Enter edit reply · Alt+%d clears": "Opção %d escolhida · Enter editar resposta · Alt+%d limpa",
     "Option %d chosen · Tab to actions · Alt+%d clears": "Opção %d escolhida · Tab para ações · Alt+%d limpa",
     "Option %d chosen — Enter or Confirm sends it.": "Opção %d escolhida — Enter ou Confirmar envia.",
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": "Opção %d escolhida — Enter ou Confirmar a envia; Alt+%d a limpa.",

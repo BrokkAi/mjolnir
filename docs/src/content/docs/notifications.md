@@ -27,7 +27,7 @@ In the terminal, Priority and the conversation share the same Quick Reply draft 
 
 **Ask** sends a question and keeps the card open. **Steer** sends your instructions and closes the card. Neither button selects an option. If you highlighted an option, tab to **Confirm** to send it with your note.
 
-In a conversation, Quick Reply stays visible as you scroll the decision. On short screens, the buttons that don't fit scroll with the card. Press `Esc` to return from a button to the field or from the field to card navigation. In card navigation, use the left and right arrows to switch cards. `Enter` confirms a highlighted option without a note or focuses Quick Reply if no option is highlighted. The separate Prompt field stays available for messages unrelated to the decision.
+In a conversation, Quick Reply stays visible as you scroll the decision. On short screens, the buttons that don't fit scroll with the card. Press `Esc` to return from a button to the field or from the field to card navigation. In card navigation, use the left and right arrows to switch cards. Press `Enter` to focus Quick Reply, even with an option highlighted. To confirm without a note, clear the draft first. The separate Prompt field stays available for messages unrelated to the decision.
 
 On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. **Steer & resume** sends an instruction and unlocks the review.
 

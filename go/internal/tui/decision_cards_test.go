@@ -993,10 +993,14 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	d.HandleKey(key(tea.KeyEnd))
 	lines = draw()
 	appendCombinedGolden(&output, "choice selected in the scrolled pane", 120, 40, lines)
-	action := d.HandleKey(key(tea.KeyEnter))
-	response, ok := action.(DashboardActionRespondDecision)
-	if !ok || response.DecisionID != card.DecisionID || response.OptionID != "redis" || response.Note != "" {
-		t.Fatalf("inline response %#v, focus %v", action, d.Focus())
+	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "enter the field with a choice")
+	if d.Focus() != FocusDecisionReply || !anyLineContains(draw(), "Quick reply: unsent inbox draft") {
+		t.Fatal("Enter did not focus the saved draft")
+	}
+	requireDashboardAction(t, d.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "Enter in Quick Reply")
+	response, ok := tabDecisionAction(d, 3).(DashboardActionRespondDecision)
+	if !ok || response.DecisionID != card.DecisionID || response.OptionID != "redis" || response.Note != "unsent inbox draft" {
+		t.Fatalf("inline response %#v, focus %v", response, d.Focus())
 	}
 	d.SetDecisionCards([]core.DecisionCard{other})
 	draw()

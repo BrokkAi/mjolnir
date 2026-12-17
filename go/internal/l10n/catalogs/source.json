@@ -12059,6 +12059,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Option %d chosen · Enter edit reply · Alt+%d clears": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Option %d chosen · Tab to actions · Alt+%d clears": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -12071,8 +12076,7 @@
     },
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
       "in": [
-        "internal/chat/chat_elicitation.go",
-        "internal/tui/decision_cards.go"
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "Option %d chosen — Enter or Next continues.": {

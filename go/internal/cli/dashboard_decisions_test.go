@@ -70,7 +70,13 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 	for _, character := range "use pg" {
 		dashboard.HandleKey(decisionsTestKey(character))
 	}
-	action, ok := dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionRespondDecision)
+	steer := func() (tui.DashboardActionRespondDecision, bool) {
+		dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Ask
+		dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Steer
+		action, ok := dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionRespondDecision)
+		return action, ok
+	}
+	action, ok := steer()
 	if !ok {
 		t.Fatal("a card note is a decision response, not a notification reply")
 	}
@@ -96,10 +102,12 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 	if _, ready, _ := updates.TryRecv(); ready {
 		t.Fatal("the loop was handed an answer before the daemon gave one")
 	}
-	// While it is in flight the same note is not sent twice.
-	if _, again := dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionRespondDecision); again {
-		t.Fatal("a second response while one is in flight")
+	// While delivery is in flight the disabled buttons leave the Tab order.
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+	if dashboard.Focus() == tui.FocusPriorityButton {
+		t.Fatal("an action is still reachable while delivery is in flight")
 	}
+	focusNotifications(t, dashboard)
 	close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -112,7 +120,7 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 		t.Fatalf("update %#v", received)
 	}
 	applyDecisionResponse(dashboard, update)
-	retry, ok := dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionRespondDecision)
+	retry, ok := steer()
 	if !ok || retry.Note != "use pg" || retry.Kind != core.DecisionResponseKindNote {
 		t.Fatalf("the draft was lost after a failure: %#v", retry)
 	}
