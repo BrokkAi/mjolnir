@@ -225,7 +225,12 @@ func TestWindowsOpenCodeArtifactAndLaunchAreDirect(t *testing.T) {
 // Hard-won: #1825: verifying the DSH install ran an empty command, so no DSH
 // profile on Windows could list its models or start.
 func TestWindowsDshInstallRunsItsBridgeWithManagedNode(t *testing.T) {
-	root := t.TempDir()
+	// InstallRoot resolves 8.3 short names, which the CI runner's temporary
+	// directory has, so the launch path must start from the long name too.
+	root, err := core.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := windowsFakeInstallEnvironment(t, root)
 	env["DSH_ACP_DATA_DIR"] = filepath.Join(root, "dsh home")
 	cache, err := core.ManagedHarnessCacheRoot(env)
