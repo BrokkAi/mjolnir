@@ -1,7 +1,7 @@
 ---
 title: Perfiles y harness
-description: Configurar las cuentas, las credenciales, las skills, los entornos de ejecución y los informes de cuota de Codex (incluidos Amazon Bedrock y los proveedores de modelos personalizados), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH y Antigravity.
-sourceHash: "5ee54e8071e7"
+description: Configurar las cuentas, las credenciales, las skills, los entornos de ejecución y los informes de cuota de Codex (incluidos Amazon Bedrock y los proveedores de modelos personalizados), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity y MiniMax Code.
+sourceHash: "3a52de13543a"
 ---
 
 Un perfil conecta Mjolnir con un harness de agente de código instalado y con una cuenta.
@@ -172,6 +172,7 @@ que la combinación de modelos y el cobro de la cuota siguen siendo comparables.
 | OpenCode | `open-code` | `XDG_CONFIG_HOME` (padre del directorio personal) | `~/.config/opencode` | un inicio de sesión en `opencode.db`, o una clave de proveedor en el entorno | sí (guardián de Mjolnir) |
 | DSH | `dsh` | `DSH_ACP_DATA_DIR` | `~/.dsh` | `DEEPSEEK_API_KEY` guardada en DSH, o en el entorno | sí (guardián de Mjolnir) |
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | sí (guardián de Antigravity) |
+| MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` en el entorno del perfil | sí (guardián de Mjolnir) |
 
 `muse` y `muse-native` controlan la misma
 instalación de Muse Code, a través del puente externo `@brokkai/muse-acp` y
@@ -908,6 +909,7 @@ ese harness como agente ACP. Lee los métodos que anuncia el puente:
 | Muse Code | Ejecuta el método ACP `terminal` `muse-acp login` |
 | OpenCode | Ejecuta el `opencode auth login --standalone` fijado |
 | DSH | ninguno; `mj login` rechaza el perfil, que se autentica con `DEEPSEEK_API_KEY` |
+| MiniMax Code | ninguno; `mj login` rechaza el perfil, que se autentica con `MINIMAX_API_KEY` |
 
 Usa `--method <id>` cuando un puente anuncie varios métodos. Usa `--cli` para
 omitir ACP y ejecutar el comando del harness que se encuentre en el `PATH`, que es el comportamiento de
@@ -986,6 +988,7 @@ del directorio personal del perfil:
 | OpenCode | `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `skills/` y los inicios de sesión de `opencode.db`, como `.data/opencode/mjolnir-credentials.json` |
 | Antigravity | `antigravity-cli/antigravity-oauth-token`, `AGENTS.md`, `skills/` |
 | DSH | `AGENTS.md`, `skills/` (se prepara, pero DSH no lee las skills) |
+| MiniMax Code | `AGENTS.md`, `skills/` y un `config.yaml` generado que lee `MINIMAX_API_KEY` |
 
 La preparación sigue los enlaces simbólicos: un archivo o un directorio enlazado se copia con el
 contenido de su destino, aunque el destino esté fuera del directorio personal del harness. Un enlace
@@ -1326,6 +1329,7 @@ mientras el panel tiene el foco. **Refrescar** ejecuta el mismo refresco que
 | Muse Code | Ventanas de uso de la suscripción nativa y horas de reinicio, cuando se informan. El daemon renueva él mismo el inicio de sesión de Muse, así que la lectura no depende de que Muse se haya ejecutado. |
 | OpenCode | No hay un endpoint de cuota publicado; el perfil muestra una lectura no disponible. |
 | DSH | No hay endpoint de cuota; DeepSeek factura por uso, así que el perfil muestra `API`. |
+| MiniMax Code | Ventanas de uso del M Plan, leídas con la `MINIMAX_API_KEY` del perfil. |
 
 `mj quota` muestra las mismas lecturas en el shell (`--refresh` vuelve a sondear; `--json` para scripts). Cuando una sesión se detiene porque su perfil se quedó sin cuota, Mjolnir calcula la hora de reinicio y reanuda entonces la sesión, salvo que Jev esté desactivado ([Sesiones](/es/sessions/)). También puedes mover la sesión a otro perfil al que le quede cuota.
 

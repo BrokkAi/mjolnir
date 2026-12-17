@@ -24,7 +24,63 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// sharedToolCacheRoots are the shared cache directories provisioning
+// creates, each with the variables that serve only it: the private cache
+// home and project identity exist for the shared cache alone.
+var sharedToolCacheRoots = [...]struct {
+	variable   string
+	dependents []string
+}{
+	{"MJ_TOOL_CACHE_DIR", []string{"MJ_TOOL_CACHE_HOME", "MJ_TOOL_CACHE_PROJECT"}},
+	{"MJ_NX_HOME_DIR", nil},
+}
+
+// restoreToolCacheRoots creates again, as provisioning does, a shared cache
+// directory that was removed after the session was provisioned. One that
+// cannot be created (a symlink to a volume that is not mounted, say) is taken
+// out of environment with its dependents, so this launch neither grants,
+// offers nor configures a directory that is not there, and the session starts
+// without it. A missing directory offered as an ACP additional directory
+// makes a strict adapter refuse the session (#1939). The returned notices say
+// what the session runs without.
+func restoreToolCacheRoots(environment map[string]string) []l10n.Message {
+	var notices []l10n.Message
+	for _, root := range sharedToolCacheRoots {
+		path, ok := environment[root.variable]
+		if !ok || !filepath.IsAbs(path) {
+			continue
+		}
+		err := restoreToolCacheRoot(path)
+		if err == nil {
+			continue
+		}
+		slog.Warn("build tool cache directory is unavailable; launching without it", "variable", root.variable, "path", path, "error", err)
+		removeEnvKey(environment, root.variable)
+		for _, dependent := range root.dependents {
+			removeEnvKey(environment, dependent)
+		}
+		notices = append(notices, l10n.Msg("The build tool cache %s could not be created again (%s), so this session runs without it.", path, err.Error()))
+	}
+	return notices
+}
+
+// restoreToolCacheRoot is provisioning's `mkdir -p -m 700`: missing parents
+// take the umask's mode and only the directory itself is owner-only.
+func restoreToolCacheRoot(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		return err
+	}
+	err := os.Mkdir(path, 0o700)
+	if errors.Is(err, fs.ErrExist) {
+		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+			return nil
+		}
+	}
+	return err
+}
 
 func toolCachePrepare(cwd string, environment map[string]string) error {
 	shared, ok := environment["MJ_TOOL_CACHE_DIR"]

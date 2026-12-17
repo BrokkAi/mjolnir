@@ -1,7 +1,7 @@
 ---
 title: Profils et harness
-description: Configurer les comptes, les identifiants, les skills, les environnements d'exécution et le suivi des quotas de Codex (y compris Amazon Bedrock et les fournisseurs de modèles personnalisés), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH et Antigravity.
-sourceHash: "5ee54e8071e7"
+description: Configurer les comptes, les identifiants, les skills, les environnements d'exécution et le suivi des quotas de Codex (y compris Amazon Bedrock et les fournisseurs de modèles personnalisés), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity et MiniMax Code.
+sourceHash: "3a52de13543a"
 ---
 
 Un profil relie Mjolnir à un harness d'agent de code installé et à un compte.
@@ -172,6 +172,7 @@ que la répartition des modèles et la facturation du quota restent comparables.
 | OpenCode | `open-code` | `XDG_CONFIG_HOME` (parent du répertoire personnel) | `~/.config/opencode` | une connexion dans `opencode.db`, ou une clé de fournisseur dans l'environnement | oui (gardien de Mjolnir) |
 | DSH | `dsh` | `DSH_ACP_DATA_DIR` | `~/.dsh` | `DEEPSEEK_API_KEY` enregistrée dans DSH, ou dans l'environnement | oui (gardien de Mjolnir) |
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | oui (gardien d'Antigravity) |
+| MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` dans l'environnement du profil | oui (gardien de Mjolnir) |
 
 `muse` et `muse-native` pilotent tous deux la même
 installation de Muse Code, respectivement via le pont externe `@brokkai/muse-acp` et
@@ -908,6 +909,7 @@ ce harness en tant qu'agent ACP. Il lit les méthodes qu'annonce le pont :
 | Muse Code | Exécute la méthode ACP `terminal` `muse-acp login` |
 | OpenCode | Exécute l'`opencode auth login --standalone` épinglé |
 | DSH | rien ; `mj login` refuse le profil, qui s'authentifie avec `DEEPSEEK_API_KEY` |
+| MiniMax Code | rien ; `mj login` refuse le profil, qui s'authentifie avec `MINIMAX_API_KEY` |
 
 Utilisez `--method <id>` lorsqu'un pont annonce plusieurs méthodes. Utilisez `--cli` pour
 contourner ACP et exécuter la commande du harness trouvée dans `PATH`, ce qui est le comportement des
@@ -986,6 +988,7 @@ depuis le répertoire personnel du profil :
 | OpenCode | `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `skills/`, et les connexions tirées d'`opencode.db`, sous la forme de `.data/opencode/mjolnir-credentials.json` |
 | Antigravity | `antigravity-cli/antigravity-oauth-token`, `AGENTS.md`, `skills/` |
 | DSH | `AGENTS.md`, `skills/` (préparé, mais DSH ne lit pas les skills) |
+| MiniMax Code | `AGENTS.md`, `skills/` et un `config.yaml` généré qui lit `MINIMAX_API_KEY` |
 
 La préparation suit les liens symboliques : un fichier ou un répertoire lié est copié avec le
 contenu de sa cible, même lorsque la cible se trouve hors du répertoire personnel du harness. Un lien
@@ -1326,6 +1329,7 @@ lorsque le volet a le focus. **Actualiser** lance la même actualisation que
 | Muse Code | Les fenêtres d'utilisation de l'abonnement natif et les heures de réinitialisation, lorsqu'elles sont signalées. Le démon actualise lui-même la connexion Muse : le relevé ne dépend donc pas d'une exécution préalable de Muse. |
 | OpenCode | Aucun endpoint de quota publié ; le profil affiche un relevé indisponible. |
 | DSH | Aucun endpoint de quota ; DeepSeek facture à l'usage, donc le profil affiche `API`. |
+| MiniMax Code | Fenêtres d'utilisation du M Plan, lues avec la `MINIMAX_API_KEY` du profil. |
 
 `mj quota` affiche les mêmes relevés dans le shell (`--refresh` sonde de nouveau ; `--json` pour les scripts). Lorsqu'une session s'arrête parce que son profil est à court de quota, Mjolnir détermine l'heure de réinitialisation et reprend alors la session, sauf si Jev est désactivé ([Sessions](/fr/sessions/)). Vous pouvez aussi déplacer la session vers un autre profil qui dispose encore de quota.
 

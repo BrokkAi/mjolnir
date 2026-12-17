@@ -1,4 +1,4 @@
-import questions from "./afk_question_glide.json" with { type: "json" };
+import questions from "../../../go/internal/core/data/activity/afk_question_glide.json" with { type: "json" };
 
 // The GLiDE route accepts the Jev route's state shape (`afkQuestionRequest`).
 export const afkQuestionGlideQuestions = questions;

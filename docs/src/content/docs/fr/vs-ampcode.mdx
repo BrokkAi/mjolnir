@@ -1,7 +1,7 @@
 ---
 title: Mjolnir face à Amp
 description: Six raisons de choisir Mjolnir plutôt qu'Amp — la boucle de l'agent et son historique vous appartiennent, vous exécutez les harness natifs plutôt qu'une réimplémentation, vous mutualisez tous vos abonnements, vous déplacez les sessions entre n'importe quels hôtes, vous bénéficiez de l'isolation par conteneur par défaut, et la relecture est imposée avant le push.
-sourceHash: "8e73d42f6750"
+sourceHash: "a9b7354e2203"
 ---
 
 Amp est un agent de code hébergé. Les serveurs d'Amp exécutent la boucle de l'agent et envoient les
@@ -64,7 +64,7 @@ Mjolnir est gratuit et open source, sous licence GPL-3.0.
 Amp est un agent unique doté d'un sélecteur de modèle.
 
 Mjolnir exécute Claude Code, Codex, Antigravity, Kimi Code, Grok Build, Muse Code,
-OpenCode et DSH tels quels, afin que vos agents disposent des outils qu'ils ont
+OpenCode, DSH et MiniMax Code tels quels, afin que vos agents disposent des outils qu'ils ont
 appris à utiliser le plus efficacement. Il comble ensuite les écarts entre eux : une
 [mémoire de projet](/fr/workspaces-bundles/) partagée entre tous les harness, le gardien de Mjolnir
 qui examine les demandes d'autorisation sur les hôtes sans isolation, et les outils `mj-util` comme `monitor`,
@@ -72,11 +72,12 @@ qui examine les demandes d'autorisation sur les hôtes sans isolation, et les ou
 
 Comme Mjolnir travaille avec les sessions natives, votre historique vous suit :
 
-- **Historique des sessions entre outils :** recherchez dans les sessions passées des huit
-  harness, y compris les sessions que vous avez exécutées en dehors de Mjolnir. Les agents y font aussi des recherches,
-  via le serveur MCP `mj-memory` ([Sessions](/fr/sessions/#historique-des-sessions)).
-- **Import :** `mj import` transforme une session que vous avez démarrée directement dans l'un des
-  huit harness en session Mjolnir que vous pouvez reprendre sur n'importe quelle cible
+- **Historique des sessions entre outils :** recherchez dans les sessions passées des neuf
+  harness, et dans les sessions que vous avez exécutées en dehors de Mjolnir dans tous les harness sauf MiniMax
+  Code. Les agents y font aussi des recherches, via le serveur MCP `mj-memory`
+  ([Sessions](/fr/sessions/#historique-des-sessions)).
+- **Import :** `mj import` transforme une session que vous avez démarrée directement dans n'importe quel harness
+  sauf MiniMax Code en session Mjolnir que vous pouvez reprendre sur n'importe quelle cible
   ([Import](/fr/sessions/#importer-une-session-native-dun-harness)).
 
 ### 3. Vous payez plus d'un abonnement
@@ -183,7 +184,7 @@ Mjolnir intègre la relecture dans la boucle de l'agent ([Relecture de code](/fr
 | **Collaboration en équipe** | Fils de discussion partagés, documents, chat, appels, SSO, SCIM, journaux d'audit | Aucune ; conçu pour un ingénieur qui fait tourner de nombreux agents |
 | **Où s'exécute l'agent** | Sur les serveurs d'Amp, pour chaque fil de discussion ; les outils s'exécutent en local, sur un runner ou dans un orb | Harness natif sur votre hôte ou dans un conteneur ; contrôleur sur une machine que vous exploitez |
 | **Code source** | Propriétaire | GPL-3.0 |
-| **Harness** | L'agent d'Amp avec un sélecteur de modèle | Huit harness natifs avec leurs propres outils et paramètres, plus une mémoire et des outils partagés |
+| **Harness** | L'agent d'Amp avec un sélecteur de modèle | Neuf harness natifs avec leurs propres outils et paramètres, plus une mémoire et des outils partagés |
 | **Historique** | Fils de discussion Amp | Historique des sessions entre harness, y compris les sessions natives exécutées en dehors de Mjolnir ; `mj import` |
 | **Abonnements multiples** | Ordre de routage fixe ; passe à un autre abonnement du même forfait lorsque la limite est atteinte | Routage tenant compte du quota, déplacement automatique lors des arrêts pour quota, rôles de sous-agents routés selon le quota |
 | **Déplacement du travail** | Fils d'orb entre fournisseurs d'orbs ; conserve les modifications Git et un dossier de sauvegarde | N'importe quelle session entre tous les hôtes rattachés ; le changement de profil ou de harness sur place conserve les caches ; les tours survivent aux redémarrages du démon |

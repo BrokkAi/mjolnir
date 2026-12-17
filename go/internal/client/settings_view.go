@@ -650,9 +650,9 @@ func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error)
 	if sectionHasWrongType(path, current) {
 		return SettingsPage{}, invalidDraft()
 	}
-	isFastinoKey := slices.Equal(path, []string{"jev", "fastino_key"})
+	isKey := isJevKey(path)
 	var groups []SettingsGroup
-	if !isFastinoKey && ((settingsIsObject(current) && !IsMarker(current)) || settingsIsArray(current)) {
+	if !isKey && ((settingsIsObject(current) && !IsMarker(current)) || settingsIsArray(current)) {
 		paths := VisiblePaths(path, current)
 		for _, entry := range s.PagePlan(path, paths) {
 			switch typed := entry.(type) {
@@ -767,7 +767,7 @@ func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error)
 		Groups:     groups,
 		Actions:    actions,
 		Add:        add,
-		Removable:  Removable(draft, path) || (isFastinoKey && current != nil),
+		Removable:  Removable(draft, path) || (isKey && current != nil),
 		Notices:    pageNotices,
 	}, nil
 }
@@ -872,7 +872,7 @@ func (s SettingsText) Apply(draft *any, page []string, change SettingsEdit) (Edi
 			return EditResult{}, settingsError(s.loc.T("This entry cannot be removed."))
 		}
 		var notice *string
-		if slices.Equal(typed.Path, []string{"jev", "fastino_key"}) {
+		if isJevKey(typed.Path) {
 			if _, err := s.ApplyValue(draft, typed.Path, SettingInputText{}); err != nil {
 				return EditResult{}, err
 			}

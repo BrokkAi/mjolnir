@@ -28,14 +28,14 @@ import (
 // nextRequest numbers classifier requests, from 1 (Rust NEXT_REQUEST).
 var nextRequest atomic.Uint64
 
-// fastinoKeyCell is a set-once string (Rust `OnceLock<String>`).
-type fastinoKeyCell struct {
+// onceCell is a set-once value (Rust `OnceLock`).
+type onceCell[T any] struct {
 	mu    sync.Mutex
-	value *string
+	value *T
 }
 
-// Set stores the key; false when it was already set.
-func (c *fastinoKeyCell) Set(value string) bool {
+// Set stores the value; false when it was already set.
+func (c *onceCell[T]) Set(value T) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.value != nil {
@@ -45,33 +45,48 @@ func (c *fastinoKeyCell) Set(value string) bool {
 	return true
 }
 
-// Get is the key, when set.
-func (c *fastinoKeyCell) Get() (string, bool) {
+// Get is the value, when set.
+func (c *onceCell[T]) Get() (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.value == nil {
-		return "", false
+		var zero T
+		return zero, false
 	}
 	return *c.value, true
 }
 
 // fastinoKey is the Fastino key the worker entry point sets once; hosted
 // Jev requests from the default source carry it.
-var fastinoKey fastinoKeyCell
+var fastinoKey onceCell[string]
+
+// jevProvider is the user's own provider, which the worker entry point sets
+// once; the default source then asks it instead of the hosted proxy.
+var jevProvider onceCell[core.JevProviderLaunch]
 
 // verdictResponseBound is the hosted proxy's response bound, 64 KiB.
 const verdictResponseBound = 64 * 1024
 
 func isGlideSizeRefusal(status int, body []byte) bool {
+	// 413 is the status for a body too large, whatever the body says: the
+	// hosted proxy's `body_too_large`, or a provider or the server in front
+	// of it called directly.
+	if status == http.StatusRequestEntityTooLarge {
+		return true
+	}
+	if status != http.StatusBadRequest {
+		return false
+	}
 	value, err := jsonvalue.Parse(body)
 	if err != nil {
 		return false
 	}
 	failure, _ := acpFeaturesGet(value, "error")
 	code, _ := acpFeaturesGet(failure, "code")
-	return (status == http.StatusRequestEntityTooLarge && failure == "body_too_large") ||
-		// Verified against Fastino with synthetic oversized input, 2026-11-12.
-		(status == http.StatusBadRequest && code == "input_too_long")
+	// Verified against Fastino with synthetic oversized input, 2026-11-12.
+	return code == "input_too_long" ||
+		// OpenAI's code for input beyond the model's context window.
+		code == "context_length_exceeded"
 }
 
 // glideRefusal is the proxy's refusal of a classification request, kept
@@ -125,7 +140,7 @@ func (r *glideRefusal) isFinal() bool {
 }
 
 func (r *glideRefusal) Error() string {
-	return fmt.Sprintf("GLiDE verdict HTTP %s: %s", verdictStatusDisplay(r.status), r.body)
+	return fmt.Sprintf("classifier HTTP %s: %s", verdictStatusDisplay(r.status), r.body)
 }
 
 // finalGlideRefusal is the refusal behind err when retrying the same
@@ -153,12 +168,23 @@ type VerdictSource interface {
 // origin.
 type VerdictSourceHosted struct{ Endpoint string }
 
+// VerdictSourceProvider is a provider of the user's own, called directly with
+// the questions the hosted proxy would have added.
+type VerdictSourceProvider struct{ Launch core.JevProviderLaunch }
+
 // VerdictSourceDisabled: classification is off for this launch; used by
 // isolated tests.
 type VerdictSourceDisabled struct{}
 
 func (VerdictSourceHosted) isVerdictSource()   {}
+func (VerdictSourceProvider) isVerdictSource() {}
 func (VerdictSourceDisabled) isVerdictSource() {}
+
+// String names the provider and leaves out its key.
+func (s VerdictSourceProvider) String() string {
+	return fmt.Sprintf("Provider { provider: %s, endpoint: %s, model: %s, .. }", s.Launch.Provider,
+		sessionConfigDebugString(s.Launch.Endpoint), sessionConfigDebugString(s.Launch.Model))
+}
 
 // String is the Rust Debug form, which leaves out everything but the
 // endpoint.
@@ -174,8 +200,10 @@ type VerdictClient struct {
 	endpoint string
 	client   *http.Client
 	// headers are sent with every request (reqwest's default headers): the
-	// Fastino key for the default source.
+	// Fastino key for the default source, or the provider's bearer key.
 	headers http.Header
+	// provider is the user's own provider; nil for the hosted proxy.
+	provider *core.JevProviderLaunch
 	// log is the decision log classifications record into; nil for none.
 	log *core.DecisionLog
 }
@@ -344,14 +372,20 @@ func (c *cancelOnClose) Close() error {
 	return c.ReadCloser.Close()
 }
 
-// post sends a POST with the client's headers; timeout covers the whole
-// exchange, the response body included, until the body is closed.
-func (c VerdictClient) post(ctx context.Context, endpoint *url.URL, timeout time.Duration, body []byte) (*http.Response, error) {
+// post sends the evidence body for route with the client's headers; timeout
+// covers the whole exchange, the response body included, until the body is
+// closed. A provider of the user's own receives the route's questions beside
+// the evidence, and its answer comes back in the hosted proxy's shape.
+func (c VerdictClient) post(ctx context.Context, route verdictRoute, timeout time.Duration, body []byte) (*http.Response, error) {
 	if timeout <= 0 {
 		timeout = verdictClientTimeout
 	}
+	endpoint, payload, err := c.outgoing(route, body)
+	if err != nil {
+		return nil, err
+	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		cancel()
 		return nil, err
@@ -366,7 +400,19 @@ func (c VerdictClient) post(ctx context.Context, endpoint *url.URL, timeout time
 		return nil, err
 	}
 	response.Body = &cancelOnClose{ReadCloser: response.Body, cancel: cancel}
+	if c.provider != nil {
+		return c.providerAnswer(route, response)
+	}
 	return response, nil
+}
+
+// observe reports a hosted response to the rate-limit state behind the
+// shared-proxy and Fastino notices, which say nothing true about a provider
+// of the user's own.
+func (c VerdictClient) observe(status int, retryAfter *string, refusal []byte) {
+	if c.provider == nil {
+		core.ObserveResponse(status, retryAfter, refusal)
+	}
 }
 
 // verdictDropped reports whether err is the cancellation of ctx: the caller
@@ -448,6 +494,7 @@ func (c VerdictClient) sameAfkQuestion(ctx context.Context, session string, curr
 		attempt.Update(nil, verdictTechnical(jsonvalue.Object{
 			{Key: "request", Value: body},
 			{Key: "contract", Value: "afk-question-glide-v1"},
+			{Key: "model", Value: c.model()},
 		}))
 	}
 	same, different, err := c.afkProbabilities(ctx, body)
@@ -480,21 +527,17 @@ func (c VerdictClient) sameAfkQuestion(ctx context.Context, session string, curr
 }
 
 func (c VerdictClient) afkProbabilities(ctx context.Context, body json.RawMessage) (same float64, different float64, err error) {
-	endpoint, err := c.hostedGlideURL("/v1/afk-question-glide")
-	if err != nil {
-		return 0, 0, err
-	}
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.post(ctx, endpoint, 180*time.Second, body)
+	response, err := c.post(ctx, afkQuestionRoute, 180*time.Second, body)
 	if err != nil {
 		return 0, 0, fmt.Errorf("classify AFK question: %w", err)
 	}
 	defer response.Body.Close()
 	status := response.StatusCode
 	if status >= 200 && status < 300 {
-		core.ObserveResponse(status, nil, nil)
+		c.observe(status, nil, nil)
 	}
 	retryAfter := verdictRetryAfter(response)
 	payload, err := io.ReadAll(response.Body)
@@ -502,7 +545,7 @@ func (c VerdictClient) afkProbabilities(ctx context.Context, body json.RawMessag
 		return 0, 0, fmt.Errorf("read AFK question verdict: %w", err)
 	}
 	if status == http.StatusTooManyRequests {
-		core.ObserveResponse(status, retryAfter, payload)
+		c.observe(status, retryAfter, payload)
 	}
 	if len(payload) > verdictResponseBound {
 		return 0, 0, errors.New("AFK question verdict exceeds proxy response bound")
@@ -574,24 +617,21 @@ func (c VerdictClient) locateQuestion(ctx context.Context, session string, reque
 		attempt.Update(nil, verdictTechnical(jsonvalue.Object{
 			{Key: "request", Value: body},
 			{Key: "contract", Value: "question-locator-glide-v1"},
+			{Key: "model", Value: c.model()},
 		}))
 	}
 	index, ok, err = func() (int, bool, error) {
-		endpoint, err := c.hostedGlideURL("/v1/question-locator-glide")
-		if err != nil {
-			return 0, false, err
-		}
 		// Fastino: "set your client read timeout above 170 seconds"
 		// https://docs.fastino.ai/troubleshooting/retries (supersedes older
 		// 300s notes).
-		response, err := c.post(ctx, endpoint, 180*time.Second, body)
+		response, err := c.post(ctx, questionLocatorRoute(count), 180*time.Second, body)
 		if err != nil {
 			return 0, false, fmt.Errorf("request question locator: %w", err)
 		}
 		defer response.Body.Close()
 		status := response.StatusCode
 		if status >= 200 && status < 300 {
-			core.ObserveResponse(status, nil, nil)
+			c.observe(status, nil, nil)
 		}
 		retryAfter := verdictRetryAfter(response)
 		payload, err := io.ReadAll(response.Body)
@@ -599,7 +639,7 @@ func (c VerdictClient) locateQuestion(ctx context.Context, session string, reque
 			return 0, false, fmt.Errorf("read question locator: %w", err)
 		}
 		if status == http.StatusTooManyRequests {
-			core.ObserveResponse(status, retryAfter, payload)
+			c.observe(status, retryAfter, payload)
 		}
 		if len(payload) > verdictResponseBound {
 			return 0, false, errors.New("question locator response exceeds byte limit")
@@ -666,10 +706,14 @@ func verdictClientResolveWith(source VerdictSource, jevDisabled bool) *VerdictCl
 	}
 	var key *string
 	if source == nil {
-		if value, ok := fastinoKey.Get(); ok {
-			key = &value
+		if provider, ok := jevProvider.Get(); ok {
+			source = VerdictSourceProvider{Launch: provider}
+		} else {
+			if value, ok := fastinoKey.Get(); ok {
+				key = &value
+			}
+			source = VerdictSourceHosted{Endpoint: hostedProxy}
 		}
-		source = VerdictSourceHosted{Endpoint: hostedProxy}
 	}
 	if _, disabled := source.(VerdictSourceDisabled); disabled {
 		slog.Info("Jev classifier disabled", "target", "mj_jev", "outcome", "disabled", "reason", "explicit_disabled_source")
@@ -684,23 +728,31 @@ func verdictClientResolveWith(source VerdictSource, jevDisabled bool) *VerdictCl
 }
 
 func verdictClientNewWithKey(source VerdictSource, fastinoKey *string) (*VerdictClient, error) {
-	hosted, ok := source.(VerdictSourceHosted)
-	if !ok {
-		return nil, errors.New("classification is disabled for this source")
-	}
-	headers := http.Header{}
-	if fastinoKey != nil {
-		value, err := core.FastinoHeader(*fastinoKey)
-		if err != nil {
-			return nil, err
-		}
-		headers.Set(core.FastinoKeyHeader, value)
-	}
 	client := &http.Client{
-		// Each request sets its own timeout (see post).
+		// Each request sets its own timeout (see post). A redirect is
+		// answered as it is, so no key follows it to another address.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &VerdictClient{endpoint: hosted.Endpoint, client: client, headers: headers}, nil
+	headers := http.Header{}
+	switch source := source.(type) {
+	case VerdictSourceHosted:
+		if fastinoKey != nil {
+			value, err := core.FastinoHeader(*fastinoKey)
+			if err != nil {
+				return nil, err
+			}
+			headers.Set(core.FastinoKeyHeader, value)
+		}
+		return &VerdictClient{endpoint: source.Endpoint, client: client, headers: headers}, nil
+	case VerdictSourceProvider:
+		if source.Launch.APIKey != "" {
+			headers.Set("Authorization", "Bearer "+source.Launch.APIKey)
+		}
+		provider := source.Launch
+		return &VerdictClient{endpoint: provider.Endpoint, client: client, headers: headers, provider: &provider}, nil
+	case VerdictSourceDisabled:
+	}
+	return nil, errors.New("classification is disabled for this source")
 }
 
 func (c VerdictClient) withLog(log *core.DecisionLog) VerdictClient {
@@ -742,7 +794,7 @@ func (c VerdictClient) askHandbackLogged(ctx context.Context, session string, ge
 		diagnostic.Update(nil, verdictTechnical(jsonvalue.Object{
 			{Key: "request", Value: body},
 			{Key: "contract", Value: "handback-glide-v1"},
-			{Key: "model", Value: "fastino/GLiDE"},
+			{Key: "model", Value: c.model()},
 			{Key: "handback", Value: true},
 			{Key: "unfinished_share", Value: core.HandbackUnfinishedShare},
 			{Key: "stop_probability_limit", Value: core.HandbackStopProbability},
@@ -756,14 +808,10 @@ func (c VerdictClient) askHandbackLogged(ctx context.Context, session string, ge
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	probabilities, err := func() (core.HandbackProbabilities, error) {
-		endpoint, err := c.hostedGlideURL("/v1/handback-verdict")
-		if err != nil {
-			return core.HandbackProbabilities{}, err
-		}
 		if evidence.Authorization == nil {
 			return core.HandbackProbabilities{}, errors.New("missing handback authorization")
 		}
-		response, err := c.postGlide(deadline, endpoint, *evidence.Authorization, true, timeout,
+		response, err := c.postGlide(deadline, handbackRoute, *evidence.Authorization, true, timeout,
 			func(history *core.ContextHistory) (any, error) {
 				projected := *evidence
 				authorization := *history
@@ -828,6 +876,7 @@ func (c VerdictClient) askGlideLogged(
 			diagnostic.Update(nil, verdictTechnical(jsonvalue.Object{
 				{Key: "request", Value: body},
 				{Key: "contract", Value: "glide-turn-v1"},
+				{Key: "model", Value: c.model()},
 			}))
 		}
 		answer, err := c.askGlideTurn(ctx, evidence, history, facts, native)
@@ -865,7 +914,7 @@ func (c VerdictClient) askGlideLogged(
 
 func (c VerdictClient) postGlide(
 	ctx context.Context,
-	endpoint *url.URL,
+	route verdictRoute,
 	history core.ContextHistory,
 	keepInstructions bool,
 	timeout time.Duration,
@@ -880,22 +929,22 @@ func (c VerdictClient) postGlide(
 		return nil, err
 	}
 	for {
-		response, err := c.post(ctx, endpoint, timeout, body)
+		response, err := c.post(ctx, route, timeout, body)
 		if err != nil {
-			return nil, fmt.Errorf("request GLiDE verdict: %w", err)
+			return nil, fmt.Errorf("request classifier verdict: %w", err)
 		}
 		status := response.StatusCode
 		if status >= 200 && status < 300 {
-			core.ObserveResponse(status, nil, nil)
+			c.observe(status, nil, nil)
 			return response, nil
 		}
 		retryAfter := verdictRetryAfter(response)
 		payload, err := io.ReadAll(response.Body)
 		response.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read GLiDE refusal: %w", err)
+			return nil, fmt.Errorf("read classifier refusal: %w", err)
 		}
-		core.ObserveResponse(status, retryAfter, payload)
+		c.observe(status, retryAfter, payload)
 		if isGlideSizeRefusal(status, payload) {
 			var smaller []byte
 			for shrink(&history) {
@@ -932,14 +981,10 @@ func (c VerdictClient) askGlideTurn(
 	facts *core.ActivityFacts,
 	nativeAgentCount int,
 ) (core.Probabilities, error) {
-	endpoint, err := c.hostedGlideURL("/v1/glide-turn-verdict")
-	if err != nil {
-		return core.Probabilities{}, err
-	}
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.postGlide(ctx, endpoint, authorization, false, 180*time.Second,
+	response, err := c.postGlide(ctx, turnVerdictRoute, authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
 			return project(evidence, *history, facts, nativeAgentCount)
 		})

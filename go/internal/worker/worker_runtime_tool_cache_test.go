@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
@@ -1000,4 +1001,73 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A relaunch after a shared cache directory was removed creates it again; one
+// that cannot be created (here a symlink to a volume that is not mounted)
+// leaves the launch entirely, so a strict ACP adapter is not offered a missing
+// directory, and the person is told.
+func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *testing.T) {
+	skipOnWindows(t, windowsLacksToolCaches)
+	root := t.TempDir()
+	removed := filepath.Join(root, "removed cache")
+	unmounted := filepath.Join(root, "home", ".nx")
+	if err := os.MkdirAll(filepath.Dir(unmounted), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "unmounted volume", "nx"), unmounted); err != nil {
+		t.Fatal(err)
+	}
+	launch := launchConfig(root)
+	launch.Cwd = root
+	launch.Harness = core.HarnessKindClaude
+	launch.Environment = map[string]string{
+		"CLAUDE_CONFIG_DIR":     root,
+		"HOME":                  filepath.Join(root, "home"),
+		"MJ_TOOL_CACHE_DIR":     removed,
+		"MJ_TOOL_CACHE_HOME":    filepath.Join(root, "worker cache"),
+		"MJ_TOOL_CACHE_PROJECT": "cache-fixture.example/project",
+		"MJ_NX_HOME_DIR":        unmounted,
+	}
+	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	initializeLaunchEnvironment(&launch, root)
+	if err := enforceExecutionPolicy(&launch); err != nil {
+		t.Fatal(err)
+	}
+	startup, err := prepareHarnessEnvironment(context.Background(), root, &launch, relay, async.NewWatchCell(preparationSnapshot{}), true)
+	if err != nil {
+		t.Fatalf("the launch failed: %v", err)
+	}
+	defer startup.launch.Release()
+
+	if info, err := os.Stat(removed); err != nil || !info.IsDir() {
+		t.Fatalf("the removed cache was not created again: %v", err)
+	}
+	if additional := startup.sessionDirectories.additional; !slices.Contains(additional, removed) || slices.Contains(additional, unmounted) {
+		t.Fatalf("the session is offered %q, want the restored cache and not the unmounted one", additional)
+	}
+	for name, environment := range map[string]map[string]string{"harness": startup.launch.Spec.Environment, "launch": startup.launch.environment} {
+		if _, ok := environment["MJ_NX_HOME_DIR"]; ok {
+			t.Errorf("the %s environment still names the unmounted cache", name)
+		}
+		if environment["MJ_TOOL_CACHE_DIR"] != removed {
+			t.Errorf("the %s environment lost the restored cache: %q", name, environment["MJ_TOOL_CACHE_DIR"])
+		}
+	}
+	var told []string
+	relay.Read(func(guard *DurableRelay) {
+		for _, event := range retainedEvents(guard) {
+			if notice, ok := event.Observation.(core.RelayObservationNotice); ok && notice.Words != nil {
+				told = append(told, notice.Message)
+			}
+		}
+	})
+	if len(told) != 1 || !strings.Contains(told[0], unmounted) {
+		t.Fatalf("the person was told %q, want one notice naming %s", told, unmounted)
+	}
 }
