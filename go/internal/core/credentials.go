@@ -658,6 +658,42 @@ func CopilotConfigHasLogin(bytes []byte) bool {
 	return json.Unmarshal(standard, &config) == nil && len(config.AuthTokens) > 0
 }
 
+// CopilotStoreLoginInHome makes Copilot CLI in home keep its login in
+// home's `config.json`, where sessions read it, instead of an OS credential
+// store: it sets `storeTokenPlaintext` in home's `settings.json`, keeping
+// the file's comments. It returns the settings file and whether it changed.
+func CopilotStoreLoginInHome(home string) (string, bool, error) {
+	path := filepath.Join(home, "settings.json")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		data = []byte("{}\n")
+	} else if err != nil {
+		return path, false, err
+	}
+	settings, err := hujson.Parse(data)
+	if err != nil {
+		return path, false, fmt.Errorf("parse %s: %w", path, err)
+	}
+	standard := settings.Clone()
+	standard.Standardize()
+	var current struct {
+		StoreTokenPlaintext bool `json:"storeTokenPlaintext"`
+	}
+	if err := json.Unmarshal(standard.Pack(), &current); err != nil {
+		return path, false, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if current.StoreTokenPlaintext {
+		return path, false, nil
+	}
+	if err := settings.Patch([]byte(`[{"op":"add","path":"/storeTokenPlaintext","value":true}]`)); err != nil {
+		return path, false, fmt.Errorf("set storeTokenPlaintext in %s: %w", path, err)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return path, false, err
+	}
+	return path, true, AtomicWrite(path, settings.Pack())
+}
+
 // LoginStatus is how a profile's harness login stands. It serializes as
 // serde's externally tagged enum: `"SignedIn"`, or `{"NotRequired":"..."}`.
 //

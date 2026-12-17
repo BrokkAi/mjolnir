@@ -10,6 +10,8 @@ package core
 
 import (
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/BrokkAi/acp-go/schema"
 )
@@ -271,6 +273,53 @@ const (
 	CopilotAgentMode = "https://agentclientprotocol.com/protocol/session-modes#agent"
 	CopilotPlanMode  = "https://agentclientprotocol.com/protocol/session-modes#plan"
 )
+
+// copilotCommandsUnderApprovals is the Copilot CLI 1.0.128 slash commands a
+// prompt may start with under configured approvals. None of them lets
+// Copilot act without asking, widens the directories it may reach, adds MCP
+// servers, plugins, skills or hooks, or shares the session. Re-check the
+// list when the pin changes.
+var copilotCommandsUnderApprovals = []string{
+	"blame", "compact", "context", "init", "list-dirs", "model", "plan", "rename",
+	"research", "reset-allowed-tools", "review", "rubber-duck", "security-review", "usage",
+}
+
+// PolicyRefusedCommand is the harness command a prompt starts with that the
+// session's execution policy does not let through, if any.
+//
+// Copilot CLI's `/allow-all`, `/yolo`, `/permissions` and `/autopilot` turn
+// on approval of every tool from inside a prompt, with no config change the
+// worker could refuse, and its `permissions.disableBypassPermissionsMode`
+// setting does not stop them. Copilot reads a command at the start of a
+// prompt's text, after leading white space and in any letter case, and
+// accepts commands it does not advertise (`/yolo`), so under configured
+// approvals only the commands in copilotCommandsUnderApprovals pass.
+func PolicyRefusedCommand(harness HarnessKind, policy ExecutionPolicy, prompt []schema.ContentBlock) (string, bool) {
+	if harness != HarnessKindCopilot || policy != ExecutionPolicyConfiguredApprovals {
+		return "", false
+	}
+	for _, block := range prompt {
+		if block.Kind != schema.ContentBlockKindText || block.Text == nil {
+			continue
+		}
+		// Copilot reads the command from the prompt's first text.
+		rest, ok := strings.CutPrefix(strings.TrimLeftFunc(block.Text.Text, unicode.IsSpace), "/")
+		if !ok {
+			return "", false
+		}
+		end := strings.IndexFunc(rest, unicode.IsSpace)
+		if end < 0 {
+			end = len(rest)
+		}
+		name := strings.ToLower(rest[:end])
+		// A path such as `/tmp/x` or a lone slash names no command.
+		if name == "" || strings.ContainsRune(name, '/') || slices.Contains(copilotCommandsUnderApprovals, name) {
+			return "", false
+		}
+		return name, true
+	}
+	return "", false
+}
 
 // planModeID is the mode id that is Plan for this session's harness.
 func (s *AcpSessionSurface) planModeID() string {

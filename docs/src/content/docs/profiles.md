@@ -241,27 +241,31 @@ containers, SSH hosts, macOS and Windows have not been tested yet. Please
 report what you find in
 [issue #1511](https://github.com/BrokkAi/mjolnir/issues/1511).
 
-Mjolnir pins GitHub Copilot CLI 1.0.128 and runs it as `copilot --acp`. On a
-target without it, the worker downloads the release archive for the target's
-platform from GitHub, checks it against the SHA-256 digest Mjolnir ships, and
-installs it in its own cache; it needs no Node.js. Every launch sets
-`COPILOT_AUTO_UPDATE=false`, so Copilot does not replace the pinned version.
+Mjolnir pins GitHub Copilot CLI 1.0.128 and runs it as `copilot --acp`. The
+worker downloads the release archive for the target's platform from GitHub,
+checks it against the SHA-256 digest Mjolnir ships, and installs it in its own
+cache; it needs no Node.js. A `copilot` already installed on the target is not
+used, because Mjolnir's approval handling depends on the pinned version. Every
+launch sets `COPILOT_AUTO_UPDATE=false`, so Copilot does not replace it.
 
 A profile needs a GitHub account with a Copilot subscription. It can sign in
 either way:
 
 - Copilot's own login. `mj login --profile <profile>` runs `copilot login`
   against the profile home. Mjolnir copies `config.json` into each session's
-  home, so the login must be stored there in plain text, which Copilot does
-  when the machine has no credential store (it asks first) or when the
-  profile's `settings.json` sets `"storeTokenPlaintext": true`. On macOS
-  Copilot otherwise keeps the login in the Keychain, where sessions cannot
-  read it; set `storeTokenPlaintext` before signing in, or use a token.
+  home, so the login must be stored there in plain text rather than in an OS
+  credential store such as the macOS Keychain. Before running `copilot
+  login`, Mjolnir sets `"storeTokenPlaintext": true` in the profile's
+  `settings.json` and says so. A token in the environment does not stand in
+  for this login: `mj login` leaves `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and
+  `GITHUB_TOKEN` out of the command's environment.
 - A token in `COPILOT_GITHUB_TOKEN`: a GitHub CLI token (`gh auth token`), or
   a fine-grained personal access token with the "Copilot Requests"
   permission. Classic `ghp_` tokens do not work. Put it in `secrets.toml` and
   add `COPILOT_GITHUB_TOKEN = { from_secret = "COPILOT_GITHUB_TOKEN" }` under
-  `[profiles.<profile>.environment]`, or export it before the daemon starts.
+  `[profiles.<profile>.environment]`. The profile's `environment` is the only
+  source: a token exported where the daemon or a target's login shell runs is
+  not used, so it cannot override a profile's own login.
 
 ```toml
 [profiles.copilot]
@@ -272,6 +276,10 @@ home = "~/.copilot"
 COPILOT_GITHUB_TOKEN = { from_secret = "COPILOT_GITHUB_TOKEN" }
 ```
 
+A session keeps the login it started with: Copilot's `config.json` records no
+time Mjolnir could use to tell a newer login from an older one, so signing in
+again reaches new sessions only.
+
 Copilot also reads `GH_TOKEN` and `GITHUB_TOKEN`, but Mjolnir never passes
 those to a harness: inside a session they belong to the session's own GitHub
 access, which may be a token Copilot cannot use.
@@ -280,10 +288,17 @@ On configured-approval targets Mjolnir sets Copilot's `allow_all` option to
 `off` and keeps the session in Copilot's Agent or Plan mode, so the tool, path
 and URL requests Copilot would otherwise approve itself ask through Mjolnir,
 where the [Mjolnir guardian](/security/#the-mjolnir-guardian) can review them. Copilot's
-Autopilot mode, which approves everything itself, is refused there.
-Unconstrained targets set `allow_all` to `on`. Copilot's own `auto` approval
-setting, an LLM review that GitHub says is not a security boundary, is never
-used.
+Autopilot mode, which approves everything itself, is refused there, and
+`COPILOT_ALLOW_ALL` from a target's login shell never reaches Copilot. Copilot
+also changes these from inside a prompt that starts with one of its commands,
+such as `/allow-all`, `/yolo`, `/permissions` or `/autopilot`, so on these
+targets Mjolnir does not send a prompt that starts with a Copilot command
+other than `/blame`, `/compact`, `/context`, `/init`, `/list-dirs`, `/model`,
+`/plan`, `/rename`, `/research`, `/reset-allowed-tools`, `/review`,
+`/rubber-duck`, `/security-review` or `/usage`, and says why. Unconstrained
+targets set `allow_all` to `on` and send every prompt. Copilot's own `auto`
+approval setting, an LLM review that GitHub says is not a security boundary,
+is never used.
 
 Mjolnir's MCP servers (messaging, decisions and the utility tools) reach
 Copilot over ACP; the push review gate is not offered yet. Copilot reports no

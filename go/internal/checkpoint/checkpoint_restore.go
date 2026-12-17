@@ -1511,6 +1511,9 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 		case isKimiSessionState(path):
 			return nativeRelocationKimiState, true
 		}
+	case core.HarnessKindCopilot:
+		// Copilot CLI 1.0.128 rewrites `workspace.yaml`'s cwd and git root
+		// to the cwd `session/load` names, so nothing is relocated.
 	default:
 	}
 	return 0, false

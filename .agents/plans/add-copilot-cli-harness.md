@@ -43,6 +43,11 @@ To see it working: add `[profiles.copilot] kind = "copilot" home = "<dir>"` and 
 
 - Observation: Copilot's `initialize` offers no `additionalDirectories`, so the worker withholds the session's project memory and tool caches and says so at every start, as it does for Grok Build. `mj models` reports no models for the profile, so Copilot cannot be a sub-agent model for Mjolnir delegation.
 
+- Observation: Copilot advertises `/allow-all`, `/permissions` and `/autopilot` as ACP commands, and accepts the unadvertised `/yolo`. A prompt starting with any of them (after leading white space, in any case) turns on approval of every tool without a `config_option_update` until the next prompt, and `permissions.disableBypassPermissionsMode` in `settings.json` blocks `set_config_option` but not these commands; a later shell command then ran with no permission request.
+  Evidence: ACP probes against 1.0.128 with the session's token (2026-12-17).
+
+- Observation: `session/load` with a different cwd works and Copilot rewrites `workspace.yaml`'s `cwd` and `git_root` itself, so restore needs no relocation for Copilot. Copilot accepts comments and trailing commas in `settings.json`. A plaintext login writes `authTokens`, `loggedInUsers` and `lastLoggedInUser` to `config.json`, with no timestamp.
+
 - Observation: the Linux release binary is glibc-linked (`/lib64/ld-linux-x86-64.so.2`); every archive holds one file, `copilot` (tar.gz) or `copilot.exe` (Windows zip), about 150 MB compressed.
 
 ## Decision Log
@@ -70,10 +75,21 @@ To see it working: add `[profiles.copilot] kind = "copilot" home = "<dir>"` and 
 - Decision: Copilot's standing instructions are delivered by staging (`DeliveredByStaging`): the worker writes `copilot-instructions.md` into the session home, which Copilot reads from `COPILOT_HOME`. Copilot's `initialize` offers no `systemPrompt` capability.
   Date/Author: 2026-12-17 / agent.
 
+- Decision: under configured approvals the worker refuses a prompt (and a steering prompt) that starts with a Copilot command outside an allowlist of harmless ones (`core.PolicyRefusedCommand`), at the one place prompts are sent. An allowlist, because Copilot accepts unadvertised aliases.
+  Rationale: the commands change approval without any message the worker could refuse or reassert against; the Copilot setting that blocks bypass does not cover them.
+  Date/Author: 2026-12-17 / agent (code review).
+
+- Decision: the token comes only from the profile's `environment`: no inheritance from the daemon's environment, and `COPILOT_ALLOW_ALL` (always) and `COPILOT_GITHUB_TOKEN` (unless the profile names it) are excluded harness variables, so a target's login shell cannot supply them. Copilot always runs the managed pinned install, never an ambient `copilot`. `mj login` sets `storeTokenPlaintext` in the profile's `settings.json` (preserving comments) and removes token variables from `copilot login`'s environment.
+  Rationale: one owner per fact: the profile decides the credential, and the pin decides the version whose commands and options the policy was checked against.
+  Date/Author: 2026-12-17 / agent (code review).
+
+- Decision: a login refreshed with `mj login` reaches new sessions only. Copilot rewrites its session `config.json` and records no login time, so `Reconcile` cannot tell which copy is newer; a profile-owned "always push" login needs a change to the credential custody machines and their receipts, left for follow-up. The container base image bakes Copilot like every other harness (`HarnessKindAll`); the earlier "no image layer" note was wrong.
+  Date/Author: 2026-12-17 / agent (code review).
+
 - Decision: Mjolnir's MCP servers go over ACP; `MCPConfigFile` stays empty for Copilot. Delegation tools are offered; the push review gate and the guardian reviewer are not (no gate integration has been tested). Copilot has native sub-agents.
   Date/Author: 2026-12-17 / agent.
 
-- Decision: token usage on the prompt response is per turn (`UsageScopeTurn`); quota is not reported; native import, SessionWiki indexing and the utility LLM do not support Copilot yet; no container image layer (a container session installs the pinned archive on first use).
+- Decision: token usage on the prompt response is per turn (`UsageScopeTurn`); quota is not reported; native import, SessionWiki indexing and the utility LLM do not support Copilot yet.
   Date/Author: 2026-12-17 / agent.
 
 - Decision: the harness is documented as experimental.

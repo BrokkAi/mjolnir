@@ -15785,6 +15785,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Set storeTokenPlaintext in %s, so Copilot CLI keeps this login in config.json, where Mjolnir sessions read it.": {
+      "in": [
+        "internal/accounts/harness_login.go"
+      ]
+    },
     "Set up Git identity": {
       "in": [
         "internal/tui/dialogs_git_identity.go"

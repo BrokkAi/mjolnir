@@ -461,6 +461,11 @@ func locateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harne
 			}
 		}
 		return managed()
+	case harness == core.HarnessKindCopilot:
+		// Mjolnir's approval policy depends on the pinned Copilot's options
+		// and slash commands, and 1.0.105 refused stdio MCP servers over
+		// ACP, so a `copilot` already on the target is not used.
+		return managed()
 	}
 	if hasBridge {
 		search := maps2Clone(environment)
@@ -860,8 +865,6 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		command = "opencode"
 	case core.HarnessKindMuseNative:
 		command = "muse"
-	case core.HarnessKindCopilot:
-		command = "copilot"
 	default:
 		return false, nil
 	}
@@ -881,9 +884,6 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		homeSuffix = ".opencode/bin/opencode"
 	case core.HarnessKindMuseNative:
 		homeSuffix = ".local/bin/muse"
-	case core.HarnessKindCopilot:
-		// GitHub's install script puts `copilot` here.
-		homeSuffix = ".local/bin/copilot"
 	default:
 	}
 	if hasHome && homeSuffix != "" && EntrypointIsExecutable(filepath.Join(home, homeSuffix)) {

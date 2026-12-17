@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BurntSushi/toml"
+	"github.com/tailscale/hujson"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -207,6 +208,12 @@ func reviewerStageJSON(source, home, file string, remove ...string) error {
 	data, ok, err := reviewerReadOptional(filepath.Join(source, file))
 	if err != nil || !ok {
 		return err
+	}
+	// Copilot CLI's settings.json may hold comments and trailing commas;
+	// standardizing leaves plain JSON as it is.
+	data, err = hujson.Standardize(data)
+	if err != nil {
+		return fmt.Errorf("parse staged reviewer %s: %w", file, err)
 	}
 	value, err := jsonvalue.Parse(data)
 	config, isObject := value.(jsonvalue.Object)

@@ -115,7 +115,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 				t.Fatal(err)
 			}
 		case core.HarnessKindCopilot:
-			write(filepath.Join(home, "settings.json"), `{"hooks":{"preToolUse":[]},"allowedUrls":["example.com"],"model":"custom"}`)
+			write(filepath.Join(home, "settings.json"), "// Copilot reads commented JSON\n"+`{"hooks":{"preToolUse":[]},"allowedUrls":["example.com"],"model":"custom",}`)
 			write(filepath.Join(home, "mcp-config.json"), `{"mcpServers":{"mj-agents": {}}}`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
 		default:

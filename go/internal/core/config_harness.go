@@ -2759,17 +2759,16 @@ func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) 
 
 // optionalTokenKey is the token variable this profile supplies, when its
 // harness accepts one in place of its login
-// (HarnessKind.OptionalTokenVariable): an entry in its `environment`, or the
-// variable inherited from the environment Mjolnir started with
-// (InheritProviderKey). An entry as written counts, so a secret reference
-// that did not resolve still selects the token scheme and EnsureReady
-// reports it.
+// (HarnessKind.OptionalTokenVariable): an entry in its `environment`, which
+// is the token's only source (InheritProviderKey inherits none). An entry as
+// written counts, so a secret reference that did not resolve still selects
+// the token scheme and EnsureReady reports it.
 func (h HarnessProfile) optionalTokenKey() (string, bool) {
 	envKey, ok := h.Kind.OptionalTokenVariable()
 	if !ok {
 		return "", false
 	}
-	if _, named := h.Environment.Sources()[envKey]; !named && !h.SuppliesAPIKey(envKey) {
+	if _, named := h.Environment.Sources()[envKey]; !named {
 		return "", false
 	}
 	return envKey, true
@@ -2988,8 +2987,10 @@ func (h *HarnessProfile) InheritProviderKey() {
 		h.Environment.inherit(envKey)
 		return
 	}
-	if envKey, ok := h.Kind.OptionalTokenVariable(); ok {
-		h.Environment.inherit(envKey)
+	if h.Kind == HarnessKindCopilot {
+		// A Copilot profile can hold its own login, and a token takes
+		// precedence over it, so the token comes only from the profile's
+		// own `environment`.
 		return
 	}
 	if h.Kind == HarnessKindOpenCode {
@@ -3568,6 +3569,22 @@ func (h HarnessProfile) ExcludeHarnessEnvironmentWithResolver(environment map[st
 }
 
 func (h HarnessProfile) ExcludeHarnessEnvironmentForTarget(environment map[string]string, resolver *CodexProviderResolver, target SshHostOs) []string {
+	if h.Kind == HarnessKindCopilot {
+		// A launch-time allow-all survives the worker turning Copilot's
+		// `allow_all` option off, and a token the profile does not name
+		// would take precedence over its own login. Either can come from a
+		// target's login shell.
+		names := []string{"COPILOT_ALLOW_ALL"}
+		if token, ok := h.Kind.OptionalTokenVariable(); ok {
+			if _, supplied := h.optionalTokenKey(); !supplied {
+				names = append(names, token)
+			}
+		}
+		for _, name := range names {
+			RemoveEnvironmentForTarget(environment, name, target)
+		}
+		return names
+	}
 	builtInWithoutOpenAIAuth := false
 	if provider, err := h.CodexProviderWithResolver(resolver); err == nil && provider != nil {
 		if builtIn, ok := provider.BuiltIn(); ok && !builtIn.UsesCodexLogin() {
