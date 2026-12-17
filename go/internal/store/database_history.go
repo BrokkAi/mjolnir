@@ -81,9 +81,12 @@ func rememberHistoryOwnership(q Queryer, id string) error {
 		if err := rows.Scan(&h, &n); err != nil {
 			return err
 		}
+		// Nothing scans the native files of a removed harness, so its
+		// conversations need no owner. The session's history still counts.
 		kind, err := core.ParseHarnessKind(h)
 		if err != nil {
-			return err
+			warnUnsupportedNativeHarnessOnce(h)
+			continue
 		}
 		if n != "" {
 			keys = append(keys, core.NativeIdentityKey(kind, n))
