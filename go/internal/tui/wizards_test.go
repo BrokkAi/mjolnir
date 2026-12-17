@@ -6417,6 +6417,32 @@ func TestDelegationRejectsDisabledMjolnirOnCreateAndMove(t *testing.T) {
 	}
 }
 
+func TestMoveValidatesDisplayedGrantsOnUnsupportedProfile(t *testing.T) {
+	for _, noWorkers := range []bool{false, true} {
+		session := runningSession()
+		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: noWorkers, NoOracle: !noWorkers}
+		dashboard := dashboardWithSession(session)
+		dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "worker"}}
+		dashboard.beginMove()
+		wizard := resumeWizard(dashboard)
+		wzSetProfileKind(dashboard, wizard.destinationProfile(), core.HarnessKindKimi)
+		wizard.step = WizardStepReview
+		dashboard.takeSubagentDiscovery()
+		if !noWorkers {
+			if !wizard.invalidDelegation(dashboard) || !wizard.subagents.toggle(WizardControlWorkers) {
+				t.Fatal("checked Workers must be clearable before moving to Kimi")
+			}
+		}
+		if wizard.invalidDelegation(dashboard) {
+			t.Fatal("no grants are displayed after clearing Workers or losing the Oracle model")
+		}
+		move, ok := dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
+		if !ok || move.Subagents == nil || !move.Subagents.Equal(wzPolicyNone) {
+			t.Fatalf("expected a move with all grants cleared, got %+v", move)
+		}
+	}
+}
+
 // wzMjolnirWith is Mjolnir delegation with model as the straightforward
 // choice.
 func wzMjolnirWith(model string) core.SubagentPolicy {

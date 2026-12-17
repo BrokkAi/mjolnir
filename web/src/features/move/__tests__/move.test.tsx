@@ -187,6 +187,30 @@ describe('move session', () => {
     await waitFor(() => expect(selections[0]?.subagents).toEqual({ mode: 'mjolnir', no_oracle: true }));
   });
 
+  it('requires clearing carried grants on a profile without delegation tools', async () => {
+    const row = liveRow('s1', { ...SESSION, subagents: { mode: 'mjolnir' } });
+    const profile = { ...viewerProfile('p1'), harness_kind: 'kimi', delegation_unavailable: true };
+    useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [profile], targets: [viewerTarget('t2')], bundles: [] },
+    }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        selections.push(JSON.parse(String(init?.body)));
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    expect(prepare).toBeDisabled();
+    expect(screen.getByText(/does not support Mjolnir delegation/)).toBeVisible();
+    fireEvent.click(screen.getByLabelText('Workers'));
+    expect(prepare).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Oracle'));
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections[0]?.subagents).toEqual({ mode: 'none' }));
+  });
+
   it('requires a fresh preparation when a metadata refresh unchecks Oracle', async () => {
     const row = liveRow('s1', { ...SESSION, subagents: { mode: 'mjolnir' }, oracle_choice: undefined });
     const refresh = (configured: boolean) => useSessionStore.getState().applySnapshot(snapshot([row], {

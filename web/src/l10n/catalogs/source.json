@@ -6936,6 +6936,11 @@
         "desktop/src/app/systemAttention.ts"
       ]
     },
+    "This profile does not support Mjolnir delegation.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "This question is no longer waiting.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"

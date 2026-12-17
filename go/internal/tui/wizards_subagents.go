@@ -59,7 +59,8 @@ func (d *SubagentDraft) unavailableReason() (string, bool) {
 }
 
 func (d *SubagentDraft) error() (string, bool) {
-	if d.policy.WorkersEnabled() || (d.policy.UsesMjolnir() && !d.supported()) {
+	selected := d.selected()
+	if selected.WorkersEnabled() || (selected.UsesMjolnir() && !d.supported()) {
 		return d.unavailableReason()
 	}
 	return "", false
@@ -223,7 +224,7 @@ func (d *DashboardState) updateMoveChoices(mode *ResumeWizard) {
 // subagentSelection is the displayed effective policy for comparison with a
 // prepared Move; nil when the choice does not apply.
 func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.SubagentPolicy {
-	if !w.subagentChoiceApplies(dashboard) || w.subagents.locked {
+	if !w.editableDelegation(dashboard) {
 		return nil
 	}
 	selected := w.subagents.selected()
@@ -235,6 +236,19 @@ func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.Subage
 func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
 	child, isChild := dashboard.state.Get().Subagents.Get(w.sessionID)
 	return w.moving && !(isChild && !child.Orchestrator)
+}
+
+func (w *ResumeWizard) editableDelegation(dashboard *DashboardState) bool {
+	return w.subagentChoiceApplies(dashboard) && !w.subagents.locked
+}
+
+// A checked grant must work at the destination even if it was inherited.
+func (w *ResumeWizard) invalidDelegation(dashboard *DashboardState) bool {
+	if !w.editableDelegation(dashboard) {
+		return false
+	}
+	_, invalid := w.subagents.error()
+	return invalid
 }
 
 // Keep an explicit retry selection explicit, even if the user changes it

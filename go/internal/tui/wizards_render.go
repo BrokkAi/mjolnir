@@ -1602,7 +1602,6 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	case wizard.source == ResumeSourceArchive:
 		submitLabel = l10n.T("Restore")
 	}
-	_, subagentError := wizard.subagents.error()
 	preparation := wizard.preparation
 	var subagents *SubagentDraft
 	if wizard.subagentChoiceApplies(dashboard) {
@@ -1665,7 +1664,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			destinationLocked: wizard.destinationLocked(),
 			preparing:         wizard.preparing,
 			preparationError:  wizard.preparationError,
-			submitEnabled: (wizard.subagentChange(dashboard) == nil || !subagentError) &&
+			submitEnabled: !wizard.invalidDelegation(dashboard) &&
 				(!wizard.moving || (wizard.picker.profileSelectionRequest == nil && wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(dashboard) && (preparation != nil || wizard.preparationError != nil))),
 			sourceUnavailable:  preparation != nil && preparation.SourceUnavailable,
 			sourceRecovery:     sourceRecoveryOf(preparation),

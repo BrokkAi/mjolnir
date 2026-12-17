@@ -1075,8 +1075,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	if w.hasQueuedWork(dashboard) {
 		form.DeclareWithEnabled(WizardControlDiscardQueue, chat.ControlKindCheckbox{}, true)
 	}
-	_, subagentError := w.subagents.error()
-	return (w.subagentChange(dashboard) == nil || !subagentError) &&
+	return !w.invalidDelegation(dashboard) &&
 		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
 }
 

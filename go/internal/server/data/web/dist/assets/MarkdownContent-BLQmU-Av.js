@@ -1,4 +1,4 @@
-import{i as g,a as s,t as a}from"./client-BNYgHc_H.js";import{r as i,j as r}from"./react-CYB-yf_v.js";import{M as m,r as x,d,a as f}from"./markdown-ByKv083j.js";import{c as y,aa as j}from"./main-Bi4_kjAL.js";/**
+import{i as g,a as s,t as a}from"./client-mBktINNC.js";import{r as i,j as r}from"./react-CYB-yf_v.js";import{M as m,r as x,d,a as f}from"./markdown-ByKv083j.js";import{c as y,aa as j}from"./main-BA7xJ046.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.

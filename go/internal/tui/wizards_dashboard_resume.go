@@ -167,11 +167,9 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	}
 	profileID := wizard.destinationProfile()
 	d.updateMoveChoices(wizard)
-	if wizard.subagentChange(d) != nil {
-		if _, failed := wizard.subagents.error(); failed {
-			d.mode = ModeResume{wizard}
-			return DashboardActionNone{}
-		}
+	if wizard.invalidDelegation(d) {
+		d.mode = ModeResume{wizard}
+		return DashboardActionNone{}
 	}
 	targets := d.config.Get().Targets
 	targetTemplateID := wizard.TargetID(d)
@@ -229,10 +227,9 @@ func (d *DashboardState) takeStaleMovePreparation() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.ResumeWizard
-	_, subagentsFailed := wizard.subagents.error()
 	if !wizard.moving ||
 		(wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
-		(wizard.subagentChange(d) != nil && subagentsFailed) ||
+		wizard.invalidDelegation(d) ||
 		wizard.preparing ||
 		wizard.preparation != nil ||
 		wizard.preparationError != nil {

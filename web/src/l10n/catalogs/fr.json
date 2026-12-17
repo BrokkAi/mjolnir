@@ -1549,6 +1549,7 @@
     "This notification action is no longer available.": "Cette action de notification n’est plus disponible.",
     "This notification cannot be dismissed.": "Cette notification ne peut pas être fermée.",
     "This notification is no longer current.": "Cette notification est périmée.",
+    "This profile does not support Mjolnir delegation.": "Ce profil ne prend pas en charge la délégation de Mjolnir.",
     "This question is no longer waiting.": "Cette question n'est plus en attente.",
     "This request has no fields. Confirm to continue.": "Cette demande ne contient aucun champ. Confirmez pour continuer.",
     "This request offers no one-time rejection.": "Cette demande ne propose pas de refus ponctuel.",

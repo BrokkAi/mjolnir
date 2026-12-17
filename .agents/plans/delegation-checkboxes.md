@@ -17,6 +17,8 @@ The person creating or moving a session should be able to check Oracle alone and
 
 - [x] (2026-12-17 05:39Z) Show saved grants read-only on locked retries, reuse inherited settings and invalidate web previews if the displayed grants change.
 
+- [x] (2026-12-17 05:44Z) Validate the displayed grants for unsupported Move destinations, including carried choices and removed Oracle models.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
@@ -36,7 +38,7 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 
 ## Outcomes & Retrospective
 
-The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (42), TUI suite, worker launch tests and policy checks passed.
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (45), TUI suite, worker launch tests and policy checks passed.
 
 ## Context and Orientation
 

@@ -195,13 +195,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const desired = delegationEdit ?? saved;
   const draft = retry?.delegation_locked ? saved : { ...desired, oracle: desired.oracle && oracleConfigured };
   const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
+  const editableDelegation = showDelegation && !retry?.delegation_locked;
+  const invalidDelegation = editableDelegation && !canDelegate && (draft.workers || draft.oracle);
   const changed = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
     draft.oracle !== saved.oracle || policy.mode === 'native';
-  const subagents = showDelegation && !retry?.delegation_locked && (changed || (!retained && retry?.subagents))
+  const subagents = editableDelegation && (changed || (!retained && retry?.subagents))
     ? delegationPolicy(draft) : undefined;
   // Metadata can change the displayed grants even without a user edit.
   const choiceKey = JSON.stringify([
-    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents,
+    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents, invalidDelegation,
   ]);
   const currentChoice = useRef(choiceKey);
   currentChoice.current = choiceKey;
@@ -334,7 +336,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const runPrepare = useCallback(
     async (skip: string[]) => {
-      if (!detail || submitting.current) return;
+      if (!detail || submitting.current || invalidDelegation) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
@@ -372,7 +374,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileValid, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
+    [detail, targetId, profileValid, invalidDelegation, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
@@ -441,6 +443,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     profileValid &&
     !preparing &&
     !moving &&
+    !invalidDelegation &&
     !allocationError &&
     !mountsIncomplete;
   const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
@@ -664,6 +667,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   orchestrators={!detail.subagent_parent_id && !!meta?.orchestrators_configured}
                   oracle={canDelegate && oracleConfigured}
                 />
+                {invalidDelegation && (
+                  <p role="alert" className="text-sm text-danger">{t('This profile does not support Mjolnir delegation.')}</p>
+                )}
               </fieldset>
             )}
 
