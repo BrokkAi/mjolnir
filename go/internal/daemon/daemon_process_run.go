@@ -162,6 +162,9 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	// English whatever its environment says; what it draws for a client takes
 	// that client's l10n.Localizer.
 	l10n.Configure(string(l10n.English))
+	if err := store.HideServerAddress(); err != nil {
+		return err
+	}
 	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
 		slog.Warn("daemon ancestry warning", "detail", core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
 	}

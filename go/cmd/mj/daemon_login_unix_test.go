@@ -122,6 +122,7 @@ else
   printf '\nCode: '
   read -r code
   stty size > "$login_home/size"
+  printf '%s' "${MJ_DATABASE_URL-}" > "$login_home/database"
   printf '%s' "$code" > "$login_home/credential"
   printf 'saved\n'
 fi
@@ -533,6 +534,10 @@ func loginMode(
 	}
 	if strings.TrimSpace(string(size)) != "40 100" {
 		return fmt.Errorf("the harness saw a terminal of %q, want \"40 100\"", strings.TrimSpace(string(size)))
+	}
+	// The daemon was given its database's address, which can hold a password.
+	if address, err := os.ReadFile(filepath.Join(home, "database")); err != nil || len(address) != 0 {
+		return fmt.Errorf("the harness inherited the address of the database: %q, %v", address, err)
 	}
 	if !strings.Contains(string(transcript), "saved") {
 		return fmt.Errorf("the transcript lacks \"saved\": %s", strings.ToValidUTF8(string(transcript), "�"))

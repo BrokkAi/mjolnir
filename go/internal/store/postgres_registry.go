@@ -9,6 +9,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,6 +42,25 @@ const (
 // DatabaseVariables are the variables that choose the server, which a daemon
 // has to see as the client that starts it does.
 var DatabaseVariables = []string{databaseURLEnv, DatabaseURLFileVariable, databaseSchemaEnv}
+
+// hiddenServerAddress is what MJ_DATABASE_URL held before HideServerAddress.
+var hiddenServerAddress string
+
+// HideServerAddress takes MJ_DATABASE_URL, which can hold a password, out of
+// this process's environment and remembers it. The daemon calls it before
+// anything else: the workers, harnesses and tools it starts on this computer
+// inherit its environment.
+func HideServerAddress() error {
+	if address := os.Getenv(databaseURLEnv); address != "" {
+		hiddenServerAddress = address
+	}
+	return os.Unsetenv(databaseURLEnv)
+}
+
+// serverAddress is MJ_DATABASE_URL.
+func serverAddress() string {
+	return strings.TrimSpace(cmp.Or(os.Getenv(databaseURLEnv), hiddenServerAddress))
+}
 
 // inTestProcess reports a test binary or a process that tests started and
 // told so.
@@ -78,7 +98,7 @@ func serverFor(directory string) (server, error) {
 		}
 		return server{}, fmt.Errorf("%s is not set; run store tests through go/scripts/with-test-postgres.sh", testDatabaseURLEnv)
 	}
-	if url := strings.TrimSpace(os.Getenv(databaseURLEnv)); url != "" {
+	if url := serverAddress(); url != "" {
 		return server{url: url, schema: os.Getenv(databaseSchemaEnv), setting: databaseURLEnv}, nil
 	}
 	if path := os.Getenv(DatabaseURLFileVariable); path != "" {

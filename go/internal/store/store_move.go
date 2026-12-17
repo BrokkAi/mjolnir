@@ -76,10 +76,11 @@ func NeedsPassword(err error) bool {
 // DatabaseVariable is the environment variable that chooses the store's
 // database, empty when the configuration does.
 func DatabaseVariable() string {
-	for _, name := range []string{databaseURLEnv, DatabaseURLFileVariable} {
-		if os.Getenv(name) != "" {
-			return name
-		}
+	switch {
+	case serverAddress() != "":
+		return databaseURLEnv
+	case os.Getenv(DatabaseURLFileVariable) != "":
+		return DatabaseURLFileVariable
 	}
 	return ""
 }
