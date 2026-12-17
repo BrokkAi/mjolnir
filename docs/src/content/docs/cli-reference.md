@@ -158,9 +158,17 @@ a secret. See [GitHub App credentials](/github-app/) for setup and CI usage.
 ## Import a native session
 
 ```text
+mj import --all --history-only
 mj import <harness> (--session <uuid> | --latest) [options]
 ```
 
+Use `mj import --all --history-only` to make native sessions searchable with
+`mj history search`. It scans enabled profiles on the daemon host once, or
+joins a scan already in progress. It waits for completion and exits with an
+error if the scan was incomplete. Successfully indexed sessions remain
+searchable. This creates no managed sessions, workspaces or checkpoints.
+
+To resume one native session in Mjolnir, use the harness form.
 `<harness>` is one of `claude`, `codex`, `kimi`, `grok`, `muse`,
 `opencode`, `dsh`, or `antigravity`. OpenCode imports sessions from its SQLite
 database, and DSH imports dsh-acp session records.

@@ -677,38 +677,17 @@ func IsCharKeyCode(code rune) bool {
 // KeyPressCode is the key code crossterm would report for key: the typed
 // character for a printable key (Bubble Tea reports a shifted letter as its
 // lowercase code plus the text it produced), otherwise Bubble Tea's code,
-// with the keypad's navigation keys folded onto the main ones as crossterm
+// with the keypad's keys folded onto the main ones as crossterm
 // reports them.
 func KeyPressCode(key tea.KeyPressMsg) rune {
 	if character, size := utf8.DecodeRuneInString(key.Text); size > 0 && size == len(key.Text) &&
 		character != utf8.RuneError {
 		return character
 	}
-	switch key.Code {
-	case tea.KeyKpUp:
-		return tea.KeyUp
-	case tea.KeyKpDown:
-		return tea.KeyDown
-	case tea.KeyKpLeft:
-		return tea.KeyLeft
-	case tea.KeyKpRight:
-		return tea.KeyRight
-	case tea.KeyKpHome:
-		return tea.KeyHome
-	case tea.KeyKpEnd:
-		return tea.KeyEnd
-	case tea.KeyKpDelete:
-		return tea.KeyDelete
-	case tea.KeyKpPgUp:
-		return tea.KeyPgUp
-	case tea.KeyKpPgDown:
-		return tea.KeyPgDown
-	case tea.KeyKpInsert:
-		return tea.KeyInsert
-	case tea.KeyKpEnter:
-		return tea.KeyEnter
-	}
-	return key.Code
+	// Application keypad mode can report digits and operators without
+	// text. Use the same conversion as the prompt editor.
+	code, _ := plainKeypadCode(key.Code)
+	return code
 }
 
 // NormalizeKey folds terminal control characters and capitals into the

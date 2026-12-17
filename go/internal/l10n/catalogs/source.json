@@ -4235,7 +4235,7 @@
         "internal/tui/notifications_pane.go"
       ]
     },
-    "Adopt a native coding-agent session as a stopped Mjolnir session": {
+    "Adopt one native session or index native history with --all --history-only": {
       "in": [
         "internal/cli/root.go"
       ]
@@ -4348,19 +4348,9 @@
         "internal/cli/main.go"
       ]
     },
-    "Alt+1-9 choose option, Enter confirms": {
-      "in": [
-        "internal/tui/decision_cards.go"
-      ]
-    },
     "Alt+1-9 or Space choose option · Enter confirms": {
       "in": [
         "internal/chat/chat_elicitation.go"
-      ]
-    },
-    "Alt+k ask · Enter steer & resume · Alt+1-9 choose": {
-      "in": [
-        "internal/tui/decision_cards.go"
       ]
     },
     "Alt+q 1-9 context": {
@@ -4612,6 +4602,11 @@
       "in": [
         "internal/cli/clapparse.go",
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "Ask": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Ask (keep paused)": {
@@ -8216,6 +8211,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Enter edit reply · Alt+1-9 choose": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Enter for repair details": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -9532,8 +9532,14 @@
         "internal/tui/resume.go"
       ]
     },
+    "Index native sessions for search without creating managed sessions (requires --all)": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Index sync failed: %s": {
       "in": [
+        "internal/cli/import.go",
         "internal/tui/wiki_sync.go"
       ]
     },
@@ -11117,6 +11123,16 @@
         "internal/cli/import.go"
       ]
     },
+    "Native session history indexed.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Native session indexing did not finish successfully.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Native session parsed.": {
       "in": [
         "internal/cli/import_dashboard.go"
@@ -12085,6 +12101,16 @@
         "internal/cli/main.go"
       ]
     },
+    "Option %d chosen · Enter edit reply · Alt+%d clears": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Option %d chosen · Tab to actions · Alt+%d clears": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Option %d chosen — Enter or Confirm sends it.": {
       "in": [
         "internal/chat/chat_elicitation.go"
@@ -12092,8 +12118,7 @@
     },
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
       "in": [
-        "internal/chat/chat_elicitation.go",
-        "internal/tui/decision_cards.go"
+        "internal/chat/chat_elicitation.go"
       ]
     },
     "Option %d chosen — Enter or Next continues.": {
@@ -14990,6 +15015,11 @@
         "internal/tui/setup_form.go"
       ]
     },
+    "Scan all enabled profiles on the daemon host once (requires --history-only)": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Scan failed for %s": {
       "in": [
         "internal/tui/resume.go"
@@ -15002,6 +15032,7 @@
     },
     "Scanning native sessions…": {
       "in": [
+        "internal/cli/import.go",
         "internal/tui/resume.go"
       ]
     },
@@ -16356,6 +16387,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Steer": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Steer & resume": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -16925,6 +16961,11 @@
     "Tab moves": {
       "in": [
         "internal/chat/components_dialog.go"
+      ]
+    },
+    "Tab to Ask or Steer · Alt+1-9 choose": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted": {
@@ -25180,7 +25221,8 @@
     },
     "the argument '%s' cannot be used with '%s'": {
       "in": [
-        "internal/cli/clapparse.go"
+        "internal/cli/clapparse.go",
+        "internal/cli/import.go"
       ]
     },
     "the argument '%s' cannot be used with:": {
@@ -26336,6 +26378,11 @@
     "voice dictation failed: %s": {
       "in": [
         "internal/chat/speech.go"
+      ]
+    },
+    "wait requires native=true": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "waiting": {

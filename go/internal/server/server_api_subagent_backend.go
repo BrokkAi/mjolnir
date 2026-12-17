@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -259,7 +260,7 @@ type SubagentBackend interface {
 	ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error)
 	// Bundle is a git bundle of the session's committed work.
 	Bundle(ctx context.Context, sessionID string) (BundleExport, error)
-	WikiSyncRequest(native bool) (client.WikiSyncStatus, error)
+	WikiSyncRequest(native bool) (history.SyncRequest, error)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error)
 	// RequestUI publishes a dashboard request (`mj ui`) to the attached
@@ -563,8 +564,8 @@ func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path st
 	return 0, ExportErrorRefused{Message: "file injection is unavailable"}
 }
 
-func (SubagentBackendDefaults) WikiSyncRequest(native bool) (client.WikiSyncStatus, error) {
-	return client.WikiSyncStatus{}, errors.New("session history sync is unavailable")
+func (SubagentBackendDefaults) WikiSyncRequest(native bool) (history.SyncRequest, error) {
+	return history.SyncRequest{}, errors.New("session history sync is unavailable")
 }
 
 func (SubagentBackendDefaults) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {

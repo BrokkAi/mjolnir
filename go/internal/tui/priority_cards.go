@@ -203,23 +203,23 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	}
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		flight, inFlight := state.inFlight[card.DecisionID]
-		_, _, hasChoice := dashboard.selectedDecisionOption(card)
-		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice && (active || !c.conversation), active, !c.conversation)
+		text, style := c.decisionStatusText(card, active)
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(text, row.Dx(), TruncatePlain), style))),
 			row,
 		)
 	})
 
-	replyRow := -1
-	if !c.conversation {
-		replyRow = c.addDecisionReply(stream, index, entry, active, blocked)
+	replyRow := len(stream.rows)
+	buttons := c.addDecisionReply(stream, index, entry, active, blocked)
+	if card.IsReviewCheckin() {
+		// Keep the longer check-in actions together above navigation.
+		c.addButtonRows(stream, index, entry, buttons)
+		buttons = nil
 	}
 
 	// Buttons: confirm a highlighted option, resume or open the session,
 	// dismiss, skip.
-	var buttons []streamButton
 	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
 		buttons = append(buttons, streamButton{
 			control(decisionControlConfirm),
@@ -243,33 +243,18 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	return replyRow
 }
 
-func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entry *NotificationEntry, active, blocked bool) int {
+func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entry *NotificationEntry, active, blocked bool) []streamButton {
 	dashboard := c.dashboard
 	state := &dashboard.notifications.decisions
 	card := entry.decision
-	// Check-ins put both actions below the draft. Translated button labels
-	// must never take columns from the editor or from navigation.
-	flight, inFlight := state.inFlight[card.DecisionID]
-	reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]
-	canSend := !blocked && reply != nil && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
-	send := streamButton{c.notificationControl(entry, CommandIdNotificationSend), l10n.T("Send"), canSend}
-	switch {
-	case inFlight && flight.done:
-		send.label = l10n.T("Sent")
-	case inFlight:
-		send.label = l10n.T("Sending…")
-	case card.IsReviewCheckin():
-		send.label = l10n.T("Steer & resume")
+	// Both surfaces edit the same draft. The conversation has its own
+	// navigation, so its controls must never change the Priority selection.
+	var input SurfaceControl = c.cardReplyControl(entry)
+	if c.conversation {
+		input = SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: true, Kind: decisionControlReply}
 	}
-
-	inlineSend := !card.IsReviewCheckin() && send.width()+1 < c.width
-	replyRow := len(stream.rows)
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		if inlineSend {
-			sendArea := uv.Rect(row.Max.X-send.width(), row.Min.Y, send.width(), 1)
-			c.drawButtons(frame, sendArea, entry, []streamButton{send})
-			row.Max.X = sendArea.Min.X - 1
-		}
+		dashboard.surfaceForm.Register(input, chat.ControlKindButton{}, row, !blocked)
 		label, labelWidth := quickReplyLabel()
 		if labelWidth < row.Dx() {
 			frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
@@ -277,19 +262,30 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 			row.Min.X += labelWidth
 		}
 		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
-		editor.DrawSingleLinePrompt(frame, row, !blocked && active && c.focused && !dashboard.ModalOpen())
-		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, row, !blocked)
+		editing := dashboard.focus.quickReplyField()
+		editor.DrawSingleLinePrompt(frame, row, editing && !blocked && active && c.focused && !dashboard.ModalOpen())
 	})
-
-	if !inlineSend && !card.Suspended {
-		var actions []streamButton
-		if card.IsReviewCheckin() {
-			actions = append(actions, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk}, l10n.T("Ask (keep paused)"), canSend})
-		}
-		c.addButtonRows(stream, index, entry, append(actions, send))
+	if card.Suspended {
+		return nil
 	}
-
-	return replyRow
+	askLabel, steerLabel := l10n.T("Ask"), l10n.T("Steer")
+	if card.IsReviewCheckin() {
+		askLabel, steerLabel = l10n.T("Ask (keep paused)"), l10n.T("Steer & resume")
+	}
+	if flight, ok := state.inFlight[card.DecisionID]; ok {
+		switch {
+		case flight.done:
+			steerLabel = l10n.T("Sent")
+		case flight.question:
+			askLabel = l10n.T("Sending…")
+		default:
+			steerLabel = l10n.T("Sending…")
+		}
+	}
+	canSend := dashboard.decisionCanSend(card)
+	steer := SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: c.conversation, Kind: decisionControlSteer}
+	ask := SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: c.conversation, Kind: decisionControlAsk}
+	return []streamButton{{ask, askLabel, canSend}, {steer, steerLabel, canSend}}
 }
 
 // notificationCardText is everything a notification card says above its
@@ -865,18 +861,45 @@ func wrappedRows(text string, width int) []chat.Line {
 	return rows
 }
 
+// Reveal the draft and as many of its actions as fit, moving only as far
+// as needed. On very short screens the editor itself takes priority.
+func decisionReplyScroll(top, height, reply, end int) int {
+	return min(reply, max(top, end-height))
+}
+
 // inlineDecisionPane owns the viewport and visible card identity. The inbox and session
 // share the decision body, selection, disclosures and pending response.
 type inlineDecisionPane struct {
-	area      uv.Rectangle
-	active    string // last painted decision, independent of layout and feed order
-	step      int    // explicit previous/next request, applied on the next draw
-	top, rows int
+	area              uv.Rectangle
+	active            string // last painted decision, independent of layout and feed order
+	step              int    // explicit previous/next request, applied on the next draw
+	top, rows, height int
+}
+
+// Keep a reading row above the editor and as many complete buttons as
+// fit. Leave overflow actions in the scrolling body. A wrapped button
+// has one hitbox, so it must stay entirely in one region.
+func (s *priorityStream) pinDecisionReply(reply, height int) []streamRow {
+	end := min(len(s.rows), reply+height-1)
+	if end < len(s.rows) {
+		for s.rows[end].buttonContinuation {
+			end--
+		}
+		footer := slices.Clone(s.rows[reply:end])
+		s.rows = slices.Delete(s.rows, reply, end)
+		return footer
+	}
+	if end-reply < height-1 {
+		reply-- // room for the status above the editor
+	}
+	footer := s.rows[reply:]
+	s.rows = s.rows[:reply]
+	return footer
 }
 
 func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Rectangle) uv.Rectangle {
 	id, ok := d.CurrentSessionID()
-	// The lower half must fit a border and at least one content row.
+	// The lower half must fit a top border, a scrolling row and the draft.
 	if !ok || available.Dy()/2 < 3 || available.Dx() < 5 {
 		return available
 	}
@@ -906,27 +929,41 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	if pane.active != card.DecisionID {
 		d.notifications.scrollbar.Clear()
 		d.notifications.decisions.qaArmed = ""
+		d.focus = d.focus.tabStop()
 		*pane = inlineDecisionPane{active: card.DecisionID}
 	}
-	focused := d.focus == FocusSessionDecisions
+	focused := d.focus.tabStop() == FocusSessionDecisions
 	panel := chat.Panel(focused).WithPadding(chat.Padding{Left: 1, Right: 1})
 	ctx := streamContext{dashboard: d, conversation: true, focused: focused, width: panel.Inner(available).Dx(), now: d.now()}
 	entry := d.decisionEntry(card)
 	var stream priorityStream
-	ctx.addDecisionCard(&stream, 0, &entry, focused, false)
-	pane.rows = len(stream.rows)
-	upper, area := chat.SplitConversation(available, pane.rows+2)
+	replyRow := ctx.addDecisionCard(&stream, 0, &entry, focused, false)
+	upper, area := chat.SplitConversation(available, len(stream.rows)+2)
+	if area.Dy() == 3 {
+		panel = panel.WithBorders(chat.BordersAll &^ chat.BordersBottom)
+	}
 	pane.area = area
-	ctx.viewport = panel.Inner(area)
-	height := ctx.viewport.Dy()
-	pane.top = min(max(0, pane.top), pane.rows-height)
+	body := panel.Inner(area)
+	footer := stream.pinDecisionReply(replyRow, body.Dy())
+	body.Max.Y -= len(footer)
+	pane.rows, pane.height = len(stream.rows), body.Dy()
+	pane.top = min(max(0, pane.top), pane.rows-pane.height)
+	if d.focus == FocusDecisionButton {
+		pane.top = stream.revealButton(pane.top, pane.height, replyRow, pane.rows)
+	}
 	frame.RenderWidget(panel, area)
 	if len(cards) > 1 {
 		d.drawCardSteps(frame, area, cardStepLabel(index, len(cards)), index, len(cards), pane.active)
 	}
-	for offset, row := range stream.rows[pane.top : pane.top+height] {
-		row.paint(frame, uv.Rect(ctx.viewport.Min.X, ctx.viewport.Min.Y+offset, ctx.width, 1))
+	paint := func(rows []streamRow, y int) {
+		// Wrapped button hit areas must stay inside their own region.
+		ctx.viewport = uv.Rect(body.Min.X, y, ctx.width, len(rows))
+		for offset, row := range rows {
+			row.paint(frame, uv.Rect(body.Min.X, y+offset, ctx.width, 1))
+		}
 	}
-	d.drawCardScrollbar(frame, area, ctx.viewport, &stream, pane.top)
+	paint(stream.rows[pane.top:pane.top+pane.height], body.Min.Y)
+	paint(footer, body.Max.Y)
+	d.drawCardScrollbar(frame, area, body, &stream, pane.top)
 	return upper
 }

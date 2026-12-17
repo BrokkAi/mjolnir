@@ -574,8 +574,9 @@ transcripts or child tool records. Usage totals include child sessions.
 
 On upgrade, Mjolnir reads archived conversations from the old SessionWiki
 `index.db` once and leaves the file untouched. Search results may be incomplete
-during import. To index native sessions from your harnesses, choose
-**Index native sessions** in the web viewer. Each request scans once.
+during import. To index native sessions for search without creating managed
+sessions, run `mj import --all --history-only` or choose **Index native sessions**
+in the web viewer. This scans enabled profiles on the daemon host once.
 Startup, searches and session stops do not trigger a native scan for indexing.
 
 Open the session dialog with `prefix+g` to search by title, project, ID or

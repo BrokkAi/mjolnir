@@ -205,6 +205,12 @@ func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context) (WikiSyncStatus,
 	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
 }
 
+// IndexNativeHistory waits on the original request. Replaying a lost
+// response could start another scan and report the wrong result.
+func (c *HttpDaemonClient) IndexNativeHistory(ctx context.Context) (WikiSyncStatus, error) {
+	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync?native=true&wait=true")
+}
+
 func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (WikiSyncStatus, error) {
 	return httpGetJSONQueryOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync/watch",
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})

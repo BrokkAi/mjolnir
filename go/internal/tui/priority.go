@@ -268,11 +268,11 @@ func (d *DashboardState) ShowSession() {
 func (d *DashboardState) normalizeFocus() {
 	switch d.mainView {
 	case MainViewPriority:
-		if d.focus == FocusPrompt || d.focus == FocusTranscript || d.focus == FocusSessionDecisions {
+		if d.focus == FocusPrompt || d.focus == FocusTranscript || d.focus.tabStop() == FocusSessionDecisions {
 			d.focus = FocusNotifications
 		}
 	case MainViewSession:
-		if d.focus == FocusNotifications {
+		if d.focus.tabStop() == FocusNotifications {
 			d.focus = FocusSessions
 		}
 	}
@@ -301,6 +301,9 @@ func (d *DashboardState) PriorityTab() PriorityTab {
 // SetPriorityTab shows a tab. Each tab keeps its own active card and scroll.
 func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
 	if d.notifications.priority.tab != tab {
+		if d.focus == FocusPriorityButton {
+			d.focus = FocusNotifications
+		}
 		d.notifications.scrollbar.Clear()
 		d.notifications.visiblePriorityEvents = nil
 	}
@@ -316,7 +319,11 @@ func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
 	state.scrollToEnd = toEnd
 	state.reveal = false
 	state.revealInput = false
-	d.focus = FocusNotifications
+	// Scrolling releases a focused action so it won't pull the viewport
+	// back to itself. Wheel events must preserve focus outside Priority.
+	if d.focus == FocusPriorityButton {
+		d.focus = FocusNotifications
+	}
 }
 
 // PriorityWaiting counts events since this dashboard last showed Activity.

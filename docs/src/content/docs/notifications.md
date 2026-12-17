@@ -23,7 +23,13 @@ Top-level agents use `propose_decision` to present an immutable headline and one
 
 Choose an option, send an inline Quick Reply, or dismiss an eligible card. The reply enters the session's durable mailbox as trusted user input: it reaches a running agent at its next tool boundary when hooks are configured, or wakes an idle session immediately. Agents can continue independent work while you decide. Decision Cards work independently of the GLiDE turn classifier.
 
-On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. In the terminal, Alt+k asks even with an option highlighted. **Steer & resume** sends an instruction and unlocks the review. Enter confirms a highlighted option in the terminal or sends your reply and resumes review when no option is highlighted.
+In the terminal, Priority and the conversation share the same Quick Reply draft for each decision. Pressing `Enter` in the text field does nothing. After typing, press `Tab` once to focus **Ask** or twice to focus **Steer**, then press `Enter`. Use `Shift+Tab` to move back. You can also click a button.
+
+**Ask** sends a question and keeps the card open. **Steer** sends your instructions and closes the card. Neither button selects an option. If you highlighted an option, tab to **Confirm** to send it with your note.
+
+In a conversation, Quick Reply stays visible as you scroll the decision. On short screens, the buttons that don't fit scroll with the card. Press `Esc` to return from a button to the field or from the field to card navigation. In card navigation, use the left and right arrows to switch cards. Press `Enter` to focus Quick Reply, even with an option highlighted. To confirm without a note, clear the draft first. The separate Prompt field stays available for messages unrelated to the decision.
+
+On a review check-in, **Ask (keep paused)** sends your Quick Reply as a question and leaves the card open. The agent can add its answer to the card. **Steer & resume** sends an instruction and unlocks the review.
 
 ## Priority in the terminal and Web UI
 

@@ -110,6 +110,13 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 				t.Fatalf("%s %d %s", path, r.Code, r.Body.String())
 			}
 		}
+		if action {
+			send(`{"action":"ask-decision-question","session_id":"lead","decision_id":"dec_action","request_id":"ask","question":"Why?"}`, 200, `"duplicate":false`)
+			card, err := store.LoadDecisionCard("lead", "dec_action")
+			if err != nil || card.Status != core.DecisionCardStatusOpen || len(card.UserQuestions) != 1 || card.UserQuestions[0].Question != "Why?" {
+				t.Fatalf("ordinary card after asking: %#v %v", card, err)
+			}
+		}
 		send(body, 200, `"duplicate":false`)
 		send(body, 200, `"duplicate":true`)
 		conflict := strings.Replace(body, `"option_id":"a"`, `"option_id":"a","note":"different"`, 1)
@@ -158,7 +165,7 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 		text       string
 	}{
 		{askPath, `{"request_id":"new","question":"Why?"}`, 409, "resume"},
-		{"/api/v1/sessions/lead/decisions/dec_suspended/ask", `{"request_id":"q","question":"Why?"}`, 400, "review check-in"},
+		{"/api/v1/sessions/lead/decisions/dec_suspended/ask", `{"request_id":"q","question":"Why?"}`, 409, "resume"},
 		{"/api/v1/sessions/lead/decisions/dec_suspended/respond", `{"kind":"option","option_id":"a"}`, 409, "resume"},
 		{"/api/v1/sessions/lead/decisions/dec_missing/respond", `{"kind":"dismiss"}`, 404, "not found"},
 		{"/api/v1/sessions/lead/decisions/dec_suspended/respond", `{"kind":"note"}`, 400, "invalid"},

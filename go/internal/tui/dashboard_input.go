@@ -79,7 +79,7 @@ func (d *DashboardState) HandleKey(key tea.KeyMsg) DashboardAction {
 // this key press to dismiss it.
 func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAction {
 	defer func() {
-		if d.focus != FocusNotifications && d.focus != FocusSessionDecisions {
+		if d.focus != FocusNotifications && d.focus.tabStop() != FocusSessionDecisions {
 			d.notifications.decisions.qaArmed = ""
 		}
 	}()
@@ -110,15 +110,15 @@ func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAct
 		return DashboardActionPasteFromClipboard{}
 	}
 	textFocused := d.textInputFocused()
-	cancelShortcut := chat.KeyPressCode(press) == 'c' &&
-		(press.Mod.Contains(tea.ModCtrl) || dashboardAccelerator(press.Mod))
+	code, mod := chat.NormalizeKey(chat.KeyPressCode(press), press.Mod)
+	cancelShortcut := code == 'c' && (mod.Contains(tea.ModCtrl) || dashboardAccelerator(mod))
 	if textFocused && cancelShortcut && d.componentModalOpen() {
 		return d.handleComponentEvent(tea.KeyPressMsg{Code: tea.KeyEscape})
 	}
 	// Ctrl-C belongs to the prompt or a text field. Everywhere else it is
 	// intentionally inert, including modal controls that happen to use the
 	// letter `c` for another purpose.
-	if cancelShortcut && (d.focus != FocusNotifications || d.componentModalOpen()) {
+	if cancelShortcut && (!d.focus.quickReplyField() || d.componentModalOpen()) {
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	}
@@ -145,12 +145,20 @@ func (d *DashboardState) PasteTarget() DashboardPasteTarget {
 		pane:     d.FocusedPane(),
 		focus:    d.focus,
 	}
-	if d.focus == FocusNotifications {
+	if d.focus.tabStop() == FocusNotifications {
+		if entry := d.activeNotification(); entry != nil && entry.decision != nil {
+			target.decisionID = entry.decision.DecisionID
+		}
 		if session, ok := d.DisplayedNotificationSessionID(); ok {
 			target.session = &session
 		}
 	} else if session, ok := d.CurrentSessionID(); ok {
 		target.session = &session
+		if d.focus.tabStop() == FocusSessionDecisions {
+			if card := d.sessionDecision(); card != nil {
+				target.decisionID = card.DecisionID
+			}
+		}
 	}
 	return target
 }
@@ -169,7 +177,7 @@ func (d *DashboardState) ApplyClipboardText(target *DashboardPasteTarget, text s
 // inputPasteTargetsEqual is DashboardPasteTarget's derived PartialEq.
 func inputPasteTargetsEqual(left, right *DashboardPasteTarget) bool {
 	if left.revision != right.revision || left.mode != right.mode ||
-		left.pane != right.pane || left.focus != right.focus ||
+		left.pane != right.pane || left.focus != right.focus || left.decisionID != right.decisionID ||
 		(left.session == nil) != (right.session == nil) {
 		return false
 	}
@@ -186,7 +194,15 @@ func (d *DashboardState) HandlePaste(pasted string) {
 		d.handleComponentEvent(tea.PasteMsg{Content: pasted})
 		return
 	}
-	if d.focus == FocusNotifications {
+	if d.focus.tabStop() == FocusSessionDecisions {
+		if card := d.sessionDecision(); card != nil && !d.decisionBlocked(card) {
+			d.decisionReplyMut(card.DecisionID, card.SessionID).paste(pasted)
+			d.focus = FocusDecisionReply
+		}
+		return
+	}
+	if d.focus.tabStop() == FocusNotifications {
+		d.focus = FocusNotifications
 		d.pasteNotificationReply(pasted)
 		return
 	}
@@ -207,7 +223,7 @@ func (d *DashboardState) FrameSurfaces() *chat.FrameSurfaces {
 
 func (d *DashboardState) HandleMouse(mouse tea.MouseMsg) DashboardAction {
 	defer func() {
-		if d.focus != FocusNotifications && d.focus != FocusSessionDecisions {
+		if d.focus != FocusNotifications && d.focus.tabStop() != FocusSessionDecisions {
 			d.notifications.decisions.qaArmed = ""
 		}
 	}()
@@ -327,7 +343,11 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	// Transfer the keyboard on press, before the scrollbar or a card button
 	// consumes the gesture. Enter must never send a draft after a choice.
 	if inputMouseLeftDown(mouse) && rectContains(d.inlineDecisions.area, column, row) {
-		d.focus = FocusSessionDecisions
+		if d.focus == FocusDecisionButton {
+			d.focus = FocusDecisionReply
+		} else if d.focus != FocusDecisionReply {
+			d.focus = FocusSessionDecisions
+		}
 		d.recordEventHandled()
 	}
 	switch pointer := d.notifications.scrollbar.HandleMouse(mouse).(type) {
@@ -339,6 +359,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		}
 		geometry, ok := d.notifications.scrollbar.Geometry()
 		toEnd := ok && geometry.MaxScroll > 0 && pointer.Offset >= geometry.MaxScroll
+		d.focus = FocusNotifications
 		d.scrollPriorityTo(pointer.Offset, toEnd)
 		d.recordEventHandled()
 		return DashboardActionNone{}
@@ -351,6 +372,9 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	case chat.ScrollbarPointerIgnored:
 	}
 	if wheel, ok := mouse.(tea.MouseWheelMsg); ok && uv.Pos(wheel.X, wheel.Y).In(d.inlineDecisions.area) {
+		if d.focus == FocusDecisionButton {
+			d.focus = FocusDecisionReply
+		}
 		switch {
 		case inputMouseWheel(mouse, tea.MouseWheelUp):
 			d.inlineDecisions.top = max(0, d.inlineDecisions.top-3)
@@ -604,7 +628,7 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 	if action := d.stoppedSubagentKey(press); action != nil {
 		return action
 	}
-	if d.focus == FocusSessionDecisions {
+	if d.focus.tabStop() == FocusSessionDecisions {
 		if action := d.sessionDecisionKey(press); action != nil {
 			d.recordEventHandled()
 			return action

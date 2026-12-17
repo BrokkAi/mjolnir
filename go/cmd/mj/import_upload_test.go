@@ -141,6 +141,33 @@ func TestCliImportUploadsClientHistoryToSeparateDaemonStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A history-only import scans the daemon's profile even before the
+	// first workspace exists. It must wait for searchable results.
+	rollout := filepath.Join(customHome, "sessions", "2026", "05", "06", "rollout-2026-05-06T12-00-00-019eb9b2-1466-7e93-8b85-5b596295e96b.jsonl")
+	if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(filepath.Join("..", "..", "internal", "mjimport", "nativeparser", "testdata", "codex", "rollout-2026-05-06T12-00-00-text-results.jsonl"), rollout)
+	scan := func() *exec.Cmd { return command(clientData, clientConfig, "import", "--all", "--history-only") }
+	runChecked(t, scan())
+	page, err := http.WikiSearch(ctx, "synthetic", 10, true, nil)
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].NativeID == nil || page.Rows[0].HelSessionID != nil {
+		t.Fatalf("expected searchable native history, got %+v, %v", page.Rows, err)
+	}
+	if workspaces, err := http.ListWorkspaces(ctx); err != nil || len(workspaces) != 0 {
+		t.Fatalf("workspaces after indexing: %+v, %v", workspaces, err)
+	}
+	if err := os.WriteFile(rollout, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := core.RunWithInput(scan(), nil)
+	if err != nil || failed.Status.Success() || !strings.Contains(string(failed.Stderr), "Index sync failed") {
+		t.Fatalf("damaged transcript: %v, %s, %v", failed.Status, failed.Stderr, err)
+	}
+	if err := os.Remove(rollout); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := http.CreateWorkspace(ctx, "imports"); err != nil {
 		t.Fatal(err)
 	}

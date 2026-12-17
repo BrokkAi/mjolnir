@@ -569,15 +569,26 @@ func (d *DashboardState) canEditNotificationReply(entry *NotificationEntry) bool
 // handleNotificationKey returns nil (Rust's None) when the key is not the
 // Notifications pane's to handle.
 func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAction {
-	if d.focus != FocusNotifications {
+	if d.focus.tabStop() != FocusNotifications {
 		return nil
 	}
-	// Bubble Tea reports crossterm's BackTab as Tab with Shift.
+	entry := d.activeNotification()
+	if d.focus == FocusPriorityButton && (entry == nil || entry.decision == nil || entry.decision.DecisionID != d.notifications.decisions.button.DecisionID) {
+		d.focus = FocusNotifications
+		if readPaneKey(key).code == tea.KeyEnter {
+			return DashboardActionNone{}
+		}
+	}
+	if entry != nil && entry.decision != nil {
+		if action := d.handleDecisionKey(key, entry.decision, false); action != nil {
+			d.recordEventHandled()
+			return action
+		}
+	}
 	if key.Code == tea.KeyTab {
 		d.CycleFocus(key.Mod.Contains(tea.ModShift))
 		return DashboardActionNone{}
 	}
-	entry := d.activeNotification()
 	if entry == nil {
 		return nil
 	}
@@ -589,14 +600,6 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
-	if card := entry.decision; card != nil && card.IsReviewCheckin() && key.Mod == tea.ModAlt && (key.Code == 'k' || key.Code == 'K') {
-		d.recordEventHandled()
-		return d.activateDecisionControl(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlAsk})
-	}
-	if card := entry.decision; card != nil && d.handleDecisionKey(key, card) {
-		d.recordEventHandled()
-		return DashboardActionNone{}
-	}
 	if !d.canEditNotificationReply(entry) {
 		d.recordEventHandled()
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -605,10 +608,26 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		return DashboardActionNone{}
 	}
 	reply := d.replyMut(entry.identity(), sessionID)
+	if action := d.editQuickReply(reply, key); action != nil {
+		d.revealPriorityInput()
+		d.recordEventHandled()
+		return action
+	}
+	if command, ok := paneCommandForKey(key, d.focus); ok {
+		return d.runAvailableCommand(command)
+	}
+	d.revealPriorityInput()
+	d.recordEventHandled()
+	return DashboardActionNone{}
+}
+
+func (d *DashboardState) editQuickReply(reply *QuickReply, key tea.KeyPressMsg) DashboardAction {
 	before := reply.editor.SingleLinePromptText()
 	result := reply.editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
 	if reply.editor.SingleLinePromptText() != before {
 		reply.askID = ""
+		// Modified keys can edit the text without claiming the key.
+		result.Consumed = true
 	}
 	switch action := result.Action.(type) {
 	case chat.ChatActionCycleFocus:
@@ -618,13 +637,17 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 	default:
 	}
 	if !result.Consumed {
-		if command, ok := paneCommandForKey(key, d.focus); ok {
-			return d.runAvailableCommand(command)
-		}
+		return nil
 	}
-	d.revealPriorityInput()
-	d.recordEventHandled()
 	return DashboardActionNone{}
+}
+
+func (reply *QuickReply) paste(text string) {
+	before := reply.editor.SingleLinePromptText()
+	reply.editor.PasteSingleLinePrompt(text)
+	if reply.editor.SingleLinePromptText() != before {
+		reply.askID = ""
+	}
 }
 
 // revealPriorityInput keeps the active card's Quick Reply in view while the
@@ -640,11 +663,7 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	}
 	if entry := d.activeNotification(); entry != nil && d.canEditNotificationReply(entry) {
 		reply := d.replyMut(entry.identity(), d.notificationDestination(entry))
-		before := reply.editor.SingleLinePromptText()
-		reply.editor.PasteSingleLinePrompt(text)
-		if reply.editor.SingleLinePromptText() != before {
-			reply.askID = ""
-		}
+		reply.paste(text)
 		d.revealPriorityInput()
 	}
 }
@@ -2067,7 +2086,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 	}
 	blank := strings.TrimSpace(text) == ""
 	if identity.key.decisionID != "" {
-		if action, handled := d.activateDecision(gesture, blank); handled {
+		if action, handled := d.activateDecision(gesture); handled {
 			return action
 		}
 	}
@@ -2265,12 +2284,7 @@ func (d *DashboardState) AutoscrollNotificationSelection(direction int8) {
 // scrollNotification moves the stream by delta rows. The next frame clamps it
 // to the stream's end.
 func (d *DashboardState) scrollNotification(delta int16) {
-	state := d.notifications.priority.current()
-	state.scroll = max(state.scroll+int(delta), 0)
-	state.reveal, state.revealInput, state.scrollToEnd = false, false, false
-	// An explicit scroll moves freely, and until a frame draws it the card the
-	// keyboard is on may be out of sight.
-	state.anchor, state.scrollPending = nil, true
+	d.scrollPriorityTo(d.notifications.priority.current().scroll+int(delta), false)
 }
 
 // priorityScrollUnseen is whether the stream was scrolled since the last frame

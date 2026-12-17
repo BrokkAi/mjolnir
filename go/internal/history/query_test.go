@@ -923,7 +923,7 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 }
 
 func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
-	s := w.RequestSync(native)
+	s := w.RequestSync(native).WikiSyncStatus
 	target := *s.Target
 	for s.Finished < target {
 		var err error
@@ -939,6 +939,49 @@ func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
 		return fmt.Errorf("missing history result: %+v", s)
 	}
 	return nil
+}
+
+// A web request can start and finish a second pass before a CLI caller
+// receives the first result. Both callers on the first pass need its error.
+func TestNativeScanWaitersKeepTheirOwnOutcome(t *testing.T) {
+	w := SpawnWikiIndexer()
+	first, joined := w.RequestSync(true), w.RequestSync(true)
+	runHistoryPass(t.Context(), w.native, "native", func(context.Context) error { return errors.New("damaged") })
+	next := w.RequestSync(true)
+	runHistoryPass(t.Context(), w.native, "native", func(context.Context) error { return nil })
+	for _, request := range []SyncRequest{first, joined} {
+		got, err := request.WaitNative(t.Context())
+		if err != nil || got.Finished != *first.Target || got.Outcome != (client.WikiSyncOutcomeFailed{Reason: "damaged"}) {
+			t.Fatalf("lost original result: %+v, %v", got, err)
+		}
+	}
+	if got, err := next.WaitNative(t.Context()); err != nil || got.Successful != *next.Target || got.Successful <= *first.Target {
+		t.Fatalf("retry: %+v, %v", got, err)
+	}
+}
+
+func TestNativeScanOnlyOpensSharedOpenCodeStoreForEnabledProfiles(t *testing.T) {
+	isolatedHistory(t)
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("OPENCODE_DB", "")
+	dir := filepath.Join(data, "opencode")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "opencode.db"), []byte("broken store"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	if err := pollAdapters(t.Context(), nativeAdapters(&config)); err != nil {
+		t.Fatalf("unconfigured store was scanned: %v", err)
+	}
+	for _, name := range []string{"one", "two"} {
+		config.Profiles[name] = core.NewHarnessProfile(core.HarnessKindOpenCode, t.TempDir())
+	}
+	if err := pollAdapters(t.Context(), nativeAdapters(&config)); err == nil || strings.Count(err.Error(), "opencode:") != 1 {
+		t.Fatalf("expected one failed inventory of the shared store, got %v", err)
+	}
 }
 
 func TestNativeHistoryRequiresExplicitSync(t *testing.T) {

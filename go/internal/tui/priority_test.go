@@ -408,9 +408,9 @@ func TestAReviewCheckinHasNoDismissal(t *testing.T) {
 		t.Fatal("a response was sent")
 	}
 
-	// Choosing an option still answers it.
+	// The selected option can still be sent by tabbing to Confirm.
 	dashboard.HandleKey(altKey('1'))
-	action := dashboard.HandleKey(key(tea.KeyEnter))
+	action := tabDecisionAction(dashboard, 1)
 	respond, ok := action.(DashboardActionRespondDecision)
 	if !ok || respond.DecisionID != "dec_review" || respond.OptionID != "continue" {
 		t.Fatalf("action %#v", action)
@@ -2104,7 +2104,8 @@ func TestScrollingTheActiveCardOffScreenMovesTheKeyboardToACardInView(t *testing
 		t.Fatal("option 2 was not chosen on dec_1")
 	}
 
-	// Scroll until the first card is wholly above the window.
+	// Focus Confirm, then scroll until the first card is wholly above the window.
+	dashboard.HandleKey(key(tea.KeyTab))
 	for range 20 {
 		dashboard.wheelPriority(-1)
 	}
@@ -2126,18 +2127,15 @@ func TestScrollingTheActiveCardOffScreenMovesTheKeyboardToACardInView(t *testing
 		t.Fatal("the choice on dec_1 was dropped")
 	}
 
-	// Within one batch of input, before any frame shows the scroll, the same
-	// key does nothing but ask for the card to be brought back.
-	// (Enter on a card with nothing chosen opened its session; come back.)
-	dashboard.ShowPriority()
-	dashboard.focus = FocusNotifications
+	// Within one batch of input, before any frame shows the scroll,
+	// trying to confirm must bring the card back without submitting.
 	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_1"})
 	dashboard.notifications.priority.current().reveal = true
 	terminal.drawPriority(dashboard, chats)
 	for range 20 {
 		dashboard.wheelPriority(-1)
 	}
-	action = dashboard.HandleKey(key(tea.KeyEnter))
+	action = tabDecisionAction(dashboard, 1)
 	if _, confirmed := action.(DashboardActionRespondDecision); confirmed || action != (DashboardActionNone{}) {
 		t.Fatalf("Enter in the same batch as the scroll did %#v", action)
 	}

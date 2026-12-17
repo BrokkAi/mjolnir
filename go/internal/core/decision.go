@@ -372,10 +372,8 @@ func ValidateDecisionDelivery(c DecisionCard) error {
 			return fmt.Errorf("cannot deliver option %q: %w", option.ID, err)
 		}
 	}
-	if c.IsReviewCheckin() {
-		if _, err := ValidateDecisionQuestion(c, "?", 1, c.CreatedAtMs); err != nil {
-			return fmt.Errorf("cannot deliver a check-in question: %w", err)
-		}
+	if _, err := ValidateDecisionQuestion(c, "?", 1, c.CreatedAtMs); err != nil {
+		return fmt.Errorf("cannot deliver a decision question: %w", err)
 	}
 	return nil
 }
@@ -387,13 +385,14 @@ func quoteDecision(s string) string {
 
 // ValidateDecisionQuestion creates user mail without a terminal decision receipt.
 func ValidateDecisionQuestion(c DecisionCard, question string, seq, now int64) (MailboxEvent, error) {
-	if !c.IsReviewCheckin() {
-		return MailboxEvent{}, InvalidDecisionResponse("clarifying questions are only supported on review check-in cards")
-	}
 	if strings.TrimSpace(question) == "" {
 		return MailboxEvent{}, InvalidDecisionResponse("question required")
 	}
-	text := "The user asks about open review check-in " + quoteDecision(c.DecisionID) + ". This question grants no approval. Keep the review paused. Answer on the open card with append_decision_context. Only if the options change, withdraw_decision and propose_decision with review_checkin: true. A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
+	subject, guidance, replacement := "decision", "Keep the decision open.", "propose_decision"
+	if c.IsReviewCheckin() {
+		subject, guidance, replacement = "review check-in", "Keep the review paused.", "propose_decision with review_checkin: true"
+	}
+	text := "The user asks about open " + subject + " " + quoteDecision(c.DecisionID) + ". This question grants no approval. " + guidance + " Answer on the open card with append_decision_context. Only if the options change, withdraw_decision and " + replacement + ". A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
 	event := MailboxEvent{Key: fmt.Sprintf("decision-question:%s:%d", c.DecisionID, seq), Source: "decision-question", Wake: true, CreatedAtMs: uint64(max(now, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: text}}
 	return event, ValidateDecisionResponseBudget(event)
 }

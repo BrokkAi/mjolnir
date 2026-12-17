@@ -1132,7 +1132,28 @@ const (
 	FocusTranscript
 	FocusPrompt
 	FocusSessionDecisions
+	FocusDecisionReply
+	FocusDecisionButton
+	FocusPriorityButton
 )
+
+// Priority edits the active card directly. In conversation the card
+// has a separate navigation focus. Neither button focus owns text.
+func (f Focus) quickReplyField() bool {
+	return f == FocusNotifications || f == FocusDecisionReply
+}
+
+// Decision controls live inside their pane's place in the dashboard
+// Tab ring. Re-entering the pane never re-arms a reply button.
+func (f Focus) tabStop() Focus {
+	if f == FocusDecisionReply || f == FocusDecisionButton {
+		return FocusSessionDecisions
+	}
+	if f == FocusPriorityButton {
+		return FocusNotifications
+	}
+	return f
+}
 
 // SupportPane is a dashboard pane whose height the user can control.
 type SupportPane uint8
@@ -1295,11 +1316,12 @@ func cycleControl[T comparable](current T, order []T, reverse bool) T {
 // DashboardPasteTarget is the identity of the dashboard input which requested
 // a background text paste.
 type DashboardPasteTarget struct {
-	revision uint64
-	mode     reflect.Type
-	session  *string
-	pane     PaneId
-	focus    Focus
+	decisionID string
+	revision   uint64
+	mode       reflect.Type
+	session    *string
+	pane       PaneId
+	focus      Focus
 }
 
 // quotaRenderedSelection is the selected quota row and the first and last

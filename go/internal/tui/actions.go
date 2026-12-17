@@ -341,7 +341,7 @@ func (h KeyHint) acceptsFocus(focus Focus) bool {
 	if !chat.IsCharKeyCode(h.code) {
 		return true
 	}
-	switch focus {
+	switch focus.tabStop() {
 	case FocusPrompt:
 		return false
 	case FocusNotifications, FocusTranscript, FocusSessionDecisions:
@@ -2027,10 +2027,26 @@ func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 	if dashboard.NotificationFormOwnsKeyboard() {
 		return "", false
 	}
+	var card *core.DecisionCard
+	if dashboard.focus.tabStop() == FocusNotifications {
+		if entry := dashboard.activeNotification(); entry != nil {
+			card = entry.decision
+		}
+	} else if dashboard.focus == FocusDecisionReply || dashboard.focus == FocusDecisionButton {
+		card = dashboard.sessionDecision()
+	}
+	if card != nil {
+		if _, ok := dashboard.nextDecisionControl(card, false); ok {
+			return l10n.T("actions"), true
+		}
+	}
 	return l10n.T("pane"), true
 }
 
 func notificationReplyAvailable(dashboard *DashboardState) Availability {
+	if entry := dashboard.activeNotification(); entry != nil && entry.decision != nil {
+		return AvailabilityHidden{}
+	}
 	if _, ok := dashboard.NotificationFormSession(); ok {
 		return AvailabilityHidden{}
 	}
@@ -2098,7 +2114,7 @@ func scopeApplies(scope Scope, focus Focus) bool {
 	case ScopeQuota:
 		return focus == FocusQuota
 	case ScopeNotifications:
-		return focus == FocusNotifications
+		return focus.tabStop() == FocusNotifications
 	}
 	return false
 }

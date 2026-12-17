@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -42,6 +43,8 @@ const (
 	decisionControlQA
 	decisionControlConfirm
 	decisionControlAsk
+	decisionControlReply
+	decisionControlSteer
 	decisionControlResume
 	decisionControlDismiss
 )
@@ -74,6 +77,8 @@ type decisionInFlight struct {
 // decisionPaneState is the pane's client-local state for Decision Cards,
 // keyed by decision id. It is pruned when the daemon stops publishing a card.
 type decisionPaneState struct {
+	// Only a button focus may activate this exact card and action.
+	button SurfaceControlDecision
 	// selected is the option highlighted for confirmation. Selecting never
 	// submits.
 	selected map[string]string
@@ -258,9 +263,11 @@ func decisionKeyDigit(key tea.KeyPressMsg) (int, bool) {
 	return int(character - '0'), character >= '1' && character <= '9'
 }
 
-func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.DecisionCard) bool {
+func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.DecisionCard, conversation bool) DashboardAction {
 	state := &d.notifications.decisions
 	state.ensure()
+	pressed := readPaneKey(key)
+	key.Mod, key.Code = pressed.modifiers, pressed.code
 	digit, isDigit := decisionKeyDigit(key)
 	if state.qaArmed != "" && state.qaArmed != card.DecisionID {
 		state.qaArmed = ""
@@ -268,26 +275,35 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 	if state.qaArmed == card.DecisionID {
 		state.qaArmed = ""
 		if key.Code == tea.KeyEscape {
-			return true
+			return DashboardActionNone{}
 		}
 		if isDigit {
 			if digit <= len(card.ContextQA) {
 				d.toggleDecisionContext(card, digit-1)
 			}
-			return true
+			return DashboardActionNone{}
 		}
+	}
+	if action := d.decisionReplyKey(pressed, key.IsRepeat, card, conversation); action != nil {
+		return action
+	}
+	// Decision drafts have no prompt history service. Do not let the
+	// editor enter a search that can never get a result.
+	editorKey := standbyPromptKey(key).Key()
+	if code, mod := chat.NormalizeKey(editorKey.Code, editorKey.Mod); code == 'r' && mod.Contains(tea.ModCtrl) {
+		return DashboardActionNone{}
 	}
 	if key.Mod == tea.ModAlt && isDigit {
 		if !card.Suspended && digit <= len(card.Options) {
 			d.toggleDecisionOption(card, digit-1)
 		}
-		return true
+		return DashboardActionNone{}
 	}
 	if key.Mod == tea.ModAlt && (key.Code == 'q' || key.Code == 'Q') && len(card.ContextQA) > 0 {
 		state.qaArmed = card.DecisionID
-		return true
+		return DashboardActionNone{}
 	}
-	return false
+	return nil
 }
 
 func decisionQAKey(items []core.DecisionQA, index int) string {
@@ -350,40 +366,16 @@ func (d *DashboardState) selectedDecisionOption(card *core.DecisionCard) (core.D
 	return core.DecisionOption{}, 0, false
 }
 
-// activateDecision handles the commands that mean something different on a
-// Decision Card. It reports false for those the generic card code handles
-// (Go to Session, Skip, and Enter on an empty draft with nothing chosen).
-func (d *DashboardState) activateDecision(gesture NotificationGesture, blank bool) (DashboardAction, bool) {
+// Decision cards submit through their own buttons. The generic
+// notification commands must never submit or open one on Enter.
+func (d *DashboardState) activateDecision(gesture NotificationGesture) (DashboardAction, bool) {
 	card := d.decisionCard(gesture.identity.key.decisionID)
 	if card == nil {
 		return DashboardActionNone{}, true
 	}
 	switch gesture.command {
-	case CommandIdNotificationSend:
-		// The Send button beside Quick Reply sends the draft as a note, and
-		// only a draft: confirming a highlighted option is Enter, or its own
-		// button.
-		if blank {
-			return DashboardActionNone{}, true
-		}
-		if card.Suspended {
-			d.SetNotice(l10n.T(decisionSuspendedHint))
-			return DashboardActionNone{}, true
-		}
-		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
-	case CommandIdNotificationDefault:
-		option, _, chosen := d.selectedDecisionOption(card)
-		if blank && !chosen {
-			return nil, false
-		}
-		if card.Suspended {
-			d.SetNotice(l10n.T(decisionSuspendedHint))
-			return DashboardActionNone{}, true
-		}
-		if chosen {
-			return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, strings.TrimSpace(gesture.text)), true
-		}
-		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
+	case CommandIdNotificationSend, CommandIdNotificationDefault:
+		return DashboardActionNone{}, true
 	case CommandIdNotificationClear:
 		return d.dismissDecision(card), true
 	case CommandIdNotificationIgnoreSession,
@@ -423,7 +415,7 @@ func (d *DashboardState) submitDecision(
 	}
 	commandID, err := client.NewCommandID("decision-response")
 	if err != nil {
-		state.errors[card.DecisionID] = l10n.F("Could not send: %v", err)
+		d.decisionFailure(card.DecisionID, l10n.F("Could not send: %v", err))
 		return DashboardActionNone{}
 	}
 	state.inFlight[card.DecisionID] = decisionInFlight{commandID: commandID, kind: kind, text: note}
@@ -439,7 +431,7 @@ func (d *DashboardState) submitDecision(
 }
 
 func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) DashboardAction {
-	if !card.IsReviewCheckin() || d.decisionBlocked(card) {
+	if d.decisionBlocked(card) {
 		return DashboardActionNone{}
 	}
 	id := card.DecisionID
@@ -451,7 +443,7 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 	state := &d.notifications.decisions
 	cmd, err := client.NewCommandID("decision-question")
 	if err != nil {
-		state.errors[id] = l10n.F("Could not send: %v", err)
+		d.decisionFailure(id, l10n.F("Could not send: %v", err))
 		return DashboardActionNone{}
 	}
 	if reply.askID == "" {
@@ -462,21 +454,30 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 	return DashboardActionAskDecisionQuestion{SessionID: card.SessionID, DecisionID: id, CommandID: cmd, RequestID: reply.askID, Question: text}
 }
 
-// activateDecisionControl runs a click on one of the card's own controls.
+// Returning from a button must reveal the editor even when the two
+// controls cannot fit together. Conversation drafts are already pinned.
+func (d *DashboardState) focusDecisionReply(conversation bool) {
+	if conversation {
+		d.focus = FocusDecisionReply
+		return
+	}
+	d.focus = FocusNotifications
+	d.revealPriorityInput()
+}
+
+// activateDecisionControl runs a card control by click or keyboard.
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
 	card := d.decisionCard(control.DecisionID)
 	if card == nil {
 		return DashboardActionNone{}
 	}
+	replyAction := control.Kind == decisionControlAsk || control.Kind == decisionControlSteer || control.Kind == decisionControlConfirm
 	if control.Conversation {
-		if d.inlineDecisions.area.Empty() || control.DecisionID != d.inlineDecisions.active || d.inlineDecisions.step != 0 {
-			return DashboardActionNone{}
-		}
-		if id, ok := d.CurrentSessionID(); !ok || id != card.SessionID || !d.ChatInputAvailable(id) {
+		if card != d.sessionDecision() {
 			return DashboardActionNone{}
 		}
 	} else {
-		if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
+		if (replyAction || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
 			d.notifications.priority.current().reveal = true
 			return DashboardActionNone{}
 		}
@@ -485,11 +486,23 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		}
 		d.focus = FocusNotifications
 	}
+	if replyAction {
+		d.focusDecisionReply(control.Conversation)
+	}
 	switch control.Kind {
 	case decisionControlOption:
 		d.toggleDecisionOption(card, control.Index)
 	case decisionControlQA:
 		d.toggleDecisionContext(card, control.Index)
+	case decisionControlReply:
+		if !d.decisionBlocked(card) {
+			d.focusDecisionReply(control.Conversation)
+		}
+	case decisionControlSteer:
+		text := d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText()
+		if strings.TrimSpace(text) != "" {
+			return d.submitDecision(card, core.DecisionResponseKindNote, "", text)
+		}
 	case decisionControlAsk:
 		return d.submitDecisionQuestion(card)
 	case decisionControlConfirm:
@@ -497,10 +510,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		if !chosen {
 			return DashboardActionNone{}
 		}
-		var note string
-		if !control.Conversation {
-			note = strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
-		}
+		note := strings.TrimSpace(d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText())
 		return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, note)
 	case decisionControlDismiss:
 		return d.dismissDecision(card)
@@ -524,7 +534,7 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 	reply := state.replies[decisionReplyKeyPrefix+decisionID]
 	if result != nil {
 		delete(state.inFlight, decisionID)
-		state.errors[decisionID] = decisionFailureText(result)
+		d.decisionFailure(decisionID, decisionFailureText(result))
 		return true
 	}
 	if flight.question {
@@ -539,6 +549,13 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 		reply.askID = ""
 	}
 	return true
+}
+
+// The status row can be above the viewport even while the buttons are
+// visible. Report failures in the shared notice bar and keep them on the card.
+func (d *DashboardState) decisionFailure(id, message string) {
+	d.notifications.decisions.errors[id] = message
+	d.SetFailureNotice(message)
 }
 
 func decisionFailureText(err error) string {
@@ -922,14 +939,10 @@ func decisionAge(nowMs, createdMs int64) string {
 	}
 }
 
-func decisionStatusText(
-	dashboard *DashboardState,
-	card *core.DecisionCard,
-	flight decisionInFlight,
-	inFlight, hasChoice, active, quickReply bool,
-) (string, chat.Style) {
+func (c *streamContext) decisionStatusText(card *core.DecisionCard, active bool) (string, chat.Style) {
 	palette := chat.ThemePalette()
-	state := &dashboard.notifications.decisions
+	state := &c.dashboard.notifications.decisions
+	flight, inFlight := state.inFlight[card.DecisionID]
 	switch {
 	case inFlight && flight.done:
 		return l10n.T("Sent — waiting for the card to clear."), chat.Muted()
@@ -945,17 +958,20 @@ func decisionStatusText(
 	if active && state.qaArmed == card.DecisionID {
 		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
-	if hasChoice {
-		_, index, _ := dashboard.selectedDecisionOption(card)
-		return l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
+	navigation := c.conversation && c.dashboard.focus == FocusSessionDecisions
+	if _, index, chosen := c.dashboard.selectedDecisionOption(card); chosen && (active || !c.conversation) {
+		if !navigation {
+			return l10n.F("Option %d chosen · Tab to actions · Alt+%d clears", index+1, index+1), chat.Muted()
+		}
+		return l10n.F("Option %d chosen · Enter edit reply · Alt+%d clears", index+1, index+1), chat.Muted()
 	}
 	// The keys act on the active card, so only it advertises them.
 	if !active {
 		return "", chat.Muted()
 	}
-	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
-	if quickReply && card.IsReviewCheckin() {
-		hints[0] = l10n.T("Alt+k ask · Enter steer & resume · Alt+1-9 choose")
+	hints := []string{l10n.T("Tab to Ask or Steer · Alt+1-9 choose")}
+	if navigation {
+		hints[0] = l10n.T("Enter edit reply · Alt+1-9 choose")
 	}
 	if len(card.ContextQA) > 0 {
 		hints = append(hints, l10n.T("Alt+q 1-9 context"))
@@ -963,38 +979,152 @@ func decisionStatusText(
 	return strings.Join(hints, " · "), chat.Muted()
 }
 
-// sessionDecisionKey uses the last painted card identity, so a feed update
-// between frames cannot redirect a confirmation to its replacement.
-func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
+// sessionDecision uses the last painted card identity, so a feed update
+// between frames cannot redirect a reply to its replacement.
+func (d *DashboardState) sessionDecision() *core.DecisionCard {
 	pane := &d.inlineDecisions
 	id, ok := d.CurrentSessionID()
-	if !ok || pane.area.Empty() || !d.ChatInputAvailable(id) {
+	if !ok || pane.area.Empty() || pane.step != 0 || !d.ChatInputAvailable(id) {
 		return nil
 	}
 	card := d.decisionCard(pane.active)
-	if card == nil || card.SessionID != id || pane.step != 0 {
-		// No card owns this key until the next draw. The dashboard still
-		// handles pane navigation, including Tab in the same input batch.
+	if card == nil || card.SessionID != id {
 		return nil
 	}
+	return card
+}
+
+func (d *DashboardState) decisionCanSend(card *core.DecisionCard) bool {
+	reply := d.notifications.decisions.replies[decisionReplyKeyPrefix+card.DecisionID]
+	return !d.decisionBlocked(card) && reply != nil && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
+}
+
+// The editor and enabled buttons are consecutive stops. At either end,
+// Tab continues around the dashboard's pane ring.
+func (d *DashboardState) nextDecisionControl(card *core.DecisionCard, reverse bool) (decisionControlKind, bool) {
+	order := []decisionControlKind{decisionControlReply}
+	if d.decisionCanSend(card) {
+		order = append(order, decisionControlAsk, decisionControlSteer)
+	}
+	if _, _, chosen := d.selectedDecisionOption(card); chosen && !d.decisionBlocked(card) {
+		order = append(order, decisionControlConfirm)
+	}
+	index := 0
+	if d.focus == FocusPriorityButton || d.focus == FocusDecisionButton {
+		index = slices.Index(order, d.notifications.decisions.button.Kind)
+	}
+	if reverse {
+		index--
+	} else {
+		index++
+	}
+	if index < 0 || index >= len(order) {
+		return 0, false
+	}
+	return order[index], true
+}
+
+// Both views use the same order and activate the same controls as a
+// click. Focus names a specific card so it cannot follow a replacement.
+func (d *DashboardState) decisionReplyKey(pressed paneKey, repeat bool, card *core.DecisionCard, conversation bool) DashboardAction {
+	field, button := FocusNotifications, FocusPriorityButton
+	if conversation {
+		field, button = FocusDecisionReply, FocusDecisionButton
+	}
+	if d.focus != field && d.focus != button {
+		return nil
+	}
+	target := &d.notifications.decisions.button
+	switch pressed.code {
+	case tea.KeyEnter:
+		if d.focus != button || pressed.modifiers != 0 || repeat || target.DecisionID != card.DecisionID {
+			return DashboardActionNone{}
+		}
+		return d.activateDecisionControl(*target)
+	case tea.KeyTab:
+		next, ok := d.nextDecisionControl(card, pressed.backTab)
+		switch {
+		case !ok:
+			d.CycleFocus(pressed.backTab)
+		case next == decisionControlReply:
+			d.focusDecisionReply(conversation)
+		default:
+			d.focus = button
+			*target = SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: conversation, Kind: next}
+			if !conversation {
+				d.revealPriorityInput()
+			}
+		}
+		return DashboardActionNone{}
+	default:
+		if d.focus == button {
+			d.focusDecisionReply(conversation)
+			if pressed.code == tea.KeyEscape {
+				return DashboardActionNone{}
+			}
+		}
+		return nil
+	}
+}
+
+func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction {
+	card := d.sessionDecision()
+	if card == nil {
+		// Tab still navigates panes during a card change.
+		return nil
+	}
+	if action := d.handleDecisionKey(key, card, true); action != nil {
+		return action
+	}
+	pane := &d.inlineDecisions
 	pressed := readPaneKey(key)
-	key.Mod = pressed.modifiers
-	key.Code = pressed.code
-	if d.handleDecisionKey(key, card) {
+	switch pressed.code {
+	case tea.KeyTab:
+		return nil
+	case tea.KeyEscape:
+		if d.focus != FocusDecisionReply {
+			return nil
+		}
+		d.focus = FocusSessionDecisions
 		return DashboardActionNone{}
 	}
-	if key.Mod != 0 {
+
+	// Typing starts an edit from navigation. Readline shortcuts must
+	// never change a saved draft before the editor has focus.
+	editable := !d.decisionBlocked(card)
+	if editable && pressed.modifiers&^tea.ModShift == 0 && unicode.IsPrint(pressed.code) {
+		d.focus = FocusDecisionReply
+	}
+	// The pane owns scrolling. Cursor keys belong to the editor even
+	// while delivery locks it.
+	scroll := pressed.code == tea.KeyUp || pressed.code == tea.KeyDown ||
+		pressed.code == tea.KeyPgUp || pressed.code == tea.KeyPgDown
+	if d.focus == FocusDecisionReply && !scroll {
+		if editable {
+			reply := d.decisionReplyMut(card.DecisionID, card.SessionID)
+			if action := d.editQuickReply(reply, key); action != nil {
+				return action
+			}
+		}
+		// Leave dashboard accelerators available, but never interpret
+		// typing into a locked field as a dashboard command.
+		if pressed.modifiers&^tea.ModShift == 0 || key.IsRepeat {
+			return DashboardActionNone{}
+		}
 		return nil
 	}
-	height := pane.area.Dy() - 2
-	switch key.Code {
+	if pressed.modifiers != 0 {
+		return nil
+	}
+	height := pane.height
+	switch pressed.code {
 	case tea.KeyLeft:
 		pane.step = -1
 	case tea.KeyRight:
 		pane.step = 1
-	case tea.KeyUp, 'k':
+	case tea.KeyUp:
 		pane.top--
-	case tea.KeyDown, 'j':
+	case tea.KeyDown:
 		pane.top++
 	case tea.KeyPgUp:
 		pane.top -= height
@@ -1005,11 +1135,13 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	case tea.KeyEnd:
 		pane.top = pane.rows - height
 	case tea.KeyEnter:
-		kind := decisionControlConfirm
-		if card.Suspended {
-			kind = decisionControlResume
+		if key.IsRepeat {
+			return DashboardActionNone{}
 		}
-		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: kind})
+		if card.Suspended {
+			return d.BeginResumeFor(card.SessionID)
+		}
+		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: decisionControlReply})
 	default:
 		return nil
 	}

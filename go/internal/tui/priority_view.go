@@ -94,11 +94,13 @@ type streamRow struct {
 	// can be selected and copied. A line that wraps takes several rows: the
 	// first carries the text and the rest are continuation rows, so a copy
 	// joins what wrapping split.
-	text           string
-	continuation   bool
-	selectable     *chat.SelectableText
-	selectionWidth int
-	textHash       uint64
+	text               string
+	continuation       bool
+	selectable         *chat.SelectableText
+	selectionWidth     int
+	textHash           uint64
+	focusedButton      bool
+	buttonContinuation bool // part of the same wrapped hitbox as the previous row
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
@@ -251,7 +253,15 @@ type streamButton struct {
 
 func (b streamButton) width() int { return cellWidth(b.label) + 2 }
 
-func (b streamButton) style() chat.Style {
+func (c *streamContext) buttonFocused(b streamButton) bool {
+	d := c.dashboard
+	return b.enabled && (d.focus == FocusDecisionButton || d.focus == FocusPriorityButton) && b.control == d.notifications.decisions.button
+}
+
+func (c *streamContext) buttonStyle(b streamButton) chat.Style {
+	if c.buttonFocused(b) {
+		return chat.FocusControl()
+	}
 	if b.enabled {
 		return chat.Actionable().Patch(chat.Raised())
 	}
@@ -273,9 +283,10 @@ func (c *streamContext) addButtonRows(stream *priorityStream, index int, entry *
 		}
 		if n > 0 {
 			group := buttons[:n]
-			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+			paint := func(frame *chat.Frame, row uv.Rectangle) {
 				c.drawButtons(frame, row, entry, group)
-			})
+			}
+			stream.appendRow(streamRow{card: index, focusedButton: slices.ContainsFunc(group, c.buttonFocused), paint: paint})
 			buttons = buttons[n:]
 			continue
 		}
@@ -285,16 +296,32 @@ func (c *streamContext) addButtonRows(stream *priorityStream, index int, entry *
 		padding := min(1, (c.width-1)/2)
 		lines := chat.WrapStyledLine(chat.RawLine(b.label), c.width-2*padding, 0)
 		for i, line := range lines {
-			stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+			paint := func(frame *chat.Frame, row uv.Rectangle) {
 				visible := uv.Rect(row.Min.X, row.Min.Y-i, row.Dx(), len(lines)).Intersect(c.viewport)
 				if row.Min.Y == visible.Min.Y {
 					c.registerControl(b.control, entry, visible, b.enabled)
 				}
 				label := strings.Repeat(" ", padding) + line.String()
-				frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(b.style()), row)
-			})
+				frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(c.buttonStyle(b)), row)
+			}
+			stream.appendRow(streamRow{card: index, buttonContinuation: i > 0, focusedButton: c.buttonFocused(b), paint: paint})
 		}
 	}
+}
+
+// Show the whole focused button when possible, otherwise its first row.
+// Pinned buttons are outside the scrolling rows and need no adjustment.
+func (s *priorityStream) revealButton(top, height, start, end int) int {
+	for i := start; i < end; i++ {
+		if s.rows[i].focusedButton {
+			last := i + 1
+			for last < end && s.rows[last].buttonContinuation {
+				last++
+			}
+			return min(i, max(top, last-height))
+		}
+	}
+	return top
 }
 
 // drawButtons draws buttons along row, as many as fit.
@@ -307,7 +334,7 @@ func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *
 		}
 		area := uv.Rect(x, row.Min.Y, width, 1)
 		c.registerControl(button.control, entry, area, button.enabled)
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+button.label+" ")).WithStyle(button.style()), area)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+button.label+" ")).WithStyle(c.buttonStyle(button)), area)
 		x += width + 1
 	}
 }
@@ -441,6 +468,8 @@ func (d *DashboardState) settlePriorityView(
 		scroll := state.scroll
 		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
 		switch {
+		case state.revealInput && deck[active].decision != nil && span.reply >= 0:
+			scroll = decisionReplyScroll(scroll, height, span.reply, span.end)
 		case state.revealInput && span.reply >= 0 && inWindow(span.reply):
 			// The person is typing in a Quick reply that is in view.
 		case span.end-span.reveal <= height:
@@ -515,6 +544,12 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
+	if d.focus == FocusPriorityButton {
+		span := stream.spans[active]
+		if span.reply >= 0 {
+			state.scroll = stream.revealButton(state.scroll, height, span.reply, span.end)
+		}
+	}
 	state.bottomPinned = state.scroll == maxScroll
 
 	// Remember from the final layout whether the active card is a preview.
@@ -535,7 +570,7 @@ func (d *DashboardState) settlePriorityView(
 }
 
 func priorityStreamArea(dashboard *DashboardState, area uv.Rectangle) uv.Rectangle {
-	inner := chat.Panel(dashboard.focus == FocusNotifications).Inner(area)
+	inner := chat.Panel(dashboard.focus.tabStop() == FocusNotifications).Inner(area)
 	if inner.Dy() == 2 {
 		return uv.Rect(inner.Min.X, inner.Min.Y+1, inner.Dx(), 1)
 	}
@@ -562,7 +597,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	pane.formArea = nil
 	pane.controls = nil
 	dashboard.notificationsArea = &area
-	focused := dashboard.focus == FocusNotifications
+	focused := dashboard.focus.tabStop() == FocusNotifications
 
 	deck := dashboard.priorityDeck()
 	// Discard preview renderings as soon as their request leaves the deck.
@@ -584,6 +619,9 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		state.collapsed = true
 	}
 	active := dashboard.priorityActiveIndex(deck)
+	if dashboard.focus == FocusPriorityButton && (len(deck) == 0 || deck[active].key().decisionID != pane.decisions.button.DecisionID) {
+		dashboard.focus = FocusNotifications
+	}
 	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.card) {
 		pane.priority.previewClick = nil
 	}

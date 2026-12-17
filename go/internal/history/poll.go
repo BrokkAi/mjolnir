@@ -21,15 +21,15 @@ import (
 // One goroutine runs both jobs. Each has its own watch epoch so that a
 // native scan cannot replace the archive result seen by ordinary searches.
 type WikiIndexer struct {
-	archive, native *async.WatchCell[client.WikiSyncStatus]
+	archive, native *async.WatchCell[SyncRequest]
 }
 
-func newSyncWatch(requested uint64) *async.WatchCell[client.WikiSyncStatus] {
+func newSyncWatch(requested uint64) *async.WatchCell[SyncRequest] {
 	epoch, err := core.NewSessionID()
 	if err != nil {
 		panic(err)
 	}
-	return async.NewWatchCell(client.WikiSyncStatus{Epoch: epoch, Requested: requested})
+	return async.NewWatchCell(SyncRequest{WikiSyncStatus: client.WikiSyncStatus{Epoch: epoch, Requested: requested}})
 }
 
 func SpawnWikiIndexer() WikiIndexer {
@@ -49,14 +49,39 @@ func (w WikiIndexer) Status() client.WikiStatus {
 	}
 }
 
-func (w WikiIndexer) RequestSync(native bool) client.WikiSyncStatus {
-	var status client.WikiSyncStatus
+// SyncRequest takes a snapshot for the web viewer. A waiting CLI also
+// holds the completion of the exact native pass it joined, even after
+// another pass replaces the latest snapshot.
+type SyncRequest struct {
+	client.WikiSyncStatus
+	pass *nativePass
+}
+
+type nativePass struct {
+	done   chan struct{}
+	result client.WikiSyncStatus
+}
+
+func (s SyncRequest) WaitNative(ctx context.Context) (client.WikiSyncStatus, error) {
+	select {
+	case <-s.pass.done:
+		result := s.pass.result
+		result.Target = s.Target
+		return result, nil
+	case <-ctx.Done():
+		return client.WikiSyncStatus{}, ctx.Err()
+	}
+}
+
+func (w WikiIndexer) RequestSync(native bool) SyncRequest {
+	var status SyncRequest
 	if native {
 		// Join an active or queued scan under the same lock that publishes
 		// completion. Only the first request after completion wakes the loop.
-		w.native.SendIfModified(func(s *client.WikiSyncStatus) bool {
+		w.native.SendIfModified(func(s *SyncRequest) bool {
 			start := s.Requested == s.Finished
 			if start {
+				s.pass = &nativePass{done: make(chan struct{})}
 				s.Requested++
 				s.Version++
 			}
@@ -81,7 +106,7 @@ func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64,
 		state := watch.Borrow()
 		if state.Epoch != epoch || state.Version > after {
 			stop()
-			return state, nil
+			return state.WikiSyncStatus, nil
 		}
 		waitStarted := time.Now()
 		select {
@@ -118,7 +143,7 @@ func (w WikiIndexer) RunWarm(ctx context.Context) {
 	}
 }
 
-func runHistoryPass(ctx context.Context, watch *async.WatchCell[client.WikiSyncStatus], phase string, run func(context.Context) error) {
+func runHistoryPass(ctx context.Context, watch *async.WatchCell[SyncRequest], phase string, run func(context.Context) error) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -150,6 +175,10 @@ func runHistoryPass(ctx context.Context, watch *async.WatchCell[client.WikiSyncS
 	}
 	s.Version++
 	watch.SendReplace(s)
+	if s.pass != nil {
+		s.pass.result = s.WikiSyncStatus
+		close(s.pass.done)
+	}
 }
 
 func pollNative(ctx context.Context) error {
@@ -387,6 +416,10 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 		}
 		// A second adapter for the same home would only walk it twice.
 		key := identity{kind: kind, home: strings.Join(core.PathComponents(profile.Home), "\x00")}
+		if kind == core.HarnessKindOpenCode {
+			// All enabled OpenCode profiles share one store on this host.
+			key.home = ""
+		}
 		if _, duplicate := seen[key]; duplicate {
 			continue
 		}
@@ -417,16 +450,13 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 			adapters = append(adapters, nativeparser.MuseInSessionsRoot(root).KeepConfiguredPaths())
 		case core.HarnessKindDsh:
 			adapters = append(adapters, nativeparser.DshInHome(home))
-		case core.HarnessKindOpenCode, core.HarnessKindMcode:
+		case core.HarnessKindOpenCode:
+			adapters = append(adapters, nativeparser.OpenCodeDefault())
+		case core.HarnessKindMcode:
 		case core.HarnessKindAntigravity:
 			adapters = append(adapters, nativeparser.AntigravityCLIInHome(home))
 		default:
 			panic(fmt.Sprintf("unknown harness kind %q", string(profile.Kind)))
-		}
-	}
-	for _, adapter := range nativeparser.All() {
-		if kind, ok := harnessForTool(adapter.Name()); ok && kind == core.HarnessKindOpenCode {
-			adapters = append(adapters, adapter)
 		}
 	}
 	return append(append(adapters, archived...), databases...)
