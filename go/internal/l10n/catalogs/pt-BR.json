@@ -1738,7 +1738,7 @@
     "Default memory for this project's container sessions (for example \"16g\"). Set together with Default CPUs, or leave both blank.": "Memória padrão das sessões em contêiner deste projeto (por exemplo, \"16g\"). Defina junto com CPUs padrão ou deixe as duas em branco.",
     "Default memory in GiB for each session container": "Memória padrão em GiB para cada contêiner de sessão",
     "Delay before notifying (seconds)": "Atraso antes de notificar (segundos)",
-    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used": "Política de delegação: native, mjolnir ou none (sem ferramentas de delegação, inclusive ask_oracle). O padrão é mjolnir, com um aviso quando ele não está disponível e native ou none é usado",
+    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir when available, otherwise native or none": "Política de delegação: native, mjolnir ou none (sem ferramentas de delegação, inclusive ask_oracle). O padrão é mjolnir quando disponível; caso contrário, native ou none",
     "Delete %s?\n\nSuspend or close open sessions first.\nResumable histories are preserved.\n%s": "Excluir %s?\n\nSuspenda ou feche primeiro as sessões abertas.\nOs históricos que podem ser retomados são preservados.\n%s",
     "Delete a workspace after its sessions are suspended or closed, preserving history and discarding drafts.": "Exclui um espaço de trabalho após suspender ou fechar suas sessões, preservando o histórico e descartando os rascunhos.",
     "Delete session in the command palette removes it for good.": "“Destruir a sessão” na paleta de comandos a remove de vez.",

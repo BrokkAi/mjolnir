@@ -344,6 +344,97 @@ describe('resume and session history', () => {
     await waitFor(() => expect(screen.queryByText(/Unreadable archive/)).not.toBeInTheDocument());
   });
 
+  it.each([
+    { name: 'finishes', outcome: 'succeeded', status: { state: 'ready' } },
+    { name: 'fails', outcome: { failed: 'Unreadable archive' }, status: { state: 'indexing', error: 'Unreadable archive' } },
+  ])('searches again when the startup archive import $name', async ({ outcome, status }) => {
+    seedStore([]);
+    let finished = false;
+    let finish!: () => void;
+    const aborted: string[] = [];
+    const { urls } = mockFetch({
+      '/api/v1/wiki/search': () => jsonResponse(finished
+        ? { rows: [{ ...WIKI_ROW, id: 'wiki-2', title: 'Imported chat' }], status }
+        : { rows: [WIKI_ROW], status: { state: 'indexing' } }),
+      '/api/v1/wiki/sync': () => jsonResponse({ epoch: 'a', version: 2, requested: 1, target: 1, finished: 0, outcome: null }),
+      '/api/v1/wiki/sync/watch': (url, init) => new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted.push(url);
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+        finish = () => {
+          finished = true;
+          resolve(jsonResponse({ epoch: 'a', version: 3, requested: 1, target: null, finished: 1, outcome }));
+        };
+      }),
+    });
+    const { unmount } = render(<ResumeView workspaceId="w1" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Session history' }));
+    const box = await screen.findByRole('textbox', { name: 'Search session history' });
+    await waitFor(() => expect(urls().filter(url => url.includes('/wiki/sync/watch'))).toHaveLength(1));
+    // A new search takes over the wait from the search before it.
+    fireEvent.change(box, { target: { value: 'chat' } });
+    await waitFor(() => expect(urls().filter(url => url.includes('/wiki/sync/watch'))).toHaveLength(2));
+    expect(aborted).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Archived chat/ })).toBeInTheDocument();
+    expect(screen.getByText(/The index is updating/)).toBeInTheDocument();
+
+    act(() => finish());
+    expect(await screen.findByRole('button', { name: /Imported chat/ })).toBeInTheDocument();
+    expect(screen.queryByText(/The index is updating/)).not.toBeInTheDocument();
+    expect(screen.queryAllByText(/Unreadable archive/)).toHaveLength(status.error ? 1 : 0);
+    const searches = urls().filter(url => url.includes('/wiki/search'));
+    expect(searches).toHaveLength(3);
+    expect(searches[2]).toContain('q=chat');
+    expect(urls().some(url => url.includes('native=true'))).toBe(false);
+
+    // A finished import is not followed again.
+    const requests = urls().length;
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(urls()).toHaveLength(requests);
+    unmount();
+  });
+
+  it('reports a lost archive watch as a connection error and follows again on the next search', async () => {
+    seedStore([]);
+    let watches = 0;
+    mockFetch({
+      '/api/v1/wiki/search': () => jsonResponse({ rows: [WIKI_ROW], status: { state: 'indexing' } }),
+      '/api/v1/wiki/sync': () => jsonResponse({ epoch: 'a', version: 2, requested: 1, target: 1, finished: 0, outcome: null }),
+      '/api/v1/wiki/sync/watch': () => {
+        watches += 1;
+        return watches === 1 ? Promise.reject(new TypeError('Failed to fetch')) : new Promise<Response>(() => {});
+      },
+    });
+    render(<ResumeView workspaceId="w1" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Session history' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch');
+    expect(screen.queryByText(/may be missing/)).not.toBeInTheDocument();
+    expect(screen.getByText(/The index is updating/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Archived chat/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() => expect(watches).toBe(2));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('stops following the archive import when the page closes', async () => {
+    seedStore([]);
+    let signal: AbortSignal | null | undefined;
+    mockFetch({
+      '/api/v1/wiki/search': () => jsonResponse({ rows: [WIKI_ROW], status: { state: 'indexing' } }),
+      '/api/v1/wiki/sync': () => jsonResponse({ epoch: 'a', version: 2, requested: 1, target: 1, finished: 0, outcome: null }),
+      '/api/v1/wiki/sync/watch': (_url, init) => {
+        signal = init?.signal;
+        return new Promise<Response>(() => {});
+      },
+    });
+    const { unmount } = render(<ResumeView workspaceId="w1" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Session history' }));
+    await waitFor(() => expect(signal?.aborted).toBe(false));
+    unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('searches the wiki, renders the brief and highlighted hits, and restores a session', async () => {
     seedStore([]);
     const restoreBodies: Record<string, unknown>[] = [];

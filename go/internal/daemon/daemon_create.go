@@ -879,6 +879,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	}
 	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
 	validationTiming.End()
+	downgraded := false
 	var delegationNotice *string
 	if validation != nil {
 		refusal, refused := core.RefusalOf(validation)
@@ -886,6 +887,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if (explicitPolicy && !downgradeDelegation) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
 			return client.RegisteredSession{}, nil, nil, validation
 		}
+		downgraded = true
 		policy = core.SubagentPolicyDefaultFor(kind)
 		mode := "none"
 		if policy.IsNative() {
@@ -895,7 +897,12 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if !kind.SupportsDelegationTools() {
 			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
-		delegationNotice = &notice
+		// Where nobody set up Mjolnir delegation or asked for it, the
+		// harness's own mode is the ordinary default, and a notice would
+		// read as a failure.
+		if explicitPolicy || remembered != nil || request.OracleChoice != nil || config.Subagents.AnyRoleConfigured() {
+			delegationNotice = &notice
+		}
 	}
 	if request.ResourceAllocation != nil {
 		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {
@@ -964,7 +971,7 @@ prepareDestination:
 	switch {
 	// A copied launch carries its source's policy (possibly downgraded for
 	// the drawn profile), which is nobody's choice for this provider.
-	case delegationNotice != nil || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
+	case downgraded || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
 		subagentPreference = store.SubagentPreferenceWriteSkip
 	case explicitPolicy:
 		subagentPreference = store.SubagentPreferenceWriteReplace
