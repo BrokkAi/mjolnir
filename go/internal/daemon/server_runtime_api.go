@@ -4924,7 +4924,10 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 				report.QuotaProjections = append(report.QuotaProjections, projection)
 			}
 		}
-		// The store clipped the last selected interval to its snapshot time.
+		snapshots, err := store.LoadQuotaSnapshots()
+		if err != nil {
+			return core.SessionUsageReport{}, err
+		}
 		var included []accounts.QuotaUsageProfile
 		for _, id := range slices.Sorted(maps.Keys(config.Profiles)) {
 			if !includesProfile(id) {
@@ -4933,15 +4936,9 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 			profile := config.Profiles[id]
 			var publication *accounts.QuotaReportPublication
 			if !profile.Enabled {
-				// Disabled profiles have no poller. Read the last successful
-				// observation under the same identity without starting a probe.
 				request := accounts.QuotaRefreshRequestForProfile(id, &profile, currentDirectory())
 				identity := request.CacheIdentity()
-				cached, err := store.LoadQuotaCache(identity)
-				if err != nil {
-					slog.Warn("could not read the stored quota report", "profile_id", id, "error", err)
-				}
-				publication = &accounts.QuotaReportPublication{CacheIdentity: identity, LastGood: cached}
+				publication = &accounts.QuotaReportPublication{CacheIdentity: identity, LastGood: snapshots[identity]}
 			} else if found, ok := reports[id]; ok {
 				publication = &found
 			}
@@ -4949,7 +4946,31 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 				included = append(included, usage)
 			}
 		}
-		report.QuotaUsage = accounts.WeeklyQuotaUsage(included, query.SelectedIntervals(report.UntilMs))
+		// A removed name can have several historical identities. Measure
+		// each separately so a login change never looks like quota burn.
+		intervals := query.SelectedIntervals(report.UntilMs)
+		report.QuotaUsage = accounts.WeeklyQuotaUsage(included, intervals)
+		var retired []accounts.QuotaUsageProfile
+		for _, identity := range slices.Sorted(maps.Keys(snapshots)) {
+			snapshot := snapshots[identity]
+			id := snapshot.ProfileID
+			if _, configured := config.Profiles[id]; configured {
+				continue
+			}
+			report.Profiles = append(report.Profiles, id)
+			if includesProfile(id) && len(intervals) > 0 {
+				retired = append(retired, accounts.QuotaUsageProfile{
+					ProfileID: id, CacheIdentity: &identity, MonthlyPriceUsd: snapshot.MonthlyPriceUsd,
+				})
+			}
+		}
+		slices.Sort(report.Profiles)
+		report.Profiles = slices.Compact(report.Profiles)
+		for _, usage := range accounts.WeeklyQuotaUsage(retired, intervals) {
+			if usage.ConsumedBasisPoints != nil {
+				report.QuotaUsage = append(report.QuotaUsage, usage)
+			}
+		}
 		return report, nil
 	})
 }

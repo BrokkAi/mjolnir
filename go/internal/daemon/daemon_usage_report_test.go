@@ -49,4 +49,16 @@ func TestUsageReportReadsDisabledProfileHistoryWithoutPoller(t *testing.T) {
 	if q.ConsumedBasisPoints == nil || *q.ConsumedBasisPoints != 500 || q.MonthlyPriceUsd == nil || *q.MonthlyPriceUsd != price {
 		t.Fatalf("want 5%% consumed on the $100 plan, got %+v", q)
 	}
+
+	delete(config.Profiles, "work")
+	catalog.SyncNow(t.Context(), &config)
+	id := "work"
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Profiles) != 1 || report.Profiles[0] != id || report.ProfileProviders[id] != "" ||
+		len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 500 {
+		t.Fatalf("removed profile history = %+v", report)
+	}
 }

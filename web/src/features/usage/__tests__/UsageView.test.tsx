@@ -218,11 +218,15 @@ it('shows Mjolnir internal inference calls by purpose, profile and model', async
 it('groups removed profiles under Unknown and keeps their costs', async () => {
   vi.mocked(getUsageReport).mockResolvedValue({
     ...report,
+    profile_providers: { a: 'Unknown' },
     profile_usage: ['old', 'older'].map(profile => ({
       profile, coverage: report.sessions[0].coverage, cost_usd_ticks: { Ok: 10000000000 },
     })),
   } as never);
   render(<UsageView />);
-  expect(await screen.findByRole('button', { name: /▸ Unknown/ })).toHaveTextContent('$2.00');
-  expect(screen.getByRole('button', { name: /▸ OpenAI/ })).toBeInTheDocument();
+  const rows = await screen.findAllByRole('button', { name: /▸ Unknown/ });
+  expect(rows).toHaveLength(2);
+  expect(rows[1]).toHaveTextContent('$2.00');
+  fireEvent.click(rows[1]);
+  expect(rows[0]).toHaveAttribute('aria-expanded', 'false');
 });

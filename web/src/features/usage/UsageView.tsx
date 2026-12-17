@@ -288,25 +288,25 @@ export default function UsageView() {
           </section>
           <section className="overflow-x-auto rounded-lg border border-line bg-surface p-4">
             <h2 className="font-semibold"><button type="button" aria-expanded={paceExpanded} onClick={() => setPaceExpanded(value => !value)}>{paceExpanded ? '▾' : '▸'} {t('Weekly Pace')}</button></h2>
-            {!paceExpanded && <div className="truncate text-sm text-muted">{forecasts.length ? <>{t('Forecast: ')}{forecasts.map((row, i) => <Fragment key={row.name}>{i > 0 && ', '}<span className={row.dry ? 'text-danger' : row.tight ? 'text-warn' : 'text-muted'}>{row.name} {row.forecast}</span></Fragment>)}</> : t('Forecast: none')}</div>}
+            {!paceExpanded && <div className="truncate text-sm text-muted">{forecasts.length ? <>{t('Forecast: ')}{forecasts.map((row, i) => <Fragment key={row.key}>{i > 0 && ', '}<span className={row.dry ? 'text-danger' : row.tight ? 'text-warn' : 'text-muted'}>{row.name} {row.forecast}</span></Fragment>)}</> : t('Forecast: none')}</div>}
             {paceExpanded && <>
             <div className={`${columns} pb-2 text-xs text-muted`}>
               <span>{t('Provider')}</span><span className="flex justify-between"><span>0%</span><span>100%</span><span>200%+</span></span>
               <span>{t('Pace')}</span><span>{t('Tank / Share')}</span><span>{t('Est $')}</span><span>{t('Forecast / Models')}</span>
             </div>
-            {rows.map(row => <div key={row.name} className="border-t border-line py-3">
-              <button aria-expanded={expanded.has(row.name)} onClick={() => setExpanded(old => {
+            {rows.map(row => <div key={row.key} className="border-t border-line py-3">
+              <button aria-expanded={expanded.has(row.key)} onClick={() => setExpanded(old => {
                 const next = new Set(old);
-                next.has(row.name) ? next.delete(row.name) : next.add(row.name);
+                next.has(row.key) ? next.delete(row.key) : next.add(row.key);
                 return next;
               })} className={`${columns} w-full text-left text-sm`}>
-                <span>{expanded.has(row.name) ? '▾' : '▸'} {row.name} <span className="text-muted">{row.hasQuota ? `×${row.accountCount}` : 'API'}</span></span> {/* l10n-ignore: API is written the same in every language */}
+                <span>{expanded.has(row.key) ? '▾' : '▸'} {row.name} <span className="text-muted">{row.hasQuota ? `×${row.accountCount}` : 'API'}</span></span> {/* l10n-ignore: API is written the same in every language */}
                 <Gauge pace={row.pace} payg={!row.hasQuota} />
                 <span>{row.pace === null ? (row.hasQuota ? tc('usage pace', 'unknown') : t('payg')) : `${row.partial ? '~' : ''}${row.pace}%`}</span>
                 <span>{row.tank === null ? (row.hasQuota ? '—' : '∞') : `${Math.round(row.tank)}%`}</span>
                 <span>{row.estimatedCost}</span><span className={row.dry ? 'text-danger' : undefined}>{row.forecast}</span>
               </button>
-              {expanded.has(row.name) && row.roles.map(role => <div key={role.name} className={`${columns} mt-3 text-xs`}>
+              {expanded.has(row.key) && row.roles.map(role => <div key={role.name} className={`${columns} mt-3 text-xs`}>
                 <span className="pl-4">{role.name}</span><Gauge pace={role.pace} thin />
                 <span>{role.pace === null ? (row.hasQuota ? tc('usage pace', 'unknown') : t('payg')) : `${role.pace}%`}</span><span>{tf('%d%% share', role.share)}</span><span>{role.unknownCost && role.cost === 0 ? '?' : `${usd(role.cost / 1e10)}${role.unknownCost ? '+' : ''}`}</span>
                 <span>{role.models.map(m => `${m.model ?? t('Unknown')}${m.unreported_turns ? ` (${tn(m.unreported_turns, '%d unreported', '%d unreported', m.unreported_turns)})` : ''}`).join(', ')}</span>

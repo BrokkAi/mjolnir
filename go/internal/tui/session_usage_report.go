@@ -1043,6 +1043,16 @@ func allocations(values []uint64, total uint64) []uint64 {
 	return out
 }
 
+func measuredSeconds(q core.ProfileQuotaUsage, duration uint64) uint64 {
+	if q.CoveredSeconds != nil {
+		duration = *q.CoveredSeconds
+	}
+	if q.ConsumedBasisPoints == nil || duration < 60 {
+		return 0
+	}
+	return duration
+}
+
 // pace is the providers' weekly quota pace in percent of the sustainable
 // rate, weighted by plan price (equally when any price is unknown), and
 // whether some of it rests on partial coverage.
@@ -1056,11 +1066,8 @@ func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 	weight, sum := 0.0, 0.0
 	partial := false
 	for _, q := range quota {
-		elapsed := duration
-		if q.CoveredSeconds != nil {
-			elapsed = *q.CoveredSeconds
-		}
-		if q.ConsumedBasisPoints == nil || elapsed < 60 {
+		elapsed := measuredSeconds(q, duration)
+		if elapsed == 0 {
 			partial = true
 			continue
 		}
@@ -1300,24 +1307,19 @@ func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
 // providerRows is the Weekly Pace section: its lines, the provider index
 // of each line (nil for a heading or a role), and the provider keys.
 func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
-	// A provider is keyed by its name, which the dialog stores to remember
-	// which rows are expanded; the keys Mjolnir makes up are English, and
-	// names holds how they read.
-	names := map[string]string{}
+	// Profile providers have nonempty names. Keep synthetic groups separate
+	// from configured names, even when their display labels coincide.
+	const unattributed = "\x00"
 	shown := func(key string) string {
-		if name, ok := names[key]; ok {
-			return name
+		switch key {
+		case "":
+			return l10n.T("Unknown")
+		case unattributed:
+			return l10n.T("Unattributed profile")
 		}
 		return key
 	}
-	label := func(id string) string {
-		if name, ok := report.ProfileProviders[id]; ok {
-			return name
-		}
-		const key = "Unknown"
-		names[key] = l10n.T(key)
-		return key
-	}
+	label := func(id string) string { return report.ProfileProviders[id] }
 	providers := map[string]*usageProvider{}
 	entry := func(name string) *usageProvider {
 		provider, ok := providers[name]
@@ -1339,9 +1341,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	}
 	keyOf := func(profile *string) string {
 		if profile == nil {
-			const key = "Unattributed profile"
-			names[key] = l10n.T(key)
-			return key
+			return unattributed
 		}
 		return label(*profile)
 	}
@@ -1449,7 +1449,9 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		style   chat.Style
 	}
 	var forecasts []paceForecast
-	for _, name := range slices.Sorted(maps.Keys(providers)) {
+	providerKeys := slices.Sorted(maps.Keys(providers))
+	slices.SortStableFunc(providerKeys, func(a, b string) int { return strings.Compare(shown(a), shown(b)) })
+	for _, name := range providerKeys {
 		provider := providers[name]
 		index := len(keys)
 		providerName := name
@@ -1462,42 +1464,46 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			}
 		}
 		pct, partial := pace(quota, duration)
-		priceOf := func(profile string) *uint32 {
-			for _, q := range provider.quota {
-				if q.Profile == profile {
-					return q.MonthlyPriceUsd
-				}
-			}
-			return nil
-		}
-		equal := slices.ContainsFunc(profiles, func(profile string) bool {
-			price := priceOf(profile)
-			return price == nil || *price == 0
-		})
+		// Historical pace includes retired subscriptions. Only forecast
+		// from accounts with both a live balance and measured consumption.
 		type weeklyProjection struct {
 			projection *core.ProfileQuotaProjection
+			usage      core.ProfileQuotaUsage
 			weight     float64
 		}
-		var weekly []weeklyProjection
-		for _, profile := range profiles {
+		var weekly, measured []weeklyProjection
+		var liveQuota []core.ProfileQuotaUsage
+		for _, q := range quota {
 			var projection *core.ProfileQuotaProjection
 			for candidate := range report.QuotaProjections {
 				p := &report.QuotaProjections[candidate]
-				if p.ProfileID != profile || !isWeeklyProjection(p) {
-					continue
-				}
-				if projection == nil || len(p.WindowLabel) < len(projection.WindowLabel) {
+				if p.ProfileID == q.Profile && isWeeklyProjection(p) && (projection == nil || len(p.WindowLabel) < len(projection.WindowLabel)) {
 					projection = p
 				}
 			}
-			if projection != nil {
-				weight := 1.0
-				if !equal {
-					if price := priceOf(profile); price != nil && *price > 0 {
-						weight = float64(*price)
-					}
-				}
-				weekly = append(weekly, weeklyProjection{projection, weight})
+			if projection == nil {
+				continue
+			}
+			entry := weeklyProjection{projection, q, 1}
+			weekly = append(weekly, entry)
+			if measuredSeconds(q, duration) > 0 {
+				measured = append(measured, entry)
+				liveQuota = append(liveQuota, q)
+			}
+		}
+		forecastPct := pct
+		if len(weekly) > 0 {
+			forecastPct, _ = pace(liveQuota, duration)
+			if len(measured) > 0 {
+				weekly = measured
+			}
+		}
+		if !slices.ContainsFunc(weekly, func(entry weeklyProjection) bool {
+			price := entry.usage.MonthlyPriceUsd
+			return price == nil || *price == 0
+		}) {
+			for i := range weekly {
+				weekly[i].weight = float64(*weekly[i].usage.MonthlyPriceUsd)
 			}
 		}
 		weight := 0.0
@@ -1529,8 +1535,8 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		billed := len(provider.quota) == 0 && len(weekly) == 0
 		note, urgency := "", paceUrgencyCalm
 		switch {
-		case pct != nil:
-			note, urgency = forecast(*pct, live, now)
+		case forecastPct != nil:
+			note, urgency = forecast(*forecastPct, live, now)
 		case billed:
 			note = l10n.T("usage-billed")
 		default:
@@ -1580,7 +1586,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		noteStyle := chat.Actionable()
 		if urgency == paceUrgencyDry {
 			noteColor := palette.Warning
-			if pct != nil && *pct > 130 {
+			if forecastPct != nil && *forecastPct > 130 {
 				noteColor = palette.Error
 			}
 			noteStyle = chat.Style{}.Foreground(noteColor)

@@ -11,6 +11,35 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+// LoadQuotaSnapshots lists the last successful observation per identity.
+// Saving a usable history sample updates this table in the same transaction,
+// so even retired profiles can be found without scanning the full history.
+func LoadQuotaSnapshots() (map[string]*wiretypes.ProfileQuota, error) {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	rows, err := conn.Query("SELECT identity, body FROM quota_reset_cache")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	snapshots := map[string]*wiretypes.ProfileQuota{}
+	for rows.Next() {
+		var identity, body string
+		if err := rows.Scan(&identity, &body); err != nil {
+			return nil, err
+		}
+		var quota wiretypes.ProfileQuota
+		if err := json.Unmarshal([]byte(body), &quota); err != nil {
+			return nil, fmt.Errorf("decode cached quota resets: %w", err)
+		}
+		snapshots[identity] = &quota
+	}
+	return snapshots, rows.Err()
+}
+
 func LoadQuotaCache(identity string) (*wiretypes.ProfileQuota, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {

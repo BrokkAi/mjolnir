@@ -59,6 +59,7 @@ export const internalPurposeLabels: Record<string, () => string> = {
 };
 
 export interface ProviderRow {
+  key: string;
   hasQuota: boolean;
   accountCount: number;
   estimatedCost: string;
@@ -84,34 +85,43 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
   const groups = new Map<string, string[]>();
   const providers = new Map(Object.entries(report.profile_providers ?? {}));
   for (const id of ids) {
-    const name = providers.get(id)?.trim() || t('Unknown');
+    const name = providers.get(id)?.trim() || '';
     groups.set(name, [...(groups.get(name) ?? []), id]);
   }
-  return [...groups].map(([name, members]) => {
+  return [...groups].map(([key, members]) => {
+    const name = key || t('Unknown');
     const usage = (report.quota_usage ?? []).filter(q => members.includes(q.profile));
     const projections = (report.quota_projections ?? []).filter(p => members.includes(p.profile_id)
       && (p.is_weekly_window !== undefined ? p.is_weekly_window : !p.is_short_window && /^(week|weekly|7d)(\s|$)/i.test(p.window_label)));
-    const selected = members.flatMap(id => {
+    const weekly = members.flatMap(id => {
       const options = projections.filter(p => p.profile_id === id);
       return options.length ? [options[0]] : [];
     });
-    const quotaMembers = members.filter(id => usage.some(q => q.profile === id) || selected.some(p => p.profile_id === id));
-    const weights = new Map(members.map(id => [id, usage.find(q => q.profile === id)?.monthly_price_usd ?? 0]));
-    if (quotaMembers.some(id => !(weights.get(id)! > 0))) members.forEach(id => weights.set(id, 1));
+    const quotaMembers = members.filter(id => usage.some(q => q.profile === id) || weekly.some(p => p.profile_id === id));
     const measurable = usage.filter(q => q.consumed_basis_points !== null && (q.covered_seconds ?? duration) >= 60);
-    const weight = (id: string) => weights.get(id) ?? 1;
-    const pace = measurable.length ? Math.round(measurable.reduce((s, q) =>
-      s + weight(q.profile) * q.consumed_basis_points! / 10000 * 604800 / (q.covered_seconds ?? duration) * 100, 0)
-      / measurable.reduce((s, q) => s + weight(q.profile), 0)) : null;
+    const rate = (samples: typeof usage, equal: boolean) => {
+      const plan = (q: typeof usage[number]) => equal ? 1 : q.monthly_price_usd!;
+      return samples.length ? Math.round(samples.reduce((s, q) =>
+        s + plan(q) * q.consumed_basis_points! / 10000 * 604800 / (q.covered_seconds ?? duration) * 100, 0)
+        / samples.reduce((s, q) => s + plan(q), 0)) : null;
+    };
+    const pace = rate(measurable, usage.some(q => !q.monthly_price_usd));
     const partial = measurable.length > 0 && (measurable.some(q => q.partial
       || (q.covered_seconds !== undefined && q.covered_seconds < duration)) || usage.length > measurable.length);
+    // Forecast only from subscriptions with both readings and a live balance.
+    const live = measurable.filter(q => weekly.some(p => p.profile_id === q.profile));
+    const selected = live.length ? weekly.filter(p => live.some(q => q.profile === p.profile_id)) : weekly;
+    const weights = new Map(usage.map(q => [q.profile, q.monthly_price_usd ?? 0]));
+    const equal = selected.some(p => !weights.get(p.profile_id));
+    const weight = (id: string) => equal ? 1 : weights.get(id)!;
+    const forecastPace = weekly.length ? rate(live, equal) : pace;
     const totalWeight = selected.reduce((s, p) => s + weight(p.profile_id), 0);
     const tank = totalWeight ? selected.reduce((s, p) => s + p.remaining_percent * weight(p.profile_id), 0) / totalWeight : null;
     const hasQuota = quotaMembers.length > 0;
-    let forecast = pace === null ? (hasQuota ? t('unavailable') : t('usage-billed')) : pace === 0 ? tc('usage forecast', 'idle')
-      : pace < 80 ? tf('slack · ~%d%% unused', 100 - pace) : pace <= 105 ? t('on pace · safe') : t('over pace');
+    let forecast = forecastPace === null ? (hasQuota ? t('unavailable') : t('usage-billed')) : forecastPace === 0 ? tc('usage forecast', 'idle')
+      : forecastPace < 80 ? tf('slack · ~%d%% unused', 100 - forecastPace) : forecastPace <= 105 ? t('on pace · safe') : t('over pace');
     let dryForecast = false;
-    if (pace !== null && pace > 0 && tank !== null && selected.length > 0) {
+    if (forecastPace !== null && forecastPace > 0 && tank !== null && selected.length > 0) {
       let remaining = tank;
       let last = 0;
       let dry: number | null = null;
@@ -127,9 +137,9 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
         return result;
       }).sort((a, b) => a.t - b.t);
       for (const event of [...events, { t: 168, cap: 0, id: '' }]) {
-        let burn = (event.t - last) * pace / 168;
+        let burn = (event.t - last) * forecastPace / 168;
         if (remaining <= burn) {
-          dry = last + remaining * 168 / pace;
+          dry = last + remaining * 168 / forecastPace;
           break;
         }
         remaining -= burn;
@@ -167,8 +177,8 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
           if (!seenReset.has(p.profile_id)) actualUnused += balances.get(p.profile_id) ?? 0;
         }
         const unused = Math.min(Math.round(actualUnused), Math.round(tank));
-        forecast = pace > 105 ? t('tight · safe 7d')
-          : (unused >= 20 || (pace < 80 && unused > 0)) ? tf('slack · ~%d%% unused', unused)
+        forecast = forecastPace > 105 ? t('tight · safe 7d')
+          : (unused >= 20 || (forecastPace < 80 && unused > 0)) ? tf('slack · ~%d%% unused', unused)
             : t('on pace · safe');
       }
     }
@@ -220,6 +230,6 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
     if (!subVals.some(v => v > 0) && pace !== null && pace > 0) {
       roles.push({ name: t('External / untracked'), share: vals.some(v => v > 0) ? 0 : 100, pace, cost: 0, unknownCost: false, models: [] });
     }
-    return { name, pace, partial, tank, forecast, dry: dryForecast, tight: !dryForecast && pace !== null && pace > 105, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
+    return { key, name, pace, partial, tank, forecast, dry: dryForecast, tight: !dryForecast && forecastPace !== null && forecastPace > 105, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
   });
 }
