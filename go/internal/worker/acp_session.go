@@ -1723,7 +1723,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	cancelRunningPrompt := func(cancelID string, target ActivePrompt) error {
 		outcome := s.cancelPromptTurn(target)
 		if errors.Is(outcome, errPromptEnded) {
-			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, core.InterruptTurnChanged)
+			return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, core.InterruptPromptTurnChanged)
 		}
 		clearImplementation()
 		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {

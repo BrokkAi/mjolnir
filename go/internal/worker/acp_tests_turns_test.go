@@ -1021,7 +1021,7 @@ func TestCodexInterruptCannotAdoptASuccessorBeforePromptReply(t *testing.T) {
 	announce("running", "second")
 	probe.command(CommandRequestCancelTurnFor{RequestID: "old-stop", ActivePromptID: "original-prompt"})
 	event := probe.event()
-	if rejected, ok := event.(core.RuntimeEventCommandRejected); !ok || rejected.RequestID != "old-stop" || rejected.Message != core.InterruptTurnChanged {
+	if rejected, ok := event.(core.RuntimeEventCommandRejected); !ok || rejected.RequestID != "old-stop" || rejected.Message != core.InterruptPromptTurnChanged {
 		t.Fatalf("expected a visible refusal for the stale stop, got %+v", event)
 	}
 	probe.noMessage()

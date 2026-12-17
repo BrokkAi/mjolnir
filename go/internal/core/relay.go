@@ -38,6 +38,9 @@ import (
 // ended before the worker could act on it.
 const InterruptTurnChanged = "The turn changed before it could be stopped. To stop the current turn, try again."
 
+// A fresh interrupt can target the successor once the prompt has closed.
+const InterruptPromptTurnChanged = "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again."
+
 // Fixed worker admission outcomes safe to show to a person (Rust's
 // `relay::public_refusal` module).
 const (

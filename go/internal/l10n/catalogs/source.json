@@ -17836,6 +17836,11 @@
         "internal/transcript/projection_observation.go"
       ]
     },
+    "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again.": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "The unsent text is in the session composer; open the session to retry.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"

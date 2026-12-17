@@ -1854,10 +1854,12 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 		}
 	}
 	for _, id := range stale {
-		message := core.PublicRefusalTurnChangedBeforeDelivery
+		var message string
 		switch r.snapshot.Dispatches[id].Command.(type) {
 		case core.RelayCommandCancelTurnFor, core.RelayCommandCancelTurnTarget:
 			message = core.InterruptTurnChanged
+		default:
+			message = core.PublicRefusalTurnChangedBeforeDelivery
 		}
 		if _, err := r.RecordCommandRejected(id, core.OutcomeReasonAdmissionRejected, message); err != nil {
 			return nil, err
