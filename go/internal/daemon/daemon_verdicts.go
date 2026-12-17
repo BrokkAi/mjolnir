@@ -401,8 +401,8 @@ func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessi
 		record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked {
 		return false
 	}
-	return record.State == core.SessionStateDisconnected || view == nil || !view.Connected ||
-		(view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable)
+	return record.State == core.SessionStateDisconnected ||
+		(view != nil && client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) == client.RelayUnreachable)
 }
 
 func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, nowMs int64) core.DashboardIdleResult {

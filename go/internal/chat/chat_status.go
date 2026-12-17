@@ -463,7 +463,7 @@ func (c *ChatState) NeedsAnimation() bool {
 	default:
 		primaryWorking = c.sessionActivity.IsWorking(c.turnStartedAtEpochSeconds, len(c.pendingElicitations) > 0)
 	}
-	return (c.activityReachable && primaryWorking) || wiretypes.AnyWorking(c.reviewViews())
+	return (c.activityConnection == client.RelayConnected && primaryWorking) || wiretypes.AnyWorking(c.reviewViews())
 }
 
 // ClockChanged reports whether the transcript or task clocks differ from the

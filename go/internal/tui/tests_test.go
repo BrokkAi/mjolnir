@@ -2492,7 +2492,6 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 		Status: "the review failed",
 	}})
 	serveAttention(urgent, []string{"remote"}, core.SessionAttentionUnreachable)
-	urgent.SetSessionConnectivity("remote", false)
 	serveAttention(urgent, []string{"asks"}, core.SessionAttentionFailed)
 
 	appendAttentionState(&output, "failure, unreachable worker, and question", urgent, 140, 40)
@@ -2508,7 +2507,6 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 	appendAttentionState(&output, "waiting badge counts only its level", badges, 120, 40)
 	fmt.Fprintf(&output, "workspace summary: %s\n", attentionSummaryDebug(badges.workspaceAttentionSummary("default")))
 	fmt.Fprintln(&output, renderedWorkspaceBadge(t, badges, "default", 120, 40))
-	badges.SetSessionConnectivity("done", false)
 	serveAttention(badges, []string{"done"}, core.SessionAttentionUnreachable)
 
 	appendAttentionState(&output, "unreachable badge replaces unread", badges, 120, 40)

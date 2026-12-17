@@ -124,11 +124,11 @@ func TestActivityAnimationStopsWhenForegroundAndBackgroundWorkSettle(t *testing.
 	if !chat.NeedsAnimation() {
 		t.Fatal("a started turn does not animate")
 	}
-	chat.activityReachable = false
+	chat.activityConnection = client.RelayUnreachable
 	if chat.NeedsAnimation() {
 		t.Fatal("an unreachable activity animates")
 	}
-	chat.activityReachable = true
+	chat.activityConnection = client.RelayConnected
 	chat.turnStartedAtEpochSeconds = nil
 	chat.phase = core.WorkerPhaseIdle
 	chat.sessionActivity.ForegroundToolStartedAtMs = int64Ptr(1)

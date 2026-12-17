@@ -1711,21 +1711,6 @@ func (d *DashboardState) QuestionMessage(sessionID string) (string, bool) {
 	return *detail.questionMessage, true
 }
 
-// SetSessionConnectivity records whether the controller can currently reach
-// a session's relay worker. An unreachable session renders its summary band
-// red.
-func (d *DashboardState) SetSessionConnectivity(sessionID string, connected bool) {
-	sessions := d.unreachableSessions.Mut()
-	if connected {
-		delete(*sessions, sessionID)
-		return
-	}
-	if *sessions == nil {
-		*sessions = map[string]struct{}{}
-	}
-	(*sessions)[sessionID] = struct{}{}
-}
-
 // SetSessionReviews replaces the review projection published by the
 // controller. The full replacement is intentional: a missing session means
 // its review closed and must disappear from every row immediately.

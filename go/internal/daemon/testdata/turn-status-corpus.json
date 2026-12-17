@@ -2021,7 +2021,7 @@
       },
       {
         "id": "child-disconnected",
-        "state": "running",
+        "state": "disconnected",
         "connected": false,
         "harness_kind": "codex",
         "operational": null
@@ -2117,7 +2117,7 @@
       },
       {
         "id": "child-disconnected",
-        "state": "running",
+        "state": "disconnected",
         "connected": false,
         "harness_kind": "codex",
         "operational": null
@@ -2195,14 +2195,14 @@
       },
       {
         "id": "child-first",
-        "state": "running",
+        "state": "disconnected",
         "connected": false,
         "harness_kind": "codex",
         "operational": null
       },
       {
         "id": "child-second",
-        "state": "running",
+        "state": "disconnected",
         "connected": false,
         "harness_kind": "codex",
         "operational": null

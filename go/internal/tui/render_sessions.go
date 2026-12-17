@@ -267,17 +267,15 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			}
 			detail := (*dashboard.sessionDetails.Get())[session.ID]
 			reviews := dashboard.sessionReviews(session.ID)
-			_, unreachable := (*dashboard.unreachableSessions.Get())[session.ID]
+			attention := dashboard.AttentionLevel(session.ID)
 			// An unreachable session on a full disk says why.
 			diskFull := false
-			if unreachable {
+			if attention == AttentionLevelUnreachable {
 				_, diskFull = dashboard.sessionStorageProblem(session.ID)
 			}
-			attention := dashboard.AttentionLevel(session.ID)
 			verdict, hasVerdict := dashboard.verdictOK(session.ID)
 			facts := SessionRowFacts{
 				detail:          detail,
-				unreachable:     unreachable,
 				state:           session.State,
 				nowEpochSeconds: nowEpochSeconds,
 				attention:       attention,
@@ -379,11 +377,11 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 						nil, nowEpochSeconds, target, width, session.LastError))
 				}
 			case SessionRowFormExpanded:
-				expandedSessionLines(&lines, session, displayName, role, detail, reviews, unreachable, diskFull,
+				expandedSessionLines(&lines, session, displayName, role, detail, reviews, diskFull,
 					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
 					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git, verdict, hasVerdict)
 			case SessionRowFormCompact:
-				compactSessionLines(&lines, prefix, session, displayName, role, detail, reviews, unreachable,
+				compactSessionLines(&lines, prefix, session, displayName, role, detail, reviews,
 					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
 					spinner, width, titleWidth, verdict, hasVerdict)
 			}
@@ -538,7 +536,6 @@ func expandedSessionLines(
 	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
-	unreachable bool,
 	diskFull bool,
 	attention AttentionLevel,
 	waitingChild *core.SubagentKind,
@@ -564,7 +561,7 @@ func expandedSessionLines(
 	// running clock and queued count remain readable in a compact pane.
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, git, cpu, titleWidth)...),
-		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
+		sessionActivityLine("  ", session, detail, reviews, diskFull, attention, waitingChild,
 			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks, verdict, hasVerdict))
 
 	label, message, hasMessage, muted := "", "", false, false
@@ -681,7 +678,6 @@ func sessionActivityLine(
 	session *core.SessionRecord,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
-	unreachable bool,
 	diskFull bool,
 	attention AttentionLevel,
 	waitingChild *core.SubagentKind,
@@ -698,7 +694,6 @@ func sessionActivityLine(
 ) chat.Line {
 	facts := SessionRowFacts{
 		detail:          detail,
-		unreachable:     unreachable,
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       attention,
@@ -734,9 +729,11 @@ func sessionActivityLine(
 			startedAt = nowEpochSeconds
 		}
 		status = l10n.F("Launch %s", client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt)))
-	case facts.unreachable && diskFull:
+	case diskFull:
 		status = l10n.T("Disk full")
-	case facts.unreachable:
+	case attention == AttentionLevelUnknown && session.State == core.SessionStateRunning:
+		status = l10n.T("Connecting")
+	case attention == AttentionLevelUnreachable:
 		status = l10n.T("Unreachable")
 		unreachableStatus = true
 	case lastKnownActivity(core.ActivityStateCheckingQuota):
@@ -887,7 +884,6 @@ func compactSessionLines(
 	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
-	unreachable bool,
 	diskFull bool,
 	attention AttentionLevel,
 	waitingChild *core.SubagentKind,
@@ -905,7 +901,6 @@ func compactSessionLines(
 ) {
 	facts := SessionRowFacts{
 		detail:          detail,
-		unreachable:     unreachable,
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
 		attention:       attention,
@@ -920,7 +915,7 @@ func compactSessionLines(
 	// retain the full width for the status line below it.
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, nil, cpu, titleWidth)...),
-		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
+		sessionActivityLine("  ", session, detail, reviews, diskFull, attention, waitingChild,
 			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false, verdict, hasVerdict))
 }
 
@@ -932,7 +927,6 @@ type SessionRowFacts struct {
 	working         bool
 	hasVerdict      bool
 	detail          *SessionDetail
-	unreachable     bool
 	state           core.SessionState
 	nowEpochSeconds uint64
 	// attention is how much this session needs a person, from the one shared
@@ -961,6 +955,8 @@ func (f SessionRowFacts) statusSymbol() string {
 		return glyphs.Unread
 	case AttentionLevelWorking:
 		return glyphs.Working
+	case AttentionLevelUnknown:
+		return glyphs.Unknown
 	case AttentionLevelIdle, AttentionLevelInactive:
 	}
 	// What is left is a session that wants nothing: name the lifecycle
@@ -1027,7 +1023,6 @@ func sessionDisplayClock(
 	session *core.SessionRecord,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
-	unreachable bool,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
 ) (string, bool) {
@@ -1046,9 +1041,9 @@ func sessionDisplayClock(
 		return client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt)), true
 	}
 
+	attention := dashboard.AttentionLevel(session.ID)
 	if _, reviewing := wiretypes.CombinedActivityLabel(sessionsReviewViews(reviews)); session.LastError != nil ||
-		unreachable ||
-		dashboard.AttentionLevel(session.ID).NeedsPerson() ||
+		attention == AttentionLevelUnknown || attention.NeedsPerson() ||
 		reviewing ||
 		!session.State.IsActive() {
 		return "", false
@@ -1068,10 +1063,9 @@ func sessionDisplayClock(
 		dashboard.config.Get().Advanced.DetailedActivityClocks
 	return SessionRowFacts{
 		detail:          detail,
-		unreachable:     unreachable,
 		state:           session.State,
 		nowEpochSeconds: nowEpochSeconds,
-		attention:       dashboard.AttentionLevel(session.ID),
+		attention:       attention,
 		ownIdle:         verdict.OwnIdle,
 		subtreeIdle:     verdict.SubtreeIdle,
 		working:         verdict.Working,
@@ -1523,7 +1517,7 @@ func attentionColor(level AttentionLevel) chat.Color {
 		return palette.SessionError
 	case AttentionLevelWaiting, AttentionLevelImportant, AttentionLevelUnread:
 		return palette.SessionAttention
-	case AttentionLevelWorking, AttentionLevelInactive:
+	case AttentionLevelWorking, AttentionLevelInactive, AttentionLevelUnknown:
 		return palette.SessionActivity
 	default:
 		return palette.SessionIdle

@@ -610,6 +610,47 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 	}
 }
 
+// Hard-won: c0612bcb0b: startup flagged workers and their parents before the first contact attempt.
+func TestStartupReachabilityFollowsTheFirstWorkerReport(t *testing.T) {
+	var previous wiretypes.RuntimeProjection
+	next := attnRuntime()
+	parentLive := runtimeTestOperational("parent")
+	attnSetOperational(&next, "parent", &parentLive)
+	next.Subagents.Insert("child", attnSubagent("child", "parent"))
+	activity := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	check := func(stage string, want core.SessionAttention) {
+		t.Helper()
+		attnUpdate(&previous, &next)
+		if got := *next.Metadata.SessionAttention.Index("child"); got != want {
+			t.Fatalf("%s: child attention = %s, want %s", stage, got, want)
+		}
+		parent := next.Verdicts.Index("parent")
+		if parent.DescendantsDisconnected != (want == core.SessionAttentionUnreachable) || parent.SubtreeIdle {
+			t.Fatalf("%s: parent disconnected = %t, subtree idle = %t", stage, parent.DescendantsDisconnected, parent.SubtreeIdle)
+		}
+		reconcileActivity(&activity, &next)
+		if want == core.SessionAttentionUnknown && activity.HighWaterSeq != 0 {
+			t.Fatalf("%s: connecting created Activity entries: %+v", stage, activity.Rows)
+		}
+		previous = next
+	}
+
+	next.Sessions.Remove("child")
+	check("before seeding", core.SessionAttentionUnknown)
+	next.Sessions.Insert("child", materializedOnly("child", core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}})))
+	check("stored activity only", core.SessionAttentionUnknown)
+	next.Sessions.Insert("child", client.RuntimeSessionViewFromManaged("child", client.ManagedSessionView{}))
+	check("awaiting relay", core.SessionAttentionUnknown)
+	next.Sessions.GetMut("child").Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+	check("first contact failed", core.SessionAttentionUnreachable)
+	var owner activityOwner
+	owner.publish(&activity)
+	entries := owner.current.Load().feed.Entries
+	if len(entries) != 1 || entries[0].SessionID != "child" || entries[0].FailureAttention != core.SessionAttentionUnreachable {
+		t.Fatalf("expected only the failed attempt in Activity, got %+v", entries)
+	}
+}
+
 func TestIncrementalPublicationsMatchFullProjectionThroughMixedChanges(t *testing.T) {
 	var published wiretypes.RuntimeProjection
 	next := attnRuntime()
