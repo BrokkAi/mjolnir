@@ -2517,7 +2517,6 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 		return r.snapshot.LatestOrdinal, nil
 	}
 	update = *held
-	nativeBefore := r.snapshot.Goal.Running()
 	nativeAfter := r.snapshot.Goal
 	if _, err := nativeAfter.Apply(&update); err != nil {
 		return 0, err
@@ -2544,10 +2543,15 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	}
 	resumedNative := resumeRunning && slices.ContainsFunc(r.pendingNativeResumes, resumesGoal)
 	codex := r.harnessTurns == HarnessTurnPolicyCodexAdapter
-	// A new native turn can be reported before the old idle update. Give it
-	// its own ordinal so an interrupt in transit cannot follow it.
-	codexStart := codex && nativeAfter.Running() &&
-		(!nativeBefore || !relayOptionalStringEqual(r.snapshot.Goal.Execution.TurnID, nativeAfter.Execution.TurnID))
+	codexEnd := r.codexTurnEnds(&nativeAfter)
+	codexStart := codex && nativeAfter.Running() && (!r.snapshot.Goal.Running() || codexEnd)
+	// A successor can arrive before the old idle update. Close the old
+	// transcript and interrupt target before recording the new start.
+	if codexEnd && codexStart {
+		if err := r.settleCodexTurn(); err != nil {
+			return 0, err
+		}
+	}
 	if codexStart || (resumedNative && r.snapshot.HarnessTurn == nil) {
 		if _, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()}); err != nil {
 			return 0, err
@@ -2605,13 +2609,23 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 	// A Claude turn settles on its SDK result instead, in ClaudeTurnResult:
 	// the adapter's origin marker is left out when a cycle produced no
 	// assistant usage.
-	if codex && nativeBefore && !nativeAfter.Running() && r.snapshot.HarnessTurn != nil {
-		origin := "codex"
-		if err := r.settleHarnessTurn(&origin, "end_turn"); err != nil {
+	if codexEnd && !codexStart {
+		if err := r.settleCodexTurn(); err != nil {
 			return 0, err
 		}
 	}
 	return ordinal, nil
+}
+
+func (r *DurableRelay) codexTurnEnds(after *core.GoalState) bool {
+	before := &r.snapshot.Goal
+	return r.harnessTurns == HarnessTurnPolicyCodexAdapter && r.snapshot.HarnessTurn != nil &&
+		before.Running() && (!after.Running() || !relayOptionalStringEqual(before.Execution.TurnID, after.Execution.TurnID))
+}
+
+func (r *DurableRelay) settleCodexTurn() error {
+	origin := "codex"
+	return r.settleHarnessTurn(&origin, "end_turn")
 }
 
 // claudeResultSettlesTurn is whether a Claude cycle result ends the open
@@ -2650,7 +2664,7 @@ func (r *DurableRelay) EventSettlesAutonomousTurn(event core.RuntimeEvent) bool 
 		}
 		after := r.snapshot.Goal
 		_, err := after.Apply(&update)
-		return err == nil && !after.Running()
+		return err == nil && r.codexTurnEnds(&after)
 	default:
 	}
 	return false

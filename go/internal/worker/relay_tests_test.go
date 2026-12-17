@@ -7287,12 +7287,23 @@ func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) 
 			`{"execution":{"version":1,"status":%q,"turnId":%q}}`, status, id))))
 	}
 	update("running", "first")
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
 	submitRelay(relay, "queued-prompt", prompt("run next"))
 	stop := relay.OperationalState().TurnControls.Interrupt
 	submitRelay(relay, "interrupt", stop)
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt")
 	update("running", "second")
 	update("idle", "first")
+	if !slices.ContainsFunc(projectedTranscript(t, relay), func(item core.TranscriptItem) bool {
+		tool, ok := item.Body.(core.TranscriptBodyTool)
+		if !ok {
+			return false
+		}
+		status, _ := tool.Call.RawStatus()
+		return status == "failed"
+	}) {
+		t.Fatal("the successor must close the first turn's unfinished tool")
+	}
 	if relay.OwnsUnpromptedInterrupt(stop.(core.RelayCommandCancelTurnTarget).Target) {
 		t.Fatal("the old interrupt still targets the successor")
 	}
