@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -166,7 +167,7 @@ type transferWorld struct {
 	bConfig  string
 	bHome    string
 	bWiki    string
-	opencode *store.Connection
+	opencode *sqlitedb.Connection
 }
 
 func transferWrite(t *testing.T, path string, contents []byte) {
@@ -183,7 +184,7 @@ func transferBig(seed int64, length int) []byte {
 	return contents[:length]
 }
 
-func transferWalDatabase(t *testing.T, path string, rows int64) *store.Connection {
+func transferWalDatabase(t *testing.T, path string, rows int64) *sqlitedb.Connection {
 	t.Helper()
 	connection, err := transferWalDatabaseErr(path, rows)
 	requireNoError(t, err)
@@ -192,11 +193,11 @@ func transferWalDatabase(t *testing.T, path string, rows int64) *store.Connectio
 
 // transferWalDatabaseErr is `wal_database`, for a caller that is not the
 // test's own goroutine.
-func transferWalDatabaseErr(path string, rows int64) (*store.Connection, error) {
+func transferWalDatabaseErr(path string, rows int64) (*sqlitedb.Connection, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 		return nil, err
 	}
-	connection, err := store.OpenConnection(path)
+	connection, err := sqlitedb.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -214,17 +215,17 @@ func transferWalDatabaseErr(path string, rows int64) (*store.Connection, error) 
 }
 
 // transferDropDatabase closes a connection, as dropping it does.
-func transferDropDatabase(t *testing.T, connection *store.Connection) {
+func transferDropDatabase(t *testing.T, connection *sqlitedb.Connection) {
 	t.Helper()
 	requireNoError(t, connection.Close())
 }
 
-func transferInsertRows(t *testing.T, connection *store.Connection, from int64, count int64) {
+func transferInsertRows(t *testing.T, connection *sqlitedb.Connection, from int64, count int64) {
 	t.Helper()
 	requireNoError(t, transferInsertRowsErr(connection, from, count))
 }
 
-func transferInsertRowsErr(connection *store.Connection, from int64, count int64) error {
+func transferInsertRowsErr(connection *sqlitedb.Connection, from int64, count int64) error {
 	transaction, err := connection.Begin()
 	if err != nil {
 		return err
@@ -240,7 +241,7 @@ func transferInsertRowsErr(connection *store.Connection, from int64, count int64
 
 func transferCountRows(t *testing.T, path string) int64 {
 	t.Helper()
-	connection, err := store.OpenConnection(path)
+	connection, err := sqlitedb.Open(path)
 	requireNoError(t, err)
 	defer connection.Close()
 	var count int64
@@ -278,13 +279,13 @@ func newTransferWorld(t *testing.T) *transferWorld {
 	one.ProjectDirectory = &project
 	requireNoError(t, os.MkdirAll(project, 0o777))
 	requireNoError(t, store.SaveSessionTo(db, &one))
-	connection, err := store.OpenConnection(db)
+	connection, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	_, err = connection.Exec("PRAGMA journal_mode=WAL; CREATE TABLE scratch(id INTEGER PRIMARY KEY, v BLOB NOT NULL);")
 	requireNoError(t, err)
 	transferDropDatabase(t, connection)
 	// Three thousand 4 KiB rows: a database of about twelve 1 MiB blocks.
-	scratch, err := store.OpenConnection(db)
+	scratch, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	transferInsertRows(t, scratch, 0, 3000)
 	transferDropDatabase(t, scratch)

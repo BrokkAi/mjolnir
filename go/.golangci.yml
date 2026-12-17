@@ -43,6 +43,7 @@ linters:
         - (net.Conn).Close
         - (net.Listener).Close
         - (*github.com/BrokkAi/mjolnir/go/internal/store.Connection).Close
+        - (*github.com/BrokkAi/mjolnir/go/internal/sqlitedb.Connection).Close
         - (*github.com/BrokkAi/mjolnir/go/internal/worker.relayDBConnection).Close
     staticcheck:
       checks:

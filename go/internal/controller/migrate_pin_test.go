@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -104,14 +105,14 @@ func TestMigratePinTestRolesChildRoleEntry(t *testing.T) {
 	case "pin":
 		pinTestMust(RunPinHelper(db, bufio.NewReader(os.Stdin), os.Stdout))
 	case "writer":
-		connection, err := store.OpenConnection(db)
+		connection, err := sqlitedb.Open(db)
 		pinTestMust(err)
 		_, err = connection.Exec("PRAGMA busy_timeout = 5000")
 		pinTestMust(err)
 		_, err = connection.Exec("PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=NORMAL;")
 		pinTestMust(err)
 		// An idle reader keeps the pin helper's TRUNCATE from resetting the WAL.
-		reader, err := store.OpenConnection(db)
+		reader, err := sqlitedb.Open(db)
 		pinTestMust(err)
 		_, err = reader.Exec("BEGIN; SELECT count(*) FROM scratch;")
 		pinTestMust(err)
@@ -196,7 +197,7 @@ func TestPinnedWalAndATornBaseCopiedAcrossProcessesRecoverExactState(t *testing.
 	db := filepath.Join(source, "mj.sqlite3")
 	session := store.TestSession("one", "bundle")
 	requireNoError(t, store.SaveSessionTo(db, &session))
-	setup, err := store.OpenConnection(db)
+	setup, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	var mode string
 	requireNoError(t, setup.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode))
@@ -291,7 +292,7 @@ func TestPinnedWalAndATornBaseCopiedAcrossProcessesRecoverExactState(t *testing.
 		t.Fatal("the -shm file was copied")
 	}
 
-	recovered, err := store.OpenConnection(copied)
+	recovered, err := sqlitedb.Open(copied)
 	requireNoError(t, err)
 	defer recovered.Close()
 	var count, size int64
@@ -319,7 +320,7 @@ func TestPinnedWalAndATornBaseCopiedAcrossProcessesRecoverExactState(t *testing.
 func TestAKilledPinHelperIsReportedAsLost(t *testing.T) {
 	root := t.TempDir()
 	db := filepath.Join(root, "db.sqlite3")
-	setup, err := store.OpenConnection(db)
+	setup, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	_, err = setup.Exec("PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES (1);")
 	requireNoError(t, err)
@@ -347,7 +348,7 @@ func TestAResetWalIsNotAContinuationOfThePinnedOne(t *testing.T) {
 	if absent.Exists {
 		t.Fatal("a WAL exists before the database does")
 	}
-	connection, err := store.OpenConnection(db)
+	connection, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	defer connection.Close()
 	_, err = connection.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(a BLOB);

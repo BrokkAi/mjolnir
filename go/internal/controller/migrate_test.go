@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -37,7 +38,7 @@ func TestFencedMemoryCaptureUsesFinalSnapshotAndSkipsMissingIdentity(t *testing.
 	if _, err := CaptureFencedPinnedMemoryKeys(path, &fence, &config); err == nil {
 		t.Fatal("an unfenced store was captured")
 	}
-	connection, err := store.OpenConnection(path)
+	connection, err := sqlitedb.Open(path)
 	requireNoError(t, err)
 	_, err = connection.Exec("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE session_id='gone';")
 	requireNoError(t, err)
@@ -57,7 +58,7 @@ func TestFencedMemoryCaptureUsesFinalSnapshotAndSkipsMissingIdentity(t *testing.
 	missing.Target = core.TargetLocatorLocalBare{WorkerRoot: core.DataLayoutAt(sourceData).WorkerRoot("missing")}
 	missing.ProjectDirectory = nil
 	requireNoError(t, store.SaveSessionTo(path, &missing))
-	connection, err = store.OpenConnection(path)
+	connection, err = sqlitedb.Open(path)
 	requireNoError(t, err)
 	requireNoError(t, store.PinSessionMemoryKeyWith(connection, "pinned", strings.Repeat("b", 64)))
 	requireNoError(t, store.SetStoreFence(connection, &fence))

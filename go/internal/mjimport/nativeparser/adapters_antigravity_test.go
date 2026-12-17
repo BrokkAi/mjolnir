@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 // agyLive is the live capture the Rust tests include with include_str!.
@@ -255,7 +255,7 @@ func TestNativeSummarySuppliesWorkspaceTitleAndParent(t *testing.T) {
 	h := t.TempDir()
 	agyTranscript(t, h, "antigravity-cli", "s", "transcript.jsonl", agyLive(t))
 	db := filepath.Join(h, "antigravity-cli/conversation_summaries.db")
-	c, err := store.OpenConnection(db)
+	c, err := sqlitedb.Open(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestNullableSummaryFieldsDoNotDiscardOtherConversations(t *testing.T) {
 	for _, id := range []string{"empty", "good"} {
 		agyTranscript(t, h, "antigravity-cli", id, "transcript.jsonl", agyLive(t))
 	}
-	c, err := store.OpenConnection(filepath.Join(h, "antigravity-cli/conversation_summaries.db"))
+	c, err := sqlitedb.Open(filepath.Join(h, "antigravity-cli/conversation_summaries.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestAntigravityCliKeysUseTheConversationAndNativeWorkspace(t *testing.T) {
 // its modification column as a timestamp would read as having none.
 func TestSummaryTimestampColumnDeclaredAsDatetimeIsReadAsStored(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "conversation_summaries.db")
-	c, err := store.OpenConnection(db)
+	c, err := sqlitedb.Open(db)
 	if err != nil {
 		t.Fatal(err)
 	}

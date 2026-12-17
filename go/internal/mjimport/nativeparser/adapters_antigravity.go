@@ -20,7 +20,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 // Antigravity reads Antigravity IDE or CLI conversations.
@@ -528,7 +528,7 @@ func antigravityReadSummaries(db string, id *string) (map[string]*antigravitySum
 	default:
 		return nil, err
 	}
-	conn, err := store.OpenConnectionReadOnly(db)
+	conn, err := sqlitedb.OpenReadOnly(db)
 	if err != nil {
 		return nil, err
 	}

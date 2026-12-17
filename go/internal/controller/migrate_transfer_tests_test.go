@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -102,7 +103,7 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 
 	// The source moves on: a little database change, a changed file, a removed
 	// file and a new one.
-	scratch, err := store.OpenConnection(aDb)
+	scratch, err := sqlitedb.Open(aDb)
 	requireNoError(t, err)
 	transferInsertRows(t, scratch, 3000, 20)
 	transferDropDatabase(t, scratch)
@@ -135,7 +136,7 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	one := transferSession()
 	one.ID = "two"
 	requireNoError(t, store.SaveSessionTo(bDb, &one))
-	b, err := store.OpenConnection(bDb)
+	b, err := sqlitedb.Open(bDb)
 	requireNoError(t, err)
 	var kind string
 	requireNoError(t, b.QueryRow("SELECT kind FROM session_targets WHERE session_id='one'").Scan(&kind))
@@ -1183,7 +1184,7 @@ func TestAnUnfencedStoreCountsAsActivatedOnlyIfThisPublicationPlacedIt(t *testin
 	if !transferExists(stage) {
 		t.Fatal("staging is not kept")
 	}
-	connection, err := store.OpenConnection(bDb)
+	connection, err := sqlitedb.Open(bDb)
 	requireNoError(t, err)
 	var count int64
 	requireNoError(t, connection.QueryRow("SELECT count(*) FROM sessions WHERE session_id='theirs'").Scan(&count))

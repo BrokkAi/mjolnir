@@ -12,7 +12,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 func codexCompleted(item codexObj) codexObj {
@@ -92,7 +92,7 @@ func TestCodexReadsPaginatedItemsAndLiteralCompressedIdentity(t *testing.T) {
 func TestCodexHistoryKeysAndRegistryCwdAreLiteral(t *testing.T) {
 	tmp := t.TempDir()
 	db := filepath.Join(tmp, "thread_history_1.sqlite")
-	conn, err := store.OpenConnection(db)
+	conn, err := sqlitedb.Open(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestCodexHistoryKeysAndRegistryCwdAreLiteral(t *testing.T) {
 	if _, err := conn.Exec("INSERT INTO thread_items VALUES ('LitERAThread', 0, 1, ?)", item); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.OpenConnection(filepath.Join(tmp, "state_1.sqlite"))
+	state, err := sqlitedb.Open(filepath.Join(tmp, "state_1.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

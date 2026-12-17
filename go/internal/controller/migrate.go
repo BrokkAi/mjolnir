@@ -8,17 +8,18 @@ import (
 	"errors"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Capture legacy identities from the final fenced source snapshot.
 func CaptureFencedPinnedMemoryKeys(sourceDbPath string, expectedFence *store.StoreFenceRecord, config *core.Config) (map[string]string, error) {
-	connection, err := store.OpenConnectionReadOnly(sourceDbPath)
+	connection, err := sqlitedb.OpenReadOnly(sourceDbPath)
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(store.TransactionDeferred)
+	tx, err := connection.BeginWith(sqlitedb.TransactionDeferred)
 	if err != nil {
 		return nil, err
 	}

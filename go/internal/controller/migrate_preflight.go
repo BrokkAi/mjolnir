@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -63,7 +64,7 @@ type MigrationPreflight struct {
 // SSH connection). It must check the path itself, including dangling symlinks.
 // The caller must run this filesystem scan and remote probes in a supervised
 // background task, away from UI event and render loops.
-func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
+func InspectPreflight(connection *sqlitedb.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
 	data := core.DataLayoutAt(oldDataRoot)
 	configLayout := core.ConfigLayoutAt(oldConfigRoot)
 	failed := func(err error) (MigrationPreflight, error) { return MigrationPreflight{}, err }
@@ -1113,7 +1114,7 @@ func parseRustU32(text string) (uint32, error) {
 }
 
 // queryTextColumn is the first column of every row the query returns.
-func queryTextColumn(connection *store.Connection, query string) ([]string, error) {
+func queryTextColumn(connection *sqlitedb.Connection, query string) ([]string, error) {
 	rows, err := connection.Query(query)
 	if err != nil {
 		return nil, err

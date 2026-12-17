@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -55,7 +56,7 @@ func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T)
 	session.Checkpoint = nil
 	dbPath := filepath.Join(oldData, "mj.sqlite3")
 	requireNoError(t, store.SaveSessionTo(dbPath, &session))
-	connection, err := store.OpenConnection(dbPath)
+	connection, err := sqlitedb.Open(dbPath)
 	requireNoError(t, err)
 	defer connection.Close()
 	config := core.DefaultConfig()
@@ -167,7 +168,7 @@ func TestPreflightRequiresExternalCredentialsAndCopiesHomeSSHIdentities(t *testi
 	}}
 	recorded.TargetRuntime = &runtimeSettings
 	requireNoError(t, store.SaveSessionTo(db, &recorded))
-	connection, err := store.OpenConnection(db)
+	connection, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	defer connection.Close()
 	external := filepath.Join(root, "outside")
@@ -295,7 +296,7 @@ func TestPreflightFollowsCredentialSymlinksAndDistinguishesNestedConfig(t *testi
 	db := filepath.Join(data, "mj.sqlite3")
 	session := store.TestSession("one", "project")
 	requireNoError(t, store.SaveSessionTo(db, &session))
-	connection, err := store.OpenConnection(db)
+	connection, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	defer connection.Close()
 	config := core.DefaultConfig()
@@ -416,7 +417,7 @@ func TestPreflightDetectsConfiguredRemoteTemplateWithLocalHistory(t *testing.T) 
 	path := filepath.Join(data, "mj.sqlite3")
 	session := store.TestSession("one", "project")
 	requireNoError(t, store.SaveSessionTo(path, &session))
-	connection, err := store.OpenConnection(path)
+	connection, err := sqlitedb.Open(path)
 	requireNoError(t, err)
 	defer connection.Close()
 	_, err = connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('deleted','local')")
@@ -473,7 +474,7 @@ func TestPreflightDoesNotWalkLocalWorkerOrNestedStoreTrees(t *testing.T) {
 	db := filepath.Join(data, "mj.sqlite3")
 	session := store.TestSession("one", "project")
 	requireNoError(t, store.SaveSessionTo(db, &session))
-	connection, err := store.OpenConnection(db)
+	connection, err := sqlitedb.Open(db)
 	requireNoError(t, err)
 	defer connection.Close()
 	config := core.DefaultConfig()

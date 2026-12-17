@@ -15,7 +15,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 // CodexHistory enumerates the paginated thread database. The poller
@@ -101,8 +101,8 @@ func codexParseU32(text string) (uint32, bool) {
 
 const codexKeySep = "\u001f"
 
-func codexOpenRO(db string) (*store.Connection, error) {
-	return store.OpenConnectionReadOnly(db)
+func codexOpenRO(db string) (*sqlitedb.Connection, error) {
+	return sqlitedb.OpenReadOnly(db)
 }
 
 // codexStamp is the size and modification time of one history file.

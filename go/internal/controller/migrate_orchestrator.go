@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -130,8 +131,8 @@ func bytesToPath(bytesArg []byte) string {
 	return string(bytesArg)
 }
 
-func openDb(path string) (*store.Connection, error) {
-	return store.OpenConnectionReadOnly(path)
+func openDb(path string) (*sqlitedb.Connection, error) {
+	return sqlitedb.OpenReadOnly(path)
 }
 
 func configFingerprint(path string) ([]byte, bool, error) {

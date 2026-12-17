@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 const ocTestSID = "ses_v2_sanitized_001"
@@ -34,9 +34,9 @@ func ocTestV2(t testing.TB) string { return ocFixture(t, "v2_1_1.sql") }
 
 // ocTestOpen is `Connection::open(path)`: a read-write connection that
 // creates the file.
-func ocTestOpen(t testing.TB, path string) *store.Connection {
+func ocTestOpen(t testing.TB, path string) *sqlitedb.Connection {
 	t.Helper()
-	conn, err := store.OpenConnection(path)
+	conn, err := sqlitedb.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func ocTestOpen(t testing.TB, path string) *store.Connection {
 	return conn
 }
 
-func ocTestExec(t testing.TB, conn *store.Connection, query string, args ...any) {
+func ocTestExec(t testing.TB, conn *sqlitedb.Connection, query string, args ...any) {
 	t.Helper()
 	if _, err := conn.Exec(query, args...); err != nil {
 		t.Fatalf("%s: %v", query, err)
@@ -55,7 +55,7 @@ func ocTestExec(t testing.TB, conn *store.Connection, query string, args ...any)
 func ocTestDatabase(t testing.TB, batch string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "opencode.db")
-	conn, err := store.OpenConnection(path)
+	conn, err := sqlitedb.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,13 +526,13 @@ func TestActivityQueriesReuseTheInventorySnapshotAndRefreshOnTheNextScan(t *test
 	}
 }
 
-func ocTestMigrationMarker(t testing.TB, conn *store.Connection, state map[string]any) {
+func ocTestMigrationMarker(t testing.TB, conn *sqlitedb.Connection, state map[string]any) {
 	t.Helper()
 	ocTestExec(t, conn, "CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 	ocTestExec(t, conn, "INSERT INTO kv VALUES('migration.v1-v2',?1)", museJSON(t, state))
 }
 
-func ocTestCount(t testing.TB, conn *store.Connection, query string, args ...any) int64 {
+func ocTestCount(t testing.TB, conn *sqlitedb.Connection, query string, args ...any) int64 {
 	t.Helper()
 	var count int64
 	if err := conn.QueryRow(query, args...).Scan(&count); err != nil {

@@ -31,7 +31,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 // First token of the line [`run_pin_helper`] prints when the pin is held.
@@ -57,7 +57,7 @@ func RunPinHelper(dbPath string, stdin *bufio.Reader, stdout io.Writer) error {
 		slog.Debug("pin helper skipped the initial WAL checkpoint", "error", err)
 	}
 
-	pin, err := store.OpenConnectionReadOnly(dbPath)
+	pin, err := sqlitedb.OpenReadOnly(dbPath)
 	if err != nil {
 		return fmt.Errorf("open %s read-only: %w", dbPath, err)
 	}
@@ -117,7 +117,7 @@ func RunPinHelper(dbPath string, stdin *bufio.Reader, stdout io.Writer) error {
 }
 
 func checkpointTruncateBriefly(dbPath string) error {
-	connection, err := store.OpenConnectionReadWrite(dbPath)
+	connection, err := sqlitedb.OpenReadWrite(dbPath)
 	if err != nil {
 		return err
 	}

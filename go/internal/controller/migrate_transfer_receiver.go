@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -2054,7 +2055,7 @@ func finishActivatedSessionwiki(config *ReceiverConfig, request *CommitPublicati
 	if err := verifyOwned(pending, &ownedEntry{Path: pending, Identity: loaded.SessionwikiPendingIdentity}, found); err != nil {
 		return err
 	}
-	var inUse *store.Connection
+	var inUse *sqlitedb.Connection
 	if request.OverwriteSessionwiki {
 		exists, err := fsopsExists(config.SessionwikiDb)
 		if err != nil {
@@ -2231,7 +2232,7 @@ func removeEmptyFile(path string) error {
 // opening it until the rename.
 type pendingSessionWiki struct {
 	pendingPath string
-	inUse       *store.Connection
+	inUse       *sqlitedb.Connection
 }
 
 // close lets go of the hold on the destination's existing index.
@@ -2283,7 +2284,7 @@ func foldStagedSessionwiki(raw string, staged string) error {
 		return err
 	}
 	if walExists {
-		connection, err := store.OpenConnectionReadWrite(staged)
+		connection, err := sqlitedb.OpenReadWrite(staged)
 		if err != nil {
 			return fmt.Errorf("open the staged session history index: %w", err)
 		}
@@ -2324,7 +2325,7 @@ func publishSessionwiki(config *ReceiverConfig, stage *stage, request *CommitPub
 	if !ok {
 		return pendingSessionWiki{}, false, errors.New("the session history index has no directory")
 	}
-	var inUse *store.Connection
+	var inUse *sqlitedb.Connection
 	if request.OverwriteSessionwiki {
 		exists, err := fsopsExists(db)
 		if err != nil {
@@ -2436,16 +2437,16 @@ func installPendingSessionwiki(config *ReceiverConfig, pending string, replaceEx
 // another process has it open. Switching a WAL database to rollback-journal
 // mode needs the lock that every other WAL connection prevents, so success
 // means no other connection exists.
-func lockExistingSessionwiki(path string) (*store.Connection, error) {
+func lockExistingSessionwiki(path string) (*sqlitedb.Connection, error) {
 	inUse := func(cause error) error {
 		return fmt.Errorf("destination session history index is currently in use by another process; stop standalone sessionwiki or retry (%v)", cause)
 	}
-	connection, err := store.OpenConnectionReadWrite(path)
+	connection, err := sqlitedb.OpenReadWrite(path)
 	if err != nil {
 		return nil, inUse(err)
 	}
 	// The connection goes with a failure, as dropping it does.
-	fail := func(err error) (*store.Connection, error) {
+	fail := func(err error) (*sqlitedb.Connection, error) {
 		_ = connection.Close()
 		return nil, err
 	}
