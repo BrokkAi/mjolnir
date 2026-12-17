@@ -6,6 +6,7 @@
 package targets
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -17,4 +18,11 @@ func setProxyProcessGroup(command *exec.Cmd) {
 	}
 	command.SysProcAttr.Setpgid = true
 	command.SysProcAttr.Pgid = 0
+}
+
+// killProxyProcess kills the proxy's process. A process that has exited is
+// still signalled until Wait reaps it, so only a reaped one is
+// os.ErrProcessDone.
+func killProxyProcess(process *os.Process) error {
+	return process.Kill()
 }
