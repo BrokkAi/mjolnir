@@ -155,7 +155,7 @@ function DisclosureBlock({ summary, body }: { summary: string[]; body: string[] 
   return (
     <section className="space-y-1">
       {summary.length > 0 && (
-        <p className="font-mono text-[11.5px] leading-relaxed text-muted">{summary.join('\n')}</p>
+        <p className="break-words font-mono text-[11.5px] leading-relaxed text-muted">{summary.join('\n')}</p>
       )}
       {body.length > 0 && (
         <pre className="overflow-x-auto whitespace-pre rounded-md border border-line bg-bg/60 p-2 font-mono text-[12px] leading-[1.55] text-fg [overflow-anchor:none]">
@@ -229,7 +229,7 @@ export function ToolDetailBody({ detail }: { detail: ToolCallDetailResponse }) {
           <AlertTriangle className="size-3.5" aria-hidden />
           {t('Full output is unavailable')}
         </p>
-        <p className="text-[12px] text-muted">{detail.unavailable_reason}</p>
+        <p className="break-words text-[12px] text-muted">{detail.unavailable_reason}</p>
         {summaryText && (
           <pre className="overflow-x-auto whitespace-pre rounded border border-line bg-bg/60 p-2 font-mono text-[12px] text-fg">
             {summaryText}
@@ -277,7 +277,8 @@ function ToolPreview({ preview }: { preview: BrowserToolPreview }) {
         {tf('Error: %s', line.error)}
       </div>
     ) : (
-      <div key={key} className="whitespace-pre">{line.text ?? ''}</div>
+      // One row per output line, cut at the card's edge as the terminal does; opening the card shows it whole.
+      <div key={key} className="overflow-hidden text-ellipsis whitespace-pre">{line.text ?? ''}</div>
     )
   );
   return (
@@ -397,7 +398,7 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
           )}
           {stableId && detailError && (
             <div className="rounded-md border border-danger/40 bg-danger/10 p-2">
-              <p role="alert" className="text-[12px] text-danger">
+              <p role="alert" className="break-words text-[12px] text-danger">
                 {tf('Could not load the full tool output: %s', detailError)}
               </p>
               <button
