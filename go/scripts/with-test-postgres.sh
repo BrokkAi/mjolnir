@@ -9,6 +9,7 @@
 # server programs are taken from PG_BINDIR, PATH, or the newest version under
 # the places Debian, Homebrew and the Windows installer put them. The server
 # listens on a free loopback port and does not sync to disk: it is for tests.
+# Its files are in PG_TEST_DIR, or the usual temporary directory.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -47,7 +48,7 @@ if [ "$(id -u)" = 0 ]; then
   as_server() { (cd / && env -u BASH_ENV setpriv --reuid "$account" --regid "$(id -g "$account")" --clear-groups "$@"); }
 fi
 
-root="$(mktemp -d)"
+root="$(mktemp -d "${PG_TEST_DIR:-${TMPDIR:-/tmp}}/mj-test-postgres.XXXXXX")"
 cleanup() {
   as_server "$bindir/pg_ctl" -D "$root/data" -m immediate -w stop >/dev/null 2>&1 || true
   rm -rf "$root"
