@@ -36,6 +36,7 @@ case "$1 $2" in
 "repo clone")
 	mkdir "$4" && echo partial >"$4/partial" || exit 1
 	[ ! -e "$GITHUB_ROOT/offline" ] || exit 1
+	[ ! -p "$GITHUB_ROOT/gate" ] || cat "$GITHUB_ROOT/gate"
 	rm "$4/partial" && exec git clone -q "$repository" "$4" ;;
 "api user") echo me ;;
 *) exit 2 ;;
@@ -73,6 +74,7 @@ clone)
 	for folder; do :; done
 	mkdir "$folder" && echo partial >"$folder/partial" || exit 1
 	[ ! -e "$GITHUB_ROOT/offline" ] || exit 1
+	[ ! -p "$GITHUB_ROOT/gate" ] || cat "$GITHUB_ROOT/gate"
 	rm "$folder/partial" && exec "$REAL_GIT" clone -q "$GITHUB_ROOT/$name" "$folder" ;;
 esac
 exit 2
@@ -170,13 +172,18 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 		// A clone that is cut off leaves a repository and a folder that the
 		// next request takes, also when the cleanup could not run.
 		request = core.CreateProjectRequest{Repository: "late-" + target, TargetID: target, Directory: filepath.Join(projects, target, "late")}
+		slashed := request
+		slashed.Directory += "/"
 		requireNoError(t, os.WriteFile(offline, nil, 0o644))
 		refused(request, core.GithubRepositoryExistsCode, "could not be cloned")
 		requireNoError(t, os.Remove(offline))
+		if entries, err = os.ReadDir(request.Directory); err != nil || len(entries) != 0 {
+			t.Fatalf("%s: the failed clone left %v, %v", target, entries, err)
+		}
 		requireNoError(t, os.MkdirAll(filepath.Join(request.Directory, projectStagingPrefix+"cut", "project"), 0o755))
 		refused(request, core.GithubRepositoryExistsCode, "already exists on GitHub")
-		request.UseExisting = true
-		created, err = create(request)
+		slashed.UseExisting = true
+		created, err = create(slashed)
 		requireNoError(t, err)
 		if created.Repository != "me/late-"+target {
 			t.Fatalf("%s: took %+v", target, created)
@@ -188,7 +195,29 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 
 	// A machine that cannot sign in to GitHub could never clone the result.
 	requireNoError(t, os.WriteFile(login, []byte("none"), 0o644))
-	refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: "there", Directory: filepath.Join(projects, "unreachable")}, "has no GitHub login")
+	refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: "there", Directory: filepath.Join(projects, "unreachable")}, "could not sign in to GitHub")
+
+	// The first of two requests for a folder keeps it.
+	requireNoError(t, os.WriteFile(login, []byte("https"), 0o644))
+	for _, target := range []string{"here", "there"} {
+		gate := filepath.Join(github, "gate")
+		requireNoError(t, exec.Command("mkfifo", gate).Run())
+		request := core.CreateProjectRequest{Repository: "shared-" + target, TargetID: target, Directory: filepath.Join(projects, target, "shared")}
+		first := make(chan error, 1)
+		go func() {
+			_, err := create(request)
+			first <- err
+		}()
+		// Opening the gate waits for the first clone to reach it.
+		opened, err := os.OpenFile(gate, os.O_WRONLY, 0)
+		requireNoError(t, err)
+		request.UseExisting = true
+		refused(request, "", "already being created")
+		requireNoError(t, opened.Close())
+		requireNoError(t, <-first)
+		requireNoError(t, os.Remove(gate))
+		requireNoError(t, exec.Command("git", "-C", request.Directory, "rev-parse", "HEAD").Run())
+	}
 
 	// An isolated target needs only the repository.
 	created, err := create(core.CreateProjectRequest{Repository: "acme/tool", Public: true})

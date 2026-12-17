@@ -36,12 +36,15 @@ To see it, open New session, pick a container target, and choose the `New` tab i
 - Decision (after review): Clone into a `.mj-new-project-*` folder inside the project folder, made before the repository is created, and move the result up. Rationale: it proves the folder can be written to before anything irreversible, and a clone that is cut off leaves nothing a later attempt would refuse. Date: 2026-12-17.
 - Decision (after review): Before creation, ask the SSH machine's own Git with `git ls-remote` whether it has a GitHub login, over HTTPS and then SSH, and clone with the URL that answered. GitHub says "Repository not found" to a login it knows and asks for one otherwise. Rationale: only that machine's Git knows its helpers, keys and URL rewrites, and the same call works through the Windows helper. Date: 2026-12-17.
 - Decision (after review): The choices that decide where the repository goes are locked while it is created, in both surfaces. Rationale: the answer then always fits the draft. Date: 2026-12-17.
+- Decision (after review): One creation owns a folder at a time, by target and path, in the daemon. Rationale: a creation outlives a disconnected client, so a retry could otherwise clone into the folder the first is finishing. Date: 2026-12-17.
+- Decision (after review): No separate time limit on each GitHub sign-in check. Rationale: it would guard against a machine whose HTTPS hangs while its SSH works, which nobody has seen; the whole operation has its limit. Date: 2026-12-17.
+- Decision (after review): A Windows SSH host that lacks the helper gets it while the request holds its upgrade admission, as the directory check of the New session screens already does. Date: 2026-12-17.
 
 ## Outcomes & Retrospective
 
 Both New session screens can create a GitHub repository: as the saved project of a container session, or cloned into a folder on this computer or an SSH machine. In an isolated instance with the stand-in `gh`, the route created and saved a project, refused the taken name with the code, accepted it with `use_existing`, cloned into a new local folder, and refused a filled one.
 
-Not shown: a repository created on the real GitHub, and a Windows SSH host. On Windows any existing folder is refused, even an empty one, because the host helper does not tell the two apart, and Git clones straight into it, so a clone cut off there leaves a folder that the person has to remove or avoid.
+Not shown: a repository created on the real GitHub, and a Windows SSH host. On Windows any existing folder is refused, even an empty one, because the host helper does not tell the two apart, and Git clones straight into it, so a clone cut off there leaves a folder that the person has to remove or avoid. An SSH machine signed in to a different GitHub account than the daemon's `gh` passes the sign-in check and fails at the clone, because GitHub does not tell the two cases apart; the repository can then be used once that login has access.
 
 ## Context and Orientation
 

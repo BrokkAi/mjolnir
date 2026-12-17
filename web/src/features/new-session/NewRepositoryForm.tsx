@@ -27,8 +27,8 @@ export function NewRepositoryForm({
   failure: FailedCreation | null;
   onSubmit: (request: CreateProjectRequest) => void;
 }) {
-  const [name, setName] = useState(failure?.request.repository ?? '');
-  const [isPublic, setIsPublic] = useState(failure?.request.public ?? false);
+  const [name, setName] = useState('');
+  const [isPublic, setIsPublic] = useState(false);
 
   const directory = place?.directory.trim() ?? '';
   const folderName = directory.split(/[\\/]/).filter(Boolean).pop() ?? '';

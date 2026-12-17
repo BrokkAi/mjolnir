@@ -3879,6 +3879,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "A project is already being created in %s. Wait for it to finish, then use that folder as it is.": {
+      "in": [
+        "internal/controller/controller_create_project.go"
+      ]
+    },
     "A prompt can contain at most %d files": {
       "in": [
         "internal/chat/chat_input.go",
@@ -9025,7 +9030,7 @@
         "internal/setup/doctor_github.go"
       ]
     },
-    "Git on the project machine has no GitHub login that can reach %s. Set up an SSH key or a credential helper for GitHub there, then retry.": {
+    "Git on the project machine could not sign in to GitHub for %s. Check that machine's network connection, and set up an SSH key or a credential helper for GitHub there, then retry.": {
       "in": [
         "internal/controller/controller_create_project.go"
       ]

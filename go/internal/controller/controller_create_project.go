@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -39,12 +41,14 @@ const adoptCloneScript = `for entry in "$2"/project/* "$2"/project/.[!.]* "$2"/p
 	[ -e "$entry" ] || [ -L "$entry" ] || continue
 	mv -- "$entry" "$1"/ || exit 1
 done
-rm -rf -- "$1"/` + projectStagingPrefix + `*`
+rm -rf -- "$1"/` + projectStagingPrefix + `* || :`
 
 // projectFolder is a folder on the machine of a bare target that a new
 // repository is cloned into.
 type projectFolder struct {
 	path string
+	// use is this folder's key in projectFoldersInUse.
+	use string
 	// staging is the folder the clone is made in, or empty on a Windows SSH
 	// host, where Git clones straight into path.
 	staging string
@@ -52,9 +56,17 @@ type projectFolder struct {
 	ssh      *core.SshTarget
 	git      *workerstaging.ProjectGit
 	executor core.CommandExecutor
-	// remote is the repository as an SSH host's own Git can reach it.
-	remote string
+	// remotes are the URLs an SSH host's own Git signs in to GitHub with.
+	remotes []string
+	// unanswered says that a command on the SSH host was cut off, so it can
+	// still be writing to staging.
+	unanswered bool
 }
+
+// projectFoldersInUse are the folders a creation is working in, by target and
+// path. A creation outlives the client that asked for it, so a second request
+// for its folder can arrive while it runs.
+var projectFoldersInUse sync.Map
 
 // CreateProjectRepository creates the GitHub repository request names, or
 // finds it when request says it exists, and clones it into the requested
@@ -79,7 +91,7 @@ func (c *Controller) CreateProjectRepository(request core.CreateProjectRequest, 
 			return core.CreatedProject{}, err
 		}
 		folder = prepared
-		defer folder.discardStaging()
+		defer folder.release()
 	}
 	name := repository
 	var err error
@@ -96,7 +108,7 @@ func (c *Controller) CreateProjectRepository(request core.CreateProjectRequest, 
 			}
 			name = owner + "/" + name
 		}
-		if err := folder.findRemote(name, request.UseExisting); err != nil {
+		if err := folder.findRemotes(name, request.UseExisting); err != nil {
 			return core.CreatedProject{}, err
 		}
 	}
@@ -136,19 +148,31 @@ func (c *Controller) newProjectFolder(targetID, directory string, executor core.
 	if err != nil {
 		return nil, core.RefusalPreconditionf("Could not check %s: %s", directory, err).Wrap(err)
 	}
-	folder := &projectFolder{path: path, executor: executor}
+	folder := &projectFolder{path: filepath.Clean(path), executor: executor}
 	absolute := filepath.IsAbs(path)
 	if template, remote := target.(core.TargetTemplateSshBare); remote {
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		folder.ssh = &ssh
 		folder.git = workerstaging.NewProjectGit(executor, &ssh)
 		absolute = core.ValidateBareProjectPath(ssh.Os, path) == nil
+		folder.path = path
+		if ssh.Os != core.SshHostOsWindows {
+			folder.path = pathpkg.Clean(path)
+		}
 	}
 	// A drive path is absolute on a Windows machine alone.
 	if !absolute {
 		return nil, core.RefusalPreconditionf("Enter an absolute path or a path starting with ~/.")
 	}
+	path = folder.path
+	folder.use = targetID + "\x00" + path
+	if _, used := projectFoldersInUse.LoadOrStore(folder.use, struct{}{}); used {
+		return nil, core.RefusalPreconditionf("A project is already being created in %s. Wait for it to finish, then use that folder as it is.", path)
+	}
 	filled, err := workerstaging.WithPreparedProject(executor, target, folder.prepare)
+	if err != nil || filled {
+		folder.release()
+	}
 	if err != nil {
 		return nil, core.RefusalPreconditionf("Could not check %s: %s", path, err).Wrap(err)
 	}
@@ -177,20 +201,22 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 		f.staging, err = os.MkdirTemp(f.path, projectStagingPrefix)
 		return false, err
 	}
+	// Git answers on both kinds of host, and shows that the machine can be
+	// reached and can clone.
+	output, err := f.hostGit([]string{"--version"}, "check Git on the project machine")
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("git --version: status %d: %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
 	if f.ssh.Os == core.SshHostOsWindows {
 		// The Windows helper tells a missing folder from an existing one, not
 		// an empty one from a filled one, so any existing folder is refused.
-		err := f.git.Validate(f.path)
-		if errors.Is(err, workerstaging.ErrWindowsProjectHelperNotPublished) {
-			return false, err
-		}
-		refusal, refused := core.RefusalOf(err)
-		if err != nil && !refused {
-			return false, err
-		}
+		refusal, refused := core.RefusalOf(f.git.Validate(f.path))
 		return !refused || refusal.Kind() != core.RefusalKindUnusable, nil
 	}
-	output, err := f.hostScript(prepareFolderScript, "prepare new project folder", f.path)
+	output, err = f.hostScript(prepareFolderScript, "prepare new project folder", f.path)
 	switch {
 	case output.Status == folderFilledStatus:
 		return true, nil
@@ -205,11 +231,11 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 	return false, nil
 }
 
-// findRemote asks the SSH host's own Git whether it can sign in to GitHub for
-// repository (`owner/name`), over HTTPS or with an SSH key, and keeps the URL
-// that works. A repository that is still to be created answers "not found" to
-// a login GitHub knows, and asks for one otherwise.
-func (f *projectFolder) findRemote(repository string, exists bool) error {
+// findRemotes asks the SSH host's own Git whether it can sign in to GitHub for
+// repository (`owner/name`), over HTTPS or with an SSH key, and keeps the URLs
+// that work. A repository that is still to be created answers "not found" to
+// any login GitHub knows; whether that login may read it shows in the clone.
+func (f *projectFolder) findRemotes(repository string, exists bool) error {
 	for _, remote := range []string{"https://github.com/" + repository + ".git", "git@github.com:" + repository + ".git"} {
 		output, err := f.hostGit([]string{"ls-remote", "--", remote, "HEAD"}, "check GitHub access of the project machine")
 		if err != nil {
@@ -217,11 +243,13 @@ func (f *projectFolder) findRemote(repository string, exists bool) error {
 		}
 		signedIn := strings.Contains(strings.ToLower(core.LossyUTF8(output.Stderr)), "repository not found")
 		if output.Status == 0 || (!exists && signedIn) {
-			f.remote = remote
-			return nil
+			f.remotes = append(f.remotes, remote)
 		}
 	}
-	return core.RefusalPreconditionf("Git on the project machine has no GitHub login that can reach %s. Set up an SSH key or a credential helper for GitHub there, then retry.", repository)
+	if len(f.remotes) == 0 {
+		return core.RefusalPreconditionf("Git on the project machine could not sign in to GitHub for %s. Check that machine's network connection, and set up an SSH key or a credential helper for GitHub there, then retry.", repository)
+	}
+	return nil
 }
 
 func (f *projectFolder) clone(repository string) error {
@@ -239,47 +267,57 @@ func (f *projectFolder) clone(repository string) error {
 				return err
 			}
 		}
-		return f.removeLocalStaging()
+		f.removeLocalStaging()
+		return nil
 	}
 	clone := f.path
 	if f.staging != "" {
 		clone = f.staging + "/project"
 	}
-	output, err := f.hostGit([]string{"clone", "--", f.remote, clone}, "clone new GitHub repository")
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
+	var failed error
+	for _, remote := range f.remotes {
+		output, err := f.hostGit([]string{"clone", "--", remote, clone}, "clone new GitHub repository")
+		if err != nil {
+			return err
+		}
+		if output.Status == 0 {
+			failed = nil
+			break
+		}
 		// Git can repeat a credential in what it prints, so only the status
 		// is kept.
-		return fmt.Errorf("git clone exited with status %d", output.Status)
+		failed = fmt.Errorf("git clone exited with status %d", output.Status)
+	}
+	if failed != nil {
+		return failed
 	}
 	if f.staging == "" {
 		return nil
 	}
-	_, err = f.hostScript(adoptCloneScript, "finish new project folder", f.path, f.staging)
+	_, err := f.hostScript(adoptCloneScript, "finish new project folder", f.path, f.staging)
 	return err
 }
 
-// removeLocalStaging also removes what earlier attempts were cut off in.
-func (f *projectFolder) removeLocalStaging() error {
+// removeLocalStaging also removes what earlier attempts were cut off in. The
+// clone is in place by then, so a folder that stays does not undo it.
+func (f *projectFolder) removeLocalStaging() {
 	entries, err := os.ReadDir(f.path)
-	if err != nil {
-		return err
-	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), projectStagingPrefix) {
-			if err := os.RemoveAll(filepath.Join(f.path, entry.Name())); err != nil {
-				return err
-			}
+			err = errors.Join(err, os.RemoveAll(filepath.Join(f.path, entry.Name())))
 		}
 	}
-	return nil
+	if err != nil {
+		slog.Warn("unfinished clone left in the project folder", "path", f.path, "error", err)
+	}
 }
 
-// discardStaging removes what an attempt that did not finish left behind.
-func (f *projectFolder) discardStaging() {
-	if f.staging == "" {
+// release gives the folder back, without what an unfinished attempt left in it.
+func (f *projectFolder) release() {
+	defer projectFoldersInUse.Delete(f.use)
+	// Nothing is deleted under a command that may still be writing; the next
+	// attempt ignores the staging folder and removes it when it is done.
+	if f.staging == "" || f.unanswered {
 		return
 	}
 	var err error
@@ -294,11 +332,16 @@ func (f *projectFolder) discardStaging() {
 	}
 }
 
+// sshLostStatus is what ssh exits with when the connection fails, which says
+// nothing about the command on the host.
+const sshLostStatus = 255
+
 // hostScript runs script on a POSIX SSH host. The output is also returned
 // with the error for a failed status.
 func (f *projectFolder) hostScript(script, purpose string, args ...string) (core.CommandOutput, error) {
 	command := core.SSHValidationCommand(f.ssh, append([]string{"sh", "-c", script, "mj"}, args...), purpose)
 	output, err := f.executor.Execute(&command)
+	f.unanswered = f.unanswered || err != nil || output.Status == sshLostStatus
 	if err == nil && output.Status != 0 {
 		err = fmt.Errorf("status %d: %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 	}
@@ -312,5 +355,8 @@ func (f *projectFolder) hostGit(args []string, purpose string) (core.CommandOutp
 	command.Env["GIT_TERMINAL_PROMPT"] = "0"
 	command.Env["GCM_INTERACTIVE"] = "never"
 	command.Env["LC_ALL"] = "C"
-	return f.git.Executor().Execute(&command)
+	command.SensitiveOutput = true
+	output, err := f.git.Executor().Execute(&command)
+	f.unanswered = f.unanswered || err != nil || output.Status == sshLostStatus
+	return output, err
 }

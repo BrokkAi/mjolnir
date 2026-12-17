@@ -4985,8 +4985,8 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 }
 
 // projectCreationTimeout covers a few GitHub requests and the clone of a
-// repository that holds one README. It is also how long an upgrade can wait
-// for this work.
+// repository that holds one README. An upgrade can wait this long for it, and
+// longer only while a Windows SSH host gets its helper for the first time.
 const projectCreationTimeout = 60 * time.Second
 
 func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (server.InnerResult[core.CreatedProject, core.Refusal], error) {
